@@ -1938,12 +1938,16 @@ struct ConfigArgs {
     /// The operation: `get`, `set`, or `unset`.
     ///
     /// `get` prints the value. `set` writes the value, and creates the group
-    /// if it does not exist. `unset` removes the key. If the key or its group
-    /// does not exist, `unset` changes nothing and exits 0. `set` and `unset`
-    /// write the whole `config` file of the repository again. This write
-    /// drops the comment lines and the blank lines of the file. `set` and
-    /// `unset` refuse a key of the group `remote "NAME"` when NAME is a
-    /// remote of the remotes directory.
+    /// if it does not exist. `unset` removes the key. `set` and `unset` check
+    /// the edited file before the write, and refuse a bad value of a key that
+    /// ostrya defines with no write. The check reads the `config` file alone.
+    /// It does not check the remote groups of the `.conf` files of the
+    /// remotes directory. If the key or its group does not exist and the file
+    /// passes the check, `unset` changes nothing and exits 0.
+    /// `set` and `unset` write the whole `config` file of the repository
+    /// again. This write drops the comment lines and the blank lines of the
+    /// file. `set` and `unset` refuse a key of the group `remote "NAME"` when
+    /// NAME is a remote of the remotes directory.
     operation: Option<String>,
     /// The key to read or write, and for `set` the value.
     ///
@@ -14503,6 +14507,16 @@ fn remotes_dir_group_refusal(name: &str) -> String {
     format!("Reloading remotes: Multiple specifications found for remote \"{name}\"")
 }
 
+/// Checks `keyfile`, an edited `config` document, before a `config` command
+/// writes it: the checks of [`RepoConfig::from_keyfile`] and of
+/// [`RepoConfig::check`]. Gives the checked configuration, which holds the
+/// document.
+fn check_config_document(keyfile: KeyFile) -> Result<RepoConfig> {
+    let config = RepoConfig::from_keyfile(keyfile)?;
+    config.check()?;
+    Ok(config)
+}
+
 /// Sets one configuration value and writes the document back.
 ///
 /// If the group is new, the command creates it. The value is escaped as the
@@ -14510,10 +14524,14 @@ fn remotes_dir_group_refusal(name: &str) -> String {
 /// newline or leading whitespace is stored in a form that reads back
 /// complete.
 ///
-/// The edit is made first on the configuration read at open, so a refusal
-/// takes no lock. The command then takes one update guard, reads the document
-/// from disk, makes the edit again, and writes the document. As a result, an
-/// edit that another writer made before the guard is kept.
+/// The command checks the edited document with [`check_config_document`]
+/// and refuses it with no write if the check fails.
+///
+/// The edit and the check are made first on the configuration read at open,
+/// so a refusal takes no lock. The command then takes one update guard, reads
+/// the document from disk, makes the edit and the check again, and writes the
+/// document. As a result, an edit that another writer made before the guard
+/// is kept.
 ///
 /// The command refuses a key of the group of a remote of the remotes
 /// directory, as [`refuse_remotes_dir_group`] states, before it takes a lock,
@@ -14531,13 +14549,13 @@ async fn config_set(repo: &Repo, args: &ConfigArgs) -> Result<()> {
     let edit = |config: &RepoConfig| -> Result<_> {
         let mut keyfile = config.keyfile().clone();
         keyfile.set_string(group, key, value)?;
-        Ok(keyfile)
+        check_config_document(keyfile)
     };
     edit(repo.config())?;
     let guard = repo.begin_update().await?;
     let edited = async {
-        let keyfile = edit(&guard.read_config_file().await?)?;
-        guard.write_config(&keyfile).await
+        let checked = edit(&guard.read_config_file().await?)?;
+        guard.write_config(checked.keyfile()).await
     }
     .await;
     let finished = guard.finish().await;
@@ -14550,30 +14568,37 @@ async fn config_set(repo: &Repo, args: &ConfigArgs) -> Result<()> {
 
 /// Removes one configuration value and writes the document back.
 ///
-/// If the document does not hold the key or the group, the result is success
-/// and the file does not change. The `ostree` command does the same.
+/// The command checks the edited document with [`check_config_document`]
+/// and refuses it with no write if the check fails.
 ///
-/// The key is looked up first in the configuration read at open, so an absent
-/// key takes no lock. Otherwise, the document is read from disk, edited, and
-/// written under one update guard, as in [`config_set`]. If the key is not in
-/// the document on disk, the result is success with no write.
+/// If the document does not hold the key or the group, the command checks
+/// the document as it is. If the check passes, the result is success and the
+/// file does not change. The `ostree` command also succeeds in this case.
+///
+/// The key is looked up and the document is checked first in the
+/// configuration read at open, so an absent key and a refusal take no lock.
+/// Otherwise, the document is read from disk, edited, checked, and written
+/// under one update guard, as in [`config_set`]. If the key is not in the
+/// document on disk, the result is success with no write.
 ///
 /// The command refuses a key of the group of a remote of the remotes
 /// directory, as [`config_set`] does, before it takes a lock.
 async fn config_unset(repo: &Repo, args: &ConfigArgs) -> Result<()> {
     let (group, key) = config_target(args);
     refuse_remotes_dir_group(repo.config(), group);
-    let edit = |config: &RepoConfig| {
+    let edit = |config: &RepoConfig| -> Result<_> {
         let mut keyfile = config.keyfile().clone();
-        keyfile.remove_key(group, key).then_some(keyfile)
+        let removed = keyfile.remove_key(group, key);
+        let checked = check_config_document(keyfile)?;
+        Ok(removed.then_some(checked))
     };
-    if edit(repo.config()).is_none() {
+    if edit(repo.config())?.is_none() {
         return Ok(());
     }
     let guard = repo.begin_update().await?;
     let edited = async {
-        match edit(&guard.read_config_file().await?) {
-            Some(keyfile) => guard.write_config(&keyfile).await,
+        match edit(&guard.read_config_file().await?)? {
+            Some(checked) => guard.write_config(checked.keyfile()).await,
             None => Ok(()),
         }
     }

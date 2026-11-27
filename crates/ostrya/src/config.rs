@@ -5,6 +5,8 @@
 //!   [`lookup`](RepoConfig::lookup) read one key through its key type.
 //!   [`section`](RepoConfig::section), [`sections`](RepoConfig::sections),
 //!   and [`resolve`](RepoConfig::resolve) give the sections of a named group.
+//!   [`check`](RepoConfig::check) checks the value of each key of the port
+//!   that the file sets.
 //! - The modules [`repo`], [`archive`], [`ex_integrity`], and [`ex_ostrya`]
 //!   hold one key type for each key that the port reads in `[core]`,
 //!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`. The module [`remote`]
@@ -145,6 +147,7 @@ mod value;
 pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
+pub(crate) use section::read_file;
 pub use section::{GroupRef, Lookup, Section};
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
@@ -861,6 +864,11 @@ crate::__config_group! {
 /// the read returns the default of the key. If the value is malformed, the
 /// read returns an error, as the `ostree` command reports a value that it
 /// cannot read.
+///
+/// [`check`](RepoConfig::check) parses the value of each key of the port
+/// that the file sets, in one call. It also applies the rules of
+/// [`gc_weak_references`](RepoConfig::gc_weak_references) and of
+/// [`Section::mirrored_collection_ids`].
 #[derive(Debug, Clone)]
 pub struct RepoConfig {
     keyfile: KeyFile,
@@ -1259,13 +1267,93 @@ impl RepoConfig {
     ///
     /// [`PruneOptions::weak_ref_filter`]: crate::PruneOptions::weak_ref_filter
     pub fn gc_weak_references(&self) -> Result<Option<ReceiveSelector>> {
-        let selector = self.get::<ex_ostrya::GcWeakReferences>()?;
-        if selector.as_ref().is_some_and(|s| !s.has_positive()) {
-            return Err(Error::InvalidFormat(format!(
-                "[{EX_OSTRYA}] gc-weak-references: the list holds no pattern without '!'"
-            )));
+        refuse_no_positive(self.get::<ex_ostrya::GcWeakReferences>()?)
+    }
+
+    /// Checks the value of each key of the groups of the port that the file
+    /// sets.
+    ///
+    /// The call parses the values of the file alone. The overrides of the
+    /// handle and the defaults of the keys do not apply, so a forced value
+    /// does not hide a bad value of the file. The call checks these groups
+    /// and keys, in this order:
+    ///
+    /// 1. Each key of [`repo`], [`archive`], [`ex_integrity`], and
+    ///    [`ex_ostrya`] that the file sets, in the order of the definition of
+    ///    the keys. For example, the call checks `min-free-space-percent` also
+    ///    when `min-free-space-size` is set, and `fsverity` also when
+    ///    `composefs` is set.
+    /// 2. The rule of [`gc_weak_references`](RepoConfig::gc_weak_references):
+    ///    the list holds a positive entry.
+    /// 3. Each section of [`sections`](RepoConfig::sections) of
+    ///    [`remote::Group`], in that order: each key of [`remote`] that the
+    ///    section sets, then the rule of
+    ///    [`Section::mirrored_collection_ids`]. The sections include the
+    ///    remotes of the `.conf` files of the remotes directory that the
+    ///    config holds. A config of [`from_keyfile`](RepoConfig::from_keyfile)
+    ///    or [`parse`](RepoConfig::parse) holds no `.conf` file, so the call
+    ///    then checks the remote groups of the document alone.
+    ///
+    /// The call gives the first error that it finds, with the text of the
+    /// typed read of the key.
+    ///
+    /// The call does not check a key that its group does not list, for
+    /// example `[core] parent`. It does not check a group that the port does
+    /// not define, such as `[ex-debles]`, or a group whose name starts with
+    /// `ex-ostrya` and a space, such as `[ex-ostrya client "NAME"]`. It does
+    /// not check a remote header that [`sections`](RepoConfig::sections)
+    /// skips.
+    ///
+    /// [`Repo::write_config`], [`UpdateGuard::write_config`], and
+    /// [`UpdateGuard::edit_config`] do not call this check. The `ostrya
+    /// config set` and `ostrya config unset` commands call it on a config of
+    /// the edited document before they write it. So these commands check the
+    /// `config` document alone. They do not check the remote groups of the
+    /// `.conf` files of the remotes directory.
+    ///
+    /// [`UpdateGuard::write_config`]: crate::UpdateGuard::write_config
+    /// [`UpdateGuard::edit_config`]: crate::UpdateGuard::edit_config
+    ///
+    /// # Errors
+    ///
+    /// - The error of the typed read of the first key whose value does not
+    ///   parse: [`Error::Core`] for a value that is not a boolean or not an
+    ///   integer, or that holds a malformed escape sequence, and
+    ///   [`Error::InvalidFormat`] for each other value.
+    /// - The errors of [`gc_weak_references`](RepoConfig::gc_weak_references)
+    ///   and of [`Section::mirrored_collection_ids`] for a list that breaks
+    ///   the rule of the key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::RepoConfig;
+    ///
+    /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nfsync=true\n")?;
+    /// cfg.check()?;
+    ///
+    /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nfsync=maybe\n")?;
+    /// assert_eq!(
+    ///     cfg.check().unwrap_err().to_string(),
+    ///     "keyfile: value 'maybe' for core.fsync is not a boolean"
+    /// );
+    ///
+    /// // The check does not read a key that the port does not define.
+    /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nparent=/srv/p\n")?;
+    /// cfg.check()?;
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub fn check(&self) -> Result<()> {
+        let keyfile = &self.keyfile;
+        repo::check_file(keyfile, <repo::Group as Group>::NAME)?;
+        archive::check_file(keyfile, <archive::Group as Group>::NAME)?;
+        ex_integrity::check_file(keyfile, <ex_integrity::Group as Group>::NAME)?;
+        ex_ostrya::check_file(keyfile, <ex_ostrya::Group as Group>::NAME)?;
+        refuse_no_positive(self.file_value::<ex_ostrya::GcWeakReferences>()?)?;
+        for section in self.sections::<remote::Group>() {
+            section.check()?;
         }
-        Ok(selector)
+        Ok(())
     }
 
     /// Returns the `[ex-integrity] fsverity` setting.
@@ -1336,7 +1424,9 @@ impl Repo {
     /// # Edits
     ///
     /// The call writes the document as given and does not check its
-    /// `[core]` keys. The `ostree` command also writes the document of
+    /// `[core]` keys. It does not call [`RepoConfig::check`]. A caller that
+    /// must write a document with valid values calls the check on a
+    /// `RepoConfig` of the document before the write. The `ostree` command also writes the document of
     /// `config unset core.mode` with no check. If a caller removes `[core]
     /// mode` or `[core] repo_version`, [`Repo::open`] refuses the written
     /// file. To change a key, a caller reads the current document through
@@ -1445,6 +1535,17 @@ impl Repo {
         })
         .await
     }
+}
+
+/// Returns `selector`, a value of `[ex-ostrya] gc-weak-references`, or an
+/// error if it is a list with no positive entry.
+fn refuse_no_positive(selector: Option<ReceiveSelector>) -> Result<Option<ReceiveSelector>> {
+    if selector.as_ref().is_some_and(|s| !s.has_positive()) {
+        return Err(Error::InvalidFormat(format!(
+            "[{EX_OSTRYA}] gc-weak-references: the list holds no pattern without '!'"
+        )));
+    }
+    Ok(selector)
 }
 
 /// Returns the name of the trusted keyring of a remote at the repository root.
@@ -3906,5 +4007,218 @@ mod typed_key_tests {
             "is empty"
         );
         assert_eq!(GroupRef::<test_named::Group>::new("a").unwrap().name(), "a");
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+
+    const BASE: &str = "[core]\nrepo_version=1\nmode=archive-z2\n";
+
+    /// Returns the config of `BASE` followed by `text`.
+    fn config(text: &str) -> RepoConfig {
+        RepoConfig::parse(&format!("{BASE}{text}")).unwrap()
+    }
+
+    /// Returns the text of the error of the check of `cfg`.
+    fn refusal(cfg: &RepoConfig) -> String {
+        cfg.check().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_valid_config_passes() {
+        let cfg = config(
+            "fsync=false\nlock-timeout-secs=-1\nmin-free-space-size=5GB\n\
+             min-free-space-percent=10\ncollection-id=org.example.Repo\n\
+             [archive]\nzlib-level=99\n\
+             [ex-integrity]\ncomposefs=maybe\nfsverity=yes\n\
+             [ex-ostrya]\ngc-weak-references=tmp/**;!tmp/keep\n\
+             remotes-config-dir=remotes.d\n\
+             [remote \"o\"]\nurl=https://o\ngpg-verify=false\n\
+             collection-id=org.example.A\nmirrored-collection-ids=org.example.B\n",
+        );
+        cfg.check().unwrap();
+        RepoConfig::parse(BASE).unwrap().check().unwrap();
+    }
+
+    #[test]
+    fn a_bad_value_of_each_group_is_refused() {
+        let cfg = config("tombstone-commits=maybe\n");
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<repo::TombstoneCommits>()
+                .unwrap_err()
+                .to_string()
+        );
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for core.tombstone-commits is not a boolean"
+        );
+
+        let cfg = config("[archive]\nzlib-level=abc\n");
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<archive::ZlibLevel>()
+                .unwrap_err()
+                .to_string()
+        );
+
+        let cfg = config("[ex-integrity]\ncomposefs=sometimes\n");
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<ex_integrity::Composefs>()
+                .unwrap_err()
+                .to_string()
+        );
+
+        let cfg = config("[ex-ostrya]\nkeep-detached-related=maybe\n");
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<ex_ostrya::KeepDetachedRelated>()
+                .unwrap_err()
+                .to_string()
+        );
+
+        let cfg = config("[remote \"o\"]\nurl=https://o\ngpg-verify=maybe\n");
+        let remote = cfg.section::<remote::Group>("o").unwrap();
+        assert_eq!(
+            refusal(&cfg),
+            remote
+                .file_value::<remote::GpgVerify>()
+                .unwrap_err()
+                .to_string()
+        );
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean"
+        );
+    }
+
+    #[test]
+    fn the_check_gives_the_first_error_in_group_and_key_order() {
+        let cfg = config(
+            "[remote \"o\"]\ngpg-verify=maybe\n\
+             [ex-ostrya]\nkeep-detached-related=maybe\n\
+             [core]\nindexed-deltas=maybe\nfsync=maybe\n",
+        );
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for core.fsync is not a boolean"
+        );
+        let cfg = config("[remote \"b\"]\ngpg-verify=maybe\n[remote \"a\"]\ngpg-verify=maybe\n");
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for remote \"b\".gpg-verify is not a boolean"
+        );
+    }
+
+    #[test]
+    fn each_key_of_a_pair_is_checked() {
+        let cfg = config("min-free-space-size=5GB\nmin-free-space-percent=200\n");
+        cfg.min_free_space().unwrap();
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<repo::MinFreeSpacePercent>()
+                .unwrap_err()
+                .to_string()
+        );
+
+        let cfg = config("[ex-integrity]\ncomposefs=yes\nfsverity=sometimes\n");
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<ex_integrity::Fsverity>()
+                .unwrap_err()
+                .to_string()
+        );
+        let cfg = config("[ex-integrity]\ncomposefs=sometimes\nfsverity=yes\n");
+        cfg.fsverity().unwrap();
+        assert_eq!(
+            refusal(&cfg),
+            cfg.file_value::<ex_integrity::Composefs>()
+                .unwrap_err()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn a_gc_weak_references_list_with_no_positive_entry_is_refused() {
+        for value in ["", "!tmp/**"] {
+            let cfg = config(&format!("[ex-ostrya]\ngc-weak-references={value}\n"));
+            assert_eq!(
+                refusal(&cfg),
+                cfg.gc_weak_references().unwrap_err().to_string()
+            );
+            assert_eq!(
+                refusal(&cfg),
+                "invalid format: [ex-ostrya] gc-weak-references: the list holds no pattern \
+                 without '!'"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mirrored_id_that_is_the_collection_id_of_the_remote_is_refused() {
+        let cfg = config(
+            "[remote \"o\"]\ncollection-id=org.a.B\nmirrored-collection-ids=org.a.C;org.a.B\n",
+        );
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [remote \"o\"] mirrored-collection-ids holds 'org.a.B', the \
+             collection-id of the remote"
+        );
+    }
+
+    #[test]
+    fn a_collection_id_that_fails_the_rule_is_refused() {
+        let cfg = config("collection-id=a b\n");
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [core] collection-id value 'a b' is not a valid collection id"
+        );
+    }
+
+    #[test]
+    fn keys_and_groups_that_the_port_does_not_define_pass() {
+        let cfg = config(
+            "parent=/nonexistent\ncommit-update-summary=maybe\nzzz=maybe\n\
+             [archive]\nzzz=x\n\
+             [ex-ostrya]\ngenerate-composefs=maybe\n\
+             [ex-debles]\ntarget=anything\nparallel=many\n\
+             [ex-ostrya client \"x\"]\nzzz=1\n\
+             [ex-ostrya server]\nzzz=1\n\
+             [remote \"o\"]\nzzz=maybe\n\
+             [remote \"\"]\ngpg-verify=maybe\n",
+        );
+        cfg.check().unwrap();
+    }
+
+    #[test]
+    fn an_override_does_not_hide_a_bad_value_of_the_file() {
+        let mut overrides = Overrides::default();
+        overrides.force::<repo::Fsync>(false);
+        let cfg = config("fsync=maybe\n").with_overrides(Arc::new(overrides));
+        assert!(!cfg.get::<repo::Fsync>().unwrap());
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for core.fsync is not a boolean"
+        );
+    }
+
+    #[test]
+    fn a_bad_value_of_a_remote_of_a_conf_file_is_refused() {
+        let cfg = config("[remote \"o\"]\nurl=https://o\n")
+            .with_remote_files(
+                Path::new("/etc/r.d"),
+                vec![RemoteFile {
+                    name: "a.conf".to_owned(),
+                    keyfile: KeyFile::parse("[remote \"a\"]\ntls-permissive=maybe\n").unwrap(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for remote \"a\".tls-permissive is not a boolean"
+        );
     }
 }

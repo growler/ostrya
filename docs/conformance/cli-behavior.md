@@ -5177,8 +5177,75 @@ The command escapes the value with the writer escapes of
 `unset` takes a key. If the command removes the last key of a group, the group
 header stays in the file with no entries. If the document does not hold
 the key or the group, the command succeeds and does not change the file.
-`unset` removes each key that it is given, `core.mode` included. The command
-does not check the document that it writes.
+`unset` removes each key that it is given, `core.mode` and
+`core.repo_version` included. The command does not check the document that it
+writes:
+
+- `config unset core.mode` exits 0 and removes the key. The next `ostree refs`
+  exits 0.
+- `config unset core.repo_version` exits 0 and removes the key. The next
+  `ostree refs` exits 1 with `error: opening repo: Key file does not have key
+  “repo_version” in group “core”`.
+
+`set` checks the value of some keys of `[core]` and `[ex-integrity]`. It
+refuses these values at exit 1, and it does not change the file:
+
+- `core.fsync=maybe`, `core.per-object-fsync=maybe`, `core.locking=maybe`,
+  `core.disable-xattrs=maybe`, and `core.add-remotes-config-dir=maybe`:
+  `error: Key file contains key “KEY” which has a value that cannot be
+  interpreted.`, where `KEY` is the key name.
+- `core.min-free-space-percent=200`: `error: Invalid min-free-space-percent
+  '200'`.
+- `core.min-free-space-size=5XB`: `error: Invalid min-free-space-size '5XB':
+  It should be of the format '123MB', '123GB' or '123TB'`.
+- `core.repo_version=2`: `error: Invalid repository version '2'`.
+- `core.mode=nonsense`: `error: Invalid mode 'nonsense' in repository
+  configuration`.
+- `core.parent=/nonexistent`: `error: While checking parent repository
+  '/nonexistent': opening repo: opendir(/nonexistent): No such file or
+  directory`. The command opens the path that the value names.
+- `ex-integrity.composefs=sometimes` and `ex-integrity.fsverity=sometimes`:
+  `error: Invalid tri-state value: sometimes`.
+
+`set` writes each of these values at exit 0:
+
+- `core.lock-timeout-secs=abc` and `core.tmp-expiry-secs=abc`.
+- `core.tombstone-commits=maybe`, `core.indexed-deltas=maybe`,
+  `core.auto-update-summary=maybe`, and `core.commit-update-summary=maybe`.
+- `core.collection-id=a b`. The next `ostree refs` exits 0.
+- `archive.zlib-level=abc` and `archive.zlib-level=99`.
+- `ex-ostrya.generate-composefs=maybe`, `ex-ostrya.gc-weak-references=` (empty),
+  `ex-ostrya.gc-weak-references=!tmp/**`, `ex-ostrya.remotes-config-dir=`
+  (empty), `ex-ostrya.remotes-config-dir=../x`, and `ex-debles.target=anything`.
+- In the group `remote "o"`: `gpg-verify=maybe`, `gpg-verify-summary=maybe`,
+  `tls-permissive=maybe`, `tls-ca-path=../x`, `gpgkeypath=../k`, and a
+  `mirrored-collection-ids` that holds the `collection-id` of the remote.
+
+The command refuses each operation at the open of the repository if `config`
+holds a bad value of a key that the open checks. The open checks these keys:
+`fsync`, `per-object-fsync`, `locking`, `disable-xattrs`,
+`add-remotes-config-dir`, `min-free-space-percent`, `min-free-space-size`,
+`repo_version`, `mode`, and `parent` of `[core]`, and `composefs` and
+`fsverity` of `[ex-integrity]`. For example, with `fsync=maybe` in
+`[core]`, `config set core.locking false`, `config set core.fsync true`,
+`config unset core.fsync`, `config unset core.absent`, and `config get
+core.fsync` exit 1 with `error: opening repo: Key file contains key “fsync”
+which has a value that cannot be interpreted.`, and the file does not change.
+With `min-free-space-percent=200`, `config set core.locking false` exits 1
+with `error: opening repo: Invalid min-free-space-percent '200'`. With
+`parent=/nonexistent`, the text is `error: opening repo: While checking
+parent repository '/nonexistent': opening repo: opendir(/nonexistent): No
+such file or directory`. So a `config` command cannot repair such a key.
+
+The open does not check the other keys. A bad value of such a key does not
+stop a `config` command. For example, with `tombstone-commits=maybe`,
+`lock-timeout-secs=abc`, `tmp-expiry-secs=abc`, `indexed-deltas=maybe`,
+`auto-update-summary=maybe`, `collection-id=a b`, or `collection-id=a\zb` in
+`[core]`, `zlib-level=abc` in `[archive]`, `gpg-verify=maybe` in
+`[remote "o"]`, or `remotes-config-dir=` or `remotes-config-dir=../x` in
+`[ex-ostrya]`, `config set core.locking false` exits 0 and writes the file,
+and `config unset core.absent` exits 0 and does not change the file. A
+`config set` of the key with a good value exits 0 and repairs the key.
 
 The rewritten document keeps the groups and the keys that the operation did
 not touch, in the order that it read them. It drops the comment lines and the

@@ -306,6 +306,19 @@ impl<'a> Section<'a, remote::Group> {
         Ok(ids)
     }
 
+    /// Checks the value of each key of [`remote::Group`] that the section
+    /// sets, in the order of the definition, then the rule of
+    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids).
+    ///
+    /// # Errors
+    ///
+    /// The error of the first key whose value does not parse, or the error of
+    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids).
+    pub(crate) fn check(&self) -> Result<()> {
+        remote::check_file(self.keyfile, self.header)?;
+        self.mirrored_collection_ids().map(drop)
+    }
+
     /// Returns the path of the key `K`, with the source of the section, or
     /// `None` if the key is absent.
     ///
@@ -599,7 +612,10 @@ fn is_section_name(name: &str) -> bool {
 
 /// Returns the value of the key `K` in the group `header` of `keyfile`, or
 /// `None` if the key is absent.
-fn read_file<G: Group, K: Key<G>>(keyfile: &KeyFile, header: &str) -> Result<Option<K::Value>> {
+pub(crate) fn read_file<G: Group, K: Key<G>>(
+    keyfile: &KeyFile,
+    header: &str,
+) -> Result<Option<K::Value>> {
     const {
         assert!(
             lists(G::KEYS, K::NAME),

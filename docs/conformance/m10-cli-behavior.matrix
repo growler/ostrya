@@ -5780,17 +5780,43 @@ note: the leading whitespace run is stored escaped, one `\s` per space, so the
 
 family: M10
 subcommand: config
-cell: config/unset-key
+cell: config/unset-repo-version
 setup: repo
+modes: archive
 run: config --repo=$REPO unset core.repo_version
-expect-exit: 0
+expect-exit: 1
 expect-stdout: empty
+expect-stderr: contains "error: invalid format: config [core] has no repo_version"
 ref-expect-exit: 0
 ref-expect-stdout: empty
-oracle: exit-status stdout-text config-bytes
-outcome: full
+outcome: lossy
 severity: interop
-spec: cli-behavior.md#config-set-and-config-unset
+loss: the port checks the edited document and refuses a `config` with no
+ `repo_version` at exit 1 with no write. The tool removes the key at exit 0,
+ and its next open of the repository fails (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/unset-mode
+setup: repo
+modes: archive
+run: config --repo=$REPO unset core.mode
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: config [core] has no mode"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses a `config` with no
+ `mode` at exit 1 with no write. The tool removes the key at exit 0
+ (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
 
 family: M10
 subcommand: config
@@ -5898,6 +5924,392 @@ note: the cases a one-invocation cell cannot state: a value read back through
  group header an emptied group keeps, a quoted `remote "x"` group reached through
  the `section.key` form, and the tool reading the document the port rewrote. The
  test compares the two `config` files byte for byte at every step.
+
+# ---------------------------------------------------------------------------
+# config set -- the check of the edited document.
+# ---------------------------------------------------------------------------
+
+family: M10
+subcommand: config
+cell: config/set-refuses-fsync-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.fsync maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.fsync is not a boolean"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Key file contains key “fsync” which has a value that cannot be interpreted."
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-per-object-fsync-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.per-object-fsync maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.per-object-fsync is not a boolean"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Key file contains key “per-object-fsync” which has a value that cannot be interpreted."
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-locking-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.locking maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.locking is not a boolean"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Key file contains key “locking” which has a value that cannot be interpreted."
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-disable-xattrs-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.disable-xattrs maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.disable-xattrs is not a boolean"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Key file contains key “disable-xattrs” which has a value that cannot be interpreted."
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-add-remotes-config-dir-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.add-remotes-config-dir maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.add-remotes-config-dir is not a boolean"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Key file contains key “add-remotes-config-dir” which has a value that cannot be interpreted."
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-min-free-space-percent-out-of-range
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.min-free-space-percent 200
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [core] min-free-space-percent 200 is out of the range 0-100"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid min-free-space-percent '200'"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-min-free-space-size-bad-unit
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.min-free-space-size 5XB
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [core] min-free-space-size value '5XB' is not of the form 123MB, 123GB, or 123TB"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid min-free-space-size '5XB'"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-repo-version-2
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.repo_version 2
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: unsupported repository version 2"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid repository version '2'"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-mode-unknown
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.mode nonsense
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: unknown repository mode 'nonsense'"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid mode 'nonsense' in repository configuration"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-composefs-bad-tristate
+setup: repo
+modes: archive
+run: config --repo=$REPO set ex-integrity.composefs sometimes
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [ex-integrity] composefs value 'sometimes' is not no, maybe, or yes"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid tri-state value: sometimes"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-fsverity-bad-tristate
+setup: repo
+modes: archive
+run: config --repo=$REPO set ex-integrity.fsverity sometimes
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [ex-integrity] fsverity value 'sometimes' is not no, maybe, or yes"
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: Invalid tri-state value: sometimes"
+oracle: exit-status stdout-text config-bytes
+outcome: refused-both
+severity: interop
+spec: cli-behavior.md#config-set-and-config-unset
+note: both refuse the value and write nothing, which `config-bytes` states. The
+ two word the refusal differently, so `stderr-text` is not an oracle here.
+
+family: M10
+subcommand: config
+cell: config/set-parent
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.parent /nonexistent
+expect-exit: 0
+expect-stdout: empty
+expect-stderr: empty
+ref-expect-exit: 1
+ref-expect-stdout: empty
+ref-expect-stderr: contains "error: While checking parent repository '/nonexistent'"
+outcome: lossy
+severity: interop
+loss: the port ignores `[core] parent` and writes the value as given at exit 0.
+ The tool opens the path, refuses a path that it cannot open at exit 1, and
+ writes nothing (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-lock-timeout-secs-not-integer
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.lock-timeout-secs abc
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'abc' for core.lock-timeout-secs is not an integer"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-tmp-expiry-secs-not-integer
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.tmp-expiry-secs abc
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'abc' for core.tmp-expiry-secs is not an integer"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-tombstone-commits-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.tombstone-commits maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.tombstone-commits is not a boolean"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-indexed-deltas-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.indexed-deltas maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.indexed-deltas is not a boolean"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-auto-update-summary-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.auto-update-summary maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for core.auto-update-summary is not a boolean"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-collection-id-with-space
+setup: repo
+modes: archive
+run: config --repo=$REPO set core.collection-id 'a b'
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [core] collection-id value 'a b' is not a valid collection id"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-zlib-level-not-integer
+setup: repo
+modes: archive
+run: config --repo=$REPO set archive.zlib-level abc
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'abc' for archive.zlib-level is not an integer"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-remote-gpg-verify-maybe
+setup: repo
+modes: archive
+run: config --repo=$REPO set 'remote "o".gpg-verify' maybe
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses the value at exit 1 with
+ no write. The tool writes the value at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
 
 # ---------------------------------------------------------------------------
 # remote -- the configured remotes and their trusted keys (Phase 17e).

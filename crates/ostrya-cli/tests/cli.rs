@@ -13135,12 +13135,7 @@ fn refs_delete_collection_own_invalid_id_skips_its_mirror_refs() {
     let repo = create_repo(base, RepoMode::Archive);
     let head = commit_tree(&repo, "main", &base.join("src"), None);
     let repo_arg = format!("--repo={}", repo.display());
-    ostrya(
-        &["config", &repo_arg, "set", "core.collection-id", "foo"],
-        None,
-        &[],
-    )
-    .ok();
+    set_core_key(&repo, "collection-id=foo");
     write_ref_file(&repo, "mirrors/foo/x", &head);
     let run = ostrya(&["refs", &repo_arg, "-c", "--delete", "foo"], None, &[]);
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -16878,6 +16873,353 @@ fn config_set_and_unset_match_the_tool() {
     assert_eq!(read_back.ok().stdout_trimmed(), "second");
 }
 
+/// Runs `config` with `args` on the repository at `repo`, and checks that the
+/// run exits 1 with `error: MESSAGE` alone on standard error and that
+/// `config` does not change.
+fn assert_config_refused(repo: &Path, args: &[&str], message: &str) {
+    let before = config_text(repo);
+    let mut all = vec!["config"];
+    all.extend_from_slice(args);
+    let run = ostrya_at(repo, &all);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr).trim(),
+        format!("error: {message}"),
+        "{args:?}"
+    );
+    assert_eq!(run.status.code(), Some(1), "{args:?}");
+    assert_eq!(config_text(repo), before, "{args:?} wrote `config`");
+}
+
+/// Runs `config` with `args` on the repository at `repo`, and checks that the
+/// run exits 0 with no output.
+fn assert_config_written(repo: &Path, args: &[&str]) {
+    let mut all = vec!["config"];
+    all.extend_from_slice(args);
+    let run = ostrya_at(repo, &all);
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr).trim()
+        ),
+        (Some(0), ""),
+        "{args:?}"
+    );
+}
+
+/// `config set` refuses each value that the `ostree` command refuses at
+/// `config set`, and writes nothing.
+#[test]
+fn config_set_refuses_where_the_tool_refuses() {
+    let tmp = TmpDir::new("config-set-refuses-as-the-tool");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let not_boolean = |key: &str| format!("keyfile: value 'maybe' for core.{key} is not a boolean");
+    for key in [
+        "fsync",
+        "per-object-fsync",
+        "locking",
+        "disable-xattrs",
+        "add-remotes-config-dir",
+    ] {
+        assert_config_refused(
+            &repo,
+            &["set", &format!("core.{key}"), "maybe"],
+            &not_boolean(key),
+        );
+    }
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "core.min-free-space-percent",
+            "200",
+            "invalid format: [core] min-free-space-percent 200 is out of the range 0-100",
+        ),
+        (
+            "core.min-free-space-size",
+            "5XB",
+            "invalid format: [core] min-free-space-size value '5XB' is not of the form 123MB, \
+             123GB, or 123TB",
+        ),
+        (
+            "core.repo_version",
+            "2",
+            "invalid format: unsupported repository version 2",
+        ),
+        (
+            "core.mode",
+            "nonsense",
+            "invalid format: unknown repository mode 'nonsense'",
+        ),
+        (
+            "ex-integrity.composefs",
+            "sometimes",
+            "invalid format: [ex-integrity] composefs value 'sometimes' is not no, maybe, or yes",
+        ),
+        (
+            "ex-integrity.fsverity",
+            "sometimes",
+            "invalid format: [ex-integrity] fsverity value 'sometimes' is not no, maybe, or yes",
+        ),
+    ];
+    for (key, value, message) in cases {
+        assert_config_refused(&repo, &["set", key, value], message);
+    }
+}
+
+/// `config set` refuses a bad value of a key of the port that the `ostree`
+/// command writes at exit 0, and writes nothing.
+#[test]
+fn config_set_refuses_values_that_the_tool_writes() {
+    let tmp = TmpDir::new("config-set-refuses-tool-writes");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "core.lock-timeout-secs",
+            "abc",
+            "keyfile: value 'abc' for core.lock-timeout-secs is not an integer",
+        ),
+        (
+            "core.tmp-expiry-secs",
+            "abc",
+            "keyfile: value 'abc' for core.tmp-expiry-secs is not an integer",
+        ),
+        (
+            "core.tombstone-commits",
+            "maybe",
+            "keyfile: value 'maybe' for core.tombstone-commits is not a boolean",
+        ),
+        (
+            "core.indexed-deltas",
+            "maybe",
+            "keyfile: value 'maybe' for core.indexed-deltas is not a boolean",
+        ),
+        (
+            "core.auto-update-summary",
+            "maybe",
+            "keyfile: value 'maybe' for core.auto-update-summary is not a boolean",
+        ),
+        (
+            "core.collection-id",
+            "a b",
+            "invalid format: [core] collection-id value 'a b' is not a valid collection id",
+        ),
+        (
+            "archive.zlib-level",
+            "abc",
+            "keyfile: value 'abc' for archive.zlib-level is not an integer",
+        ),
+        (
+            "remote \"o\".gpg-verify",
+            "maybe",
+            "keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean",
+        ),
+    ];
+    for (key, value, message) in cases {
+        assert_config_refused(&repo, &["set", key, value], message);
+    }
+}
+
+/// `config set` writes a value of a key that the port does not read, and of
+/// a group that the port does not define, as given. `zlib-level=99` is an
+/// integer, so it is written too. The repository then opens.
+#[test]
+fn config_set_writes_the_keys_that_it_does_not_check() {
+    let tmp = TmpDir::new("config-set-unchecked-keys");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let cases: &[(&str, &str, &str)] = &[
+        ("core.parent", "/nonexistent", "parent=/nonexistent\n"),
+        (
+            "core.commit-update-summary",
+            "maybe",
+            "commit-update-summary=maybe\n",
+        ),
+        (
+            "ex-ostrya.generate-composefs",
+            "maybe",
+            "generate-composefs=maybe\n",
+        ),
+        ("ex-debles.target", "anything", "target=anything\n"),
+        ("archive.zlib-level", "99", "zlib-level=99\n"),
+    ];
+    for (key, value, line) in cases {
+        assert_config_written(&repo, &["set", key, value]);
+        let text = config_text(&repo);
+        assert!(text.contains(line), "{key}: {text}");
+    }
+    ostrya_at(&repo, &["refs"]).ok();
+}
+
+/// A bad value of another key in the file blocks `config set` and `config
+/// unset`, also the unset of an absent key, and the file does not change.
+#[test]
+fn config_set_is_blocked_by_a_bad_value_of_another_key() {
+    let tmp = TmpDir::new("config-set-blocked");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    set_core_key(&repo, "tombstone-commits=maybe");
+    let message = "keyfile: value 'maybe' for core.tombstone-commits is not a boolean";
+    assert_config_refused(&repo, &["set", "core.locking", "false"], message);
+    assert_config_refused(&repo, &["unset", "core.absent"], message);
+    assert_config_refused(&repo, &["unset", "nogroup.k"], message);
+}
+
+/// A `config set` or a `config unset` of a bad key that the open and the
+/// write path do not read repairs the key. A bad `collection-id` blocks each
+/// other `set`, and a `set` or an `unset` of the key repairs it.
+#[test]
+fn config_set_repairs_a_bad_tombstone_commits() {
+    let tmp = TmpDir::new("config-set-repairs");
+    let base = tmp.path();
+    let new_repo = |name: &str, line: &str| {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let repo = create_repo(&dir, RepoMode::Archive);
+        set_core_key(&repo, line);
+        repo
+    };
+
+    let repo = new_repo("set", "tombstone-commits=maybe");
+    assert_config_written(&repo, &["set", "core.tombstone-commits", "true"]);
+    assert!(config_text(&repo).contains("tombstone-commits=true\n"));
+    let repo = new_repo("unset", "tombstone-commits=maybe");
+    assert_config_written(&repo, &["unset", "core.tombstone-commits"]);
+    assert!(!config_text(&repo).contains("tombstone-commits"));
+
+    let bad_id = "invalid format: [core] collection-id value 'a b' is not a valid collection id";
+    let repo = new_repo("id-set", "collection-id=a b");
+    assert_config_refused(&repo, &["set", "core.locking", "false"], bad_id);
+    assert_config_written(&repo, &["set", "core.collection-id", "org.example.Good"]);
+    assert!(config_text(&repo).contains("collection-id=org.example.Good\n"));
+    let repo = new_repo("id-unset", "collection-id=a b");
+    assert_config_written(&repo, &["unset", "core.collection-id"]);
+    assert!(!config_text(&repo).contains("collection-id"));
+}
+
+/// No `config` command repairs a bad key that the write path reads from the
+/// handle, or a key that the open refuses. The file does not change.
+#[test]
+fn config_does_not_repair_the_keys_of_the_write_path_or_the_open() {
+    let tmp = TmpDir::new("config-no-repair");
+    let base = tmp.path();
+    let new_repo = |name: &str| {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        create_repo(&dir, RepoMode::Archive)
+    };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "fsync",
+            "fsync=maybe",
+            "true",
+            "keyfile: value 'maybe' for core.fsync is not a boolean",
+        ),
+        (
+            "locking",
+            "locking=maybe",
+            "true",
+            "keyfile: value 'maybe' for core.locking is not a boolean",
+        ),
+        (
+            "lock-timeout-secs",
+            "lock-timeout-secs=abc",
+            "30",
+            "keyfile: value 'abc' for core.lock-timeout-secs is not an integer",
+        ),
+    ];
+    for (key, line, value, message) in cases {
+        let repo = new_repo(key);
+        set_core_key(&repo, line);
+        let name = format!("core.{key}");
+        assert_config_refused(&repo, &["set", &name, value], message);
+        assert_config_refused(&repo, &["unset", &name], message);
+    }
+
+    let repo = new_repo("mode");
+    let config = config_text(&repo);
+    std::fs::write(
+        repo.join("config"),
+        config.replace("mode=archive-z2\n", "mode=nonsense\n"),
+    )
+    .unwrap();
+    assert_config_refused(
+        &repo,
+        &["set", "core.mode", "bare"],
+        "opening repo: invalid format: unknown repository mode 'nonsense'",
+    );
+
+    let repo = new_repo("remotes-dir");
+    append_config(&repo, "\n[ex-ostrya]\nremotes-config-dir=\n");
+    assert_config_refused(
+        &repo,
+        &["unset", "ex-ostrya.remotes-config-dir"],
+        "opening repo: invalid format: [ex-ostrya] remotes-config-dir is empty",
+    );
+}
+
+/// `config set` refuses a `gc-weak-references` list with no positive entry.
+#[test]
+fn config_set_refuses_a_gc_weak_references_with_no_positive_pattern() {
+    let tmp = TmpDir::new("config-set-gc-weak");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    for value in ["", "!tmp/**"] {
+        assert_config_refused(
+            &repo,
+            &["set", "ex-ostrya.gc-weak-references", value],
+            "invalid format: [ex-ostrya] gc-weak-references: the list holds no pattern without '!'",
+        );
+    }
+    assert_config_written(&repo, &["set", "ex-ostrya.gc-weak-references", "tmp/**"]);
+    assert!(config_text(&repo).contains("gc-weak-references=tmp/**\n"));
+}
+
+/// `config unset` refuses to remove `[core] mode` or `[core] repo_version`.
+#[test]
+fn config_unset_refuses_to_remove_mode_or_repo_version() {
+    let tmp = TmpDir::new("config-unset-mode");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    assert_config_refused(
+        &repo,
+        &["unset", "core.mode"],
+        "invalid format: config [core] has no mode",
+    );
+    assert_config_refused(
+        &repo,
+        &["unset", "core.repo_version"],
+        "invalid format: config [core] has no repo_version",
+    );
+}
+
+/// `config set` checks the keys of a remote and of `[ex-ostrya]`.
+#[test]
+fn config_set_checks_the_remote_and_extension_keys() {
+    let tmp = TmpDir::new("config-set-remote-keys");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "\n[remote \"o\"]\nurl=https://example.invalid/o\ncollection-id=org.a.B\n",
+    );
+    assert_config_refused(
+        &repo,
+        &["set", "remote \"o\".mirrored-collection-ids", "org.a.B"],
+        "invalid format: [remote \"o\"] mirrored-collection-ids holds 'org.a.B', the \
+         collection-id of the remote",
+    );
+    assert_config_refused(
+        &repo,
+        &["set", "remote \"o\".tls-ca-path", "../x"],
+        "invalid format: [remote \"o\"] tls-ca-path ../x has a `..` component, which a \
+         relative path in a config cannot have",
+    );
+    assert_config_refused(
+        &repo,
+        &["set", "ex-ostrya.remotes-config-dir", ""],
+        "invalid format: [ex-ostrya] remotes-config-dir is empty",
+    );
+    assert_config_refused(
+        &repo,
+        &["set", "ex-ostrya.remotes-config-dir", "../x"],
+        "invalid format: [ex-ostrya] remotes-config-dir ../x has a `..` component, which a \
+         relative path in a config cannot have",
+    );
+}
+
 /// `remote add` and `remote delete` write the same configuration as the
 /// `ostree` command, and both commands agree on every refusal. The one
 /// divergence is the blank line that `ostree` keeps in its file after it
@@ -17526,6 +17868,11 @@ fn config_no_ops_and_refusals_take_no_lock() {
         (&["config", "set", "remote \"f\".url", "v"], 1, f_refusal),
         (&["config", "unset", "remote \"f\".url"], 1, f_refusal),
         (&["config", "unset", "core.absent"], 0, ""),
+        (
+            &["config", "set", "core.fsync", "maybe"],
+            1,
+            "error: keyfile: value 'maybe' for core.fsync is not a boolean\n",
+        ),
         (
             &["config", "set", "core.a=b", "v"],
             1,
@@ -51642,12 +51989,16 @@ fn prune_refuses_a_gc_weak_references_with_no_positive_pattern() {
     let tmp = TmpDir::new("prune-gc-weak-references-no-positive");
     let (repo, first, second, lone) = weak_refs_repo(tmp.path(), "tmp/**");
     let before = prune_inventory(&repo);
+    let config = config_text(&repo);
     for value in ["", "!tmp/**"] {
-        ostrya_at(
-            &repo,
-            &["config", "set", "ex-ostrya.gc-weak-references", value],
+        std::fs::write(
+            repo.join("config"),
+            config.replace(
+                "gc-weak-references=tmp/**\n",
+                &format!("gc-weak-references={value}\n"),
+            ),
         )
-        .ok();
+        .unwrap();
 
         for args in [&["prune", "--refs-only"][..], &["prune"][..]] {
             let run = ostrya_at(&repo, args);

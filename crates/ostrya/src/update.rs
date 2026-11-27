@@ -576,8 +576,10 @@ impl UpdateGuard {
     ///
     /// The call does not check the values of the other keys of the
     /// document, except the `[core]` keys that [`RepoConfig::parse`] checks:
-    /// `repo_version`, `mode`, and the escapes of `collection-id`. If `f`
-    /// returns an error, the call writes nothing and returns that error.
+    /// `repo_version`, `mode`, and the escapes of `collection-id`. It does
+    /// not call [`RepoConfig::check`], so a bad value of another key does not
+    /// stop the edit. If `f` returns an error, the call writes nothing and
+    /// returns that error.
     ///
     /// # Errors
     ///

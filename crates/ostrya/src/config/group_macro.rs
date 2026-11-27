@@ -192,14 +192,14 @@ macro_rules! __config_group {
     };
 
     // ---- the key lines ---------------------------------------------------
-    // Each entry of the key list is `("key-name" [WORDS])`.
+    // Each entry of the key list is `(KeyType "key-name" [WORDS])`.
     (@lines [$mode:ident $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
         $(#[doc = $kdoc:expr])* $key_type:ident : Option<$value:ty> = $key:literal
         $(, $flag:ident $($flag_expr:expr)?)* ; $($rest:tt)*) => {
         $crate::__config_group! { @flags [$kind $name [$(#[doc = $kdoc])*] $key_type [$value] $key opt]
             [$($flag $($flag_expr)?),*] }
         $crate::__config_group! { @lines [$mode $kind $closed $name]
-            [$($keys)* ($key [$($flag)*])] $($rest)* }
+            [$($keys)* ($key_type $key [$($flag)*])] $($rest)* }
     };
     (@lines [$mode:ident $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
         $(#[doc = $kdoc:expr])* $key_type:ident : $value:ty = $key:literal
@@ -207,10 +207,10 @@ macro_rules! __config_group {
         $crate::__config_group! { @flags [$kind $name [$(#[doc = $kdoc])*] $key_type [$value] $key val]
             [$($flag $($flag_expr)?),*] }
         $crate::__config_group! { @lines [$mode $kind $closed $name]
-            [$($keys)* ($key [$($flag)*])] $($rest)* }
+            [$($keys)* ($key_type $key [$($flag)*])] $($rest)* }
     };
     (@lines [user $kind:ident $closed:ident $name:literal]
-        [$(($key:literal $flags:tt))*]) => {
+        [$(($key_type:ident $key:literal $flags:tt))*]) => {
         impl $crate::config::UserGroup for Group {
             const NAME: &'static str = $name;
             const NAMED: bool = $crate::__config_group!(@bool $kind);
@@ -230,7 +230,7 @@ macro_rules! __config_group {
         const _: &[&str] = <Group as $crate::config::Group>::SETTABLE;
     };
     (@lines [builtin $kind:ident $closed:ident $name:literal]
-        [$(($key:literal $flags:tt))*]) => {
+        [$(($key_type:ident $key:literal $flags:tt))*]) => {
         impl $crate::config::sealed::Sealed for Group {}
         impl $crate::config::Group for Group {
             const NAME: &'static str = $name;
@@ -241,6 +241,16 @@ macro_rules! __config_group {
                 $crate::__config_group!(@list $kind overridable [$(($key $flags))*]);
             const SETTABLE: &'static [&'static str] =
                 $crate::__config_group!(@list $kind settable [$(($key $flags))*]);
+        }
+        /// Parses the value of each key of the group that the group `header`
+        /// of `keyfile` sets, in the order of the definition, and returns the
+        /// first error.
+        pub(crate) fn check_file(
+            keyfile: &::ostrya_core::KeyFile,
+            header: &str,
+        ) -> $crate::Result<()> {
+            $($crate::config::read_file::<Group, $key_type>(keyfile, header)?;)*
+            ::core::result::Result::Ok(())
         }
     };
     (@lines $ctx:tt [$($keys:tt)*] $($rest:tt)+) => {

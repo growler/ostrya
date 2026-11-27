@@ -863,15 +863,110 @@ no such object, and each port reader that loads the whole dirtree refuses it
 with `invalid dirtree: a name appears in both the file and directory lists`
 (`../format-reference.md`, "Dirtree -- `(a(say)a(sayay))`").
 
-`config set` and `config unset` write the document through the config write path
-Phase 17e landed. Both accept what the tool accepts and word every refusal the
-same way, and the file each writes holds the same bytes
-(`cli-behavior.md`, "`config set` and `config unset`"). One divergence
-stands, at a key naming an empty group or an empty key: `config set .k v` and
-`config set g. v` reach GLib's own key-file assertions in the tool, which prints
-a `GLib-CRITICAL` line, writes nothing, and exits 0, where the port refuses the
-name (`keyfile: group name is empty`, `keyfile: key is empty`), writes nothing,
-and exits 1. Both leave the file as it stands.
+`config set` and `config unset` write the whole document with
+`UpdateGuard::write_config`. For a value that both accept, the file each
+writes holds the same bytes (`cli-behavior.md`, "`config set` and
+`config unset`"). A divergence stands at a key naming an empty group or an
+empty key: `config set .k v` and `config set g. v` reach GLib's own key-file
+assertions in the tool, which prints a `GLib-CRITICAL` line, writes nothing,
+and exits 0, where the port refuses the name (`keyfile: group name is
+empty`, `keyfile: key is empty`), writes nothing, and exits 1. Both leave the
+file as it stands.
+
+The port checks the edited document before it writes it, with
+`RepoConfig::from_keyfile` and `RepoConfig::check`. The check parses the value
+of each key of `[core]`, `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, and
+each `[remote "NAME"]` group that the file sets. It also refuses a
+`gc-weak-references` list with no positive entry and a
+`mirrored-collection-ids` that holds the `collection-id` of the remote. The
+check reads the `config` document alone. It does not check the remote groups
+of the `.conf` files of the remotes directory. A refusal exits 1 and writes
+nothing. The check does not read a key that the
+port does not define, a group whose name starts with `ex-` that the port does
+not define, or the groups `[ex-ostrya server]`, `[ex-ostrya client "NAME"]`,
+`[ex-ostrya trust "NAME"]`, and `[ex-ostrya key "NAME"]`. The port writes such
+a key as given.
+
+The port refuses each value that the tool refuses at `config set`, except
+`core.parent` (`cli-behavior.md`, "`config set` and `config unset`"). The port
+words each refusal in the text of its typed read of the key, and the tool in
+its own text. For example, `config set core.fsync maybe` gives `error:
+keyfile: value 'maybe' for core.fsync is not a boolean` in the port, and
+`config set core.min-free-space-percent 200` gives `error: invalid format:
+[core] min-free-space-percent 200 is out of the range 0-100`. `config set
+core.repo_version 2` gives `error: invalid format: unsupported repository
+version 2`, and `config set core.mode nonsense` gives `error: invalid format:
+unknown repository mode 'nonsense'`.
+
+The divergences:
+
+- The port refuses these values at exit 1, and the tool writes them at exit 0:
+  `core.lock-timeout-secs=abc`, `core.tmp-expiry-secs=abc`,
+  `core.tombstone-commits=maybe`, `core.indexed-deltas=maybe`,
+  `core.auto-update-summary=maybe`, `archive.zlib-level=abc`, and
+  `remote "o".gpg-verify=maybe`. The text is the text of the typed read, for
+  example `error: keyfile: value 'abc' for archive.zlib-level is not an
+  integer`.
+- The tool reads the leading digits of a `zlib-level` value that is not an
+  integer, and clamps the level to 1 to 9: `3x` gives the bytes of level 3
+  ("Global conventions" below). The port refuses such a value at `config set`
+  and at `commit`, for example `error: keyfile: value '3x' for
+  archive.zlib-level is not an integer`. Both write `zlib-level=99` and clamp
+  it to 9.
+- The port refuses `core.collection-id=a b` at exit 1 with `error: invalid
+  format: [core] collection-id value 'a b' is not a valid collection id`. The
+  tool writes the value at exit 0 and opens the repository after the write.
+- The port writes `core.parent=/nonexistent` as given at exit 0. The port does
+  not read `[core] parent`. The tool opens the path that the value names, and
+  refuses a path that it cannot open at exit 1.
+- `config unset core.mode` and `config unset core.repo_version` exit 1 in the
+  port, with `error: invalid format: config [core] has no mode` and `error:
+  invalid format: config [core] has no repo_version`, and write nothing. The
+  tool removes the key at exit 0.
+- The port refuses also these values, which the tool writes at exit 0: a
+  `gc-weak-references` list with no positive entry, a mirrored id that is the
+  `collection-id` of the remote, an empty `remotes-config-dir` or one with a
+  `..` component, and a relative path with a `..` component in a remote key
+  such as `tls-ca-path`.
+- The open of the tool checks some keys of the file. Over a bad value of
+  such a key, the tool refuses each `config` command at the open, at exit 1,
+  with `error: opening repo:` and the reason, and it repairs no such key.
+  These keys are `fsync`, `per-object-fsync`, `locking`, `disable-xattrs`,
+  `add-remotes-config-dir`, `min-free-space-percent`, `min-free-space-size`,
+  `repo_version`, `mode`, and `parent` of `[core]`, and `composefs` and
+  `fsverity` of `[ex-integrity]`. The tool does not check the other keys at
+  the open. For example, over `tombstone-commits=maybe`,
+  `lock-timeout-secs=abc`, `collection-id=a b`, `zlib-level=abc` of
+  `[archive]`, or `gpg-verify=maybe` of `[remote "o"]`, `ostree config set
+  core.locking false` and `ostree config unset core.absent` exit 0, and a
+  `config set` of the key with a good value repairs it.
+- A bad value of a key that the check of the port reads blocks each `config
+  set` and `config unset` in the port, also the `unset` of an absent key. The
+  command that repairs the key is the exception. The text is the text of the
+  check, with no `opening repo:` prefix. So over a bad value of a key that the
+  open of the tool does not check, the port exits 1 where the tool continues
+  at exit 0. For example, over `tombstone-commits=maybe`, `config set
+  core.locking false` gives `error: keyfile: value 'maybe' for
+  core.tombstone-commits is not a boolean` in the port. The port repairs
+  some keys that the open of the tool checks, for example
+  `min-free-space-percent=200` and `per-object-fsync=maybe`.
+- Over a bad `fsync`, `locking`, or `lock-timeout-secs` in the file, `config
+  set` and `config unset` of the key exit 1 in the port, because the port
+  reads these keys from the handle when it takes the update guard. The text
+  has no `opening repo:` prefix, for example `error: keyfile: value 'maybe' for
+  core.fsync is not a boolean`. The tool refuses `fsync` and `locking` at its
+  open, and repairs `lock-timeout-secs=abc` at exit 0.
+- Over a bad `mode` or `repo_version`, the port refuses each `config` command
+  at the open of the repository, as the tool does. The port also refuses each
+  `config` command at the open over an empty `remotes-config-dir` or one with
+  a `..` component, and over a `collection-id` with a malformed escape, such
+  as `collection-id=a\zb`. The tool does not read `remotes-config-dir`, and
+  it opens a repository with `collection-id=a\zb`. Over each of these two
+  values, `ostree config set core.locking false` exits 0, and a `config set`
+  of the key repairs it. With an explicit `--repo`, the text of the port is
+  `error: opening repo:` and the reason, for example `error: opening repo:
+  invalid format: unknown repository mode 'nonsense'` and `error: opening
+  repo: keyfile: invalid escape '\z'`.
 
 `config set` and `config unset` of a key in the group `remote "<name>"`,
 where `<name>` is a remote of a `.conf` file of the remotes directory, refuse
@@ -7864,8 +7959,11 @@ Observed by running the tool (2026.1).
   so a set of malformed values opens under the tool and is refused by the port.
   The tool's key-file reader takes the leading run of decimal digits from an
   integer value and ignores the rest, and reads no value at all where there is
-  no leading digit, in which case the key's default applies with no diagnostic;
-  its boolean reader ignores a run of trailing space, tab, or form feed before
+  no leading digit, in which case the key's default applies with no diagnostic.
+  `[archive] zlib-level` is the exception: a value with no leading digit reads
+  as 0, which the tool clamps to 1, so a commit after `config set
+  archive.zlib-level abc` writes the `.filez` bytes of level 1. The boolean
+  reader of the tool ignores a run of trailing space, tab, or form feed before
   it matches the four literals (`../format-reference.md`, "Config file
   (`<repo>/config`, GKeyFile / INI)"). So
   `ostree` opens a repository holding `lock-timeout-secs=bogus`,
@@ -7889,9 +7987,11 @@ Observed by running the tool (2026.1).
     `min-free-space-size` refuses a trailing space or tab outright. A partial
     imitation would agree with the tool on some values and not others.
 
-  Neither implementation writes a value of this shape as part of its own work,
-  so a repository reaches it only by a hand edit or by `config set` being told
-  to write one, which both accept. On such a repository the write commands part
+  Neither implementation writes a value of this shape as part of its own work.
+  The port refuses such a value at `config set`, so a repository reaches it in
+  the port only by a hand edit. The tool writes some of them at `config set`
+  ("P1", the paragraphs on `config set` and `config unset`). On such a
+  repository the write commands part
   as above: the tool proceeds and the port refuses. Both agree on every value
   in the format's own vocabulary, and both refuse a `[core] fsync`, `locking`,
   or `per-object-fsync` value that is not one of the four boolean literals and

@@ -101,6 +101,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   writes. The release before it refused an id with a line break alone.
   `collection_id` and `set::<config::repo::CollectionId>` store one value,
   and the last call wins.
+- `RepoConfig::check` parses the value of each key of `[core]`,
+  `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, and each remote section
+  that the file sets. It also applies the rules of `gc_weak_references` and
+  `Section::mirrored_collection_ids`, and gives the first error. It reads
+  the file values alone. `UpdateGuard::edit_config` and the writes of
+  `config` do not call it.
 
 ### CLI
 
@@ -128,6 +134,19 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 - Fix: `init --collection-id` refuses an id that fails the collection-id rule
   with `error: Invalid collection ID <id>`, exits 1, and writes no
   repository, as the `ostree` command does.
+- Breaking: `config set` and `config unset` check the edited `config`
+  with `RepoConfig::check` before the write. A bad value of a key that
+  ostrya defines exits 1 and writes nothing. A bad value in the file blocks
+  each `config set` and `config unset`, also the `unset` of an absent key,
+  except the one that repairs the key. The commands refuse these values,
+  which the `ostree` command writes: a `lock-timeout-secs` or
+  `tmp-expiry-secs` that is not an integer, a `tombstone-commits`,
+  `indexed-deltas`, or `auto-update-summary` that is not a boolean, a
+  `collection-id` that fails the collection-id rule, an `archive.zlib-level`
+  that is not an integer, a bad value of a key of a remote, a
+  `gc-weak-references` list with no positive entry, and an empty or `..`
+  `remotes-config-dir`. `config unset core.mode` and `config unset
+  core.repo_version` exit 1 and write nothing.
 
 ## [0.16.0] - 2026-11-26
 

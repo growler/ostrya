@@ -494,7 +494,36 @@ type. The rules:
   not check the values of the other keys, so a bad value of one key does not
   stop an edit of another key. The exception is the `[core]` keys that the
   parse of `config` checks: a missing or bad `repo_version`, a missing or bad
-  `mode`, and a malformed escape in `collection-id` stop each edit.
+  `mode`, and a malformed escape in `collection-id` stop each edit. The edit
+  does not call `RepoConfig::check`. The `ostrya config set` and `ostrya
+  config unset` commands call it on the edited document.
+- Check. `RepoConfig::check` parses the value of each key of `[core]`,
+  `[archive]`, `[ex-integrity]`, and `[ex-ostrya]` that the file sets, then
+  applies the rule of `gc_weak_references`, then checks each section of
+  `sections::<remote::Group>()`: the value of each key of the group, then
+  the rule of `Section::mirrored_collection_ids`. The sections include the
+  remotes of the `.conf` files that the config holds. The check reads the
+  file values alone, so an override does not hide a bad value of the file.
+  It gives the first error, with the text of the typed read. The `@builtin`
+  arm of `config_group!` writes a function private to the crate that parses
+  each key of the group, so the check follows the key list of each group.
+  The check does not read an unknown key of an open group, a group that the
+  port does not define, or the groups whose names start with `ex-ostrya` and
+  a space. `ostrya config set` and `ostrya config unset` build a
+  `RepoConfig` of the edited document and call the check before the write,
+  also before the update lock. This `RepoConfig` holds no `.conf` file, so
+  the commands check the `config` document alone. They do not check the
+  remote groups of the `.conf` files of the remotes directory. A refusal
+  writes nothing, so a bad value in the file blocks each such command
+  except the one that repairs the key. The commands cannot repair `mode`,
+  `repo_version`, `remotes-config-dir`, and a `collection-id` with a
+  malformed escape, because the open refuses them, or `fsync`, `locking`,
+  and `lock-timeout-secs`, because the update guard reads them from the
+  handle. A hand edit repairs them. The commands repair a `collection-id`
+  that fails the collection-id rule. The tool refuses each `config`
+  command at its open over a bad value that the open checks, so it repairs
+  no such key either. The tool repairs a bad value of a key that its open
+  does not check, such as `tombstone-commits` or `lock-timeout-secs`.
 - Methods. `RepoConfig` has no named getter for a key. A caller reads each
   key with `get::<K>()`. `mode`, `repo_version`, and `collection_id` stay
   as methods: they give the values that the open checks, and they do not

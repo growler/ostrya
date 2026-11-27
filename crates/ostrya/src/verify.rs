@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use ostrya_core::{Value, base64};
 
-use crate::config::{KeyPath, Remote, SignVerify, io_of, valid_remote_name};
+use crate::config::{KeyPath, Section, SignVerify, io_of, remote, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
 use crate::repo::Repo;
@@ -265,7 +265,7 @@ impl PullTrust {
     ///
     /// # Trust groups
     ///
-    /// If the section holds the key [`trust`](crate::config::Remote::trust),
+    /// If the section holds the key [`trust`](crate::config::remote::Trust),
     /// the trust group `[ex-ostrya trust "NAME"]` that the key names sets the
     /// commit policy. The commit keys come from the group alone: no system
     /// key store, no repository keyring `<repo>/NAME.trustedkeys.gpg`, no
@@ -366,7 +366,7 @@ impl PullTrust {
                 "invalid remote name: {remote}"
             )));
         }
-        let section = repo.config().remote(remote);
+        let section = repo.config().section::<remote::Group>(remote);
         // `Some(false)` turns off each commit check, so the call reads no
         // switch of the commits and no commit key source.
         let verify = PullVerify {
@@ -407,7 +407,7 @@ impl PullTrust {
         group: Option<&mut trust::FieldGroup<'_>>,
         defaults: Defaults,
     ) -> Result<PullTrust> {
-        let section = remote.and_then(|name| repo.config().remote(name));
+        let section = remote.and_then(|name| repo.config().section::<remote::Group>(name));
         // A trust group that the options of the pull name, or else the trust
         // group that the key `trust` of the remote names, supplies the commit
         // keys.
@@ -424,7 +424,7 @@ impl PullTrust {
             .await;
         }
         if let (Some(remote), Some(section)) = (remote, &section)
-            && let Some(value) = section.trust()?
+            && let Some(value) = section.get::<remote::Trust>()?
         {
             let name = trust::GroupName::Key {
                 remote,
@@ -446,18 +446,18 @@ impl PullTrust {
     async fn from_section(
         repo: &Repo,
         remote: Option<&str>,
-        section: Option<&Remote<'_>>,
+        section: Option<&Section<'_, remote::Group>>,
         verify: &PullVerify,
         defaults: Defaults,
     ) -> Result<PullTrust> {
         let gpg_commit = switch(verify.gpg, || match section {
-            Some(section) => section.gpg_verify(),
+            Some(section) => section.get::<remote::GpgVerify>(),
             // If an HTTP pull names a remote that the config does not
             // describe, the remote takes the default of a described remote.
             None => Ok(defaults == Defaults::Config),
         })?;
         let sign_commit = engines(verify.sign, || match section {
-            Some(section) => section.sign_verify(),
+            Some(section) => section.get::<remote::SignVerify>(),
             None => Ok(SignVerify::Off),
         })?;
         let (gpg_summary, sign_summary) = summary_switches(section, verify)?;
@@ -511,7 +511,7 @@ impl PullTrust {
 /// engine that the switches turn on:
 ///
 /// - For the commits: `gpg-verify` and `sign-verify`, or the trust group that
-///   the key [`trust`](crate::config::Remote::trust) names.
+///   the key [`trust`](crate::config::remote::Trust) names.
 /// - For the summary: `gpg-verify-summary` and `sign-verify-summary`.
 ///
 /// The keys are the keys of the remote alone:
@@ -625,10 +625,10 @@ impl RemoteKeys {
                 "invalid remote name: {remote}"
             )));
         }
-        let Some(section) = repo.config().remote(remote) else {
+        let Some(section) = repo.config().section::<remote::Group>(remote) else {
             return Err(Error::RemoteNotFound(remote.to_owned()));
         };
-        let group = match section.trust()? {
+        let group = match section.get::<remote::Trust>()? {
             Some(value) => {
                 let group = trust::check_remote_group(repo, remote, &section, &value)?;
                 Some((value, group))
@@ -639,10 +639,13 @@ impl RemoteKeys {
         let keyfile = repo.config().keyfile();
         let (gpg, sign) = match &group {
             Some((_, group)) if commits => trust::trust_group_switches(keyfile, group)?,
-            _ if commits => (section.gpg_verify()?, section.sign_verify()?),
+            _ if commits => (
+                section.get::<remote::GpgVerify>()?,
+                section.get::<remote::SignVerify>()?,
+            ),
             _ => (
-                section.gpg_verify_summary()?,
-                section.sign_verify_summary()?,
+                section.get::<remote::GpgVerifySummary>()?,
+                section.get::<remote::SignVerifySummary>()?,
             ),
         };
         let (gpg, sign) = match engines {
@@ -771,15 +774,15 @@ pub(crate) enum Defaults {
 /// Resolves the summary switches of a pull: the overrides in `verify`, or else
 /// the summary keys of `section`. A remote with no section checks no summary.
 fn summary_switches(
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, remote::Group>>,
     verify: &PullVerify,
 ) -> Result<(bool, SignVerify)> {
     let gpg = switch(verify.gpg_summary, || match section {
-        Some(section) => section.gpg_verify_summary(),
+        Some(section) => section.get::<remote::GpgVerifySummary>(),
         None => Ok(false),
     })?;
     let sign = engines(verify.sign_summary, || match section {
-        Some(section) => section.sign_verify_summary(),
+        Some(section) => section.get::<remote::SignVerifySummary>(),
         None => Ok(SignVerify::Off),
     })?;
     Ok((gpg, sign))
@@ -1109,7 +1112,7 @@ pub(crate) enum KeySource<'a> {
         /// The name of the remote, which names its keyrings.
         name: &'a str,
         /// The configuration section of the remote.
-        section: Option<&'a Remote<'a>>,
+        section: Option<&'a Section<'a, remote::Group>>,
         /// If `true`, the keyring of the remote adds to the GPG trusted set:
         /// the `<remote>.trustedkeys.gpg` file of the repository, or, only
         /// when that file is absent, the file of that name in the remotes
@@ -1124,13 +1127,13 @@ pub(crate) enum KeySource<'a> {
         /// certificate is refused.
         system_keys: bool,
     },
-    /// A trust group, `[ex-ostrya trust "NAME"]`. The accessors of a remote
+    /// A trust group, `[ex-ostrya trust "NAME"]`. The reads of a remote
     /// section read it.
     Trust {
         /// The name of the group, which a refusal names.
         name: &'a str,
         /// The group, read as a remote section.
-        section: &'a Remote<'a>,
+        section: &'a Section<'a, remote::Group>,
     },
 }
 
@@ -1149,13 +1152,12 @@ impl KeySource<'_> {
     /// Returns the path of a file of trusted keys for one sign-api engine,
     /// with the source of the section.
     fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>> {
-        let key = format!("verification-{engine}-file");
         match self {
             KeySource::Remote { section, .. } => match section {
-                Some(section) => section.key_path(&key),
+                Some(section) => section.verification_file(engine),
                 None => Ok(None),
             },
-            KeySource::Trust { section, .. } => section.key_path(&key),
+            KeySource::Trust { section, .. } => section.verification_file(engine),
         }
     }
 
@@ -1956,8 +1958,12 @@ mod tests {
              sign-verify=ed25519,ed25519\nverification-ed25519-key={PUBLIC_B64}\n"
         ))
         .unwrap();
-        let section = config.remote("origin");
-        let sign = section.as_ref().unwrap().sign_verify().unwrap();
+        let section = config.section::<remote::Group>("origin");
+        let sign = section
+            .as_ref()
+            .unwrap()
+            .get::<remote::SignVerify>()
+            .unwrap();
         assert_eq!(
             sign,
             SignVerify::Engines(vec!["ed25519".to_owned(), "ed25519".to_owned()]),
@@ -2002,7 +2008,7 @@ mod tests {
              verification-ed25519-key={PUBLIC_B64}\n"
         ))
         .unwrap();
-        let section = config.remote("origin");
+        let section = config.section::<remote::Group>("origin");
         with_repo(async |repo| {
             let source = KeySource::Remote {
                 name: "origin",
@@ -2085,7 +2091,7 @@ mod tests {
             "[remote \"o\"]\nverification-ed25519-file=keys/o.ed25519\n",
         )
         .unwrap();
-        let section = Remote::view(&keyfile, "remote \"o\"".to_owned());
+        let section = Section::view(&keyfile, "remote \"o\"");
         let source = KeySource::Remote {
             name: "o",
             section: Some(&section),
@@ -2264,8 +2270,10 @@ mod tests {
         let mut results = Vec::new();
         for repo in &repos {
             let read = |name: &str| {
-                let remote = repo.config().remote(name).unwrap();
-                let path = remote.key_path("verification-ed25519-file").unwrap();
+                let remote = repo.config().section::<remote::Group>(name).unwrap();
+                let path = remote
+                    .key_path::<remote::VerificationEd25519File>()
+                    .unwrap();
                 read_sign_keys("ed25519", None, path, Some(repo), false).map(|_| ())
             };
             results.push((read("c"), read("o"), repo.remotes_dir().cloned()));
@@ -2447,7 +2455,8 @@ mod tests {
              verification-ed25519-file=/keys.ed25519\n",
         )
         .unwrap();
-        let section = Remote::view(&keyfile, "ex-ostrya trust \"t\"".to_owned());
+        let section = Section::view(&keyfile, "ex-ostrya trust \"t\"");
+        assert_eq!(section.name(), "t");
         let source = KeySource::Trust {
             name: "t",
             section: &section,

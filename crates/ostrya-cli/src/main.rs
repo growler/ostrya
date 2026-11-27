@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use ostrya::config::repo;
+use ostrya::config::{Section, remote, repo};
 #[cfg(feature = "gpg")]
 use ostrya::gpg::MAX_KEYRING;
 use ostrya::{
@@ -6466,8 +6466,8 @@ async fn push(repo: Repo, name: &str, verbose: bool, mut args: PushArgs) -> Resu
     // address has no section, and `--onto` takes one REF.
     let push_branches = if args.refspecs.is_empty() {
         let selector = if args.onto.is_none() && !ostrya::is_push_address(remote) {
-            match repo.config().remote(remote) {
-                Some(section) => section.push_branches()?,
+            match repo.config().section::<remote::Group>(remote) {
+                Some(section) => section.get::<remote::PushBranches>()?,
                 None => None,
             }
         } else {
@@ -6738,10 +6738,10 @@ fn push_destination_is_s3(repo: &Repo, remote: &str) -> Option<bool> {
     if ostrya::is_push_address(remote) {
         return Some(remote.starts_with("s3://"));
     }
-    let section = repo.config().remote(remote)?;
-    let address = match section.push_url().ok()? {
+    let section = repo.config().section::<remote::Group>(remote)?;
+    let address = match section.get::<remote::PushUrl>().ok()? {
         Some(address) => address,
-        None => section.url().ok()??,
+        None => section.get::<remote::Url>().ok()??,
     };
     Some(address.starts_with("s3://"))
 }
@@ -7848,14 +7848,11 @@ enum PullFrom {
 fn collection_candidates(repo: &Repo, id: &str) -> Result<Vec<String>> {
     let config = repo.config();
     let mut candidates = Vec::new();
-    for name in config.remotes() {
-        let Some(remote) = config.remote(name) else {
-            continue;
-        };
-        let own = remote.collection_id()?;
-        let mirrored = remote.mirrored_collection_ids()?;
+    for section in config.sections::<remote::Group>() {
+        let own = section.get::<remote::CollectionId>()?;
+        let mirrored = section.mirrored_collection_ids()?;
         if own.as_deref() == Some(id) || mirrored.iter().any(|m| m == id) {
-            candidates.push(name.to_owned());
+            candidates.push(section.name().to_owned());
         }
     }
     if candidates.is_empty() && ostrya::is_collection_id(id) {
@@ -14478,7 +14475,7 @@ fn refuse_remotes_dir_group(config: &RepoConfig, group: &str) {
     let Some(name) = ostrya::config::remote_group_name(group) else {
         return;
     };
-    if let Some(remote) = config.remote(name)
+    if let Some(remote) = config.section::<remote::Group>(name)
         && matches!(remote.source(), RemoteSource::File(_))
     {
         exit_error(&remotes_dir_group_refusal(name));
@@ -14632,10 +14629,10 @@ fn remote_operand<'a>(nested: &str, name: Option<&'a str>) -> &'a str {
 /// names.
 ///
 /// If the section does not exist, the process exits with the refusal of the
-/// `ostree` command. A read applies no name rule: a name that `add` refuses
-/// names no section.
-fn remote_section<'a>(repo: &'a Repo, name: &str) -> ostrya::Remote<'a> {
-    match repo.config().remote(name) {
+/// `ostree` command. The lookup does not apply the name rule of `add`. An
+/// empty name and a name that holds `"` name no section.
+fn remote_section<'a>(repo: &'a Repo, name: &str) -> Section<'a, remote::Group> {
+    match repo.config().section::<remote::Group>(name) {
         Some(section) => section,
         None => exit_error(&format!("Remote \"{name}\" not found")),
     }
@@ -14653,8 +14650,8 @@ fn require_remote(repo: &Repo, name: &str) {
 /// If the section states no `url`, the process exits with the refusal of the
 /// `ostree` command. A remote that a metalink describes states no `url`, so
 /// `show-url` and `list -u` refuse it.
-fn remote_url(section: &ostrya::Remote<'_>, name: &str) -> Result<String> {
-    match section.url()? {
+fn remote_url(section: &Section<'_, remote::Group>, name: &str) -> Result<String> {
+    match section.get::<remote::Url>()? {
         Some(url) => Ok(url),
         None => exit_error(&format!("No \"url\" option in remote \"{name}\"")),
     }
@@ -14719,7 +14716,7 @@ async fn remote_add(repo: &Repo, nested: &str, args: RemoteAddArgs) -> Result<()
         Replace,
     }
     let step = |config: &RepoConfig| -> Step {
-        let Some(remote) = config.remote(name) else {
+        let Some(remote) = config.section::<remote::Group>(name) else {
             return Step::Add;
         };
         if args.if_not_exists {
@@ -14843,10 +14840,20 @@ fn remote_add_keys(args: &RemoteAddArgs, name: &str, url: &str) -> Result<Vec<(S
     // The key comes from the option or from --set. Its final value takes the
     // rules of the key against the final `collection-id`, and the command
     // writes it again with each id one time.
-    if let Some(ids) = keyfile.get_string_list(&group, MIRRORED_KEY)? {
-        let own = keyfile.get_string(&group, "collection-id")?;
-        let ids = ostrya::config::check_mirrored_collection_ids(own.as_deref(), ids)
-            .unwrap_or_else(|e| exit_error(&e.to_string()));
+    if let Some(raw) = keyfile.get_value(&group, MIRRORED_KEY) {
+        let refuse = |reason: String| -> ! {
+            exit_error(
+                &Error::InvalidFormat(format!("[{group}] {MIRRORED_KEY} {reason}")).to_string(),
+            )
+        };
+        let ids = <ostrya::config::CollectionIdList as ostrya::config::Value>::parse(raw)
+            .unwrap_or_else(|e| refuse(e.to_string()))
+            .into_ids();
+        if let Some(own) = keyfile.get_string(&group, "collection-id")?
+            && let Some(id) = ids.iter().find(|id| **id == own)
+        {
+            refuse(format!("holds '{id}', the collection-id of the remote"));
+        }
         keyfile.set_string_list(&group, MIRRORED_KEY, &ids)?;
     }
     keyfile
@@ -15168,7 +15175,7 @@ async fn remote_delete(repo: &Repo, nested: &str, args: RemoteDeleteArgs) -> Res
         }
         exit_error(&format!("Remote \"{name}\" not found"));
     };
-    if repo.config().remote(name).is_none() {
+    if repo.config().section::<remote::Group>(name).is_none() {
         return absent();
     }
     let guard = repo.begin_update().await?;
@@ -15190,15 +15197,23 @@ async fn remote_delete(repo: &Repo, nested: &str, args: RemoteDeleteArgs) -> Res
 /// line up. A remote that states no `url` stops the listing at its turn. The
 /// names before it stay printed.
 fn remote_list(repo: &Repo, args: &RemoteListArgs) -> Result<()> {
-    let mut names: Vec<&str> = repo.config().remotes().collect();
-    names.sort_unstable();
-    let width = names.iter().map(|name| name.len()).max().unwrap_or(0) + 2;
-    for name in names {
+    let config = repo.config();
+    let mut sections: Vec<(&str, Section<'_, remote::Group>)> = config
+        .sections::<remote::Group>()
+        .map(|section| (section.name(), section))
+        .collect();
+    sections.sort_unstable_by_key(|(name, _)| *name);
+    let width = sections
+        .iter()
+        .map(|(name, _)| name.len())
+        .max()
+        .unwrap_or(0)
+        + 2;
+    for (name, section) in sections {
         if !args.show_urls {
             println!("{name}");
             continue;
         }
-        let section = remote_section(repo, name);
         let padding = " ".repeat(width - name.len());
         println!("{name}{padding}{}", remote_url(&section, name)?);
     }
@@ -15663,7 +15678,7 @@ async fn remote_gpg_import(repo: &Repo, nested: &str, args: RemoteGpgImportArgs)
     let keys = read_keyrings(args.stdin, &args.keyring)?;
     // Only this subcommand prefixes its refusal of an unknown remote. The
     // message of the `ostree` command has the same prefix.
-    if repo.config().remote(name).is_none() {
+    if repo.config().section::<remote::Group>(name).is_none() {
         exit_error(&format!("GPG: Remote \"{name}\" not found"));
     }
     if keys.iter().all(Vec::is_empty) {

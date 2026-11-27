@@ -672,6 +672,229 @@ impl Value for RemotesConfigPath {
     }
 }
 
+/// Refuses `path`, a path of a config, if it is a relative path with a `..`
+/// component.
+fn check_config_path(path: &str) -> Result<(), ValueError> {
+    if super::relative_with_parent(Path::new(path)) {
+        return Err(ValueError::new(format!(
+            "{path} has a `..` component, which a relative path in a config cannot have"
+        )));
+    }
+    Ok(())
+}
+
+/// The value of a key that names a file, as the key holds it.
+///
+/// The path can be empty. A relative path has no `..` component. A path
+/// that breaks the rule cannot be built. The code that reads the file
+/// resolves a relative path, by the rules of
+/// [`config::remote`](super::remote#paths).
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::ConfigPath;
+///
+/// assert!(ConfigPath::try_from("/etc/ca.pem").is_ok());
+/// assert!(ConfigPath::try_from("/etc/../ca.pem").is_ok());
+/// assert!(ConfigPath::try_from("").is_ok());
+/// assert!(ConfigPath::try_from("../ca.pem").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConfigPath {
+    path: String,
+}
+
+impl ConfigPath {
+    /// Returns the path as text.
+    pub fn as_str(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the path.
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.path)
+    }
+
+    /// Returns the path as text by value.
+    pub fn into_string(self) -> String {
+        self.path
+    }
+}
+
+impl TryFrom<String> for ConfigPath {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `path` is a relative path with a `..` component.
+    fn try_from(path: String) -> Result<ConfigPath, ValueError> {
+        check_config_path(&path)?;
+        Ok(ConfigPath { path })
+    }
+}
+
+impl TryFrom<&str> for ConfigPath {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `path` is a relative path with a `..` component.
+    fn try_from(path: &str) -> Result<ConfigPath, ValueError> {
+        ConfigPath::try_from(path.to_owned())
+    }
+}
+
+/// The text is decoded, and then checked as [`ConfigPath::try_from`] checks
+/// it.
+impl Value for ConfigPath {
+    fn parse(raw: &str) -> Result<ConfigPath, ValueError> {
+        ConfigPath::try_from(decode_string(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string(&self.path)
+    }
+}
+
+/// The value of the key `gpgkeypath`: the list of the GPG keyrings that a
+/// remote or a trust group trusts.
+///
+/// [`remote::GpgKeyPath`](super::remote::GpgKeyPath) states the rules of the
+/// list. A list is the result of [`Value::parse`] or the empty list of
+/// [`Default`].
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{KeyringPaths, Value};
+///
+/// let paths = KeyringPaths::parse(r"/etc/one.gpg;k\s.gpg;").unwrap();
+/// assert_eq!(paths.entries(), ["/etc/one.gpg", r"k\s.gpg"]);
+/// assert!(KeyringPaths::parse("../k.gpg").is_err());
+/// assert!(KeyringPaths::default().entries().is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct KeyringPaths {
+    entries: Vec<String>,
+}
+
+impl KeyringPaths {
+    /// Returns the entries, in the order of the value.
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    /// Returns the entries by value.
+    pub fn into_entries(self) -> Vec<String> {
+        self.entries
+    }
+}
+
+/// The text is read as written, with no decode. A `;` separates the
+/// entries. The parse removes one empty entry at the end of the list and
+/// keeps each other empty entry, so an empty text gives one empty entry.
+/// The parse refuses an entry that is a relative path with a `..`
+/// component.
+///
+/// `format` joins the entries with `;`, and adds a `;` if the list has more
+/// than one entry and its last entry is empty. The empty list gives the
+/// empty text, which parses as one empty entry.
+impl Value for KeyringPaths {
+    fn parse(raw: &str) -> Result<KeyringPaths, ValueError> {
+        let mut entries: Vec<String> = raw.split(';').map(str::to_owned).collect();
+        if entries.len() > 1 && entries.last().is_some_and(String::is_empty) {
+            entries.pop();
+        }
+        for entry in &entries {
+            check_config_path(entry)?;
+        }
+        Ok(KeyringPaths { entries })
+    }
+
+    fn format(&self) -> String {
+        let mut text = self.entries.join(";");
+        if self.entries.len() > 1 && self.entries.last().is_some_and(String::is_empty) {
+            text.push(';');
+        }
+        text
+    }
+}
+
+/// The value of the key `mirrored-collection-ids`: a list of collection
+/// ids that is not empty.
+///
+/// Each id passes [`is_valid_collection_id`](crate::is_valid_collection_id),
+/// and each id occurs one time. A list that breaks a rule cannot be built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{CollectionIdList, Value};
+///
+/// let ids = CollectionIdList::parse("org.ex.B;org.ex.A;org.ex.B;").unwrap();
+/// assert_eq!(ids.ids(), ["org.ex.B", "org.ex.A"]);
+/// assert!(CollectionIdList::parse("").is_err());
+/// assert!(CollectionIdList::parse("org/ex").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CollectionIdList {
+    ids: Vec<String>,
+}
+
+impl CollectionIdList {
+    /// Returns the ids, in the order of the value.
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    /// Returns the ids by value.
+    pub fn into_ids(self) -> Vec<String> {
+        self.ids
+    }
+}
+
+impl TryFrom<Vec<String>> for CollectionIdList {
+    type Error = ValueError;
+
+    /// Keeps the first copy of an id that occurs again.
+    ///
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `ids` is empty, or if an id fails the
+    /// collection-id rule.
+    fn try_from(ids: Vec<String>) -> Result<CollectionIdList, ValueError> {
+        if ids.is_empty() {
+            return Err(ValueError::new("holds no collection id"));
+        }
+        let mut out: Vec<String> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !ostrya_core::is_valid_collection_id(&id) {
+                return Err(ValueError::new(format!(
+                    "holds the invalid collection id '{id}'"
+                )));
+            }
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        Ok(CollectionIdList { ids: out })
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. The
+/// list is decoded, and then checked as [`CollectionIdList::try_from`]
+/// checks it.
+impl Value for CollectionIdList {
+    fn parse(raw: &str) -> Result<CollectionIdList, ValueError> {
+        CollectionIdList::try_from(decode_string_list(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string_list(&self.ids)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -935,5 +1158,75 @@ mod tests {
         assert_eq!(RemotesConfigPath::parse(r"\sr.d").unwrap().as_str(), " r.d");
         round_trips(path);
         round_trips(RemotesConfigPath::try_from(" r.d").unwrap());
+    }
+
+    #[test]
+    fn config_paths_refuse_a_relative_parent() {
+        assert_eq!(
+            ConfigPath::parse("").map(ConfigPath::into_string),
+            Ok(String::new())
+        );
+        assert_eq!(ConfigPath::parse(r"a\sb").unwrap().as_str(), "a b");
+        assert_eq!(
+            ConfigPath::parse("../x").unwrap_err().to_string(),
+            "../x has a `..` component, which a relative path in a config cannot have"
+        );
+        assert!(ConfigPath::parse(r"\q").is_err());
+        let path = ConfigPath::parse("/abs/../x").unwrap();
+        assert_eq!(path.as_path(), Path::new("/abs/../x"));
+        round_trips(path);
+        round_trips(ConfigPath::try_from(" k.pem").unwrap());
+        round_trips(ConfigPath::try_from("").unwrap());
+    }
+
+    /// `gpgkeypath` is the raw value split on `;`: no escape is decoded, one
+    /// empty entry at the end is removed, and each other empty entry stays.
+    #[test]
+    fn keyring_paths_split_the_raw_value() {
+        let cases: &[(&str, &[&str])] = &[
+            (r"k\sspace.gpg", &[r"k\sspace.gpg"]),
+            (r"\q", &[r"\q"]),
+            ("", &[""]),
+            (";", &[""]),
+            (";a", &["", "a"]),
+            ("a;;b", &["a", "", "b"]),
+            ("a;", &["a"]),
+            ("a;;", &["a", ""]),
+            ("a;b", &["a", "b"]),
+            (";;", &["", ""]),
+        ];
+        for (raw, want) in cases {
+            let paths = KeyringPaths::parse(raw).unwrap();
+            assert_eq!(paths.entries(), *want, "{raw:?}");
+            round_trips(paths);
+        }
+        assert_eq!(
+            KeyringPaths::parse("/a;../k").unwrap_err().to_string(),
+            "../k has a `..` component, which a relative path in a config cannot have"
+        );
+        assert!(KeyringPaths::parse("/etc/../k").is_ok());
+        assert_eq!(KeyringPaths::default().format(), "");
+        assert_eq!(KeyringPaths::parse("a;;").unwrap().format(), "a;;");
+    }
+
+    #[test]
+    fn collection_id_lists_are_checked() {
+        assert_eq!(
+            CollectionIdList::parse("org.ex.B;org.ex.A;org.ex.B;").map(CollectionIdList::into_ids),
+            Ok(vec!["org.ex.B".to_owned(), "org.ex.A".to_owned()])
+        );
+        assert_eq!(
+            CollectionIdList::parse("").unwrap_err().to_string(),
+            "holds no collection id"
+        );
+        for (raw, id) in [(";", ""), ("org.ex.A;;org.ex.B", ""), ("org/ex", "org/ex")] {
+            assert_eq!(
+                CollectionIdList::parse(raw).unwrap_err().to_string(),
+                format!("holds the invalid collection id '{id}'"),
+                "{raw:?}"
+            );
+        }
+        assert!(CollectionIdList::parse(r"org.ex.A\q").is_err());
+        round_trips(CollectionIdList::parse("org.ex.A;org.ex.B").unwrap());
     }
 }

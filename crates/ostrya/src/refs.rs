@@ -25,7 +25,7 @@ use rustix::io::Errno;
 
 use crate::access::{AccessRules, Namespace, ReadAccess};
 use crate::archive::resolve_alias;
-use crate::config::{repo, valid_remote_name};
+use crate::config::{remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, FsResultExt, Publish, Reason, RepoDir, RepoLayout, TempLink};
@@ -1120,15 +1120,13 @@ impl Repo {
         // The remotes whose refs the listing holds, each with its collection
         // id, sorted by name.
         let mut remotes = BTreeMap::new();
-        for name in config.remotes() {
+        for section in config.sections::<remote::Group>() {
+            let name = section.name();
             if !valid_remote_name(name) {
                 continue;
             }
-            let Some(remote) = config.remote(name) else {
-                continue;
-            };
             // A value with a malformed escape sequence gives no row.
-            if let Ok(Some(id)) = remote.collection_id()
+            if let Ok(Some(id)) = section.get::<remote::CollectionId>()
                 && ostrya_core::is_valid_collection_id(&id)
                 && Some(id.as_str()) != own
             {

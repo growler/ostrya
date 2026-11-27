@@ -3467,10 +3467,10 @@ directory for the system repository ("Config file (`<repo>/config`,
 GKeyFile / INI)").
 
 The open reads the `.conf` files of the selected directory, by the rules of
-`ostrya-config(1)`, "Remotes directory". `RepoConfig::remotes` gives the
-remotes of `config` first, then the remotes of each file in the byte order of
-the file names. `Remote::source` gives the file that holds a remote. The open
-refuses a remote name that two sources define.
+`ostrya-config(1)`, "Remotes directory". `RepoConfig::sections` of the remote
+group gives the remotes of `config` first, then the remotes of each file in the
+byte order of the file names. `Section::source` gives the file that holds a
+remote. The open refuses a remote name that two sources define.
 
 The `ostree` tool ignores the key.
 

@@ -160,7 +160,7 @@ pub use composefs::{
 };
 #[doc(hidden)]
 pub use config::{
-    MinFreeSpace, Remote, RemoteSource, RepoConfig, SignVerify, SizeSpec, SizeUnit, Tristate,
+    MinFreeSpace, RemoteSource, RepoConfig, SignVerify, SizeSpec, SizeUnit, Tristate,
     valid_remote_name,
 };
 pub use delta::{

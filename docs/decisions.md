@@ -385,7 +385,9 @@ type. The rules:
   copy of the codec.
 - Ranged values. A ranged value is a newtype with `TryFrom`, so a value
   out of range cannot be built: `LockTimeout`, `FreeSpacePercent`,
-  `CollectionIdValue`, and `RemotesConfigPath`.
+  `CollectionIdValue`, `RemotesConfigPath`, `ConfigPath`, and
+  `CollectionIdList`. `KeyringPaths`, the value of `gpgkeypath`, comes from
+  a parse alone.
 - Groups. `Group` is sealed. The crate implements it for its own groups. A
   library user implements `UserGroup`, and a blanket impl makes it a
   `Group`. The blanket impl checks the group name and the key list in a
@@ -431,10 +433,55 @@ type. The rules:
   refusal gives `Error::InvalidFormat` with the text
   `[GROUP] KEY REASON`, where `GROUP` is the group header.
 - Modules. The groups of the port are the modules `config::repo` for
-  `[core]`, `config::archive`, `config::ex_integrity`, and
-  `config::ex_ostrya`. A module named `core` hides the `core` crate in the
-  scope of a caller: after `use ostrya::config::*;`, `core::mem::swap`
-  fails with error E0433. A scratch test on rustc 1.92.0 showed this.
+  `[core]`, `config::archive`, `config::ex_integrity`, `config::ex_ostrya`,
+  and `config::remote` for `[remote "NAME"]`. A module named `core` hides
+  the `core` crate in the scope of a caller: after `use ostrya::config::*;`,
+  `core::mem::swap` fails with error E0433. A scratch test on rustc 1.92.0
+  showed this. The crate root also has a module `remote`, the re-export of
+  `ostrya_remote`. A caller that uses both names one of them by its path.
+  The key types `remote::SignVerify` and `remote::Proxy` have the names of
+  the types `config::SignVerify` and `fetch::Proxy`, so a glob import of
+  both modules makes the names ambiguous.
+- Remote sections. A remote is a `Section<'_, remote::Group>`.
+  `RepoConfig::section`, `sections`, and `resolve` of the remote group read
+  `config` and the `.conf` files of the remotes directory that the open
+  read. `section` takes `config` first and then the first file that holds
+  the section. `sections` gives the sections of `config` in the order of the
+  file, and then the sections of each file: the files in the byte order of
+  their names, and the sections of each file in the order of the file. The
+  reads detect the remote group by a `const` comparison of the group name.
+  The `.conf` files give no section of another group. `Section::source`
+  names the file of a remote section, and a relative path of a key resolves
+  against the base of that file. `Section::name` gives a name borrowed from
+  the key file. A remote group with an empty name or with a name that holds
+  `"` is no section, as for each named group.
+- The remote group. The group is open: a key that it does not list is
+  valid, and the port does not read it. `custom-backend` and
+  `unconfigured-state` have no key type. The keys of the port in the group
+  have no override and no create value. The value of a path key is a
+  `ConfigPath`, which refuses a relative path with a `..` component.
+  `gpgkeypath` reads the raw text, as the `ostree` command does, and each
+  other key decodes the escape sequences first. The `collection-id`,
+  `trust`, `s3-addressing`, and `proxy` keys of a remote give the text of
+  the file, and the code that uses a value checks it.
+- Shared keys. A trust group, `[ex-ostrya trust "NAME"]`, takes the key
+  names of a remote group. The keys that the two groups share are one key
+  type each, in `config::remote`: `GpgVerify`, `GpgKeyPath`, `SignVerify`,
+  and the four `Verification*` keys, one for each engine of the port and
+  for each kind. `gpg-verify` has the default `true` in a remote group, and
+  the trust reader reads `file_value` of the key and takes `false` for an
+  absent key. Until the trust group has a group of its own, the trust
+  reader reads a trust group through a remote section that the crate makes
+  over the header of the trust group. The keys `verification-ENGINE-key`
+  and `verification-ENGINE-file` of an engine with no key type give no
+  value.
+- Mirrored collections. The value of `mirrored-collection-ids` is a
+  `CollectionIdList`: the parse refuses an empty list and an id that fails
+  the collection-id rule, and keeps one copy of an id that occurs again.
+  `Section::mirrored_collection_ids` also refuses the `collection-id` of the
+  same group, and gives an empty list for an absent key. It parses the list
+  before it reads `collection-id`. `remote add` parses its value with
+  `CollectionIdList` and checks the own id with the same texts.
 - Edits. `ConfigEdit` edits the document of `config` in memory, through the
   key types. A write takes each key of a single group, also a key that is
   not `Settable`. `UpdateGuard::edit_config` reads `config` under the config
@@ -476,6 +523,11 @@ These alternatives were rejected:
   new method.
 - A raw read on `Section`. `RepoConfig::keyfile` is the one raw path to the
   text of a key.
+- A type `Remote` that wraps a `Section<'_, remote::Group>`. Two types of
+  one section give two read paths of one key.
+- A public read of a verification key by the engine name, as a string
+  argument. The key types name the keys of each engine of the port, and
+  the dispatch on the name stays inside the crate.
 - A parse of each key at open. The open checks the keys that it checks
   without the types, and a read parses its key when it is called.
 - A direct impl of `Group` by a library user. The impl would skip the
@@ -578,8 +630,8 @@ caller, and the server must build its client groups again.
 
 `RepoConfig` keeps the name and the parsed key file of each `.conf` file.
 `RepoConfig::keyfile` gives `config` alone, so no write of `config` copies a
-remote of the directory into `config`. `Remote::source` gives the file that
-holds a remote.
+remote of the directory into `config`. `Section::source` of a remote section
+gives the file that holds a remote.
 
 The read follows the rules of the tool for the names, the symlinks, and the
 entry types. It also refuses a file larger than 1 MiB and a file whose name or
@@ -5093,8 +5145,9 @@ remote serves from `refs/mirrors/ID/`, which its summary lists in
 - The key does not need `collection-id`. Each id passes the collection-id
   rule. The key refuses the `collection-id` of the same remote and an empty
   list. An id that occurs again counts one time.
-  `Remote::mirrored_collection_ids` reads the key with these rules, and
-  `config::check_mirrored_collection_ids` applies them to a value.
+  `CollectionIdList` is the value of the key, and
+  `Section::mirrored_collection_ids` of a remote section also refuses the
+  `collection-id` of the remote.
 - `remote add --mirrored-collection-id=ID` can occur more than once. The
   command writes the ids in the order of the command line, and applies the
   same rules to the final value of the key, from the option or from
@@ -5257,8 +5310,8 @@ These alternatives were rejected:
 ## The refs of a push with no refspec
 
 The key `push-branches` of a `[remote "NAME"]` section is a list of ref
-patterns, which `Remote::push_branches` reads as a `ReceiveSelector`. The
-rules:
+patterns, which the key type `remote::PushBranches` reads as a
+`ReceiveSelector`. The rules:
 
 - The `ostrya push` command reads the key when the command line gives no
   refspec. A refspec on the command line has precedence, so a bad value
@@ -5407,8 +5460,8 @@ These alternatives were rejected:
 ## The refs of a pull with no ref
 
 The key `pull-branches` of a `[remote "NAME"]` section is a list of ref
-patterns, which `Remote::pull_branches` reads as a `ReceiveSelector`. The
-rules:
+patterns, which the key type `remote::PullBranches` reads as a
+`ReceiveSelector`. The rules:
 
 - `Repo::pull` reads the key when `PullOptions::refs` is empty and `MIRROR`
   is not set. Under the same conditions, it parses the key directly after

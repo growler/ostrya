@@ -712,7 +712,7 @@ fn a_pull_that_names_the_remote_does_not_read_mirrored_collection_ids() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert_eq!(
         stderr(&out),
-        "error: invalid format: mirrored-collection-ids holds no collection id\n"
+        "error: invalid format: [remote \"a\"] mirrored-collection-ids holds no collection id\n"
     );
 }
 

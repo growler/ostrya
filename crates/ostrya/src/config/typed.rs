@@ -442,7 +442,7 @@ const fn starts_with(s: &str, prefix: &str) -> bool {
 }
 
 /// Returns `true` if `a` and `b` are the same text.
-const fn str_eq(a: &str, b: &str) -> bool {
+pub(crate) const fn str_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && starts_with(a, b)
 }
 

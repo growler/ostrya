@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{TmpDir, anyone, store_with_field2};
-use ostrya::config::ex_ostrya;
+use ostrya::config::{ex_ostrya, remote};
 use ostrya::endpoint::EndpointOverrides;
 use ostrya::{
     Checksum, CollectionPullEvent, CollectionPullOptions, CollectionPullStats, CommitModifier,
@@ -3932,8 +3932,9 @@ fn a_query_reads_no_commit_policy() {
         )
         .await;
         let config = dest.config();
-        assert!(config.remote("bad-gpg").unwrap().gpg_verify().is_err());
-        assert!(config.remote("bad-sign").unwrap().sign_verify().is_err());
+        let section = |name| config.section::<remote::Group>(name).unwrap();
+        assert!(section("bad-gpg").get::<remote::GpgVerify>().is_err());
+        assert!(section("bad-sign").get::<remote::SignVerify>().is_err());
 
         for remote in ["gpg", "sign", "bad-gpg", "bad-sign"] {
             server_a.forget();

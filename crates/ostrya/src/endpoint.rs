@@ -36,7 +36,7 @@
 //! path with a `..` component is refused. The read follows a symlink at each
 //! component, opens the file with `O_NONBLOCK`, and refuses each file that is
 //! not a regular file, so a FIFO does not block the read.
-//! [`Remote`](crate::config::Remote#paths) states the rules of a key. The read
+//! [`config::remote`](crate::config::remote#paths) states the rules of a key. The read
 //! of a PEM file takes at most 1 MiB and one byte. The read of a token file
 //! stops at the first LF, and takes at most 1 MiB and one byte. Each error
 //! names the key and the path.
@@ -54,7 +54,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::{KeyPath, Remote, RepoConfig, io_of, relative_with_parent};
+use crate::config::{
+    self, ConfigPath, Key, KeyPath, RepoConfig, Section, io_of, relative_with_parent,
+};
 use crate::error::{Error, Result};
 #[cfg(feature = "push")]
 use crate::fetch::{BasicAuth, BearerToken};
@@ -89,7 +91,7 @@ const DEFAULT_LOW_SPEED_TIME: Duration = Duration::from_secs(30);
 /// A path field is a path of the caller. A relative path is relative to the
 /// working directory of the process, and a resolver refuses a relative path
 /// with a `..` component. The paths of the remote keys have other bases, as
-/// [`Remote`](crate::config::Remote#paths) states.
+/// [`config::remote`](crate::config::remote#paths) states.
 ///
 /// The [`Debug`] output shows `url` and `s3_endpoint` without their
 /// userinfo, and shows `<redacted>` in place of each header value.
@@ -391,7 +393,7 @@ pub(crate) async fn resolve_pull_in(
     env: &S3Environment,
 ) -> Result<Endpoint> {
     let mut o = overrides;
-    let section = repo.and_then(|repo| repo.config().remote(remote));
+    let section = repo.and_then(|repo| repo.config().section::<config::remote::Group>(remote));
     if let Some(name) = push_field(&o) {
         return Err(Error::InvalidInput(format!(
             "{name} applies to a push, and this is a pull"
@@ -429,10 +431,10 @@ pub(crate) async fn resolve_pull_in(
             }
             let (config_command, remote_command) = match &section {
                 Some(section) => (
-                    section.ssh_command()?,
+                    section.get::<config::remote::SshCommand>()?,
                     match o.remote_command {
                         Some(command) => Some(command),
-                        None => section.send_command()?,
+                        None => section.get::<config::remote::SendCommand>()?,
                     },
                 ),
                 None => (None, o.remote_command),
@@ -464,7 +466,7 @@ enum PullAddress {
 /// Returns the address of a pull of `remote`, from `url` of the caller, or
 /// else from `section`.
 fn pull_address(
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     remote: &str,
     url: Option<String>,
 ) -> Result<PullAddress> {
@@ -473,10 +475,10 @@ fn pull_address(
     }
     let section =
         section.ok_or_else(|| Error::Pull(format!("no remote '{remote}' is configured")))?;
-    if let Some(pull_url) = section.pull_url()? {
+    if let Some(pull_url) = section.get::<config::remote::PullUrl>()? {
         return parse_pull_address(&pull_url);
     }
-    match section.url()? {
+    match section.get::<config::remote::Url>()? {
         Some(url) if is_s3(&url) => Err(Error::Pull(format!(
             "remote '{remote}': url '{}' is an s3:// address; the port reads an s3:// \
              address from pull-url alone",
@@ -517,7 +519,7 @@ pub fn pull_address_is_s3(
     remote: &str,
     url: Option<&str>,
 ) -> Option<bool> {
-    let section = config.and_then(|config| config.remote(remote));
+    let section = config.and_then(|config| config.section::<config::remote::Group>(remote));
     match pull_address(section.as_ref(), remote, url.map(str::to_owned)) {
         Ok(PullAddress::S3(_)) => Some(true),
         Ok(PullAddress::Endpoint(_)) => Some(false),
@@ -611,12 +613,12 @@ pub(crate) fn local_pull_path(
             "{name} applies to a push, and this is a pull"
         )));
     }
-    let section = config.remote(remote);
+    let section = config.section::<config::remote::Group>(remote);
     let address = match (&o.url, &section) {
         (Some(url), _) => Some(url.clone()),
-        (None, Some(section)) => match section.pull_url()? {
+        (None, Some(section)) => match section.get::<config::remote::PullUrl>()? {
             Some(pull_url) => Some(pull_url),
-            None => section.url()?,
+            None => section.get::<config::remote::Url>()?,
         },
         (None, None) => None,
     };
@@ -687,21 +689,26 @@ fn ssh_field(o: &EndpointOverrides, command_key: &'static str) -> Option<&'stati
 
 /// Refuses an S3 key of `section`, the section of `remote`, if neither
 /// `pull-url` nor `push-url` of the section holds an `s3://` address.
-fn check_s3_keys(remote: &str, section: Option<&Remote<'_>>) -> Result<()> {
+fn check_s3_keys(remote: &str, section: Option<&Section<'_, config::remote::Group>>) -> Result<()> {
     let Some(section) = section else {
         return Ok(());
     };
     let keys = [
-        ("s3-region", section.s3_region()?),
-        ("s3-endpoint", section.s3_endpoint()?),
-        ("s3-addressing", section.s3_addressing()?),
-        ("s3-profile", section.s3_profile()?),
+        ("s3-region", section.get::<config::remote::S3Region>()?),
+        ("s3-endpoint", section.get::<config::remote::S3Endpoint>()?),
+        (
+            "s3-addressing",
+            section.get::<config::remote::S3Addressing>()?,
+        ),
+        ("s3-profile", section.get::<config::remote::S3Profile>()?),
     ];
     let Some((name, _)) = keys.iter().find(|(_, value)| value.is_some()) else {
         return Ok(());
     };
     let s3 = |value: Option<String>| value.is_some_and(|value| is_s3(&value));
-    if s3(section.pull_url()?) || s3(section.push_url()?) {
+    if s3(section.get::<config::remote::PullUrl>()?)
+        || s3(section.get::<config::remote::PushUrl>()?)
+    {
         return Ok(());
     }
     Err(Error::Pull(format!(
@@ -727,7 +734,7 @@ fn s3_field(o: &EndpointOverrides) -> Option<&'static str> {
 /// the keys of `section`, a section of the config of `repo`.
 async fn pull_http(
     remote: &str,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     mut http: FetcherOptions,
     o: EndpointOverrides,
     repo: Option<&Repo>,
@@ -754,7 +761,7 @@ async fn pull_http(
 #[cfg(feature = "s3")]
 async fn pull_s3(
     remote: &str,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     address: &str,
     o: EndpointOverrides,
     env: &S3Environment,
@@ -805,16 +812,24 @@ impl S3Refusals {
 #[cfg(feature = "s3")]
 fn s3_settings(
     remote: &str,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     mut o: EndpointOverrides,
     refusals: S3Refusals,
 ) -> Result<(remote::s3::Settings, PullHttp)> {
     use remote::s3::{Addressing, Settings};
 
-    let region = or_key(o.s3_region.take(), section, |s| s.s3_region())?;
-    let endpoint = or_key(o.s3_endpoint.take(), section, |s| s.s3_endpoint())?;
-    let addressing = or_key(o.s3_addressing.take(), section, |s| s.s3_addressing())?;
-    let profile = or_key(o.s3_profile.take(), section, |s| s.s3_profile())?;
+    let region = or_key(o.s3_region.take(), section, |s| {
+        s.get::<config::remote::S3Region>()
+    })?;
+    let endpoint = or_key(o.s3_endpoint.take(), section, |s| {
+        s.get::<config::remote::S3Endpoint>()
+    })?;
+    let addressing = or_key(o.s3_addressing.take(), section, |s| {
+        s.get::<config::remote::S3Addressing>()
+    })?;
+    let profile = or_key(o.s3_profile.take(), section, |s| {
+        s.get::<config::remote::S3Profile>()
+    })?;
     let addressing = match addressing {
         Some(name) => Some(Addressing::from_name(&name).ok_or_else(|| {
             (refusals.invalid)(format!(
@@ -876,8 +891,8 @@ async fn s3_resolve(
 #[cfg(feature = "s3")]
 fn or_key(
     value: Option<String>,
-    section: Option<&Remote<'_>>,
-    read: impl FnOnce(&Remote<'_>) -> Result<Option<String>>,
+    section: Option<&Section<'_, config::remote::Group>>,
+    read: impl FnOnce(&Section<'_, config::remote::Group>) -> Result<Option<String>>,
 ) -> Result<Option<String>> {
     match (value, section) {
         (Some(value), _) => Ok(Some(value)),
@@ -914,7 +929,11 @@ impl PullHttp {
     /// that is a relative path with a `..` component, a client certificate
     /// with no key, a key with no certificate, and a key `proxy` with white
     /// space at its start or its end.
-    fn read(remote: &str, section: Option<&Remote<'_>>, o: EndpointOverrides) -> Result<PullHttp> {
+    fn read(
+        remote: &str,
+        section: Option<&Section<'_, config::remote::Group>>,
+        o: EndpointOverrides,
+    ) -> Result<PullHttp> {
         // `tls-permissive` keeps the host name check and ignores
         // `tls-ca-path`. Both facts are observed on the `ostree` command: a
         // CA that signed nothing in the chain works, and a path that names an
@@ -928,17 +947,21 @@ impl PullHttp {
         // verification that ignores the CA path is libcurl peer verification
         // turned off, and that setting also drops the validity dates.
         let mut any_chain = false;
-        let ca_path = match (caller_path("tls-ca-path", o.tls_ca_path)?, section) {
+        let ca_path = match (
+            caller_path(config::remote::TlsCaPath::NAME, o.tls_ca_path)?,
+            section,
+        ) {
             (Some(path), _) => Some(path),
-            (None, Some(section)) if section.tls_permissive()? => {
+            (None, Some(section)) if section.get::<config::remote::TlsPermissive>()? => {
                 any_chain = true;
                 None
             }
-            (None, Some(section)) => section.key_path("tls-ca-path")?,
+            (None, Some(section)) => section.key_path::<config::remote::TlsCaPath>()?,
             (None, None) => None,
         };
-        let cert = path_or_key("tls-client-cert-path", o.tls_client_cert_path, section)?;
-        let key = path_or_key("tls-client-key-path", o.tls_client_key_path, section)?;
+        let cert =
+            path_or_key::<config::remote::TlsClientCertPath>(o.tls_client_cert_path, section)?;
+        let key = path_or_key::<config::remote::TlsClientKeyPath>(o.tls_client_key_path, section)?;
         let client_files = match (cert, key) {
             (Some(cert), Some(key)) => Some((cert, key)),
             (None, None) => None,
@@ -1021,7 +1044,7 @@ impl PullHttp {
 /// - The keys `push-token-file`, `push-user`, `tls-ca-path`,
 ///   `tls-client-cert-path`, and `tls-client-key-path` fill each field of
 ///   `overrides` that is `None`. A relative path of a key resolves by the
-///   rules of [`Remote`](crate::config::Remote#paths), and a relative path of
+///   rules of [`config::remote`](crate::config::remote#paths), and a relative path of
 ///   the caller is relative to the working directory.
 /// - The token of the token file and a `push_user` give
 ///   [`basic_auth`](FetcherOptions::basic_auth). The token alone gives
@@ -1320,15 +1343,15 @@ fn checked_push(
         (None, remote.to_owned())
     } else {
         let section = config
-            .and_then(|config| config.remote(remote))
+            .and_then(|config| config.section::<config::remote::Group>(remote))
             .ok_or_else(|| push_invalid(format!("no remote '{remote}' is configured")))?;
         check_s3_keys(remote, Some(&section)).map_err(|e| match e {
             Error::Pull(msg) => push_invalid(msg),
             other => other,
         })?;
-        let address = match section.push_url()? {
+        let address = match section.get::<config::remote::PushUrl>()? {
             Some(push_url) => push_url,
-            None => match section.url()? {
+            None => match section.get::<config::remote::Url>()? {
                 Some(url) if url.starts_with("http://") || url.starts_with("https://") => url,
                 Some(url) if is_s3(&url) => {
                     return Err(push_invalid(format!(
@@ -1403,15 +1426,15 @@ fn checked_push(
 #[cfg(feature = "s3")]
 fn check_push_s3(
     remote: &str,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     address: String,
     o: EndpointOverrides,
 ) -> Result<S3Push> {
     let shown = remote::without_userinfo(&address);
     let (token_key, user_key) = match section {
         Some(section) => (
-            section.push_token_file()?.is_some(),
-            section.push_user()?.is_some(),
+            section.get::<config::remote::PushTokenFile>()?.is_some(),
+            section.get::<config::remote::PushUser>()?.is_some(),
         ),
         None => (false, false),
     };
@@ -1430,7 +1453,7 @@ fn check_push_s3(
         )));
     }
     if let Some(section) = section
-        && section.tls_permissive()?
+        && section.get::<config::remote::TlsPermissive>()?
     {
         return Err(push_invalid(format!(
             "remote '{remote}' sets tls-permissive=true, which a writer of a bucket \
@@ -1543,12 +1566,12 @@ pub(crate) async fn resolve_bucket_in(
         )));
     } else {
         let section = repo
-            .and_then(|repo| repo.config().remote(value))
+            .and_then(|repo| repo.config().section::<config::remote::Group>(value))
             .ok_or_else(|| push_invalid(format!("no remote '{value}' is configured")))?;
         let s3 = |address: Option<String>| address.filter(|address| is_s3(address));
-        let address = match s3(section.push_url()?) {
+        let address = match s3(section.get::<config::remote::PushUrl>()?) {
             Some(address) => address,
-            None => s3(section.pull_url()?).ok_or_else(|| {
+            None => s3(section.get::<config::remote::PullUrl>()?).ok_or_else(|| {
                 push_invalid(format!(
                     "remote '{value}' holds no s3:// address in push-url or pull-url"
                 ))
@@ -1600,14 +1623,14 @@ struct HttpPush {
 #[cfg(feature = "push")]
 fn check_push_http(
     remote: &str,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     address: &str,
     mut http: FetcherOptions,
     o: EndpointOverrides,
 ) -> Result<HttpPush> {
     if let Some(section) = section
         && address.starts_with("https://")
-        && section.tls_permissive()?
+        && section.get::<config::remote::TlsPermissive>()?
     {
         return Err(push_invalid(format!(
             "remote '{remote}' sets tls-permissive=true, which a push refuses: a \
@@ -1619,21 +1642,26 @@ fn check_push_http(
             "{name} applies to an ssh address, and '{address}' is an HTTP address"
         )));
     }
-    let pick = |key: &str, path: Option<PathBuf>| {
-        path_or_key(key, path, section).map_err(|e| match e {
+    /// Returns the path of [`path_or_key`], with a refusal of the caller
+    /// path as a refusal of the push.
+    fn pick<K: Key<config::remote::Group, Value = ConfigPath>>(
+        path: Option<PathBuf>,
+        section: Option<&Section<'_, config::remote::Group>>,
+    ) -> Result<Option<KeyPath>> {
+        path_or_key::<K>(path, section).map_err(|e| match e {
             Error::InvalidInput(msg) => push_invalid(msg),
             other => other,
         })
-    };
-    let token_file = pick("push-token-file", o.push_token_file)?;
+    }
+    let token_file = pick::<config::remote::PushTokenFile>(o.push_token_file, section)?;
     let push_user = match (o.push_user, section) {
         (Some(user), _) => Some(user),
-        (None, Some(section)) => section.push_user()?,
+        (None, Some(section)) => section.get::<config::remote::PushUser>()?,
         (None, None) => None,
     };
-    let ca_path = pick("tls-ca-path", o.tls_ca_path)?;
-    let cert = pick("tls-client-cert-path", o.tls_client_cert_path)?;
-    let key = pick("tls-client-key-path", o.tls_client_key_path)?;
+    let ca_path = pick::<config::remote::TlsCaPath>(o.tls_ca_path, section)?;
+    let cert = pick::<config::remote::TlsClientCertPath>(o.tls_client_cert_path, section)?;
+    let key = pick::<config::remote::TlsClientKeyPath>(o.tls_client_key_path, section)?;
     let client_files = match (cert, key) {
         (Some(cert), Some(key)) => Some((cert, key)),
         (None, None) => None,
@@ -1734,7 +1762,7 @@ impl HttpPush {
 /// and the ssh keys of `section`.
 #[cfg(feature = "push")]
 fn push_ssh(
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
     address: &SshAddress,
     o: EndpointOverrides,
 ) -> Result<SshOptions> {
@@ -1747,10 +1775,10 @@ fn push_ssh(
     }
     let (config_command, remote_command) = match section {
         Some(section) => (
-            section.ssh_command()?,
+            section.get::<config::remote::SshCommand>()?,
             match o.remote_command {
                 Some(command) => Some(command),
-                None => section.receive_command()?,
+                None => section.get::<config::remote::ReceiveCommand>()?,
             },
         ),
         None => (None, o.remote_command),
@@ -1804,8 +1832,8 @@ fn low_speed(limit: Option<u32>, time: Option<Duration>) -> Option<LowSpeed> {
 /// `ostree` command refuses it. The fetcher trims a proxy URL, so without this
 /// check it connects through such a value. The message leaves out the value,
 /// because the userinfo of the value can hold a password.
-fn remote_proxy(remote: &str, section: &Remote<'_>) -> Result<Proxy> {
-    Ok(match section.proxy()? {
+fn remote_proxy(remote: &str, section: &Section<'_, config::remote::Group>) -> Result<Proxy> {
+    Ok(match section.get::<config::remote::Proxy>()? {
         Some(url) if url.trim() != url => {
             return Err(Error::Unsupported(format!(
                 "remote '{remote}': the proxy key has white space at the start or \
@@ -1817,22 +1845,21 @@ fn remote_proxy(remote: &str, section: &Remote<'_>) -> Result<Proxy> {
     })
 }
 
-/// Returns the path of the caller `path` for the field of the key `key`, or
-/// else the path of the key `key` of `section`.
+/// Returns the path of the caller `path` for the field of the key `K`, or
+/// else the path of the key `K` of `section`.
 ///
 /// # Errors
 ///
 /// - [`Error::InvalidInput`] if `path` is a relative path with a `..`
 ///   component.
-/// - The errors of [`Remote::key_path`].
-fn path_or_key(
-    key: &str,
+/// - The errors of a read of `K`.
+fn path_or_key<K: Key<config::remote::Group, Value = ConfigPath>>(
     path: Option<PathBuf>,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, config::remote::Group>>,
 ) -> Result<Option<KeyPath>> {
-    match (caller_path(key, path)?, section) {
+    match (caller_path(K::NAME, path)?, section) {
         (Some(path), _) => Ok(Some(path)),
-        (None, Some(section)) => section.key_path(key),
+        (None, Some(section)) => section.key_path::<K>(),
         (None, None) => Ok(None),
     }
 }
@@ -2296,28 +2323,38 @@ mod tests {
     fn an_empty_key_path_of_a_remotes_file_is_absent_as_in_config() {
         use crate::config::tests::repos_with_remotes_file;
 
-        const KEYS: [&str; 4] = [
-            "push-token-file",
-            "tls-ca-path",
-            "tls-client-cert-path",
-            "tls-client-key-path",
+        type Read = fn(&Section<'_, config::remote::Group>) -> Result<Option<KeyPath>>;
+        let keys: [(&str, Read); 4] = [
+            ("push-token-file", |s| {
+                s.key_path::<config::remote::PushTokenFile>()
+            }),
+            ("tls-ca-path", |s| s.key_path::<config::remote::TlsCaPath>()),
+            ("tls-client-cert-path", |s| {
+                s.key_path::<config::remote::TlsClientCertPath>()
+            }),
+            ("tls-client-key-path", |s| {
+                s.key_path::<config::remote::TlsClientKeyPath>()
+            }),
         ];
         let dir = Dir::new();
         let section = |name: &str| {
             let mut text = format!("[remote \"{name}\"]\nurl=https://h/\n");
-            for key in KEYS {
+            for (key, _) in keys {
                 text.push_str(&format!("{key}=\n"));
             }
             text
         };
         let root = dir.0.join("repo");
         for repo in repos_with_remotes_file(&root, &section("c"), &section("o")) {
-            for key in KEYS {
+            for (key, read) in keys {
                 let messages: Vec<String> = ["c", "o"]
                     .into_iter()
                     .map(|name| {
-                        let remote = repo.config().remote(name).unwrap();
-                        let path = remote.key_path(key).unwrap().unwrap();
+                        let remote = repo
+                            .config()
+                            .section::<config::remote::Group>(name)
+                            .unwrap();
+                        let path = read(&remote).unwrap().unwrap();
                         let result = match key {
                             "push-token-file" => read_token_file(&path, Some(&repo)).map(|_| ()),
                             _ => read_pem_file(key, &path, Some(&repo)).map(|_| ()),
@@ -3400,9 +3437,9 @@ mod tests {
             assert!(
                 config(CONFIG)
                     .config()
-                    .remote("bad-url")
+                    .section::<config::remote::Group>("bad-url")
                     .unwrap()
-                    .url()
+                    .get::<config::remote::Url>()
                     .is_err()
             );
             assert_eq!(address(push_named("bad-url")), parsed("ssh://h/p"));
@@ -3957,9 +3994,12 @@ mod tests {
                 "[remote \"bad-ssh\"]\nurl=https://ex.com/repo\n\
                  ssh-command=a\\zb\nreceive-command=a\\zb\n",
             );
-            let section = cfg.config().remote("bad-ssh").unwrap();
-            assert!(section.ssh_command().is_err());
-            assert!(section.receive_command().is_err());
+            let section = cfg
+                .config()
+                .section::<config::remote::Group>("bad-ssh")
+                .unwrap();
+            assert!(section.get::<config::remote::SshCommand>().is_err());
+            assert!(section.get::<config::remote::ReceiveCommand>().is_err());
             assert_eq!(
                 address(push(Some(&cfg), "bad-ssh", EndpointOverrides::default())),
                 "https://ex.com/repo"

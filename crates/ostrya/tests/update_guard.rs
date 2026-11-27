@@ -17,7 +17,7 @@ use common::{
     lock_holder_main,
 };
 use futures_lite::future::poll_once;
-use ostrya::config::repo;
+use ostrya::config::{remote, repo};
 use ostrya::{
     Checksum, CreateOptions, Error, LockKind, ObjectType, OpenOptions, PruneOptions, Ref,
     RemoteSource, RemotesDir, Repo, RepoMode, UpdateGuard,
@@ -811,9 +811,19 @@ fn add_remote_writes_a_group_a_new_open_reads() {
         &[("url", "https://example.invalid/repo"), ("note", " a\nb")],
     );
     let repo = open(&path);
-    assert_eq!(repo.config().remotes().collect::<Vec<_>>(), ["origin"]);
     assert_eq!(
-        repo.config().remote("origin").unwrap().url().unwrap(),
+        repo.config()
+            .sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
+        ["origin"]
+    );
+    assert_eq!(
+        repo.config()
+            .section::<remote::Group>("origin")
+            .unwrap()
+            .get::<remote::Url>()
+            .unwrap(),
         Some("https://example.invalid/repo".to_owned())
     );
     assert_eq!(
@@ -960,7 +970,7 @@ fn delete_remote_removes_the_group_and_the_keyring() {
         guard.finish().await.unwrap();
     });
     let reopened = open(&path);
-    assert_eq!(reopened.config().remotes().count(), 0);
+    assert_eq!(reopened.config().sections::<remote::Group>().count(), 0);
     assert!(!reopened.config().keyfile().has_group(&group("keyed")));
 }
 
@@ -1006,7 +1016,11 @@ fn a_guard_adds_to_the_config_another_handle_wrote() {
     });
     let reopened = open(&path);
     assert_eq!(
-        reopened.config().remotes().collect::<Vec<_>>(),
+        reopened
+            .config()
+            .sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
         ["one", "two"]
     );
 }
@@ -1060,7 +1074,11 @@ fn concurrent_adds_on_one_guard_lose_no_remote() {
         guard.finish().await.unwrap();
     });
     let reopened = open(&path);
-    let mut remotes: Vec<&str> = reopened.config().remotes().collect();
+    let mut remotes: Vec<&str> = reopened
+        .config()
+        .sections::<remote::Group>()
+        .map(|s| s.name())
+        .collect();
     remotes.sort_unstable();
     assert_eq!(remotes, names);
 }
@@ -1109,7 +1127,11 @@ fn concurrent_remote_calls_on_one_guard_keep_each_edit() {
     );
     assert_eq!(remote_keys(&path, "unset"), [url]);
     let reopened = open(&path);
-    let mut remotes: Vec<&str> = reopened.config().remotes().collect();
+    let mut remotes: Vec<&str> = reopened
+        .config()
+        .sections::<remote::Group>()
+        .map(|s| s.name())
+        .collect();
     remotes.sort_unstable();
     assert_eq!(remotes, ["added", "set", "unset"]);
 }
@@ -1154,7 +1176,13 @@ fn a_remote_with_a_long_name_is_added_and_deleted() {
     let name = "a".repeat(250);
     add_remote(&path, &name, &[("url", "https://example.invalid/repo")]);
     let repo = open(&path);
-    assert_eq!(repo.config().remotes().collect::<Vec<_>>(), [name.as_str()]);
+    assert_eq!(
+        repo.config()
+            .sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
+        [name.as_str()]
+    );
     block_on(async {
         let guard = repo.begin_update().await.unwrap();
         guard.delete_remote(&name).await.unwrap();
@@ -1307,10 +1335,10 @@ fn add_remote_writes_a_conf_file_into_the_remotes_dir() {
     );
     assert_eq!(entry_names(&dir), ["n.conf"]);
     let reopened = open_with_dir(&path, RemotesDir::path(&dir));
-    let remote = reopened.config().remote("n").unwrap();
+    let remote = reopened.config().section::<remote::Group>("n").unwrap();
     assert_eq!(remote.source(), RemoteSource::File("n.conf"));
     assert_eq!(
-        remote.url().unwrap().as_deref(),
+        remote.get::<remote::Url>().unwrap().as_deref(),
         Some("https://example.invalid/n")
     );
 }
@@ -1335,7 +1363,11 @@ fn add_remote_writes_into_an_in_repo_dir_and_a_descriptor() {
     );
     let reopened = open_with_dir(&path, in_repo);
     assert_eq!(
-        reopened.config().remote("r").unwrap().source(),
+        reopened
+            .config()
+            .section::<remote::Group>("r")
+            .unwrap()
+            .source(),
         RemoteSource::File("r.conf")
     );
 
@@ -1677,7 +1709,11 @@ fn replace_remote_replaces_the_group_in_its_source() {
     });
     let reopened = open(&path);
     assert_eq!(
-        reopened.config().remotes().collect::<Vec<_>>(),
+        reopened
+            .config()
+            .sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
         ["c2", "c1"]
     );
     assert_eq!(
@@ -1742,7 +1778,14 @@ fn delete_remote_removes_the_group_from_its_conf_file() {
     assert!(!path.join("solo.trustedkeys.gpg").exists());
     assert_eq!(config_file(&path), before);
     let reopened = open_with_dir(&path, RemotesDir::path(&dir));
-    assert_eq!(reopened.config().remotes().collect::<Vec<_>>(), ["p2"]);
+    assert_eq!(
+        reopened
+            .config()
+            .sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
+        ["p2"]
+    );
 }
 
 /// A delete of a remote of a `.conf` file removes the repository keyring and

@@ -24,7 +24,7 @@ use ostrya_core::{Checksum, ObjectType, Ref, RefSelector, RepoMode, is_valid_col
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::config::{RepoConfig, repo, valid_remote_name};
+use crate::config::{RepoConfig, remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::pull::{
     PullVerify, TimestampCheck, check_collection_binding, check_ref_binding, collection_refs,
@@ -451,7 +451,7 @@ impl Repo {
     ///   media.
     /// - [`Error::Core`] if the `collection-id` of a remote holds a malformed
     ///   escape sequence, and the errors of
-    ///   [`Remote::mirrored_collection_ids`](crate::config::Remote::mirrored_collection_ids).
+    ///   [`Section::mirrored_collection_ids`](crate::config::Section::mirrored_collection_ids).
     /// - [`Error::Core`] if `[ex-ostrya] keep-detached-related` of this
     ///   repository is not a boolean.
     /// - [`Error::Io`] if the finder cannot open
@@ -811,20 +811,17 @@ struct ServedCollections<'a> {
 ///
 /// - [`Error::Core`] if a `collection-id` holds a malformed escape sequence.
 /// - The errors of
-///   [`Remote::mirrored_collection_ids`](crate::config::Remote::mirrored_collection_ids).
+///   [`Section::mirrored_collection_ids`](crate::config::Section::mirrored_collection_ids).
 fn served_collections(config: &RepoConfig) -> Result<Vec<ServedCollections<'_>>> {
-    let mut names: Vec<&str> = config
-        .remotes()
-        .filter(|name| valid_remote_name(name))
+    let mut sections: Vec<_> = config
+        .sections::<remote::Group>()
+        .map(|section| (section.name(), section))
+        .filter(|(name, _)| valid_remote_name(name))
         .collect();
-    names.sort_unstable();
-    names.dedup();
-    let mut served = Vec::with_capacity(names.len());
-    for name in names {
-        let Some(remote) = config.remote(name) else {
-            continue;
-        };
-        let collection_id = remote.collection_id()?;
+    sections.sort_unstable_by_key(|(name, _)| *name);
+    let mut served = Vec::with_capacity(sections.len());
+    for (name, section) in sections {
+        let collection_id = section.get::<remote::CollectionId>()?;
         if collection_id
             .as_deref()
             .is_some_and(|id| !is_valid_collection_id(id))
@@ -834,7 +831,7 @@ fn served_collections(config: &RepoConfig) -> Result<Vec<ServedCollections<'_>>>
         served.push(ServedCollections {
             name,
             collection_id,
-            mirrored: remote.mirrored_collection_ids()?,
+            mirrored: section.mirrored_collection_ids()?,
         });
     }
     Ok(served)

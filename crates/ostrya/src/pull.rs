@@ -583,7 +583,7 @@ pub struct PullOptions {
     /// remote lists under [`MIRROR`](PullFlags::MIRROR). Otherwise it takes
     /// the configured `branches` of the remote and the refs of the summary
     /// that the `pull-branches` key of the remote selects, as
-    /// [`Remote::pull_branches`](crate::config::Remote::pull_branches)
+    /// [`remote::PullBranches`](crate::config::remote::PullBranches)
     /// states. [`Repo::pull_with_session`] reads neither key,
     /// and refuses an empty list with [`Error::InvalidInput`].
     ///
@@ -739,7 +739,7 @@ pub struct PullOptions {
     /// key. A relative path of the caller is relative to the working
     /// directory, and a relative path of a remote key is relative to the
     /// repository root or to the remotes directory, as
-    /// [`Remote`](crate::config::Remote#paths) states. `resolve_pull` refuses the push fields `push_token_file`
+    /// [`config::remote`](crate::config::remote#paths) states. `resolve_pull` refuses the push fields `push_token_file`
     /// and `push_user` with [`Error::InvalidInput`]. The default value
     /// overrides nothing, and the pull defaults then apply: 5 retries, 8
     /// requests in flight, and a low speed limit of 1000 bytes per second for
@@ -868,7 +868,7 @@ pub struct PullOptions {
     /// the commit keys of this pull.
     ///
     /// The group sets the commit policy of the pull, as the remote key
-    /// [`trust`](crate::config::Remote::trust) does. The field wins over that
+    /// [`trust`](crate::config::remote::Trust) does. The field wins over that
     /// key, and the pull then does not read the key. [`Repo::pull`],
     /// [`Repo::pull_collection`], and [`Repo::pull_local`] read the field. A
     /// local pull with the field needs no [`remote`](PullOptions::remote).

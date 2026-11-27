@@ -1852,8 +1852,8 @@ mod cli {
         let out = push_origin(&setup, &[]);
         assert_failed(
             &out,
-            "error: invalid format: [remote \"origin\"] push-branches: malformed receive \
-             pattern 'r*:x'",
+            "error: invalid format: [remote \"origin\"] push-branches holds a malformed entry: \
+             malformed receive pattern 'r*:x'",
         );
         assert!(!setup.ssh_started());
     }

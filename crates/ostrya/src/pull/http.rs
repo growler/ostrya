@@ -33,7 +33,7 @@ use ostrya_core::{
     Checksum, Commit, DirTree, FileHeader, ObjectName, ObjectType, Ref, RepoMode, Value, loose_path,
 };
 
-use crate::config::{RepoConfig, repo};
+use crate::config::{self, RepoConfig, repo};
 use crate::delta::IO_CHUNK;
 use crate::endpoint::{EndpointOverrides, resolve_pull};
 use crate::error::{Error, Result};
@@ -146,10 +146,10 @@ impl Repo {
     /// If [`refs`](PullOptions::refs) is empty and
     /// [`MIRROR`](PullFlags::MIRROR) is not set, the pull reads the key
     /// `pull-branches` of the section with
-    /// [`Remote::pull_branches`](crate::config::Remote::pull_branches) and
+    /// [`remote::PullBranches`](crate::config::remote::PullBranches) and
     /// the key `branches` of the section. The pull takes each ref of
     /// `branches` and each ref of the summary that `pull-branches` selects.
-    /// [`Remote::pull_branches`](crate::config::Remote::pull_branches) states
+    /// [`remote::PullBranches`](crate::config::remote::PullBranches) states
     /// the rules of the two keys together. The own id of the
     /// match is the `ostree.summary.collection-id` of the summary. A ref
     /// `NAME` of field 0 of the summary is written as a requested ref
@@ -1002,14 +1002,14 @@ impl Repo {
         // of a commit that an operand names with no ref. The pull reads the
         // key for such an operand alone, here, so a malformed value stops
         // the pull before it resolves the endpoint and before it connects.
-        let commit_collection = match self.config().remote(remote) {
+        let commit_collection = match self.config().section::<config::remote::Group>(remote) {
             Some(section)
                 if opts
                     .refs
                     .iter()
                     .any(|name| matches!(Operand::parse(name), Ok(Operand::Commit(_)))) =>
             {
-                section.collection_id()?
+                section.get::<config::remote::CollectionId>()?
             }
             _ => None,
         };
@@ -1027,10 +1027,13 @@ impl Repo {
         // path, so it passes the ref-name rule here too.
         if opts.refs.is_empty()
             && !opts.flags.contains(PullFlags::MIRROR)
-            && let Some(section) = self.config().remote(remote)
+            && let Some(section) = self.config().section::<config::remote::Group>(remote)
         {
-            section.pull_branches()?;
-            for name in section.branches()?.unwrap_or_default() {
+            section.get::<config::remote::PullBranches>()?;
+            for name in section
+                .get::<config::remote::Branches>()?
+                .unwrap_or_default()
+            {
                 crate::refs::check_ref_path(&name)?;
             }
         }
@@ -1943,7 +1946,7 @@ impl Repo {
             let Wanted::Config { remote, .. } = wanted else {
                 return Err(no_refs());
             };
-            let section = self.config().remote(remote);
+            let section = self.config().section::<config::remote::Group>(remote);
             // The pull takes each ref of `branches` and each ref of the
             // summary that `pull-branches` selects. The key `pull-branches`
             // selects refs of the summary, so a remote with no summary fails
@@ -1952,7 +1955,7 @@ impl Repo {
             // of `branches` with the ref-name rule, before it connected. So a
             // malformed value of either key does not fail these reads.
             let pull_branches = match &section {
-                Some(section) => section.pull_branches()?,
+                Some(section) => section.get::<config::remote::PullBranches>()?,
                 None => None,
             };
             let selected = match pull_branches {
@@ -1973,7 +1976,9 @@ impl Repo {
                 None => None,
             };
             let branches = match section {
-                Some(section) => section.branches()?.unwrap_or_default(),
+                Some(section) => section
+                    .get::<config::remote::Branches>()?
+                    .unwrap_or_default(),
                 None => Vec::new(),
             };
             if branches.is_empty() {

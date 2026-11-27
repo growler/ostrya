@@ -35,7 +35,7 @@ use ostrya_sign::{gpg_keyring_keys, gpg_merge_keyring, gpg_offered_keys};
 use rustix::fs::FileType;
 
 use crate::config::{
-    KeyPath, io_of, relative_with_parent, remote_keyring_name, repo, valid_remote_name,
+    KeyPath, io_of, relative_with_parent, remote, remote_keyring_name, repo, valid_remote_name,
 };
 use crate::error::{Error, Result};
 use crate::remotes_dir;
@@ -94,11 +94,11 @@ pub trait FromOstreeKeyrings: Sized {
     ///   [`from_system_trust`](FromOstreeKeyrings::from_system_trust), only
     ///   when neither file exists.
     /// - Each `gpgkeypath` entry of the section of the remote
-    ///   ([`Remote::gpgkeypath`](crate::config::Remote::gpgkeypath)). A remote
-    ///   with no section has no entry. A relative entry in `config` is
-    ///   relative to the repository root, and a relative entry in a `.conf`
-    ///   file of the remotes directory is relative to that directory, by the
-    ///   rules of [`Remote`](crate::config::Remote#paths). A refusal names an
+    ///   ([`remote::GpgKeyPath`]). A remote with no section has no entry. A
+    ///   relative entry in `config` is relative to the repository root, and a
+    ///   relative entry in a `.conf` file of the remotes directory is
+    ///   relative to that directory, by the rules of
+    ///   [`config::remote`](crate::config::remote#paths). A refusal names an
     ///   entry of a `.conf` file as the path of the remotes directory joined
     ///   with the entry. For a [`Fd`](RemotesDir::Fd) value, the refusal
     ///   names the entry alone. An empty entry names no file, as an empty
@@ -290,7 +290,7 @@ impl FromOstreeKeyrings for GpgVerifier {
                 "invalid remote name: {remote}"
             )));
         }
-        let keypath = match repo.config().remote(remote) {
+        let keypath = match repo.config().section::<remote::Group>(remote) {
             Some(section) => section.gpgkeypath_paths()?,
             None => Vec::new(),
         };

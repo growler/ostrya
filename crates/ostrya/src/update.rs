@@ -14,8 +14,8 @@ use ostrya_core::{Checksum, KeyFile, Ref};
 use rustix::io::Errno;
 
 use crate::config::{
-    ConfigEdit, RemoteSource, RepoConfig, remote_group, remote_group_name, remote_keyring_name,
-    repo, valid_remote_name,
+    ConfigEdit, RemoteSource, RepoConfig, remote, remote_group, remote_group_name,
+    remote_keyring_name, repo, valid_remote_name,
 };
 use crate::error::{Error, Result};
 use crate::lock::UpdateLocks;
@@ -663,7 +663,7 @@ impl UpdateGuard {
         let dir = self.repo().remotes_dir().cloned();
         self.with_config_lock(move |root, fsync, dirs| {
             let (config, writer) = read_sources(root, dir.as_ref(), fsync)?;
-            if config.remote(&name).is_some() {
+            if config.section::<remote::Group>(&name).is_some() {
                 return Err(Error::RemoteExists(name));
             }
             let writer = match writer {
@@ -1042,7 +1042,8 @@ impl<'a> Source<'a> {
     ) -> Result<Source<'a>> {
         let (config, writer) = read_sources(root, dir, fsync)?;
         let not_found = || Error::RemoteNotFound(name.to_owned());
-        let file = match config.remote(name).ok_or_else(not_found)?.source() {
+        let section = config.section::<remote::Group>(name);
+        let file = match section.ok_or_else(not_found)?.source() {
             RemoteSource::Config => None,
             RemoteSource::File(file) => Some(file.to_owned()),
         };

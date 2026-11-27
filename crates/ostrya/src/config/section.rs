@@ -1,14 +1,16 @@
 //! The typed reads: the reads of `RepoConfig` and of one section of a named
 //! group.
 
-use std::borrow::Cow;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 
 use ostrya_core::KeyFile;
 
-use super::typed::{OutputOf, ValueOf, lists};
-use super::value::{Value, ValueError, decode_string, encode_string, value_error};
-use super::{Group, Key, RepoConfig, SingleKey};
+use super::typed::{OutputOf, ValueOf, lists, str_eq};
+use super::value::{ConfigPath, Value, ValueError, decode_string, encode_string, value_error};
+use super::{
+    Group, Key, KeyOrigin, KeyPath, RemoteFile, RemoteSource, RepoConfig, SingleKey, remote,
+};
 use crate::error::{Error, Result};
 
 /// The value in effect of a key, and where it comes from.
@@ -149,15 +151,22 @@ impl<G: Group> Value for GroupRef<G> {
     }
 }
 
-/// One section of the named group `G` in `config`.
+/// One section of the named group `G`.
 ///
 /// [`RepoConfig::section`], [`RepoConfig::sections`], and
 /// [`RepoConfig::resolve`] give a section. A read takes a key of the group
 /// `G` alone, and parses the value of the file each time that it is called.
+///
+/// A section of [`remote::Group`] comes from `config` or from a `.conf` file
+/// of the remotes directory, and [`source`](Section::source) names the file.
+/// A section of each other group comes from `config`.
 pub struct Section<'a, G: Group> {
     keyfile: &'a KeyFile,
     /// The group header, `NAME "SECTION"`.
-    header: Cow<'a, str>,
+    header: &'a str,
+    /// The name of the `.conf` file that holds the section, or `None` for
+    /// `config`.
+    file: Option<&'a str>,
     group: PhantomData<fn() -> G>,
 }
 
@@ -165,7 +174,8 @@ impl<G: Group> Clone for Section<'_, G> {
     fn clone(&self) -> Self {
         Section {
             keyfile: self.keyfile,
-            header: self.header.clone(),
+            header: self.header,
+            file: self.file,
             group: PhantomData,
         }
     }
@@ -175,6 +185,7 @@ impl<G: Group> std::fmt::Debug for Section<'_, G> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Section")
             .field("header", &self.header)
+            .field("file", &self.file)
             .finish()
     }
 }
@@ -182,8 +193,12 @@ impl<G: Group> std::fmt::Debug for Section<'_, G> {
 impl<'a, G: Group> Section<'a, G> {
     /// Returns the name of the section: `SECTION` of the header
     /// `NAME "SECTION"`.
-    pub fn name(&self) -> &str {
-        &self.header[G::NAME.len() + 2..self.header.len() - 1]
+    pub fn name(&self) -> &'a str {
+        let header: &'a str = self.header;
+        header
+            .split_once('"')
+            .and_then(|(_, rest)| rest.strip_suffix('"'))
+            .unwrap_or_default()
     }
 
     /// Returns the value in effect of the key `K`: the value of the file, or
@@ -198,7 +213,7 @@ impl<'a, G: Group> Section<'a, G> {
     ///   [`ValueError`] states the text.
     /// - [`Error::InvalidFormat`] if the key is required and absent.
     pub fn get<K: Key<G>>(&self) -> Result<K::Output> {
-        read_in_effect::<G, K>(self.keyfile, &self.header)
+        read_in_effect::<G, K>(self.keyfile, self.header)
     }
 
     /// Returns the value of the key `K` in the file, or `None` if the file
@@ -209,7 +224,7 @@ impl<'a, G: Group> Section<'a, G> {
     /// The error of the value type if the value does not parse.
     /// [`ValueError`] states the text.
     pub fn file_value<K: Key<G>>(&self) -> Result<Option<K::Value>> {
-        read_file::<G, K>(self.keyfile, &self.header)
+        read_file::<G, K>(self.keyfile, self.header)
     }
 
     /// Returns the value in effect of the key `K` and its source, or `None`
@@ -223,7 +238,164 @@ impl<'a, G: Group> Section<'a, G> {
     /// The error of the value type if the value does not parse.
     /// [`ValueError`] states the text.
     pub fn lookup<K: Key<G>>(&self) -> Result<Option<Lookup<K::Value>>> {
-        lookup::<G, K>(self.keyfile, &self.header)
+        lookup::<G, K>(self.keyfile, self.header)
+    }
+}
+
+/// The reads of a remote section.
+impl<'a> Section<'a, remote::Group> {
+    /// Returns a section of [`remote::Group`] over the group `header` of
+    /// `keyfile`, with the source `config`.
+    ///
+    /// The group takes the key names and the value forms of a remote
+    /// section. The trust reader reads a trust group,
+    /// `[ex-ostrya trust "NAME"]`, through such a section. A read of a key
+    /// gives the default of the remote group for an absent key.
+    pub(crate) fn view(keyfile: &'a KeyFile, header: &'a str) -> Section<'a, remote::Group> {
+        Section {
+            keyfile,
+            header,
+            file: None,
+            group: PhantomData,
+        }
+    }
+
+    /// Returns the file that holds the section: `config`, or a `.conf` file
+    /// of the remotes directory.
+    pub fn source(&self) -> RemoteSource<'a> {
+        match self.file {
+            None => RemoteSource::Config,
+            Some(file) => RemoteSource::File(file),
+        }
+    }
+
+    /// Returns the ids of [`remote::MirroredCollectionIds`], or an empty list
+    /// if the key is absent.
+    ///
+    /// The call also refuses an id that is the [`remote::CollectionId`] of
+    /// the section. It reads `collection-id` after the list.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of a read of [`remote::MirroredCollectionIds`].
+    /// - [`Error::Core`] if `collection-id` holds a malformed escape
+    ///   sequence.
+    /// - [`Error::InvalidFormat`] if an id is the `collection-id` of the
+    ///   section. The text is `[remote "NAME"] mirrored-collection-ids holds
+    ///   'ID', the collection-id of the remote`.
+    pub fn mirrored_collection_ids(&self) -> Result<Vec<String>> {
+        let Some(ids) = self.file_value::<remote::MirroredCollectionIds>()? else {
+            return Ok(Vec::new());
+        };
+        let ids = ids.into_ids();
+        if let Some(own) = self.get::<remote::CollectionId>()?
+            && let Some(id) = ids.iter().find(|id| **id == own)
+        {
+            return Err(Error::InvalidFormat(format!(
+                "[{}] {} holds '{id}', the collection-id of the remote",
+                self.header,
+                <remote::MirroredCollectionIds as Key<remote::Group>>::NAME
+            )));
+        }
+        Ok(ids)
+    }
+
+    /// Returns the path of the key `K`, with the source of the section, or
+    /// `None` if the key is absent.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of `K`.
+    pub(crate) fn key_path<K>(&self) -> Result<Option<KeyPath>>
+    where
+        K: Key<remote::Group, Value = ConfigPath>,
+    {
+        Ok(self
+            .file_value::<K>()?
+            .map(|path| self.key_path_of(path.into_string())))
+    }
+
+    /// Returns the entries of [`remote::GpgKeyPath`] as paths with the source
+    /// of the section.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of [`remote::GpgKeyPath`].
+    #[cfg(feature = "verify-gpg")]
+    pub(crate) fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>> {
+        Ok(self
+            .get::<remote::GpgKeyPath>()?
+            .into_entries()
+            .into_iter()
+            .map(|entry| self.key_path_of(entry))
+            .collect())
+    }
+
+    /// Returns `value`, a path of a key of this section, with the source of
+    /// the section.
+    fn key_path_of(&self, value: String) -> KeyPath {
+        KeyPath {
+            value: PathBuf::from(value),
+            origin: match self.file {
+                None => KeyOrigin::Config,
+                Some(_) => KeyOrigin::RemotesFile,
+            },
+        }
+    }
+
+    /// Returns the inline trusted key of the sign-api engine `engine`: the
+    /// key `verification-ENGINE-key`, or `None` if the key is absent or the
+    /// port has no key type for the engine.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn verification_key(&self, engine: &str) -> Result<Option<String>> {
+        match engine {
+            "ed25519" => self.get::<remote::VerificationEd25519Key>(),
+            "spki" => self.get::<remote::VerificationSpkiKey>(),
+            _ => Ok(None),
+        }
+    }
+
+    /// Returns the path of the file of trusted keys of the sign-api engine
+    /// `engine`: the key `verification-ENGINE-file`, with the source of the
+    /// section, or `None` if the key is absent or the port has no key type
+    /// for the engine.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>> {
+        match engine {
+            "ed25519" => self.key_path::<remote::VerificationEd25519File>(),
+            "spki" => self.key_path::<remote::VerificationSpkiFile>(),
+            _ => Ok(None),
+        }
+    }
+
+    /// Returns the names of the keys of the section, in the order of the
+    /// file.
+    pub(crate) fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let keyfile: &'a KeyFile = self.keyfile;
+        keyfile.keys(self.header)
+    }
+
+    /// Returns the raw text of the key `K`, or `None` if the key is absent.
+    pub(crate) fn raw_value<K: Key<remote::Group>>(&self) -> Option<&'a str> {
+        const {
+            assert!(
+                lists(<remote::Group as Group>::KEYS, K::NAME),
+                "the key is not in the key list of its group"
+            )
+        };
+        let keyfile: &'a KeyFile = self.keyfile;
+        keyfile.get_value(self.header, K::NAME)
+    }
+
+    /// Returns `true` if the section sets the key `K`.
+    pub(crate) fn contains<K: Key<remote::Group>>(&self) -> bool {
+        self.raw_value::<K>().is_some()
     }
 }
 
@@ -296,8 +468,13 @@ impl RepoConfig {
         lookup::<K::Group, K>(&self.keyfile, <K as SingleKey>::Group::NAME)
     }
 
-    /// Returns the section `name` of the named group `G` in `config`, or
-    /// `None` if `config` has no such section.
+    /// Returns the section `name` of the named group `G`, or `None` if no
+    /// source has such a section.
+    ///
+    /// A section of [`remote::Group`] comes from `config`, or else from the
+    /// first `.conf` file of the remotes directory that holds it, in the
+    /// order of [`sections`](RepoConfig::sections). A section of each other
+    /// group comes from `config`.
     ///
     /// The call gives `None` for an empty `name` and for a `name` that
     /// holds `"`. [`sections`](RepoConfig::sections) skips the headers of
@@ -308,39 +485,52 @@ impl RepoConfig {
             return None;
         }
         let header = section_header::<G>(name);
-        if !self.keyfile.has_group(&header) {
-            return None;
-        }
-        Some(Section {
-            keyfile: &self.keyfile,
-            header: Cow::Owned(header),
-            group: PhantomData,
+        self.sources::<G>().find_map(|(keyfile, file)| {
+            if !keyfile.has_group(&header) {
+                return None;
+            }
+            let header = keyfile.groups().find(|group| *group == header)?;
+            Some(Section {
+                keyfile,
+                header,
+                file,
+                group: PhantomData,
+            })
         })
     }
 
-    /// Returns each section of the named group `G` in `config`, in the order
-    /// of the file.
+    /// Returns each section of the named group `G`.
+    ///
+    /// The sections of `config` come first, in the order of the file. For
+    /// [`remote::Group`], the sections of each `.conf` file of the remotes
+    /// directory follow: the files in the byte order of their names, and the
+    /// sections of each file in the order of the file. The `.conf` files
+    /// give no section of another group.
     ///
     /// The call skips a header of the group whose section name is empty or
     /// holds `"`, for example `[NAME ""]` or `[NAME "a" "b"]`.
     pub fn sections<G: Group>(&self) -> impl Iterator<Item = Section<'_, G>> {
         const { assert!(G::NAMED, "a single group has no section") };
-        let keyfile = &self.keyfile;
-        keyfile.groups().filter_map(move |header| {
-            section_name::<G>(header)?;
-            Some(Section {
-                keyfile,
-                header: Cow::Borrowed(header),
-                group: PhantomData,
+        self.sources::<G>().flat_map(|(keyfile, file)| {
+            keyfile.groups().filter_map(move |header| {
+                section_name::<G>(header)?;
+                Some(Section {
+                    keyfile,
+                    header,
+                    file,
+                    group: PhantomData,
+                })
             })
         })
     }
 
     /// Returns the section that `reference` names.
     ///
+    /// The call finds the section as [`section`](RepoConfig::section) does.
+    ///
     /// # Errors
     ///
-    /// [`Error::InvalidFormat`] if `config` has no such section. A name that
+    /// [`Error::InvalidFormat`] if no source has such a section. A name that
     /// holds `"` names no section, as [`section`](RepoConfig::section)
     /// states.
     pub fn resolve<G: Group>(&self, reference: &GroupRef<G>) -> Result<Section<'_, G>> {
@@ -350,6 +540,18 @@ impl RepoConfig {
                 section_header::<G>(reference.name())
             ))
         })
+    }
+
+    /// Returns the key files that hold the sections of the group `G`, each
+    /// with the name of its `.conf` file, or `None` for `config`.
+    fn sources<G: Group>(&self) -> impl Iterator<Item = (&KeyFile, Option<&str>)> {
+        let is_remote = const { str_eq(G::NAME, <remote::Group as Group>::NAME) };
+        let files: &[RemoteFile] = if is_remote { &self.remote_files } else { &[] };
+        std::iter::once((&self.keyfile, None)).chain(
+            files
+                .iter()
+                .map(|file| (&file.keyfile, Some(file.name.as_str()))),
+        )
     }
 }
 

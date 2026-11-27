@@ -11483,8 +11483,8 @@ fn a_malformed_pull_branches_fails_before_the_first_request() {
 
 /// The message of [`Error::InvalidFormat`] for the `pull-branches` entry
 /// `r*:x` of the remote `origin`.
-const BAD_PULL_BRANCHES: &str = "[remote \"origin\"] pull-branches: malformed receive \
-     pattern 'r*:x': a remote part is one remote or '*'";
+const BAD_PULL_BRANCHES: &str = "[remote \"origin\"] pull-branches holds a malformed entry: \
+     malformed receive pattern 'r*:x': a remote part is one remote or '*'";
 
 /// The pull parses `branches` before it resolves the endpoint, also with
 /// `pull-branches`, so a malformed value is the error of a pull from a remote

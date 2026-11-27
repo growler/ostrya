@@ -7,23 +7,25 @@
 //!   and [`resolve`](RepoConfig::resolve) give the sections of a named group.
 //! - The modules [`repo`], [`archive`], [`ex_integrity`], and [`ex_ostrya`]
 //!   hold one key type for each key that the port reads in `[core]`,
-//!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`.
+//!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`. The module [`remote`]
+//!   holds the key types of `[remote "NAME"]`.
 //! - [`Key`], [`Group`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait of
 //!   a group of a library user.
 //! - [`config_group!`](crate::config_group) defines a group and its keys.
 //! - [`Value`] is the text form of a value, and [`ValueError`] is its parse
 //!   error. The value types [`LockTimeout`], [`FreeSpacePercent`],
-//!   [`CollectionIdValue`], and [`RemotesConfigPath`] hold a checked value.
+//!   [`CollectionIdValue`], [`RemotesConfigPath`], [`ConfigPath`],
+//!   [`KeyringPaths`], and [`CollectionIdList`] hold a checked value.
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
 //! - [`Section`] reads one section of a named group, and [`GroupRef`] names
-//!   a section. [`Lookup`] gives a value and its source.
+//!   a section. [`Lookup`] gives a value and its source. A section of
+//!   [`remote::Group`] comes from `config` or from a `.conf` file of the
+//!   remotes directory.
 //! - [`ConfigEdit`] and [`SectionMut`] edit the document of `config` through
 //!   the key types.
-//! - [`Remote`] reads the keys of one `[remote "<name>"]` section, of
-//!   `config` or of a `.conf` file of the remotes directory.
 //! - [`RemoteSource`] names the file that holds a remote.
 //! - [`Repo::write_config`] writes an edited config back to the repository.
 //! - [`valid_remote_name`] checks a remote name.
@@ -102,9 +104,9 @@ pub use section::{GroupRef, Lookup, Section};
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
-    CollectionIdValue, FreeSpacePercent, LockTimeout, RemotesConfigPath, Value, ValueError,
-    decode_bool, decode_integer, decode_string, decode_string_list, encode_bool, encode_integer,
-    encode_string, encode_string_list,
+    CollectionIdList, CollectionIdValue, ConfigPath, FreeSpacePercent, KeyringPaths, LockTimeout,
+    RemotesConfigPath, Value, ValueError, decode_bool, decode_integer, decode_string,
+    decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
 };
 
 const CORE: &str = "core";
@@ -336,6 +338,428 @@ crate::__config_group! {
     }
 }
 
+crate::__config_group! {
+    @builtin
+    /// The keys of the `[remote "NAME"]` group.
+    ///
+    /// A remote section comes from `config` or from a `.conf` file of the
+    /// remotes directory of the handle. [`RepoConfig::section`] and
+    /// [`RepoConfig::sections`] give the sections of both sources, and
+    /// [`Section::source`] names the file of a section. The group is open: a
+    /// key that the group does not list is valid, and the port does not read
+    /// it.
+    ///
+    /// A trust group, `[ex-ostrya trust "NAME"]`, takes the key names of a
+    /// remote section. The key types [`GpgVerify`](remote::GpgVerify),
+    /// [`GpgKeyPath`](remote::GpgKeyPath),
+    /// [`SignVerify`](remote::SignVerify),
+    /// [`VerificationEd25519Key`](remote::VerificationEd25519Key),
+    /// [`VerificationEd25519File`](remote::VerificationEd25519File),
+    /// [`VerificationSpkiKey`](remote::VerificationSpkiKey), and
+    /// [`VerificationSpkiFile`](remote::VerificationSpkiFile) are the keys
+    /// that the two groups share.
+    ///
+    /// The key type [`SignVerify`](remote::SignVerify) has the name of its
+    /// value type [`config::SignVerify`](SignVerify). A glob import of
+    /// `ostrya::config` and of this module makes the name ambiguous, so name
+    /// one of them by its path.
+    ///
+    /// # Paths
+    ///
+    /// The keys `gpgkeypath`, `verification-ENGINE-file`, `tls-ca-path`,
+    /// `tls-client-cert-path`, `tls-client-key-path`, and `push-token-file`
+    /// name files. A path is absolute, or relative to a base:
+    ///
+    /// - A relative path in `config` is relative to the repository root. This
+    ///   applies to a remote and to a trust group.
+    /// - A relative path in a `.conf` file of the remotes directory is relative
+    ///   to that directory.
+    ///
+    /// A read of each of these keys refuses a relative path with a `..`
+    /// component. An absolute path with a `..` component is not refused. The
+    /// readers do not expand `~`. A read of the file follows a symlink at
+    /// each component of the path, also to a path outside the repository. It
+    /// opens the file with `O_NONBLOCK`, and then refuses each file that is
+    /// not a regular file, so a FIFO, a device, or a socket at the path fails
+    /// the read. A directory entry of `gpgkeypath` is the exception, as
+    /// [`GpgKeyPath`](remote::GpgKeyPath) states.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{RemoteSource, RepoConfig, remote};
+    ///
+    /// let cfg = RepoConfig::parse(
+    ///     "[core]\nrepo_version=1\nmode=bare\n\
+    ///      [remote \"origin\"]\nurl=https://example.com/repo\ngpg-verify=false\n",
+    /// )?;
+    /// let origin = cfg.section::<remote::Group>("origin").unwrap();
+    /// assert_eq!(origin.name(), "origin");
+    /// assert_eq!(origin.source(), RemoteSource::Config);
+    /// assert_eq!(
+    ///     origin.get::<remote::Url>()?.as_deref(),
+    ///     Some("https://example.com/repo")
+    /// );
+    /// assert!(!origin.get::<remote::GpgVerify>()?);
+    /// assert!(!origin.get::<remote::TlsPermissive>()?);
+    ///
+    /// let names: Vec<&str> = cfg.sections::<remote::Group>().map(|s| s.name()).collect();
+    /// assert_eq!(names, ["origin"]);
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub group remote = named "remote" {
+        /// The base URL of the objects and the refs.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        Url: Option<String> = "url";
+        /// The URL of the content objects.
+        ///
+        /// A remote sets this key if the URL differs from `url`. The key has
+        /// no default. A read gives [`Error::Core`] if the value holds a
+        /// malformed escape sequence.
+        ContentUrl: Option<String> = "contenturl";
+        /// The URL of a metalink for this remote.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        Metalink: Option<String> = "metalink";
+        /// The refs of a pull that names no ref.
+        ///
+        /// A pull with no ref also takes the refs of the summary that
+        /// [`PullBranches`] selects. [`PullBranches`] states the rules of the
+        /// two keys together. The key has no default. A read gives
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        Branches: Option<Vec<String>> = "branches";
+        /// The collection id of this remote.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        CollectionId: Option<String> = "collection-id";
+        /// The collections that the remote serves from `refs/mirrors/ID/`, in
+        /// the order of the key.
+        ///
+        /// The summary of such a remote lists the refs of each of these
+        /// collections in `ostree.summary.collection-map`. The key does not
+        /// need `collection-id`. An id that occurs again counts one time. The
+        /// key is an ostrya extension.
+        ///
+        /// The key has no default.
+        /// [`Section::mirrored_collection_ids`] gives an empty list for an
+        /// absent key, and also refuses an id that is the [`CollectionId`] of
+        /// the section. A read gives [`Error::InvalidFormat`] if the list
+        /// holds no id or holds an id that fails the collection-id rule, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        MirroredCollectionIds: Option<CollectionIdList> = "mirrored-collection-ids";
+        /// `true` if a pull verifies the GPG signatures of commits.
+        ///
+        /// The default is `true` in a remote group. In a trust group, the
+        /// value of an absent key is `false`. A read gives [`Error::Core`] if
+        /// the value is not a boolean.
+        GpgVerify: bool = "gpg-verify", default true;
+        /// `true` if a pull verifies the GPG signature of the summary.
+        ///
+        /// The default is `false`. A read gives [`Error::Core`] if the value
+        /// is not a boolean.
+        GpgVerifySummary: bool = "gpg-verify-summary", default false;
+        /// More trusted GPG keyrings.
+        ///
+        /// The remote also trusts the keyring `REMOTE.trustedkeys.gpg` of the
+        /// repository, or of the remotes directory when the repository holds
+        /// no such file, and the system trusted set. The read takes the raw
+        /// value of the key and does not decode the escape sequences of the
+        /// key file, so `\s` is two characters of a path. A `;` separates the
+        /// entries. The read removes one empty entry at the end of the list
+        /// and keeps each other empty entry, so an empty value gives one empty
+        /// entry. The default is the empty list.
+        ///
+        /// Each entry is a keyring file or a directory of keyring files, by
+        /// the rules of the [paths](self#paths) of a remote. The GPG verifier
+        /// refuses an empty entry, because it cannot read it. It opens an
+        /// entry as a file first, and lists the entry if it is a directory.
+        /// In a directory, it reads each member that the listing gives as a
+        /// regular file. It skips a symlink, a subdirectory, a FIFO, a
+        /// socket, and a device, and opens no such member. It also skips a
+        /// member that is absent or is not a regular file at its open. It
+        /// skips a file that does not hold the bytes `-----BEGIN PGP` and
+        /// that is a GnuPG keybox or is not a whole OpenPGP packet stream. It
+        /// refuses each other file that it cannot read whole as a keyring.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if an entry is a relative
+        /// path with a `..` component.
+        GpgKeyPath: KeyringPaths = "gpgkeypath", default KeyringPaths::default();
+        /// The sign-api engines that verify the commits of this remote.
+        ///
+        /// The value type is [`config::SignVerify`](super::SignVerify), and
+        /// the default is `Off`. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        SignVerify: super::SignVerify = "sign-verify", default super::SignVerify::Off;
+        /// The sign-api engines that verify the summary of this remote.
+        ///
+        /// The value type is [`config::SignVerify`](super::SignVerify), and
+        /// the default is `Off`. A pull reads this key alone for the summary.
+        /// `sign-verify=false` does not turn off a summary verification that
+        /// this key asks for. A read gives [`Error::Core`] if the value holds
+        /// a malformed escape sequence.
+        SignVerifySummary: super::SignVerify = "sign-verify-summary",
+            default super::SignVerify::Off;
+        /// The inline trusted key of the `ed25519` engine.
+        ///
+        /// The value holds exactly one base64 key. The key has no default. A
+        /// read gives [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        VerificationEd25519Key: Option<String> = "verification-ed25519-key";
+        /// The path of a file of trusted keys of the `ed25519` engine.
+        ///
+        /// The file holds one base64 key on each line. A pull and the receive
+        /// side read the path by the rules of the [paths](self#paths) of a
+        /// remote. The key has no default. A read gives
+        /// [`Error::InvalidFormat`] if the value is a relative path with a
+        /// `..` component, and [`Error::Core`] if the value holds a malformed
+        /// escape sequence.
+        VerificationEd25519File: Option<ConfigPath> = "verification-ed25519-file";
+        /// The inline trusted key of the `spki` engine.
+        ///
+        /// The value holds exactly one key. The key has no default. A read
+        /// gives [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        VerificationSpkiKey: Option<String> = "verification-spki-key";
+        /// The path of a file of trusted keys of the `spki` engine.
+        ///
+        /// The file holds PEM `PUBLIC KEY` blocks. A pull and the receive
+        /// side read the path by the rules of the [paths](self#paths) of a
+        /// remote. The key has no default. A read gives
+        /// [`Error::InvalidFormat`] if the value is a relative path with a
+        /// `..` component, and [`Error::Core`] if the value holds a malformed
+        /// escape sequence.
+        VerificationSpkiFile: Option<ConfigPath> = "verification-spki-file";
+        /// The name of the trust group `[ex-ostrya trust "NAME"]` whose keys
+        /// check the commits of each pull from this remote.
+        ///
+        /// With the key, the group sets the commit checks of the pull, and
+        /// the summary keys of this section set the summary check.
+        /// [`PullTrust::from_remote`](crate::verify::PullTrust::from_remote)
+        /// states the rules and the refusals.
+        /// [`PullOptions::trust_group`](crate::PullOptions::trust_group) wins
+        /// over the key, and a pull with that field does not read the key.
+        /// The key is an ostrya extension. The `ostree` command keeps it and
+        /// ignores it.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        Trust: Option<String> = "trust";
+        /// A PEM file of trust anchors for TLS.
+        ///
+        /// The anchors replace the trust store of the host. A pull and a push
+        /// read the path by the rules of the [paths](self#paths) of a remote.
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is a relative path with a `..` component, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        TlsCaPath: Option<ConfigPath> = "tls-ca-path";
+        /// The PEM client certificate chain.
+        ///
+        /// The client presents this chain to the remote. A pull and a push
+        /// read the path by the rules of the [paths](self#paths) of a remote.
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is a relative path with a `..` component, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        TlsClientCertPath: Option<ConfigPath> = "tls-client-cert-path";
+        /// The PEM private key of the client.
+        ///
+        /// The key belongs to the chain of [`TlsClientCertPath`]. A pull and a
+        /// push read the path by the rules of the [paths](self#paths) of a
+        /// remote. The key has no default. A read gives
+        /// [`Error::InvalidFormat`] if the value is a relative path with a
+        /// `..` component, and [`Error::Core`] if the value holds a malformed
+        /// escape sequence.
+        TlsClientKeyPath: Option<ConfigPath> = "tls-client-key-path";
+        /// `true` if the TLS chain verification is off.
+        ///
+        /// The default is `false`. A pull from a remote that sets the key
+        /// accepts the certificate chain as presented and keeps the host name
+        /// check.
+        ///
+        /// `ostrya::endpoint::resolve_push` refuses an `https://` address of
+        /// a remote that sets the key. A push to an
+        /// `http://` address uses no TLS and ignores the key. The transport of
+        /// a push accepts each trust setting that its caller gives, so this
+        /// refusal is the policy of the remote key alone.
+        ///
+        /// A read gives [`Error::Core`] if the value is not a boolean.
+        TlsPermissive: bool = "tls-permissive", default false;
+        /// The `http://`, `socks5://`, or `socks5h://` proxy URL of an HTTP
+        /// pull and of an HTTP push.
+        ///
+        /// An HTTP pull from this remote and an HTTP push to it connect
+        /// through this proxy. If the value is empty, the key counts as
+        /// absent, and the pull or the push reads the proxy environment
+        /// variables. A pull or a push that uses the key connects through the
+        /// proxy for every origin and ignores `no_proxy`.
+        ///
+        /// The read keeps white space at the end of the value. An HTTP pull
+        /// and an HTTP push refuse a non-empty value with white space at its
+        /// start or end. A push and a pull over ssh do not read the key.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        Proxy: Option<String> = "proxy";
+        /// The push address of this remote.
+        ///
+        /// If the key is absent and `url` is an `http://` or an `https://`
+        /// URL, a push uses `url`. The key has no default. A read gives
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        PushUrl: Option<String> = "push-url";
+        /// The pull address of this remote.
+        ///
+        /// The value is an ssh address, an `http://` or `https://` URL, or the
+        /// `s3://BUCKET[/PREFIX]` address of a bucket repository. If the key
+        /// is set, a pull from this remote uses it and ignores `url`. The key
+        /// is an ostrya extension, and the `ostree` command does not read it.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        PullUrl: Option<String> = "pull-url";
+        /// The selector of the refs that a push with no refspec sends.
+        ///
+        /// The key is an ostrya extension. The value is a `;` list of ref
+        /// patterns, the entries of a [`ReceiveSelector`]. An entry has one
+        /// of these forms, with `*` and `**` in the name part:
+        ///
+        /// - `NAME` -- the local refs that `NAME` matches.
+        /// - `REMOTE:NAME` -- the refs of the remote `REMOTE` that `NAME`
+        ///   matches.
+        /// - `@ID:NAME` -- the refs of the collection `ID` that `NAME`
+        ///   matches.
+        ///
+        /// An entry that starts with `!` is an exclusion. The selector
+        /// selects a ref when a positive entry matches it, and no exclusion
+        /// matches it. If the list has no positive entry, each ref that no
+        /// exclusion matches is selected. Thus an empty value selects each
+        /// ref. The order of the entries has no effect. Pass the `[core]
+        /// collection-id` of the repository as `own` to
+        /// [`ReceiveSelector::matches`]: `@OWN:NAME` then matches the local
+        /// ref `NAME`.
+        ///
+        /// `Repo::push` reads no config key for its refs. The `ostrya push`
+        /// command reads this key when it gets no refspec.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// an entry is not a valid ref pattern, and [`Error::Core`] if the
+        /// value holds a malformed escape sequence.
+        PushBranches: Option<ReceiveSelector> = "push-branches";
+        /// The selector of the summary refs that a pull with no ref takes.
+        ///
+        /// The key is an ostrya extension. The value is a `;` list of ref
+        /// patterns, the entries of a [`ReceiveSelector`]. An entry has one
+        /// of these forms, with `*` and `**` in the name part:
+        ///
+        /// - `NAME` -- the local refs that `NAME` matches.
+        /// - `REMOTE:NAME` -- the refs of the remote `REMOTE` that `NAME`
+        ///   matches.
+        /// - `@ID:NAME` -- the refs of the collection `ID` that `NAME`
+        ///   matches.
+        ///
+        /// An entry that starts with `!` is an exclusion. The selector
+        /// selects a ref when a positive entry matches it, and no exclusion
+        /// matches it. If the list has no positive entry, each ref that no
+        /// exclusion matches is selected. Thus an empty value selects each
+        /// ref. The order of the entries has no effect.
+        ///
+        /// The selector matches the refs of the summary of the remote. A ref
+        /// of the ref list of the summary is the ref `NAME`, and a ref of the
+        /// entry of `ID` in `ostree.summary.collection-map` is the ref
+        /// `@ID:NAME`. The own id of the match is the
+        /// `ostree.summary.collection-id` of the summary, so `@ID:NAME` of
+        /// that id matches the ref `NAME` of the ref list. A pattern
+        /// `REMOTE:NAME` matches no ref of the summary.
+        ///
+        /// [`Repo::pull`](crate::Repo::pull) reads this key when
+        /// [`refs`](crate::PullOptions::refs) is empty and
+        /// [`MIRROR`](crate::PullFlags::MIRROR) is not set. The pull takes
+        /// each ref of [`Branches`] and each ref of the summary that this key
+        /// selects. The refs of `branches` come first, in the order of the
+        /// key, and then the selected refs, in the order of the summary. A
+        /// name `NAME` of `branches` and a selected ref `NAME` of the ref list
+        /// of the summary are one target, and the pull takes it one time.
+        ///
+        /// If the remote has no summary, the pull fails, also when `branches`
+        /// holds refs. If no ref of the summary matches, the pull takes the
+        /// refs of `branches`, and it fails if `branches` holds no ref.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// an entry is not a valid ref pattern, and [`Error::Core`] if the
+        /// value holds a malformed escape sequence.
+        PullBranches: Option<ReceiveSelector> = "pull-branches";
+        /// The ssh command line of this remote.
+        ///
+        /// A push to this remote and a pull over ssh from it run this command.
+        /// The ssh transport splits it at ASCII white space, with no quoting
+        /// rule. The key has no default. A read gives [`Error::Core`] if the
+        /// value holds a malformed escape sequence.
+        SshCommand: Option<String> = "ssh-command";
+        /// The remote command of a push.
+        ///
+        /// The remote side of a push to this remote runs this command. The
+        /// remote shell parses it. The key has no default. A read gives
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        ReceiveCommand: Option<String> = "receive-command";
+        /// The remote command of a pull over ssh.
+        ///
+        /// The remote side of a pull over ssh from this remote runs this
+        /// command. The remote shell parses it. The key has no default. A read
+        /// gives [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        SendCommand: Option<String> = "send-command";
+        /// The token file of an HTTP push.
+        ///
+        /// The first line of the file is the token of an HTTP push to this
+        /// remote. The push reads the path by the rules of the
+        /// [paths](self#paths) of a remote. The key has no default. A read
+        /// gives [`Error::InvalidFormat`] if the value is a relative path
+        /// with a `..` component, and [`Error::Core`] if the value holds a
+        /// malformed escape sequence.
+        PushTokenFile: Option<ConfigPath> = "push-token-file";
+        /// The Basic credential name of an HTTP push.
+        ///
+        /// The token of [`PushTokenFile`] is the password. If the key is
+        /// absent, the push sends the token as a bearer token. The key has no
+        /// default. A read gives [`Error::Core`] if the value holds a
+        /// malformed escape sequence.
+        PushUser: Option<String> = "push-user";
+        /// The region of the signature of each request to the `s3://` address
+        /// of this remote.
+        ///
+        /// The key is an ostrya extension.
+        /// [`resolve_pull`](crate::endpoint::resolve_pull) states the order of
+        /// the sources of the region. The key has no default. A read gives
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        S3Region: Option<String> = "s3-region";
+        /// The `http://` or `https://` URL of the S3 server of the `s3://`
+        /// address of this remote.
+        ///
+        /// The key is an ostrya extension. The key has no default. A read
+        /// gives [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        S3Endpoint: Option<String> = "s3-endpoint";
+        /// The addressing style of the bucket of the `s3://` address of this
+        /// remote, `path` or `virtual`.
+        ///
+        /// The key is an ostrya extension. The read gives the value as
+        /// written. A pull refuses each other value. The key has no default.
+        /// A read gives [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        S3Addressing: Option<String> = "s3-addressing";
+        /// The profile of the shared AWS files for the `s3://` address of this
+        /// remote.
+        ///
+        /// The key is an ostrya extension. A profile that this key names turns
+        /// off the key pair, the region, and the endpoint of the environment.
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        S3Profile: Option<String> = "s3-profile";
+    }
+}
+
 /// A parsed repository configuration.
 ///
 /// The type holds the [`KeyFile`] parsed from `<repo>/config`. It reads the
@@ -343,9 +767,9 @@ crate::__config_group! {
 ///
 /// The type also holds the `[remote "<name>"]` groups of the `.conf` files of
 /// the remotes directory of the handle, [`Repo::remotes_dir`]. The open reads
-/// these files with `config`. [`remotes`](RepoConfig::remotes) and
-/// [`remote`](RepoConfig::remote) give the remotes of both sources.
-/// [`keyfile`](RepoConfig::keyfile) gives `config` alone.
+/// these files with `config`. [`section`](RepoConfig::section) and
+/// [`sections`](RepoConfig::sections) of [`remote::Group`] give the remotes of
+/// both sources. [`keyfile`](RepoConfig::keyfile) gives `config` alone.
 ///
 /// [`get`](RepoConfig::get), [`file_value`](RepoConfig::file_value), and
 /// [`lookup`](RepoConfig::lookup) read one key of a single group through its
@@ -362,8 +786,9 @@ crate::__config_group! {
 /// - `[ex-integrity]`: the keys of [`ex_integrity`].
 ///   [`fsverity`](RepoConfig::fsverity) gives the value in effect of
 ///   `fsverity`, with its default from `composefs`.
-/// - `[remote "<name>"]`: one section for each remote, read through
-///   [`Remote`].
+/// - `[remote "<name>"]`: the keys of [`remote`], one section for each
+///   remote. [`Section::mirrored_collection_ids`] also refuses an id that is
+///   the `collection-id` of the remote.
 /// - `[ex-ostrya]`: the keys of [`ex_ostrya`], which are ostrya extensions.
 ///   [`gc_weak_references`](RepoConfig::gc_weak_references) also refuses a
 ///   list with no positive entry.
@@ -391,7 +816,6 @@ pub struct RepoConfig {
     mode: RepoMode,
     repo_version: i64,
     collection_id: Option<String>,
-    remotes: Vec<String>,
     remote_files: Vec<RemoteFile>,
 }
 
@@ -633,20 +1057,11 @@ impl RepoConfig {
 
         let collection_id = keyfile.get_string(CORE, "collection-id")?;
 
-        // A repeated group header merges into one group during parsing, so
-        // each remote name appears once already.
-        let remotes: Vec<String> = keyfile
-            .groups()
-            .filter_map(remote_group_name)
-            .map(str::to_owned)
-            .collect();
-
         Ok(RepoConfig {
             keyfile,
             mode,
             repo_version,
             collection_id,
-            remotes,
             remote_files: Vec::new(),
         })
     }
@@ -667,16 +1082,17 @@ impl RepoConfig {
         base: &Path,
         files: Vec<RemoteFile>,
     ) -> Result<RepoConfig> {
-        let mut seen: HashMap<String, Option<usize>> = self
-            .remotes
-            .iter()
-            .map(|name| (name.clone(), None))
+        // A repeated group header merges into one group during parsing, so
+        // each source gives each name once.
+        let mut seen: HashMap<&str, Option<usize>> = self
+            .keyfile
+            .groups()
+            .filter_map(remote_group_name)
+            .map(|name| (name, None))
             .collect();
         for (index, file) in files.iter().enumerate() {
-            // A repeated group header merges into one group during parsing,
-            // so one file gives each name once.
             for name in file.keyfile.groups().filter_map(remote_group_name) {
-                if let Some(other) = seen.insert(name.to_owned(), Some(index)) {
+                if let Some(other) = seen.insert(name, Some(index)) {
                     let other = match other {
                         None => CONFIG_FILE.to_owned(),
                         Some(other) => base.join(&files[other].name).display().to_string(),
@@ -686,7 +1102,6 @@ impl RepoConfig {
                         base.join(&file.name).display()
                     )));
                 }
-                self.remotes.push(name.to_owned());
             }
         }
         self.remote_files = files;
@@ -718,38 +1133,6 @@ impl RepoConfig {
     /// Returns the `[core] collection-id` of the repository, if it is set.
     pub fn collection_id(&self) -> Option<&str> {
         self.collection_id.as_deref()
-    }
-
-    /// Returns the names of the remotes.
-    ///
-    /// The names of `config` come first, in the order of their sections.
-    /// Then come the names of each `.conf` file of the remotes directory, in
-    /// the byte order of the file names, and in the order of the sections of
-    /// each file.
-    pub fn remotes(&self) -> impl Iterator<Item = &str> {
-        self.remotes.iter().map(String::as_str)
-    }
-
-    /// Returns the accessor of one remote, or `None` if no source has its
-    /// section.
-    ///
-    /// [`Remote::source`] gives the file that holds the section.
-    pub fn remote(&self, name: &str) -> Option<Remote<'_>> {
-        let group = remote_group(name);
-        let (keyfile, source) = if self.keyfile.has_group(&group) {
-            (&self.keyfile, RemoteSource::Config)
-        } else {
-            let file = self
-                .remote_files
-                .iter()
-                .find(|file| file.keyfile.has_group(&group))?;
-            (&file.keyfile, RemoteSource::File(&file.name))
-        };
-        Some(Remote {
-            keyfile,
-            group,
-            source,
-        })
     }
 
     /// Returns the parsed text of the `.conf` file `file` of the remotes
@@ -1003,660 +1386,6 @@ pub(crate) fn remote_keyring_name(remote: &str) -> String {
     format!("{remote}.trustedkeys.gpg")
 }
 
-/// A typed accessor for one `[remote "<name>"]` section.
-///
-/// A trust group, `[ex-ostrya trust "NAME"]`, takes the key names of a remote
-/// section. A pull from a remote with the key [`trust`](Remote::trust), a pull
-/// with [`PullOptions::trust_group`](crate::PullOptions::trust_group), and the
-/// receive side read a trust group through this type.
-///
-/// # Paths
-///
-/// The keys `gpgkeypath`, `verification-ENGINE-file`, `tls-ca-path`,
-/// `tls-client-cert-path`, `tls-client-key-path`, and `push-token-file` name
-/// files. A path is absolute, or relative to a base:
-///
-/// - A relative path in `config` is relative to the repository root. This
-///   applies to a remote and to a trust group.
-/// - A relative path in a `.conf` file of the remotes directory is relative
-///   to that directory.
-///
-/// The accessor of each of these keys refuses a relative path with a `..`
-/// component. An absolute path with a `..` component is not refused. The
-/// readers do not expand `~`. A read follows a symlink at each component of
-/// the path, also to a path outside the repository. It opens the file with
-/// `O_NONBLOCK`, and then refuses each file that is not a regular file, so
-/// a FIFO, a device, or a socket at the path fails the read. A directory
-/// entry of `gpgkeypath` is the exception, as
-/// [`gpgkeypath`](Remote::gpgkeypath) states.
-#[derive(Debug, Clone)]
-pub struct Remote<'a> {
-    keyfile: &'a KeyFile,
-    group: String,
-    source: RemoteSource<'a>,
-}
-
-impl<'a> Remote<'a> {
-    /// Returns the accessors of a remote section over another group of
-    /// `keyfile`. The group takes the key names and the value forms of a
-    /// remote section.
-    pub(crate) fn view(keyfile: &'a KeyFile, group: String) -> Remote<'a> {
-        Remote {
-            keyfile,
-            group,
-            source: RemoteSource::Config,
-        }
-    }
-
-    /// Returns the file that holds the section: `config`, or a `.conf` file
-    /// of the remotes directory.
-    pub fn source(&self) -> RemoteSource<'a> {
-        self.source
-    }
-}
-
-impl Remote<'_> {
-    /// Returns the `url` key: the base URL of the objects and the refs.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn url(&self) -> Result<Option<String>> {
-        self.string("url")
-    }
-
-    /// Returns the `contenturl` key: the URL of the content objects.
-    ///
-    /// A remote sets this key if the URL differs from `url`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn contenturl(&self) -> Result<Option<String>> {
-        self.string("contenturl")
-    }
-
-    /// Returns the `metalink` key: the URL of a metalink for this remote.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn metalink(&self) -> Result<Option<String>> {
-        self.string("metalink")
-    }
-
-    /// Returns `true` if a pull verifies the GPG signatures of commits.
-    ///
-    /// The key is `gpg-verify`, and the default is `true`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn gpg_verify(&self) -> Result<bool> {
-        Ok(self.gpg_verify_key()?.unwrap_or(true))
-    }
-
-    /// Returns the value of the `gpg-verify` key, or `None` if the key is
-    /// absent.
-    pub(crate) fn gpg_verify_key(&self) -> Result<Option<bool>> {
-        Ok(self.keyfile.get_bool(&self.group, "gpg-verify")?)
-    }
-
-    /// Returns `true` if a pull verifies the GPG signature of the summary.
-    ///
-    /// The key is `gpg-verify-summary`, and the default is `false`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn gpg_verify_summary(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(&self.group, "gpg-verify-summary")?
-            .unwrap_or(false))
-    }
-
-    /// Returns the `gpgkeypath` entries: more trusted GPG keyrings.
-    ///
-    /// The remote also trusts the keyring `<remote>.trustedkeys.gpg` of the
-    /// repository, or of the remotes directory when the repository holds no
-    /// such file, and the system trusted set. The call reads the raw value of
-    /// the key and does not decode the escape sequences of the key file, so
-    /// `\s` is two characters of a path. A `;` separates the entries. The call
-    /// removes one empty entry at the end of the list and keeps each other
-    /// empty entry, so an empty value gives one empty entry. If the key is
-    /// absent, the list is empty.
-    ///
-    /// Each entry is a keyring file or a directory of keyring files, by the
-    /// rules of [`Remote#paths`]. The GPG verifier refuses an empty entry,
-    /// because it cannot read it. It opens an entry as a file first, and lists
-    /// the entry if it is a directory. In a directory, it reads each member
-    /// that the listing gives as a regular file. It skips a symlink, a
-    /// subdirectory, a FIFO, a socket, and a device, and opens no such
-    /// member. It also skips a member that is absent or is not a regular file
-    /// at its open. It skips a file that does not hold the bytes
-    /// `-----BEGIN PGP` and that is a GnuPG keybox or is not a whole OpenPGP
-    /// packet stream. It refuses each other file that it cannot read whole as
-    /// a keyring.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidFormat`] if an entry is a relative path with a `..`
-    /// component.
-    pub fn gpgkeypath(&self) -> Result<Vec<String>> {
-        let Some(raw) = self.get("gpgkeypath") else {
-            return Ok(Vec::new());
-        };
-        let mut entries: Vec<String> = raw.split(';').map(str::to_owned).collect();
-        if entries.len() > 1 && entries.last().is_some_and(String::is_empty) {
-            entries.pop();
-        }
-        for entry in &entries {
-            self.check_path("gpgkeypath", entry)?;
-        }
-        Ok(entries)
-    }
-
-    /// Returns the `gpgkeypath` entries of [`gpgkeypath`](Remote::gpgkeypath)
-    /// as paths with the source of the section.
-    #[cfg(feature = "verify-gpg")]
-    pub(crate) fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>> {
-        Ok(self
-            .gpgkeypath()?
-            .into_iter()
-            .map(|entry| self.key_path_of(entry))
-            .collect())
-    }
-
-    /// Returns the path that the key `key` names, with the source of the
-    /// section, or `None` if the key is absent. The call refuses a value as
-    /// [`path_string`](Remote::path_string) does.
-    pub(crate) fn key_path(&self, key: &str) -> Result<Option<KeyPath>> {
-        Ok(self.path_string(key)?.map(|value| self.key_path_of(value)))
-    }
-
-    /// Returns `value`, a path of a key of this section, with the source of
-    /// the section.
-    fn key_path_of(&self, value: String) -> KeyPath {
-        KeyPath {
-            value: PathBuf::from(value),
-            origin: match self.source {
-                RemoteSource::Config => KeyOrigin::Config,
-                RemoteSource::File(_) => KeyOrigin::RemotesFile,
-            },
-        }
-    }
-
-    /// Returns the sign-api engines that verify the commits of this remote.
-    ///
-    /// The key is `sign-verify`, and the default is [`SignVerify::Off`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn sign_verify(&self) -> Result<SignVerify> {
-        Ok(parse_sign_verify(self.string("sign-verify")?.as_deref()))
-    }
-
-    /// Returns the sign-api engines that verify the summary of this remote.
-    ///
-    /// The key is `sign-verify-summary`, and the default is
-    /// [`SignVerify::Off`]. The call reads this key alone. `sign-verify=false`
-    /// does not turn off a summary verification that this key asks for.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn sign_verify_summary(&self) -> Result<SignVerify> {
-        Ok(parse_sign_verify(
-            self.string("sign-verify-summary")?.as_deref(),
-        ))
-    }
-
-    /// Returns the inline trusted key of one sign-api engine.
-    ///
-    /// The key is `verification-<engine>-key`. It holds exactly one key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn verification_key(&self, engine: &str) -> Result<Option<String>> {
-        self.string(&format!("verification-{engine}-key"))
-    }
-
-    /// Returns the path of a file of trusted keys for one sign-api engine.
-    ///
-    /// The key is `verification-<engine>-file`. The form of the file depends
-    /// on the engine:
-    ///
-    /// - `ed25519`: the file holds one base64 key on each line.
-    /// - `spki`: the file holds PEM `PUBLIC KEY` blocks.
-    ///
-    /// A pull and the receive side read the path by the rules of
-    /// [`Remote#paths`].
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is a relative path with a `..`
-    ///   component.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn verification_file(&self, engine: &str) -> Result<Option<String>> {
-        self.path_string(&format!("verification-{engine}-file"))
-    }
-
-    /// Returns the `trust` key: the name of the trust group
-    /// `[ex-ostrya trust "NAME"]` whose keys check the commits of each pull
-    /// from this remote.
-    ///
-    /// With the key, the group sets the commit checks of the pull, and the
-    /// summary keys of this section set the summary check.
-    /// [`PullTrust::from_remote`](crate::verify::PullTrust::from_remote)
-    /// states the rules and the refusals.
-    /// [`PullOptions::trust_group`](crate::PullOptions::trust_group) wins over
-    /// the key, and a pull with that field does not read the key. The key is
-    /// an ostrya extension. The `ostree` command keeps it and ignores it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn trust(&self) -> Result<Option<String>> {
-        self.string("trust")
-    }
-
-    /// Returns the `collection-id` of this remote, if it is set.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn collection_id(&self) -> Result<Option<String>> {
-        self.string("collection-id")
-    }
-
-    /// Returns the `mirrored-collection-ids` key: the collections that the
-    /// remote serves from `refs/mirrors/<id>/`, in the order of the key.
-    ///
-    /// The summary of such a remote lists the refs of each of these
-    /// collections in `ostree.summary.collection-map`. The key does not need
-    /// `collection-id`. An absent key gives an empty list. An id that occurs
-    /// again counts one time. The key is an ostrya extension.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::Core`] if the value of the key or of `collection-id` holds
-    ///   a malformed escape sequence.
-    /// - The errors of [`check_mirrored_collection_ids`], with the
-    ///   `collection-id` of this remote.
-    pub fn mirrored_collection_ids(&self) -> Result<Vec<String>> {
-        let Some(ids) = self
-            .keyfile
-            .get_string_list(&self.group, MIRRORED_COLLECTION_IDS)?
-        else {
-            return Ok(Vec::new());
-        };
-        check_mirrored_collection_ids(self.collection_id()?.as_deref(), ids)
-    }
-
-    /// Returns the `branches` key: the refs of a pull that names no ref.
-    ///
-    /// A pull with no ref also takes the refs of the summary that the key
-    /// `pull-branches` selects. [`pull_branches`](Remote::pull_branches)
-    /// states the rules of the two keys together.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn branches(&self) -> Result<Option<Vec<String>>> {
-        self.keyfile
-            .get_string_list(&self.group, "branches")
-            .map_err(Error::from)
-    }
-
-    /// Returns the selector of the summary refs that a pull with no ref
-    /// takes, or `None` if the key is absent.
-    ///
-    /// The key is `pull-branches`, and it is an ostrya extension. The value is
-    /// a `;` list of ref patterns, the entries of a [`ReceiveSelector`]. An
-    /// entry has one of these forms, with `*` and `**` in the name part:
-    ///
-    /// - `NAME` -- the local refs that `NAME` matches.
-    /// - `REMOTE:NAME` -- the refs of the remote `REMOTE` that `NAME`
-    ///   matches.
-    /// - `@ID:NAME` -- the refs of the collection `ID` that `NAME` matches.
-    ///
-    /// An entry that starts with `!` is an exclusion. The selector selects a
-    /// ref when a positive entry matches it, and no exclusion matches it. If
-    /// the list has no positive entry, each ref that no exclusion matches is
-    /// selected. Thus an empty value selects each ref. The order of the
-    /// entries has no effect.
-    ///
-    /// The selector matches the refs of the summary of the remote. A ref of
-    /// the ref list of the summary is the ref `NAME`, and a ref of the entry
-    /// of `ID` in `ostree.summary.collection-map` is the ref `@ID:NAME`. The
-    /// own id of the match is the `ostree.summary.collection-id` of the
-    /// summary, so `@ID:NAME` of that id matches the ref `NAME` of the ref
-    /// list. A pattern `REMOTE:NAME` matches no ref of the summary.
-    ///
-    /// [`Repo::pull`](crate::Repo::pull) reads this key when
-    /// [`refs`](crate::PullOptions::refs) is empty and
-    /// [`MIRROR`](crate::PullFlags::MIRROR) is not set. The pull takes each
-    /// ref of [`branches`](Remote::branches) and each ref of the summary that
-    /// this key selects. The refs of `branches` come first, in the order of
-    /// the key, and then the selected refs, in the order of the summary. A
-    /// name `NAME` of `branches` and a selected ref `NAME` of the ref list of
-    /// the summary are one target, and the pull takes it one time.
-    ///
-    /// If the remote has no summary, the pull fails, also when `branches`
-    /// holds refs. If no ref of the summary matches, the pull takes the refs
-    /// of `branches`, and it fails if `branches` holds no ref.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if an entry is not a valid ref pattern. The
-    ///   text names the section, the key, and the entry.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn pull_branches(&self) -> Result<Option<ReceiveSelector>> {
-        read_selector(self.keyfile, &self.group, "pull-branches")
-    }
-
-    /// Returns the `tls-ca-path` key: a PEM file of trust anchors for TLS.
-    ///
-    /// The anchors replace the trust store of the host. A pull and a push read
-    /// the path by the rules of [`Remote#paths`].
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is a relative path with a `..`
-    ///   component.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn tls_ca_path(&self) -> Result<Option<String>> {
-        self.path_string("tls-ca-path")
-    }
-
-    /// Returns the `tls-client-cert-path` key: the PEM client certificate
-    /// chain.
-    ///
-    /// The client presents this chain to the remote. A pull and a push read
-    /// the path by the rules of [`Remote#paths`].
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is a relative path with a `..`
-    ///   component.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn tls_client_cert_path(&self) -> Result<Option<String>> {
-        self.path_string("tls-client-cert-path")
-    }
-
-    /// Returns the `tls-client-key-path` key: the PEM private key of the
-    /// client.
-    ///
-    /// The key belongs to the chain of
-    /// [`tls_client_cert_path`](Remote::tls_client_cert_path). A pull and a
-    /// push read the path by the rules of [`Remote#paths`].
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is a relative path with a `..`
-    ///   component.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn tls_client_key_path(&self) -> Result<Option<String>> {
-        self.path_string("tls-client-key-path")
-    }
-
-    /// Returns `true` if `tls-permissive` turns off the TLS chain verification.
-    ///
-    /// The default is `false`. A pull from a remote that sets the key accepts
-    /// the certificate chain as presented and keeps the host name check.
-    ///
-    /// `ostrya::endpoint::resolve_push` refuses an `https://`
-    /// address of a remote that sets the key. A push to an `http://` address
-    /// uses no TLS and ignores the key. The transport of a push accepts each
-    /// trust setting that its caller gives, so this refusal is the policy of
-    /// the remote key alone.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn tls_permissive(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(&self.group, "tls-permissive")?
-            .unwrap_or(false))
-    }
-
-    /// Returns the `push-url` key: the push address of this remote.
-    ///
-    /// If the key is absent and `url` is an `http://` or an `https://` URL, a
-    /// push uses `url`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn push_url(&self) -> Result<Option<String>> {
-        self.string("push-url")
-    }
-
-    /// Returns the selector of the refs that a push with no refspec sends, or
-    /// `None` if the key is absent.
-    ///
-    /// The key is `push-branches`, and it is an ostrya extension. The value is
-    /// a `;` list of ref patterns, the entries of a [`ReceiveSelector`]. An
-    /// entry has one of these forms, with `*` and `**` in the name part:
-    ///
-    /// - `NAME` -- the local refs that `NAME` matches.
-    /// - `REMOTE:NAME` -- the refs of the remote `REMOTE` that `NAME`
-    ///   matches.
-    /// - `@ID:NAME` -- the refs of the collection `ID` that `NAME` matches.
-    ///
-    /// An entry that starts with `!` is an exclusion. The selector selects a
-    /// ref when a positive entry matches it, and no exclusion matches it. If
-    /// the list has no positive entry, each ref that no exclusion matches is
-    /// selected. Thus an empty value selects each ref. The order of the
-    /// entries has no effect. Pass the `[core] collection-id` of the
-    /// repository as `own` to [`ReceiveSelector::matches`]: `@OWN:NAME` then
-    /// matches the local ref `NAME`.
-    ///
-    /// `Repo::push` reads no config key for its refs.
-    /// The `ostrya push` command reads this key when it gets no refspec.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if an entry is not a valid ref pattern. The
-    ///   text names the section, the key, and the entry.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn push_branches(&self) -> Result<Option<ReceiveSelector>> {
-        read_selector(self.keyfile, &self.group, "push-branches")
-    }
-
-    /// Returns the `ssh-command` key: the ssh command line of this remote.
-    ///
-    /// A push to this remote and a pull over ssh from it run this command. The
-    /// ssh transport splits it at ASCII white space, with no quoting rule.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn ssh_command(&self) -> Result<Option<String>> {
-        self.string("ssh-command")
-    }
-
-    /// Returns the `receive-command` key: the remote command of a push.
-    ///
-    /// The remote side of a push to this remote runs this command. The remote
-    /// shell parses it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn receive_command(&self) -> Result<Option<String>> {
-        self.string("receive-command")
-    }
-
-    /// Returns the `push-token-file` key: the token file of an HTTP push.
-    ///
-    /// The first line of the file is the token of an HTTP push to this remote.
-    /// The push reads the path by the rules of [`Remote#paths`].
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is a relative path with a `..`
-    ///   component.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn push_token_file(&self) -> Result<Option<String>> {
-        self.path_string("push-token-file")
-    }
-
-    /// Returns the `push-user` key: the Basic credential name of an HTTP push.
-    ///
-    /// The token of [`push_token_file`](Remote::push_token_file) is the
-    /// password. If the key is absent, the push sends the token as a bearer
-    /// token.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn push_user(&self) -> Result<Option<String>> {
-        self.string("push-user")
-    }
-
-    /// Returns the `pull-url` key: the pull address of this remote.
-    ///
-    /// The value is an ssh address, an `http://` or `https://` URL, or the
-    /// `s3://BUCKET[/PREFIX]` address of a bucket repository. If the key is
-    /// set, a pull from this remote uses it and ignores `url`. The key is an
-    /// ostrya extension, and the `ostree` command does not read it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn pull_url(&self) -> Result<Option<String>> {
-        self.string("pull-url")
-    }
-
-    /// Returns the `s3-region` key: the region of the signature of each
-    /// request to the `s3://` address of this remote.
-    ///
-    /// The key is an ostrya extension. [`resolve_pull`](crate::endpoint::resolve_pull)
-    /// states the order of the sources of the region.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn s3_region(&self) -> Result<Option<String>> {
-        self.string("s3-region")
-    }
-
-    /// Returns the `s3-endpoint` key: the `http://` or `https://` URL of the
-    /// S3 server of the `s3://` address of this remote.
-    ///
-    /// The key is an ostrya extension.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn s3_endpoint(&self) -> Result<Option<String>> {
-        self.string("s3-endpoint")
-    }
-
-    /// Returns the `s3-addressing` key: the addressing style of the bucket of
-    /// the `s3://` address of this remote, `path` or `virtual`.
-    ///
-    /// The key is an ostrya extension. The call returns the value as written.
-    /// A pull refuses each other value.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn s3_addressing(&self) -> Result<Option<String>> {
-        self.string("s3-addressing")
-    }
-
-    /// Returns the `s3-profile` key: the profile of the shared AWS files for
-    /// the `s3://` address of this remote.
-    ///
-    /// The key is an ostrya extension. A profile that this key names turns
-    /// off the key pair, the region, and the endpoint of the environment.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn s3_profile(&self) -> Result<Option<String>> {
-        self.string("s3-profile")
-    }
-
-    /// Returns the `send-command` key: the remote command of a pull over ssh.
-    ///
-    /// The remote side of a pull over ssh from this remote runs this command.
-    /// The remote shell parses it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn send_command(&self) -> Result<Option<String>> {
-        self.string("send-command")
-    }
-
-    /// Returns the `proxy` key: the `http://`, `socks5://`, or `socks5h://`
-    /// proxy URL of an HTTP pull and of an HTTP push.
-    ///
-    /// An HTTP pull from this remote and an HTTP push to it connect through
-    /// this proxy. If the value is empty, the key counts as absent, and the
-    /// pull or the push reads the proxy environment variables. A pull or a
-    /// push that uses the key connects through the proxy for every origin and
-    /// ignores `no_proxy`.
-    ///
-    /// The call keeps white space at the end of the value. An HTTP pull and an
-    /// HTTP push refuse a non-empty value with white space at its start or
-    /// end. A push and a pull over ssh do not read the key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn proxy(&self) -> Result<Option<String>> {
-        self.string("proxy")
-    }
-
-    /// Returns the raw value of any key in this remote section.
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.keyfile.get_value(&self.group, key)
-    }
-
-    /// Returns the names of the keys of this section, in file order.
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
-        self.keyfile.keys(&self.group)
-    }
-
-    fn string(&self, key: &str) -> Result<Option<String>> {
-        self.keyfile
-            .get_string(&self.group, key)
-            .map_err(Error::from)
-    }
-
-    /// Returns the value of the key `key`, which names a path. The call
-    /// refuses a relative path with a `..` component with
-    /// [`Error::InvalidFormat`].
-    fn path_string(&self, key: &str) -> Result<Option<String>> {
-        let value = self.string(key)?;
-        if let Some(value) = &value {
-            self.check_path(key, value)?;
-        }
-        Ok(value)
-    }
-
-    /// Refuses `value`, a path of the key `key`, if it is a relative path with
-    /// a `..` component.
-    fn check_path(&self, key: &str, value: &str) -> Result<()> {
-        if relative_with_parent(Path::new(value)) {
-            return Err(Error::InvalidFormat(format!(
-                "[{}] {key} {value} has a `..` component, which a relative path in a config \
-                 cannot have",
-                self.group
-            )));
-        }
-        Ok(())
-    }
-}
-
 /// Reads a `sign-verify` or `sign-verify-summary` value. The value is a
 /// boolean in the key-file spelling, or a list of engine names that `,` or `;`
 /// separates.
@@ -1678,57 +1407,6 @@ fn parse_sign_verify(raw: Option<&str>) -> SignVerify {
         return SignVerify::Off;
     }
     SignVerify::Engines(engines)
-}
-
-/// The key of a remote that lists the collections that it mirrors.
-const MIRRORED_COLLECTION_IDS: &str = "mirrored-collection-ids";
-
-/// Checks the ids `ids` of a `mirrored-collection-ids` value of a remote
-/// whose `collection-id` is `own`, and returns them in order, with each id
-/// that occurs again removed.
-///
-/// # Errors
-///
-/// [`Error::InvalidFormat`] if `ids` is empty, if an id fails the
-/// collection-id rule ([`is_collection_id`](crate::is_collection_id)) or is
-/// longer than 255 bytes, or if an id is `own`.
-pub fn check_mirrored_collection_ids(own: Option<&str>, ids: Vec<String>) -> Result<Vec<String>> {
-    if ids.is_empty() {
-        return Err(Error::InvalidFormat(format!(
-            "{MIRRORED_COLLECTION_IDS} holds no collection id"
-        )));
-    }
-    let mut out: Vec<String> = Vec::with_capacity(ids.len());
-    for id in ids {
-        if !ostrya_core::is_valid_collection_id(&id) {
-            return Err(Error::InvalidFormat(format!(
-                "{MIRRORED_COLLECTION_IDS}: invalid collection id: '{id}'"
-            )));
-        }
-        if Some(id.as_str()) == own {
-            return Err(Error::InvalidFormat(format!(
-                "{MIRRORED_COLLECTION_IDS}: {id} is the collection-id of the remote"
-            )));
-        }
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    Ok(out)
-}
-
-/// Reads the `;` list of ref patterns of `[group] key`, or `None` if the key
-/// is absent. The error text of a bad entry names the group and the key.
-fn read_selector(keyfile: &KeyFile, group: &str, key: &str) -> Result<Option<ReceiveSelector>> {
-    let Some(entries) = keyfile.get_string_list(group, key)? else {
-        return Ok(None);
-    };
-    ReceiveSelector::parse(entries.iter().map(String::as_str))
-        .map(Some)
-        .map_err(|err| match err {
-            Error::InvalidFormat(m) => Error::InvalidFormat(format!("[{group}] {key}: {m}")),
-            other => other,
-        })
 }
 
 /// Returns the key-file group name of a remote: `remote "<name>"`.
@@ -1797,6 +1475,12 @@ pub(crate) mod tests {
 
     const ARCHIVE_CONFIG: &str = "[core]\nrepo_version=1\nmode=archive-z2\n";
 
+    /// Returns the names of the remote sections of `cfg`, in the order of
+    /// [`RepoConfig::sections`].
+    fn remote_names(cfg: &RepoConfig) -> Vec<&str> {
+        cfg.sections::<remote::Group>().map(|s| s.name()).collect()
+    }
+
     #[test]
     fn valid_remote_name_takes_the_names_the_tool_takes() {
         for name in ["_", "1o", "a..b", "\u{e9}", "origin"] {
@@ -1813,7 +1497,7 @@ pub(crate) mod tests {
         assert_eq!(cfg.mode(), RepoMode::Archive);
         assert_eq!(cfg.repo_version(), 1);
         assert_eq!(cfg.collection_id(), None);
-        assert_eq!(cfg.remotes().count(), 0);
+        assert_eq!(remote_names(&cfg).len(), 0);
     }
 
     #[test]
@@ -2063,8 +1747,8 @@ pub(crate) mod tests {
             "[core]\nrepo_version=1\nmode=bare\n[remote \"origin\"]\nurl=http://a/\n",
         )
         .unwrap();
-        let origin = cfg.remote("origin").unwrap();
-        assert!(origin.push_branches().unwrap().is_none());
+        let origin = cfg.section::<remote::Group>("origin").unwrap();
+        assert!(origin.get::<remote::PushBranches>().unwrap().is_none());
     }
 
     #[test]
@@ -2075,9 +1759,9 @@ pub(crate) mod tests {
                  url=http://a/\npush-branches={value}\n"
             ))
             .unwrap()
-            .remote("origin")
+            .section::<remote::Group>("origin")
             .unwrap()
-            .push_branches()
+            .get::<remote::PushBranches>()
         };
         let sel = read("apps/**;!apps/b;@org.example.X:**;@org.example.Own:**")
             .unwrap()
@@ -2108,8 +1792,8 @@ pub(crate) mod tests {
              branches=main;\n",
         )
         .unwrap();
-        let origin = cfg.remote("origin").unwrap();
-        assert!(origin.pull_branches().unwrap().is_none());
+        let origin = cfg.section::<remote::Group>("origin").unwrap();
+        assert!(origin.get::<remote::PullBranches>().unwrap().is_none());
     }
 
     #[test]
@@ -2120,9 +1804,9 @@ pub(crate) mod tests {
                  url=http://a/\npull-branches={value}\n"
             ))
             .unwrap()
-            .remote("origin")
+            .section::<remote::Group>("origin")
             .unwrap()
-            .pull_branches()
+            .get::<remote::PullBranches>()
         };
         let sel = read("apps/**;!apps/b;@org.example.X:**").unwrap().unwrap();
         let own = Some("org.example.Own");
@@ -2185,28 +1869,31 @@ pub(crate) mod tests {
                     gpg-verify=false\n\n\
                     [remote \"withkey\"]\nurl=https://ex2.com/r\ncollection-id=org.ex.C\n";
         let cfg = RepoConfig::parse(text).unwrap();
-        assert_eq!(cfg.remotes().collect::<Vec<_>>(), ["origin", "withkey"]);
+        assert_eq!(remote_names(&cfg), ["origin", "withkey"]);
 
-        let origin = cfg.remote("origin").unwrap();
+        let origin = cfg.section::<remote::Group>("origin").unwrap();
         assert_eq!(
-            origin.url().unwrap().as_deref(),
+            origin.get::<remote::Url>().unwrap().as_deref(),
             Some("https://example.com/repo")
         );
-        assert!(!origin.gpg_verify().unwrap());
-        assert!(!origin.gpg_verify_summary().unwrap());
-        assert_eq!(origin.get("branches"), Some("main;"));
-        assert_eq!(origin.branches().unwrap(), Some(vec!["main".to_owned()]));
-        assert!(!origin.tls_permissive().unwrap());
-        assert_eq!(origin.tls_ca_path().unwrap(), None);
-
-        let withkey = cfg.remote("withkey").unwrap();
-        assert!(withkey.gpg_verify().unwrap()); // default true
+        assert!(!origin.get::<remote::GpgVerify>().unwrap());
+        assert!(!origin.get::<remote::GpgVerifySummary>().unwrap());
+        assert_eq!(origin.raw_value::<remote::Branches>(), Some("main;"));
         assert_eq!(
-            withkey.collection_id().unwrap().as_deref(),
+            origin.get::<remote::Branches>().unwrap(),
+            Some(vec!["main".to_owned()])
+        );
+        assert!(!origin.get::<remote::TlsPermissive>().unwrap());
+        assert_eq!(origin.get::<remote::TlsCaPath>().unwrap(), None);
+
+        let withkey = cfg.section::<remote::Group>("withkey").unwrap();
+        assert!(withkey.get::<remote::GpgVerify>().unwrap()); // default true
+        assert_eq!(
+            withkey.get::<remote::CollectionId>().unwrap().as_deref(),
             Some("org.ex.C")
         );
 
-        assert!(cfg.remote("absent").is_none());
+        assert!(cfg.section::<remote::Group>("absent").is_none());
     }
 
     /// Returns a remote file `name` with the text `text`.
@@ -2239,9 +1926,13 @@ pub(crate) mod tests {
     #[test]
     fn remotes_list_config_first_then_each_file_in_group_order() {
         let cfg = config_with_files();
-        assert_eq!(cfg.remotes().collect::<Vec<_>>(), ["origin", "z", "y", "x"]);
+        assert_eq!(remote_names(&cfg), ["origin", "z", "y", "x"]);
         assert_eq!(
-            cfg.remote("y").unwrap().url().unwrap().as_deref(),
+            cfg.section::<remote::Group>("y")
+                .unwrap()
+                .get::<remote::Url>()
+                .unwrap()
+                .as_deref(),
             Some("https://y")
         );
     }
@@ -2249,16 +1940,160 @@ pub(crate) mod tests {
     #[test]
     fn remote_source_is_config_or_the_file_name() {
         let cfg = config_with_files();
-        assert_eq!(cfg.remote("origin").unwrap().source(), RemoteSource::Config);
         assert_eq!(
-            cfg.remote("z").unwrap().source(),
+            cfg.section::<remote::Group>("origin").unwrap().source(),
+            RemoteSource::Config
+        );
+        assert_eq!(
+            cfg.section::<remote::Group>("z").unwrap().source(),
             RemoteSource::File("a.conf")
         );
         assert_eq!(
-            cfg.remote("x").unwrap().source(),
+            cfg.section::<remote::Group>("x").unwrap().source(),
             RemoteSource::File("b.conf")
         );
-        assert!(cfg.remote("absent").is_none());
+        assert!(cfg.section::<remote::Group>("absent").is_none());
+    }
+
+    #[test]
+    fn section_and_resolve_find_a_remote_of_a_conf_file() {
+        let cfg = config_with_files();
+        let y = cfg.section::<remote::Group>("y").unwrap();
+        assert_eq!(y.name(), "y");
+        assert_eq!(y.source(), RemoteSource::File("a.conf"));
+        assert_eq!(
+            y.get::<remote::Url>().unwrap().as_deref(),
+            Some("https://y")
+        );
+        let x = cfg
+            .resolve(&GroupRef::<remote::Group>::new("x").unwrap())
+            .unwrap();
+        assert_eq!(x.source(), RemoteSource::File("b.conf"));
+        assert_eq!(
+            x.get::<remote::Url>().unwrap().as_deref(),
+            Some("https://x")
+        );
+        let origin = cfg
+            .resolve(&GroupRef::<remote::Group>::new("origin").unwrap())
+            .unwrap();
+        assert_eq!(origin.source(), RemoteSource::Config);
+        let err = cfg
+            .resolve(&GroupRef::<remote::Group>::new("absent").unwrap())
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the config has no [remote \"absent\"] group"
+        );
+        let sources: Vec<_> = cfg
+            .sections::<remote::Group>()
+            .map(|s| (s.name(), s.source()))
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("origin", RemoteSource::Config),
+                ("z", RemoteSource::File("a.conf")),
+                ("y", RemoteSource::File("a.conf")),
+                ("x", RemoteSource::File("b.conf")),
+            ]
+        );
+    }
+
+    /// The `.conf` files give the sections of the remote group alone: a
+    /// section of another named group in such a file is not a section.
+    #[test]
+    fn a_conf_file_gives_no_section_of_another_group() {
+        crate::config_group! {
+            pub group image = named "ex-image" {
+                Arch: Option<String> = "arch";
+            }
+        }
+        let cfg = RepoConfig::parse(&format!("{ARCHIVE_CONFIG}[ex-image \"c\"]\narch=amd64\n"))
+            .unwrap()
+            .with_remote_files(
+                Path::new("r.d"),
+                vec![remote_file(
+                    "a.conf",
+                    "[ex-image \"f\"]\narch=arm64\n\n[remote \"x\"]\nurl=https://x\n",
+                )],
+            )
+            .unwrap();
+        let names: Vec<_> = cfg.sections::<image::Group>().map(|s| s.name()).collect();
+        assert_eq!(names, ["c"]);
+        assert_eq!(
+            cfg.section::<image::Group>("c")
+                .unwrap()
+                .get::<image::Arch>()
+                .unwrap()
+                .as_deref(),
+            Some("amd64")
+        );
+        assert!(cfg.section::<image::Group>("f").is_none());
+        assert!(
+            cfg.resolve(&GroupRef::<image::Group>::new("f").unwrap())
+                .is_err()
+        );
+        assert_eq!(remote_names(&cfg), ["x"]);
+    }
+
+    /// A remote group with an empty name or with a name that holds `"` is no
+    /// remote section, in `config` and in a `.conf` file.
+    #[test]
+    fn a_remote_name_is_not_empty_and_holds_no_quote() {
+        let cfg = RepoConfig::parse(&format!(
+            "{ARCHIVE_CONFIG}[remote \"\"]\nurl=https://e\n\
+             [remote \"a\" \"b\"]\nurl=https://q\n[remote \"c\"]\nurl=https://c\n"
+        ))
+        .unwrap()
+        .with_remote_files(
+            Path::new("r.d"),
+            vec![remote_file(
+                "a.conf",
+                "[remote \"x\" \"y\"]\nurl=https://f\n\n[remote \"d\"]\nurl=https://d\n",
+            )],
+        )
+        .unwrap();
+        assert_eq!(remote_names(&cfg), ["c", "d"]);
+        assert!(cfg.section::<remote::Group>("").is_none());
+        assert!(cfg.section::<remote::Group>("a\" \"b").is_none());
+        assert!(cfg.section::<remote::Group>("x\" \"y").is_none());
+    }
+
+    /// The trust reader reads a trust group through a remote section.
+    #[test]
+    fn a_view_reads_another_group_as_a_remote_section() {
+        let keyfile = KeyFile::parse(
+            "[ex-ostrya trust \"t\"]\nsign-verify=ed25519\ngpgkeypath=/k.gpg\n\
+             verification-ed25519-key=AAAA\n\
+             [ex-ostrya trust \"g\"]\ngpg-verify=true\n",
+        )
+        .unwrap();
+        let t = Section::view(&keyfile, "ex-ostrya trust \"t\"");
+        assert_eq!(t.name(), "t");
+        assert_eq!(t.source(), RemoteSource::Config);
+        assert_eq!(
+            t.get::<remote::SignVerify>().unwrap(),
+            SignVerify::Engines(vec!["ed25519".to_owned()])
+        );
+        assert_eq!(
+            t.verification_key("ed25519").unwrap().as_deref(),
+            Some("AAAA")
+        );
+        assert_eq!(t.verification_key("other").unwrap(), None);
+        assert_eq!(t.raw_value::<remote::GpgKeyPath>(), Some("/k.gpg"));
+        assert!(t.contains::<remote::GpgKeyPath>());
+        assert!(!t.contains::<remote::Url>());
+        assert_eq!(
+            t.key_names().collect::<Vec<_>>(),
+            ["sign-verify", "gpgkeypath", "verification-ed25519-key"]
+        );
+        // An absent `gpg-verify` is absent in the file. The remote default
+        // applies to `get` alone.
+        assert_eq!(t.file_value::<remote::GpgVerify>().unwrap(), None);
+        assert!(t.get::<remote::GpgVerify>().unwrap());
+        let g = Section::view(&keyfile, "ex-ostrya trust \"g\"");
+        assert_eq!(g.name(), "g");
+        assert_eq!(g.file_value::<remote::GpgVerify>().unwrap(), Some(true));
     }
 
     #[test]
@@ -2310,10 +2145,13 @@ pub(crate) mod tests {
                 )],
             )
             .unwrap();
-        assert_eq!(cfg.remotes().collect::<Vec<_>>(), ["x"]);
-        let remote = cfg.remote("x").unwrap();
-        assert_eq!(remote.url().unwrap().as_deref(), Some("https://2"));
-        assert_eq!(remote.keys().collect::<Vec<_>>(), ["url", "branches"]);
+        assert_eq!(remote_names(&cfg), ["x"]);
+        let remote = cfg.section::<remote::Group>("x").unwrap();
+        assert_eq!(
+            remote.get::<remote::Url>().unwrap().as_deref(),
+            Some("https://2")
+        );
+        assert_eq!(remote.key_names().collect::<Vec<_>>(), ["url", "branches"]);
     }
 
     #[test]
@@ -2329,7 +2167,7 @@ pub(crate) mod tests {
                 )],
             )
             .unwrap();
-        assert_eq!(cfg.remotes().collect::<Vec<_>>(), ["x"]);
+        assert_eq!(remote_names(&cfg), ["x"]);
         assert!(cfg.get::<repo::Fsync>().unwrap());
         assert!(!cfg.keyfile().has_group("ex-ostrya"));
     }
@@ -2352,37 +2190,51 @@ pub(crate) mod tests {
                     verification-ed25519-file=/etc/keys.ed25519\n\
                     gpgkeypath=/etc/one.gpg;/etc/keys.d\n";
         let cfg = RepoConfig::parse(text).unwrap();
-        let remote = cfg.remote("signed").unwrap();
+        let remote = cfg.section::<remote::Group>("signed").unwrap();
         assert_eq!(
-            remote.sign_verify().unwrap(),
+            remote.get::<remote::SignVerify>().unwrap(),
             SignVerify::Engines(vec!["ed25519".to_owned()])
         );
-        assert_eq!(remote.sign_verify_summary().unwrap(), SignVerify::All);
+        assert_eq!(
+            remote.get::<remote::SignVerifySummary>().unwrap(),
+            SignVerify::All
+        );
         assert_eq!(
             remote.verification_key("ed25519").unwrap().as_deref(),
             Some("AAAA")
         );
         assert_eq!(
-            remote.verification_file("ed25519").unwrap().as_deref(),
-            Some("/etc/keys.ed25519")
+            remote.verification_file("ed25519").unwrap(),
+            Some(KeyPath {
+                value: PathBuf::from("/etc/keys.ed25519"),
+                origin: KeyOrigin::Config,
+            })
         );
         assert_eq!(remote.verification_key("spki").unwrap(), None);
         assert_eq!(
-            remote.gpgkeypath().unwrap(),
-            vec!["/etc/one.gpg".to_owned(), "/etc/keys.d".to_owned()]
+            remote.get::<remote::GpgKeyPath>().unwrap().entries(),
+            ["/etc/one.gpg", "/etc/keys.d"]
         );
 
         // The defaults: no sign-api verification and no extra keyring.
-        let plain = cfg.remote("signed").unwrap();
-        assert!(plain.gpg_verify().unwrap());
+        let plain = cfg.section::<remote::Group>("signed").unwrap();
+        assert!(plain.get::<remote::GpgVerify>().unwrap());
         let bare = RepoConfig::parse(
             "[core]\nrepo_version=1\nmode=bare\n\n[remote \"plain\"]\nurl=http://ex/r\n",
         )
         .unwrap();
-        let bare = bare.remote("plain").unwrap();
-        assert_eq!(bare.sign_verify().unwrap(), SignVerify::Off);
-        assert_eq!(bare.sign_verify_summary().unwrap(), SignVerify::Off);
-        assert!(bare.gpgkeypath().unwrap().is_empty());
+        let bare = bare.section::<remote::Group>("plain").unwrap();
+        assert_eq!(bare.get::<remote::SignVerify>().unwrap(), SignVerify::Off);
+        assert_eq!(
+            bare.get::<remote::SignVerifySummary>().unwrap(),
+            SignVerify::Off
+        );
+        assert!(
+            bare.get::<remote::GpgKeyPath>()
+                .unwrap()
+                .entries()
+                .is_empty()
+        );
     }
 
     /// `gpgkeypath` is the raw value split on `;`: no escape is decoded, one
@@ -2407,7 +2259,11 @@ pub(crate) mod tests {
             );
             let cfg = RepoConfig::parse(&text).unwrap();
             assert_eq!(
-                cfg.remote("r").unwrap().gpgkeypath().unwrap(),
+                cfg.section::<remote::Group>("r")
+                    .unwrap()
+                    .get::<remote::GpgKeyPath>()
+                    .unwrap()
+                    .entries(),
                 *want,
                 "gpgkeypath={value}"
             );
@@ -2448,20 +2304,32 @@ pub(crate) mod tests {
                     tls-client-cert-path=/etc/client.pem\ntls-client-key-path=/etc/client.key\n\
                     tls-permissive=true\n";
         let cfg = RepoConfig::parse(text).unwrap();
-        let remote = cfg.remote("secure").unwrap();
+        let remote = cfg.section::<remote::Group>("secure").unwrap();
         assert_eq!(
-            remote.tls_ca_path().unwrap().as_deref(),
+            remote
+                .get::<remote::TlsCaPath>()
+                .unwrap()
+                .as_ref()
+                .map(ConfigPath::as_str),
             Some("/etc/ca.pem")
         );
         assert_eq!(
-            remote.tls_client_cert_path().unwrap().as_deref(),
+            remote
+                .get::<remote::TlsClientCertPath>()
+                .unwrap()
+                .as_ref()
+                .map(ConfigPath::as_str),
             Some("/etc/client.pem")
         );
         assert_eq!(
-            remote.tls_client_key_path().unwrap().as_deref(),
+            remote
+                .get::<remote::TlsClientKeyPath>()
+                .unwrap()
+                .as_ref()
+                .map(ConfigPath::as_str),
             Some("/etc/client.key")
         );
-        assert!(remote.tls_permissive().unwrap());
+        assert!(remote.get::<remote::TlsPermissive>().unwrap());
     }
 
     /// The `proxy` key of a remote section, read as written.
@@ -2481,26 +2349,52 @@ pub(crate) mod tests {
                     [remote \"plain\"]\nurl=http://ex.com/r\n";
         let cfg = RepoConfig::parse(text).unwrap();
         assert_eq!(
-            cfg.remote("set").unwrap().proxy().unwrap().as_deref(),
+            cfg.section::<remote::Group>("set")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap()
+                .as_deref(),
             Some("http://user:pw@proxy.ex.com:3128")
         );
         assert_eq!(
-            cfg.remote("empty").unwrap().proxy().unwrap().as_deref(),
+            cfg.section::<remote::Group>("empty")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap()
+                .as_deref(),
             Some("")
         );
         assert_eq!(
-            cfg.remote("blank").unwrap().proxy().unwrap().as_deref(),
+            cfg.section::<remote::Group>("blank")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap()
+                .as_deref(),
             Some("")
         );
         assert_eq!(
-            cfg.remote("trail").unwrap().proxy().unwrap().as_deref(),
+            cfg.section::<remote::Group>("trail")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap()
+                .as_deref(),
             Some("http://p:1  ")
         );
         assert_eq!(
-            cfg.remote("escape").unwrap().proxy().unwrap().as_deref(),
+            cfg.section::<remote::Group>("escape")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap()
+                .as_deref(),
             Some(" ")
         );
-        assert_eq!(cfg.remote("plain").unwrap().proxy().unwrap(), None);
+        assert_eq!(
+            cfg.section::<remote::Group>("plain")
+                .unwrap()
+                .get::<remote::Proxy>()
+                .unwrap(),
+            None
+        );
     }
 
     /// The push keys and the pull keys of ostrya in a remote section. Each key
@@ -2518,41 +2412,48 @@ pub(crate) mod tests {
                     send-command=/opt/bin/ostrya send -v\n\n\
                     [remote \"plain\"]\nurl=https://ex.com/r\n";
         let cfg = RepoConfig::parse(text).unwrap();
-        let remote = cfg.remote("central").unwrap();
+        let remote = cfg.section::<remote::Group>("central").unwrap();
         assert_eq!(
-            remote.push_url().unwrap().as_deref(),
+            remote.get::<remote::PushUrl>().unwrap().as_deref(),
             Some("ssh://pusher@ex.com/srv/repo")
         );
         assert_eq!(
-            remote.ssh_command().unwrap().as_deref(),
+            remote.get::<remote::SshCommand>().unwrap().as_deref(),
             Some("ssh -o BatchMode=yes")
         );
         assert_eq!(
-            remote.receive_command().unwrap().as_deref(),
+            remote.get::<remote::ReceiveCommand>().unwrap().as_deref(),
             Some("/opt/bin/ostrya receive")
         );
         assert_eq!(
-            remote.push_token_file().unwrap().as_deref(),
+            remote
+                .get::<remote::PushTokenFile>()
+                .unwrap()
+                .as_ref()
+                .map(ConfigPath::as_str),
             Some("/etc/push token")
         );
-        assert_eq!(remote.push_user().unwrap().as_deref(), Some("alice"));
         assert_eq!(
-            remote.pull_url().unwrap().as_deref(),
+            remote.get::<remote::PushUser>().unwrap().as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            remote.get::<remote::PullUrl>().unwrap().as_deref(),
             Some("puller@ex.com:srv/repo")
         );
         assert_eq!(
-            remote.send_command().unwrap().as_deref(),
+            remote.get::<remote::SendCommand>().unwrap().as_deref(),
             Some("/opt/bin/ostrya send -v")
         );
 
-        let plain = cfg.remote("plain").unwrap();
-        assert_eq!(plain.push_url().unwrap(), None);
-        assert_eq!(plain.ssh_command().unwrap(), None);
-        assert_eq!(plain.receive_command().unwrap(), None);
-        assert_eq!(plain.push_token_file().unwrap(), None);
-        assert_eq!(plain.push_user().unwrap(), None);
-        assert_eq!(plain.pull_url().unwrap(), None);
-        assert_eq!(plain.send_command().unwrap(), None);
+        let plain = cfg.section::<remote::Group>("plain").unwrap();
+        assert_eq!(plain.get::<remote::PushUrl>().unwrap(), None);
+        assert_eq!(plain.get::<remote::SshCommand>().unwrap(), None);
+        assert_eq!(plain.get::<remote::ReceiveCommand>().unwrap(), None);
+        assert_eq!(plain.get::<remote::PushTokenFile>().unwrap(), None);
+        assert_eq!(plain.get::<remote::PushUser>().unwrap(), None);
+        assert_eq!(plain.get::<remote::PullUrl>().unwrap(), None);
+        assert_eq!(plain.get::<remote::SendCommand>().unwrap(), None);
     }
 
     /// The key keeps the order of its ids and drops a repeated id. It needs
@@ -2564,7 +2465,7 @@ pub(crate) mod tests {
             let text = format!("[core]\nrepo_version=1\nmode=archive-z2\n\n[remote \"r\"]\n{keys}");
             RepoConfig::parse(&text)
                 .unwrap()
-                .remote("r")
+                .section::<remote::Group>("r")
                 .unwrap()
                 .mirrored_collection_ids()
         };
@@ -2577,17 +2478,39 @@ pub(crate) mod tests {
             ids("collection-id=org.ex.C\nmirrored-collection-ids=org.ex.A\n").unwrap(),
             ["org.ex.A"]
         );
-        for keys in [
-            "mirrored-collection-ids=\n",
-            "mirrored-collection-ids=;\n",
-            "mirrored-collection-ids=org.ex.A;;org.ex.B\n",
-            "mirrored-collection-ids=org/ex\n",
-            "mirrored-collection-ids=1org.ex\n",
-            "collection-id=org.ex.C\nmirrored-collection-ids=org.ex.A;org.ex.C\n",
+        let key = "[remote \"r\"] mirrored-collection-ids";
+        for (keys, reason) in [
+            ("mirrored-collection-ids=\n", "holds no collection id"),
+            (
+                "mirrored-collection-ids=;\n",
+                "holds the invalid collection id ''",
+            ),
+            (
+                "mirrored-collection-ids=org.ex.A;;org.ex.B\n",
+                "holds the invalid collection id ''",
+            ),
+            (
+                "mirrored-collection-ids=org/ex\n",
+                "holds the invalid collection id 'org/ex'",
+            ),
+            (
+                "mirrored-collection-ids=1org.ex\n",
+                "holds the invalid collection id '1org.ex'",
+            ),
+            (
+                "collection-id=org.ex.C\nmirrored-collection-ids=org.ex.A;org.ex.C\n",
+                "holds 'org.ex.C', the collection-id of the remote",
+            ),
+            // The list is parsed before `collection-id` is read.
+            (
+                "collection-id=\\q\nmirrored-collection-ids=org/ex\n",
+                "holds the invalid collection id 'org/ex'",
+            ),
         ] {
             assert!(
-                matches!(ids(keys), Err(Error::InvalidFormat(_))),
-                "{keys:?}"
+                matches!(ids(keys), Err(Error::InvalidFormat(m)) if m == format!("{key} {reason}")),
+                "{keys:?}: {:?}",
+                ids(keys)
             );
         }
     }
@@ -2666,18 +2589,18 @@ pub(crate) mod tests {
             let repo = open(remotes_dir);
             let path = repo
                 .config()
-                .remote("o")
+                .section::<remote::Group>("o")
                 .unwrap()
-                .key_path("tls-ca-path")
+                .key_path::<remote::TlsCaPath>()
                 .unwrap()
                 .unwrap();
             assert_eq!(path.origin, KeyOrigin::RemotesFile);
             assert_eq!(read_located(&path, Some(&repo)), (text.to_owned(), shown));
             let path = repo
                 .config()
-                .remote("c")
+                .section::<remote::Group>("c")
                 .unwrap()
-                .key_path("tls-ca-path")
+                .key_path::<remote::TlsCaPath>()
                 .unwrap()
                 .unwrap();
             assert_eq!(path.origin, KeyOrigin::Config);
@@ -2687,15 +2610,15 @@ pub(crate) mod tests {
             );
         }
         let repo = open(RemotesDir::path(&remotes));
-        let absolute = repo.config().remote("a").unwrap();
-        let path = absolute.key_path("tls-ca-path").unwrap().unwrap();
+        let absolute = repo.config().section::<remote::Group>("a").unwrap();
+        let path = absolute.key_path::<remote::TlsCaPath>().unwrap().unwrap();
         assert_eq!(read_located(&path, Some(&repo)).0, "root");
         let caller = KeyPath::caller(root.join("in.d/k.pem"));
         assert_eq!(read_located(&caller, Some(&repo)).0, "in-repo");
-        let parent = repo.config().remote("p").unwrap();
+        let parent = repo.config().section::<remote::Group>("p").unwrap();
         for result in [
-            parent.tls_ca_path(),
-            parent.key_path("tls-ca-path").map(|_| None),
+            parent.get::<remote::TlsCaPath>(),
+            parent.key_path::<remote::TlsCaPath>().map(|_| None),
         ] {
             assert!(
                 matches!(&result, Err(Error::InvalidFormat(m)) if m == "[remote \"p\"] tls-ca-path \
@@ -2803,6 +2726,51 @@ mod typed_key_tests {
         }
     }
 
+    /// Checks the reads of the key `K` of a remote section with the raw value
+    /// `raw`, which parses to `want`, and with the key absent, which gives
+    /// `default`.
+    fn check_remote_key<K>(raw: &str, want: K::Value, default: Option<K::Value>)
+    where
+        K: Key<remote::Group>,
+        K::Value: Value + PartialEq + Debug + Clone,
+        K::Output: PartialEq + Debug,
+    {
+        let name = K::NAME;
+        let set = RepoConfig::parse(&format!("{BASE}[remote \"r\"]\n{name}={raw}\n")).unwrap();
+        let section = set.section::<remote::Group>("r").unwrap();
+        assert_eq!(
+            section.file_value::<K>().unwrap(),
+            Some(want.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            section.lookup::<K>().unwrap(),
+            Some(Lookup::File(want.clone())),
+            "{name}"
+        );
+        assert_eq!(
+            section.get::<K>().unwrap(),
+            K::output(Some(want.clone())).unwrap(),
+            "{name}"
+        );
+        assert_eq!(K::Value::parse(&want.format()), Ok(want), "{name}");
+
+        let absent = RepoConfig::parse(&format!("{BASE}[remote \"r\"]\nother=1\n")).unwrap();
+        let section = absent.section::<remote::Group>("r").unwrap();
+        assert_eq!(section.file_value::<K>().unwrap(), None, "{name}");
+        assert_eq!(K::default_value(), default, "{name}");
+        assert_eq!(
+            section.lookup::<K>().unwrap(),
+            default.clone().map(Lookup::Default),
+            "{name}"
+        );
+        assert_eq!(
+            section.get::<K>().unwrap(),
+            K::output(default).unwrap(),
+            "{name}"
+        );
+    }
+
     #[test]
     fn the_groups_list_their_keys_in_order() {
         assert_eq!(<repo::Group as Group>::NAME, "core");
@@ -2843,6 +2811,50 @@ mod typed_key_tests {
                 "remotes-config-dir"
             ]
         );
+        assert_eq!(<remote::Group as Group>::NAME, "remote");
+        assert_eq!(
+            <remote::Group as Group>::KEYS,
+            [
+                "url",
+                "contenturl",
+                "metalink",
+                "branches",
+                "collection-id",
+                "mirrored-collection-ids",
+                "gpg-verify",
+                "gpg-verify-summary",
+                "gpgkeypath",
+                "sign-verify",
+                "sign-verify-summary",
+                "verification-ed25519-key",
+                "verification-ed25519-file",
+                "verification-spki-key",
+                "verification-spki-file",
+                "trust",
+                "tls-ca-path",
+                "tls-client-cert-path",
+                "tls-client-key-path",
+                "tls-permissive",
+                "proxy",
+                "push-url",
+                "pull-url",
+                "push-branches",
+                "pull-branches",
+                "ssh-command",
+                "receive-command",
+                "send-command",
+                "push-token-file",
+                "push-user",
+                "s3-region",
+                "s3-endpoint",
+                "s3-addressing",
+                "s3-profile",
+            ]
+        );
+        const { assert!(<remote::Group as Group>::NAMED) };
+        const { assert!(!<remote::Group as Group>::CLOSED) };
+        assert!(<remote::Group as Group>::OVERRIDABLE.is_empty());
+        assert!(<remote::Group as Group>::SETTABLE.is_empty());
         for (named, closed) in [
             (
                 <repo::Group as Group>::NAMED,
@@ -2920,6 +2932,67 @@ mod typed_key_tests {
             RemotesConfigPath::try_from("/etc/r.d").unwrap(),
             None,
         );
+
+        let path = |p: &str| ConfigPath::try_from(p).unwrap();
+        let text_of = |v: &str| v.to_owned();
+        check_remote_key::<remote::Url>("https://h/r", text_of("https://h/r"), None);
+        check_remote_key::<remote::ContentUrl>(r"https://h/\sc", text_of("https://h/ c"), None);
+        check_remote_key::<remote::Metalink>("https://h/m", text_of("https://h/m"), None);
+        check_remote_key::<remote::Branches>("a;b;", text(&["a", "b"]), None);
+        check_remote_key::<remote::CollectionId>("org.ex.C", text_of("org.ex.C"), None);
+        check_remote_key::<remote::MirroredCollectionIds>(
+            "org.ex.A;org.ex.B;org.ex.A",
+            CollectionIdList::try_from(text(&["org.ex.A", "org.ex.B"])).unwrap(),
+            None,
+        );
+        check_remote_key::<remote::GpgVerify>("false", false, Some(true));
+        check_remote_key::<remote::GpgVerifySummary>("1", true, Some(false));
+        check_remote_key::<remote::GpgKeyPath>(
+            r"/a.gpg;k\s.gpg;",
+            KeyringPaths::parse(r"/a.gpg;k\s.gpg").unwrap(),
+            Some(KeyringPaths::default()),
+        );
+        check_remote_key::<remote::SignVerify>(
+            "ed25519",
+            SignVerify::Engines(text(&["ed25519"])),
+            Some(SignVerify::Off),
+        );
+        check_remote_key::<remote::SignVerifySummary>(
+            "true",
+            SignVerify::All,
+            Some(SignVerify::Off),
+        );
+        check_remote_key::<remote::VerificationEd25519Key>("AAAA", text_of("AAAA"), None);
+        check_remote_key::<remote::VerificationEd25519File>("/k", path("/k"), None);
+        check_remote_key::<remote::VerificationSpkiKey>("BBBB", text_of("BBBB"), None);
+        check_remote_key::<remote::VerificationSpkiFile>("k.pem", path("k.pem"), None);
+        check_remote_key::<remote::Trust>("t", text_of("t"), None);
+        check_remote_key::<remote::TlsCaPath>("/ca.pem", path("/ca.pem"), None);
+        check_remote_key::<remote::TlsClientCertPath>(r"c\s.pem", path("c .pem"), None);
+        check_remote_key::<remote::TlsClientKeyPath>("", path(""), None);
+        check_remote_key::<remote::TlsPermissive>("true", true, Some(false));
+        check_remote_key::<remote::Proxy>("http://p:1  ", text_of("http://p:1  "), None);
+        check_remote_key::<remote::PushUrl>("ssh://h/p", text_of("ssh://h/p"), None);
+        check_remote_key::<remote::PullUrl>("s3://b/p", text_of("s3://b/p"), None);
+        check_remote_key::<remote::PushBranches>(
+            "apps/**;!apps/b",
+            ReceiveSelector::parse(["apps/**", "!apps/b"]).unwrap(),
+            None,
+        );
+        check_remote_key::<remote::PullBranches>(
+            "",
+            ReceiveSelector::parse(std::iter::empty::<&str>()).unwrap(),
+            None,
+        );
+        check_remote_key::<remote::SshCommand>("ssh -v", text_of("ssh -v"), None);
+        check_remote_key::<remote::ReceiveCommand>("r", text_of("r"), None);
+        check_remote_key::<remote::SendCommand>("s", text_of("s"), None);
+        check_remote_key::<remote::PushTokenFile>("t.txt", path("t.txt"), None);
+        check_remote_key::<remote::PushUser>("alice", text_of("alice"), None);
+        check_remote_key::<remote::S3Region>("eu-1", text_of("eu-1"), None);
+        check_remote_key::<remote::S3Endpoint>("https://s3", text_of("https://s3"), None);
+        check_remote_key::<remote::S3Addressing>("path", text_of("path"), None);
+        check_remote_key::<remote::S3Profile>("p", text_of("p"), None);
 
         // The required keys of `[core]` are in each config.
         let cfg = RepoConfig::parse(BASE).unwrap();
@@ -3429,6 +3502,36 @@ mod typed_key_tests {
             crate::remotes_dir::from_key(&config_with("ex-ostrya", ""))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    /// A typed read of a remote key names the remote section in a refusal.
+    #[test]
+    fn a_remote_key_refusal_names_the_section() {
+        let read =
+            |line: &str| RepoConfig::parse(&format!("{BASE}[remote \"o\"]\n{line}\n")).unwrap();
+        let cfg = read("pull-branches=apps/**;r*:x");
+        let section = cfg.section::<remote::Group>("o").unwrap();
+        assert_eq!(
+            section
+                .get::<remote::PullBranches>()
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [remote \"o\"] pull-branches holds a malformed entry: malformed \
+             receive pattern 'r*:x': a remote part is one remote or '*'"
+        );
+        let cfg = read("gpgkeypath=/a;../b");
+        let section = cfg.section::<remote::Group>("o").unwrap();
+        assert_eq!(
+            section.get::<remote::GpgKeyPath>().unwrap_err().to_string(),
+            "invalid format: [remote \"o\"] gpgkeypath ../b has a `..` component, which a \
+             relative path in a config cannot have"
+        );
+        let cfg = read("gpg-verify=maybe");
+        let section = cfg.section::<remote::Group>("o").unwrap();
+        assert_eq!(
+            section.get::<remote::GpgVerify>().unwrap_err().to_string(),
+            "keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean"
         );
     }
 

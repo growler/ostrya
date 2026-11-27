@@ -47,6 +47,37 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   the config lock of the guard. Its closure gets a `ConfigEdit`. The call
   writes the file as `UpdateGuard::write_config` does, and an error of the
   closure writes nothing.
+- Breaking: `config::Remote` and its re-export `ostrya::Remote` are
+  removed, with each named getter and `Remote::get`. A remote is a
+  `Section<'_, config::remote::Group>`, and a caller reads each key with
+  `Section::get` and the key type of `config::remote`, for example
+  `section.get::<config::remote::Url>()`. `Section::source` names the file
+  of a remote section. A raw read goes through `RepoConfig::keyfile`. The
+  keys `verification-ed25519-key`, `verification-ed25519-file`,
+  `verification-spki-key`, and `verification-spki-file` have one key type
+  each. The path keys give a `config::ConfigPath`, `gpgkeypath` gives a
+  `config::KeyringPaths`, and `mirrored-collection-ids` gives a
+  `config::CollectionIdList`.
+- Breaking: `RepoConfig::remote` and `RepoConfig::remotes` are removed. A
+  caller uses `RepoConfig::section::<config::remote::Group>(name)` and
+  `RepoConfig::sections::<config::remote::Group>()`. `section`, `sections`,
+  and `resolve` of the remote group read `config` and the `.conf` files of
+  the remotes directory. A remote group with an empty name or with a name
+  that holds `"` is no section: `sections` skips it, and `section` and
+  `resolve` do not find it. `UpdateGuard::set_remote_key` and
+  `UpdateGuard::unset_remote_key` give `Error::RemoteNotFound` for such a
+  name.
+- Breaking: `config::check_mirrored_collection_ids` is removed.
+  `config::CollectionIdList` parses the value, and
+  `Section::mirrored_collection_ids` of a remote section also refuses the
+  `collection-id` of the remote.
+- Breaking: the error texts of a bad value of `pull-branches`,
+  `push-branches`, and `mirrored-collection-ids` change. A bad entry of
+  `pull-branches` or `push-branches` gives `[remote "NAME"] KEY holds a
+  malformed entry: ...`. A bad `mirrored-collection-ids` gives `[remote
+  "NAME"] mirrored-collection-ids holds no collection id`, `... holds the
+  invalid collection id 'ID'`, or `... holds 'ID', the collection-id of the
+  remote`.
 
 ### CLI
 
@@ -55,6 +86,15 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `commit-update-summary=true` and no `auto-update-summary`, they write no
   summary. `ostrya-config(1)` lists `commit-update-summary` under "KEYS
   WITHOUT EFFECT".
+- The refusal of a bad `pull-branches` or `push-branches` entry, and of a
+  bad `mirrored-collection-ids` value of `pull --collection` and of `remote
+  add`, has a new text. The text names the section and the key, for
+  example `[remote "origin"] mirrored-collection-ids holds no collection
+  id`.
+- `remote list`, `remote show-url`, `remote gpg-import`, `remote refs`,
+  `remote summary`, `remote gpg-list-keys`, `push`, and
+  `pull --collection` do not see a remote with an empty name or with a
+  name that holds `"`.
 
 ## [0.16.0] - 2026-11-26
 

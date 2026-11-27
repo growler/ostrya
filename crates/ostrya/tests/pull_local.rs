@@ -3588,7 +3588,10 @@ fn a_remote_of_the_remotes_dir_checks_the_commits() {
         .unwrap();
         let dst = Repo::open(&path).await.unwrap();
         assert_eq!(
-            dst.config().remote("origin").unwrap().source(),
+            dst.config()
+                .section::<ostrya::config::remote::Group>("origin")
+                .unwrap()
+                .source(),
             ostrya::RemoteSource::File("origin.conf")
         );
 

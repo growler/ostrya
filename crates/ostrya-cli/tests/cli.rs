@@ -17744,11 +17744,13 @@ fn remote_add_refuses_a_bad_mirrored_collection_id() {
     let cases: &[(&[&str], &str)] = &[
         (
             &["--mirrored-collection-id=org/ex"],
-            "error: invalid format: mirrored-collection-ids: invalid collection id: 'org/ex'\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds the \
+             invalid collection id 'org/ex'\n",
         ),
         (
             &["--mirrored-collection-id="],
-            "error: invalid format: mirrored-collection-ids: invalid collection id: ''\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds the \
+             invalid collection id ''\n",
         ),
         (
             &[
@@ -17756,24 +17758,26 @@ fn remote_add_refuses_a_bad_mirrored_collection_id() {
                 "--mirrored-collection-id=org.ex.X",
                 "--mirrored-collection-id=org.ex.C",
             ],
-            "error: invalid format: mirrored-collection-ids: org.ex.C is the collection-id \
-             of the remote\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds 'org.ex.C', the \
+             collection-id of the remote\n",
         ),
         (
             &["--set=mirrored-collection-ids="],
-            "error: invalid format: mirrored-collection-ids holds no collection id\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds no \
+             collection id\n",
         ),
         (
             &["--set=mirrored-collection-ids=org.ex.X;;"],
-            "error: invalid format: mirrored-collection-ids: invalid collection id: ''\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds the \
+             invalid collection id ''\n",
         ),
         (
             &[
                 "--set=collection-id=org.ex.C",
                 "--set=mirrored-collection-ids=org.ex.C",
             ],
-            "error: invalid format: mirrored-collection-ids: org.ex.C is the collection-id \
-             of the remote\n",
+            "error: invalid format: [remote \"p\"] mirrored-collection-ids holds 'org.ex.C', the \
+             collection-id of the remote\n",
         ),
     ];
     let mut wrong = Vec::new();

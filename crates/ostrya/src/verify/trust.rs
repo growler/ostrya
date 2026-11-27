@@ -11,7 +11,7 @@
 
 use ostrya_core::KeyFile;
 
-use crate::config::{Remote, SignVerify};
+use crate::config::{Section, SignVerify, remote};
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
 use crate::repo::Repo;
@@ -42,9 +42,10 @@ pub(crate) async fn trust_group_policy(
     gpg_on: bool,
     sign_on: bool,
 ) -> Result<Policy> {
-    let gpg = gpg_on && keyfile.get_bool(group, "gpg-verify")?.unwrap_or(false);
+    let section = Section::view(keyfile, group);
+    let gpg = gpg_on && section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
     let sign = if sign_on {
-        Remote::view(keyfile, group.to_owned()).sign_verify()?
+        section.get::<remote::SignVerify>()?
     } else {
         SignVerify::Off
     };
@@ -54,8 +55,9 @@ pub(crate) async fn trust_group_policy(
 /// Returns the GPG switch and the sign-api switch of the key-file group
 /// `group`. The call reads no key source.
 pub(crate) fn trust_group_switches(keyfile: &KeyFile, group: &str) -> Result<(bool, SignVerify)> {
-    let gpg = keyfile.get_bool(group, "gpg-verify")?.unwrap_or(false);
-    let sign = Remote::view(keyfile, group.to_owned()).sign_verify()?;
+    let section = Section::view(keyfile, group);
+    let gpg = section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
+    let sign = section.get::<remote::SignVerify>()?;
     Ok((gpg, sign))
 }
 
@@ -69,7 +71,7 @@ pub(crate) async fn trust_group_build(
     gpg: bool,
     sign: &SignVerify,
 ) -> Result<Policy> {
-    let section = Remote::view(keyfile, group.to_owned());
+    let section = Section::view(keyfile, group);
     let source = KeySource::Trust {
         name,
         section: &section,
@@ -251,7 +253,7 @@ impl<'a> FieldGroup<'a> {
 pub(crate) async fn pull_trust(
     repo: &Repo,
     remote: Option<&str>,
-    section: Option<&Remote<'_>>,
+    section: Option<&Section<'_, remote::Group>>,
     name: GroupName<'_>,
     verify: &PullVerify,
     commit: &mut Option<Policy>,
@@ -370,7 +372,7 @@ fn named_group(keyfile: &KeyFile, name: GroupName<'_>) -> Result<String> {
 /// group `group`, which `name` names, makes void.
 fn refuse_void_key(
     remote: &str,
-    section: &Remote<'_>,
+    section: &Section<'_, remote::Group>,
     name: GroupName<'_>,
     group: &str,
 ) -> Result<()> {
@@ -402,7 +404,7 @@ fn refuse_void_key(
 pub(crate) fn check_remote_group(
     repo: &Repo,
     remote: &str,
-    section: &Remote<'_>,
+    section: &Section<'_, remote::Group>,
     value: &str,
 ) -> Result<String> {
     let name = GroupName::Key { remote, value };
@@ -433,7 +435,7 @@ struct VoidKey {
 /// summary check reads. `None` if the section holds no such key.
 ///
 /// The rule reads the summary keys of the section, and no override of a pull.
-fn void_commit_key(section: &Remote<'_>) -> Result<Option<VoidKey>> {
+fn void_commit_key(section: &Section<'_, remote::Group>) -> Result<Option<VoidKey>> {
     let sets = |key: String, reason: &str| {
         Some(VoidKey {
             holds: false,
@@ -441,33 +443,35 @@ fn void_commit_key(section: &Remote<'_>) -> Result<Option<VoidKey>> {
             reason: reason.to_owned(),
         })
     };
-    if section.gpg_verify_key()? == Some(true) {
+    if section.file_value::<remote::GpgVerify>()? == Some(true) {
         return Ok(sets(
             "gpg-verify=true".to_owned(),
             ": the trust group sets the commit checks, so set gpg-verify=false or \
              remove the key",
         ));
     }
-    if section.sign_verify()? != SignVerify::Off {
-        let raw = section.get("sign-verify").unwrap_or_default();
+    if section.get::<remote::SignVerify>()? != SignVerify::Off {
+        let raw = section
+            .raw_value::<remote::SignVerify>()
+            .unwrap_or_default();
         return Ok(sets(
             format!("sign-verify={raw}"),
             ": the trust group sets the commit checks, so remove sign-verify",
         ));
     }
-    if section.get("gpgkeypath").is_some() && !section.gpg_verify_summary()? {
+    if section.contains::<remote::GpgKeyPath>() && !section.get::<remote::GpgVerifySummary>()? {
         return Ok(sets(
             "gpgkeypath".to_owned(),
             ", and gpg-verify-summary is not true, so no check reads it",
         ));
     }
-    let summary = section.sign_verify_summary()?;
+    let summary = section.get::<remote::SignVerifySummary>()?;
     let engines: Vec<&str> = match &summary {
         SignVerify::Off => Vec::new(),
         SignVerify::All => TRUST_ENGINES.to_vec(),
         SignVerify::Engines(names) => names.iter().map(String::as_str).collect(),
     };
-    for key in section.keys() {
+    for key in section.key_names() {
         if let Some(engine) = verification_engine(key)
             && !engines.contains(&engine)
         {
@@ -512,8 +516,9 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
         }
     }
 
-    let gpg = keyfile.get_bool(group, "gpg-verify")?.unwrap_or(false);
-    let sign = Remote::view(keyfile, group.to_owned()).sign_verify()?;
+    let section = Section::view(keyfile, group);
+    let gpg = section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
+    let sign = section.get::<remote::SignVerify>()?;
     let engines: Vec<&str> = match &sign {
         SignVerify::Off => Vec::new(),
         SignVerify::All => TRUST_ENGINES.to_vec(),
@@ -532,7 +537,7 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
         )));
     }
 
-    let keypath = keyfile.get_value(group, "gpgkeypath").is_some();
+    let keypath = section.contains::<remote::GpgKeyPath>();
     if keypath && !gpg {
         return Err(Error::InvalidFormat(format!(
             "[{group}] sets gpgkeypath, and gpg-verify is not true, so no check reads it"
@@ -556,7 +561,7 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
             )));
         }
         if key.ends_with("-file") {
-            Remote::view(keyfile, group.to_owned()).verification_file(engine)?;
+            section.verification_file(engine)?;
         }
     }
     if gpg {
@@ -566,7 +571,7 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
                  for; build with the verify-gpg feature"
             )));
         }
-        let keypath = Remote::view(keyfile, group.to_owned()).gpgkeypath()?;
+        let keypath = section.get::<remote::GpgKeyPath>()?.into_entries();
         if keypath.is_empty() {
             return Err(Error::InvalidFormat(format!(
                 "[{group}] sets gpg-verify=true, and gpgkeypath names no keyring"

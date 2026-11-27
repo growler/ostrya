@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{fixture_repo, ostree_available};
 use futures_lite::future::poll_once;
-use ostrya::config::repo;
+use ostrya::config::{remote, repo};
 use ostrya::{CreateOptions, Error, OpenOptions, RemotesDir, Repo, RepoMode};
 use ostrya_rt::block_on;
 
@@ -507,9 +507,9 @@ fn write_config_replaces_the_document_and_keeps_the_mode() {
     assert_eq!(
         reopened
             .config()
-            .remote("origin")
+            .section::<remote::Group>("origin")
             .expect("the remote section")
-            .url()
+            .get::<remote::Url>()
             .expect("url")
             .as_deref(),
         Some("https://example.invalid/r")
@@ -1512,7 +1512,7 @@ fn open_takes_an_absent_remotes_dir_and_creates_nothing() {
         let opened = block_on(OpenOptions::new().remotes_dir(value.clone()).open(&path))
             .expect("open with an absent remotes directory");
         assert_same_dir(opened.remotes_dir(), &value);
-        assert!(opened.config().remotes().next().is_none());
+        assert!(opened.config().sections::<remote::Group>().next().is_none());
     }
     assert!(!tmp.path().join("absent").exists());
     assert!(!path.join("absent.d").exists());
@@ -1685,7 +1685,11 @@ fn create_with_key(path: &Path, value: &str) {
 
 /// Returns the names of the remotes of `repo`.
 fn remote_names(repo: &Repo) -> Vec<String> {
-    repo.config().remotes().map(str::to_owned).collect()
+    repo.config()
+        .sections::<remote::Group>()
+        .map(|s| s.name())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Asserts that `result` is an `Error::InvalidFormat` whose message holds
@@ -1914,16 +1918,63 @@ fn open_lists_remotes_in_source_order() {
         remote_names(&opened),
         ["main", "hidden", "upper", "a2", "a1", "b"]
     );
-    let a2 = opened.config().remote("a2").unwrap();
+    let a2 = opened.config().section::<remote::Group>("a2").unwrap();
     assert_eq!(
-        a2.url().unwrap().as_deref(),
+        a2.get::<remote::Url>().unwrap().as_deref(),
         Some("https://example.com/second")
     );
     assert_eq!(a2.source(), ostrya::RemoteSource::File("a.conf"));
     assert_eq!(
-        opened.config().remote("main").unwrap().source(),
+        opened
+            .config()
+            .section::<remote::Group>("main")
+            .unwrap()
+            .source(),
         ostrya::RemoteSource::Config
     );
+}
+
+/// A remote of a `.conf` file of the remotes directory that the open options
+/// give is a section of the remote group: a typed read gives its keys, and
+/// its source is the file. The `config` of the repository does not hold it.
+#[test]
+fn a_remote_of_a_conf_file_is_a_section() {
+    let tmp = TmpDir::new("rdsection");
+    let path = tmp.path().join("repo");
+    block_on(Repo::create(&path, CreateOptions::new(RepoMode::Archive))).expect("create");
+    let dir = tmp.path().join("remotes.d");
+    write_conf(
+        &dir,
+        "a.conf",
+        "[remote \"a2\"]\nurl=https://example.com/second\ngpg-verify=false\n\
+         tls-ca-path=ca.pem\n",
+    );
+    let opened = block_on(
+        OpenOptions::new()
+            .remotes_dir(RemotesDir::path(&dir))
+            .open(&path),
+    )
+    .expect("open");
+    let config = opened.config();
+    let a2 = config
+        .section::<remote::Group>("a2")
+        .expect("the remote a2");
+    assert_eq!(a2.name(), "a2");
+    assert_eq!(a2.source(), ostrya::RemoteSource::File("a.conf"));
+    assert_eq!(
+        a2.get::<remote::Url>().unwrap().as_deref(),
+        Some("https://example.com/second")
+    );
+    assert!(!a2.get::<remote::GpgVerify>().unwrap());
+    assert_eq!(
+        a2.get::<remote::TlsCaPath>()
+            .unwrap()
+            .as_ref()
+            .map(ostrya::config::ConfigPath::as_str),
+        Some("ca.pem")
+    );
+    assert!(!config.keyfile().has_group("remote \"a2\""));
+    assert_eq!(remote_names(&opened), ["a2"]);
 }
 
 /// The open skips each entry whose name does not end in `.conf` and each
@@ -2179,7 +2230,11 @@ fn open_reads_a_remotes_dir_given_by_descriptor() {
     let opened = block_on(opts.open(&path)).expect("open");
     assert_eq!(remote_names(&opened), ["x"]);
     assert_eq!(
-        opened.config().remote("x").unwrap().source(),
+        opened
+            .config()
+            .section::<remote::Group>("x")
+            .unwrap()
+            .source(),
         ostrya::RemoteSource::File("x.conf")
     );
 
@@ -2204,9 +2259,14 @@ fn read_config_reads_the_remotes_dir_again() {
     assert_eq!(remote_names(&repo), ["a"]);
     let guard = block_on(repo.begin_update()).expect("begin_update");
     let read = block_on(guard.read_config()).expect("read_config");
-    assert_eq!(read.remotes().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(
+        read.sections::<remote::Group>()
+            .map(|s| s.name())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
     let file = block_on(guard.read_config_file()).expect("read_config_file");
-    assert_eq!(file.remotes().count(), 0);
+    assert_eq!(file.sections::<remote::Group>().count(), 0);
 }
 
 /// A create reads the remotes directory of its value. An open of the new

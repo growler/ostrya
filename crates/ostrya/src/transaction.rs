@@ -1943,6 +1943,19 @@ mod tests {
         }
     }
 
+    /// A forced `fsync=false` of the handle reaches the settings of a
+    /// transaction, also over a value of the file that does not parse.
+    #[test]
+    fn a_forced_fsync_reaches_the_settings() {
+        let config = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nfsync=maybe\n").unwrap();
+        assert!(Settings::read(&config, RepoMode::Bare).is_err());
+        let mut overrides = crate::config::Overrides::default();
+        overrides.force::<repo::Fsync>(false);
+        let config = config.with_overrides(std::sync::Arc::new(overrides));
+        let settings = Settings::read(&config, RepoMode::Bare).unwrap();
+        assert!(!settings.fsync);
+    }
+
     /// The archive size record separates the compressed `.filez` size from the
     /// uncompressed payload size. A highly compressible payload makes the two
     /// diverge, so recording the payload size in the `unpacked` field is the

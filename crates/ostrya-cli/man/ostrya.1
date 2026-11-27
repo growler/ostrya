@@ -29,7 +29,7 @@ This option is an extension of ostrya. The remotes directory holds one \fB\%NAME
 .IP
 The command selects the remotes directory of the repository in this order: this option, then the key \fB\%[ex\-ostrya] remotes\-config\-dir\fR in \fB\%config\fR, then \fB\%/etc/ostree/remotes.d\fR if the repository is the system repository, then no remotes directory. A relative value of the key is relative to the repository directory. The system repository is the directory of \fB\%/ostree/repo\fR, also through a symlink or a bind mount.
 .IP
-\fB\%init\fR writes the absolute path of PATH into the key of a new \fB\%config\fR\&. The option applies to the repository of the command alone. The source repository of \fB\%pull\-local\fR and each \%\-\-localcache\-repo take their remotes directory from the key alone.
+\fB\%init\fR writes the absolute path of PATH into the key of a new \fB\%config\fR\&. \fB\%remote add\fR writes into the remotes directory only when \fB\%[core] add\-remotes\-config\-dir\fR is true, or for the system repository with no option when \fB\%config\fR does not set that key. The option applies to the repository of the command alone. The source repository of \fB\%pull\-local\fR and each \%\-\-localcache\-repo take their remotes directory from the key alone.
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Write extra information to standard error.

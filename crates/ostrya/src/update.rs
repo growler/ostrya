@@ -61,9 +61,11 @@ const KEY_CHECK_GROUP: &str = "remote";
 ///   repository keyring of the remote
 ///
 /// An add writes a new remote into the remotes directory if the handle has
-/// one and `[core] add-remotes-config-dir` of `config` is not `false`. Else
-/// it writes into `config`. Each other call edits the file that holds the
-/// remote, so a remote stays in its file.
+/// one and `[core] add-remotes-config-dir` is `true` in effect: a forced
+/// value of the handle, or else the value of `config`, or else a fallback
+/// value of the handle. The default of the key is `false`, so with no key and
+/// no override an add writes into `config`. Each other call edits the file
+/// that holds the remote, so a remote stays in its file.
 ///
 /// Each of these calls reads `config` and the remotes directory again, and
 /// [`write_config`](UpdateGuard::write_config) reads the remotes directory
@@ -276,7 +278,9 @@ impl Repo {
     ///
     /// The call reads `[core] fsync`, `[core] locking`, and `[core]
     /// lock-timeout-secs` before it waits. It reads them from the config that
-    /// the handle read at open. The guard keeps these values, and a
+    /// the handle read at open, with the overrides of the handle, so a forced
+    /// `fsync` of [`OpenOptions::force`](crate::OpenOptions::force) applies.
+    /// The guard keeps these values, and a
     /// [`write_config`](UpdateGuard::write_config) through the guard does not
     /// change them.
     ///
@@ -300,8 +304,10 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// - [`Error::Core`] if `[core] fsync` or `[core] locking` is not a
-    ///   boolean, or if `[core] lock-timeout-secs` is not an integer.
+    /// - [`Error::Core`] if `[core] fsync` or `[core] locking` of `config` is
+    ///   not a boolean, or if `[core] lock-timeout-secs` of `config` is not an
+    ///   integer. The call does not read the value of `config` for a key with
+    ///   a forced value of [`OpenOptions::force`](crate::OpenOptions::force).
     /// - [`Error::InvalidFormat`] if `[core] lock-timeout-secs` is less than
     ///   `-1`.
     /// - [`Error::LockTimeout`] if the wait for a lock passes `[core]
@@ -476,6 +482,11 @@ impl UpdateGuard {
     /// [`Repo::remotes_dir`](crate::Repo::remotes_dir), and does not read the
     /// key `[ex-ostrya] remotes-config-dir` again.
     ///
+    /// The reads of the result apply the overrides of the handle, as the
+    /// reads of [`Repo::config`](crate::Repo::config) do. Its
+    /// [`keyfile`](RepoConfig::keyfile) holds the file alone, so a write of
+    /// that document writes no override.
+    ///
     /// # Errors
     ///
     /// - [`Error::Io`] of kind `NotFound` if `config` does not exist.
@@ -492,6 +503,7 @@ impl UpdateGuard {
     /// Reads the `config` file from disk and parses it, as
     /// [`read_config`](UpdateGuard::read_config) does. The call does not read
     /// the remotes directory, so the config has no remotes of the directory.
+    /// The reads of the result apply the overrides of the handle.
     ///
     /// The function is not a stable API.
     ///
@@ -598,11 +610,15 @@ impl UpdateGuard {
     /// Adds the remote `name`, with the keys of `keys` in order.
     ///
     /// If the handle has a remotes directory and `[core]
-    /// add-remotes-config-dir` of `config` is not `false`, the call writes
-    /// the file `<name>.conf` into the directory. The file holds the one
-    /// group `[remote "<name>"]`. Its mode is `0666` with the umask applied.
-    /// If the directory is absent, the call creates it and each absent
-    /// parent, at mode `0777` with the umask applied. In a
+    /// add-remotes-config-dir` is `true` in effect, the call writes the file
+    /// `<name>.conf` into the directory. The value in effect is the value of
+    /// `config`, or else a fallback value of
+    /// [`OpenOptions::fallback`](crate::OpenOptions::fallback), or else the
+    /// default `false`. A forced value of
+    /// [`OpenOptions::force`](crate::OpenOptions::force) wins over both. The
+    /// file holds the one group `[remote "<name>"]`. Its mode is `0666` with
+    /// the umask applied. If the directory is absent, the call creates it and
+    /// each absent parent, at mode `0777` with the umask applied. In a
     /// `bare-user-shared` repository, each directory that the call creates
     /// for an [`InRepo`](crate::RemotesDir::InRepo) value gets the mode
     /// `02770`. The call refuses the name if the directory holds an entry
@@ -641,8 +657,9 @@ impl UpdateGuard {
     ///   [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the call
     ///   writes into the remotes directory and the directory holds an entry
     ///   `<name>.conf`. The message starts with the path of the entry.
-    /// - [`Error::Core`] if `[core] add-remotes-config-dir` is not a boolean.
-    ///   The call reads the key only for a handle with a remotes directory.
+    /// - [`Error::Core`] if `[core] add-remotes-config-dir` of `config` is not
+    ///   a boolean and no forced value applies. The call reads the key only
+    ///   for a handle with a remotes directory.
     /// - The errors of [`read_config`](UpdateGuard::read_config).
     /// - [`Error::InvalidFormat`] if the new file is larger than 1 MiB.
     /// - [`Error::Io`] if a file system operation fails.
@@ -661,8 +678,10 @@ impl UpdateGuard {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
         let dir = self.repo().remotes_dir().cloned();
+        let overrides = self.repo().config().overrides().clone();
         self.with_config_lock(move |root, fsync, dirs| {
             let (config, writer) = read_sources(root, dir.as_ref(), fsync)?;
+            let config = config.with_overrides(overrides);
             if config.section::<remote::Group>(&name).is_some() {
                 return Err(Error::RemoteExists(name));
             }
@@ -1223,6 +1242,24 @@ mod tests {
             .unwrap();
         let keyfile = guard.read_config().await.unwrap().keyfile().clone();
         guard.write_config(&keyfile).await.unwrap();
+    }
+
+    /// A guard keeps the forced `fsync=false` of the handle, also over a
+    /// value of the file that does not parse.
+    #[test]
+    fn begin_update_takes_a_forced_fsync() {
+        let scratch = Scratch::new("forced-fsync");
+        drop(scratch.create_with("fsync=maybe"));
+        ostrya_rt::block_on(async {
+            let repo = crate::OpenOptions::new()
+                .force::<repo::Fsync>(false)
+                .open(&scratch.path())
+                .await
+                .unwrap();
+            let guard = repo.begin_update().await.unwrap();
+            assert!(!guard.held.fsync);
+            guard.finish().await.unwrap();
+        });
     }
 
     #[test]

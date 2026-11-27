@@ -16,7 +16,7 @@ The global options are listed in \fBostrya\fR(1).
 .SS "add"
 Add a remote repository.
 .PP
-The command writes the \fB\%[remote "NAME"]\fR section, and prints nothing. If the repository has a remotes directory and \fB\%[core] add\-remotes\-config\-dir\fR is not false, the command writes the section into the new file \fB\%NAME.conf\fR of that directory. Else it writes the section into the \fB\%config\fR file of the repository. It refuses a name that is not a valid remote name. If the remote exists, the command fails, unless \%\-\-if\-not\-exists or \%\-\-force is given. If no source holds the remote and the remotes directory holds an entry \fB\%NAME.conf\fR, the command fails, also with \%\-\-if\-not\-exists or \%\-\-force.
+The command writes the \fB\%[remote "NAME"]\fR section, and prints nothing. If the repository has a remotes directory and \fB\%[core] add\-remotes\-config\-dir\fR is true, the command writes the section into the new file \fB\%NAME.conf\fR of that directory. Else it writes the section into the \fB\%config\fR file of the repository. The default of the key is false. When \fB\%config\fR does not set the key, the system repository with no \%\-\-remotes\-config\-dir takes true. The command refuses a name that is not a valid remote name. If the remote exists, the command fails, unless \%\-\-if\-not\-exists or \%\-\-force is given. An add into the remotes directory fails if no source holds the remote and the directory holds an entry \fB\%NAME.conf\fR, also with \%\-\-if\-not\-exists or \%\-\-force.
 .PP
 .nf
 ostrya remote add [OPTIONS] [NAME] [URL] [BRANCHES]...

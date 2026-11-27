@@ -265,9 +265,11 @@ the open must duplicate it.
 rejected. In that form, `Repo::remotes_dir` gives a relative path as written,
 and the value names a different directory from each working directory.
 
-`CreateOptions` has private fields and the builder methods `collection_id`
-and `remotes_dir`, as `OpenOptions` has. So the two options types have one
-form, and a new option is a new method, which is additive. A struct
+`CreateOptions` has private fields and the builder methods `collection_id`,
+`remotes_dir`, `set`, and `fallback`. `OpenOptions` has private fields and
+the builder methods `remotes_dir`, `default_remotes_dir`, `force`, and
+`fallback`. So the two options types have one form, and a new option is a
+new method, which is additive. A struct
 expression of `CreateOptions` and an assignment to its fields do not compile
 outside the crate.
 
@@ -503,6 +505,41 @@ type. The rules:
   default from `composefs`, and `gc_weak_references` refuses a list with no
   positive entry. Each one reads its keys with `get::<K>()`, and gives the
   error texts of the typed read.
+- Overrides. `OpenOptions::force` and `OpenOptions::fallback` set an
+  override of a key on the handle, in memory. A forced value is in effect
+  whether the file sets the key or not, and a read of the key does not
+  parse the value of the file. A fallback value is in effect when the file
+  does not set the key. The order of a read is the forced value, the value
+  of the file, the fallback value, and the default of the key, and
+  `Lookup` names the source. An override applies to a key of a single
+  group that implements `Overridable` and that `Group::OVERRIDABLE` lists.
+  The call checks the list at compile time. The handle stores the text of
+  `Value::format`, keyed by the group name and the key name, and a read
+  parses the text with the value type of the key. `RepoConfig::get`,
+  `lookup`, and each method that reads through them apply the overrides.
+  `file_value`, `keyfile`, a `Section`, and each write path read the file
+  alone, so an override never goes to disk. `UpdateGuard::read_config` and
+  `UpdateGuard::read_config_file` give a config with the overrides of the
+  handle, so each read of one handle sees the same values. A `RepoConfig`
+  with no handle, such as the result of `RepoConfig::parse`, has no
+  override. The `config` that an `ArchiveView` serves copies the text of
+  `indexed-deltas` from the file, and an override does not change it.
+- Create values. `CreateOptions::set` writes a key into the new `config`.
+  It takes a key that implements `Settable` and that `Group::SETTABLE`
+  lists, and the call checks the list at compile time. A repeat of a key
+  replaces its value in place. The create writes `[core]` with
+  `repo_version`, `mode`, and `collection-id` first, then the other keys in
+  the order of their first call, each group at the place of its first key.
+  The key of `remotes_dir` comes last in `[ex-ostrya]`. `collection_id` and
+  `set::<repo::CollectionId>` store one value, and the last call wins. The
+  create checks the text of `collection-id` and `remotes-config-dir` with
+  the value types of the port, and writes the text of each other key as
+  given. It refuses `remotes_dir` together with
+  `set::<ex_ostrya::RemotesConfigDir>`, and a text that a key file cannot
+  hold, with `Error::InvalidInput` before it writes. With
+  `set::<ex_ostrya::RemotesConfigDir>`, the handle takes the directory of
+  the key, as an open takes it. `CreateOptions::fallback` sets a fallback
+  value on the new handle, as `OpenOptions::fallback` does.
 - Transactions. A `Transaction` reads `[core] fsync`, `[core]
   per-object-fsync`, and `RepoConfig::fsverity` when it starts, and in an
   archive repository also `[archive] zlib-level`. It keeps the values, and
@@ -532,6 +569,19 @@ These alternatives were rejected:
   without the types, and a read parses its key when it is called.
 - A direct impl of `Group` by a library user. The impl would skip the
   check of the name.
+- A public type for the overrides of a handle. The builder calls of
+  `OpenOptions` and `CreateOptions` set each override, and a public type
+  would add a second path to set one.
+- A store of the overrides as typed values in `Box<dyn Any>`. A read would
+  need the value type of the call to match the stored type, and a key type
+  of a library user can name a key of the port with another value type. The
+  text of `Value::format` gives one form for each value type.
+- An override of a key of a remote. The key of a remote comes from
+  `config` or from a `.conf` file, and the values of a remote describe the
+  remote, not the handle.
+- `CreateOptions::force`. The create writes the keys of the new `config`,
+  so `set` gives the value of the file, and `fallback` gives a value in
+  memory.
 
 ## The bare-user-private mode
 
@@ -693,18 +743,27 @@ supply a trusted set of its own. A member of a `gpgkeypath` directory is
 read only when the listing gives it as a regular file, as the tool does, so
 the listing opens no FIFO and no device.
 
-A create refuses a collection id with a line break. The create writes the id
-into `config` as text, so a line break would add groups to `config`, such as
-an `[ex-ostrya]` group with the key of the remotes directory.
+A create refuses a collection id that fails the collection-id rule, with
+`Error::InvalidInput`, before it writes. The rule refuses a line break. The
+create writes the id into `config` as text, so a line break would add groups
+to `config`, such as an `[ex-ostrya]` group with the key of the remotes
+directory. `ostree init --collection-id` also refuses such an id before it
+writes (`conformance/cli-behavior.md`, "`init`").
 
 ## The write of the remotes directory
 
 `UpdateGuard::add_remote` writes into the remotes directory when the handle
-has one and `[core] add-remotes-config-dir` of `config` is not `false`. Else
-it writes into `config`. The default of the key is `true` for a handle with a
-remotes directory, so a user of the directory needs no key in `config`. This
-is the documented default of the tool for a system repository. The key stays
-in `[core]`, where the tool reads it.
+has one and the value in effect of `[core] add-remotes-config-dir` is
+`true`. Else it writes into `config`. The default of the key is `false`. The
+tool writes into `/etc/ostree/remotes.d` for the system repository alone, and
+the open of the library detects no system repository. So the library writes
+into `config`, as the tool does for each other repository. The `ostrya`
+command gives the system repository the fallback value `true` with
+`OpenOptions::fallback`, when it opens the repository with no
+`--remotes-config-dir`. So `remote add` on `/ostree/repo` writes into
+`/etc/ostree/remotes.d`, as the tool does. A program for an ostree host
+gives the same fallback next to `default_remotes_dir`. The key stays in
+`[core]`, where the tool reads it.
 
 The add writes `<dir>/<name>.conf` with the one group of the remote, through
 a temp file in the directory and a move. The name of the temp file starts
@@ -848,6 +907,16 @@ The library detects no system repository. It takes a remotes directory from
 `OpenOptions` or from the key alone, so the remotes of a handle follow from
 the inputs of the open. A program for an ostree host gives
 `RemotesDir::path("/etc/ostree/remotes.d")` for the system repository.
+
+In step 3, the command also gives the fallback value
+`[core] add-remotes-config-dir=true` through `OpenOptions::fallback`, so
+`remote add` on the system repository writes into `/etc/ostree/remotes.d`
+when `config` does not set the key. With `--remotes-config-dir`, or with the
+key `[ex-ostrya] remotes-config-dir` on another repository, the command
+gives no fallback, and `remote add` writes into `config` unless `config`
+sets the key to `true`. The fallback in each step that gives a remotes
+directory was rejected: the tool writes into a remotes directory for the
+system repository alone ("The write of the remotes directory").
 
 The source repository of `ostrya pull-local` and each `--localcache-repo`
 open with the key alone, with no option and no default. An open of such a

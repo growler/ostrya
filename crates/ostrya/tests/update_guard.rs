@@ -1244,9 +1244,17 @@ fn set_remote_key_passes_on_an_error_of_the_group() {
 /// the remotes directory test.
 const DIR_UMASK_ENV: &str = "OSTRYA_TEST_UPDATE_GUARD_DIR_UMASK_CHILD";
 
-/// Opens the repository at `path` with the remotes directory `dir`.
+/// Opens the repository at `path` with the remotes directory `dir` and the
+/// fallback value `add-remotes-config-dir=true`, so that an add writes into
+/// the directory when `config` does not set the key.
 fn open_with_dir(path: &Path, dir: RemotesDir) -> Repo {
-    block_on(OpenOptions::new().remotes_dir(dir).open(path)).unwrap()
+    block_on(
+        OpenOptions::new()
+            .remotes_dir(dir)
+            .fallback::<repo::AddRemotesConfigDir>(true)
+            .open(path),
+    )
+    .unwrap()
 }
 
 /// Runs `edit` on a guard of `repo`, finishes the guard, and returns the
@@ -2129,4 +2137,118 @@ fn a_dropped_finish_releases_both_locks() {
 fn the_guard_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<UpdateGuard>();
+}
+
+// ---------------------------------------------------------------------------
+// The overrides of the handle.
+// ---------------------------------------------------------------------------
+
+/// Opens the repository at `path` with the forced value `fsync=false` and
+/// the fallback value `auto-update-summary=true`.
+fn open_with_overrides(path: &Path, opts: OpenOptions) -> Repo {
+    block_on(
+        opts.force::<repo::Fsync>(false)
+            .fallback::<repo::AutoUpdateSummary>(true)
+            .open(path),
+    )
+    .unwrap()
+}
+
+/// A read of `config` under a guard applies the overrides of the handle. The
+/// key file of the read holds the file alone.
+#[test]
+fn a_read_under_a_guard_keeps_the_overrides() {
+    use ostrya::config::Lookup;
+    let tmp = TmpDir::new("guard-ov-read");
+    let path = create(&tmp, RepoMode::BareUser, "fsync=true\n");
+    let repo = open_with_overrides(&path, OpenOptions::new());
+    let (read, file) = guarded(&repo, async |guard| {
+        (
+            guard.read_config().await.unwrap(),
+            guard.read_config_file().await.unwrap(),
+        )
+    });
+    for cfg in [&read, &file] {
+        assert_eq!(
+            cfg.lookup::<repo::Fsync>().unwrap(),
+            Some(Lookup::Forced(false))
+        );
+        assert_eq!(
+            cfg.lookup::<repo::AutoUpdateSummary>().unwrap(),
+            Some(Lookup::Fallback(true))
+        );
+        assert_eq!(cfg.keyfile().get_value("core", "fsync"), Some("true"));
+        assert_eq!(cfg.keyfile().get_value("core", "auto-update-summary"), None);
+    }
+}
+
+/// A write after an override writes the value of the file: `edit_config`,
+/// `Repo::write_config` of the key file of the handle, and an add of a
+/// remote into `config`.
+#[test]
+fn a_write_after_an_override_writes_the_file_value() {
+    let tmp = TmpDir::new("guard-ov-write");
+    let path = create(&tmp, RepoMode::BareUser, "fsync=true\n");
+    let repo = open_with_overrides(&path, OpenOptions::new());
+    let before = std::fs::read_to_string(path.join("config")).unwrap();
+
+    guarded(&repo, async |guard| guard.edit_config(|_| Ok(())).await).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        before
+    );
+
+    block_on(repo.write_config(repo.config().keyfile())).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        before
+    );
+
+    guarded(&repo, async |guard| {
+        guard
+            .add_remote("o", &[("url", "https://example.invalid/o")])
+            .await
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        format!("{before}\n[remote \"o\"]\nurl=https://example.invalid/o\n")
+    );
+}
+
+/// An add on a handle with a remotes directory and no key
+/// `add-remotes-config-dir` writes into `config`. With the fallback value
+/// `true`, it writes into the directory.
+#[test]
+fn add_remote_takes_the_default_and_the_fallback_of_the_key() {
+    let tmp = TmpDir::new("guard-ov-add");
+    let path = create(&tmp, RepoMode::BareUser, "");
+    let dir = tmp.path().join("remotes.d");
+    let repo = block_on(
+        OpenOptions::new()
+            .remotes_dir(RemotesDir::path(&dir))
+            .open(&path),
+    )
+    .unwrap();
+    guarded(&repo, async |guard| {
+        guard
+            .add_remote("c", &[("url", "https://example.invalid/c")])
+            .await
+    })
+    .unwrap();
+    assert_eq!(
+        remote_keys(&path, "c"),
+        [("url".to_owned(), "https://example.invalid/c".to_owned())]
+    );
+    assert!(!dir.exists(), "the add created the remotes directory");
+
+    let repo = open_with_dir(&path, RemotesDir::path(&dir));
+    guarded(&repo, async |guard| {
+        guard
+            .add_remote("d", &[("url", "https://example.invalid/d")])
+            .await
+    })
+    .unwrap();
+    assert_eq!(entry_names(&dir), ["d.conf"]);
+    assert!(remote_keys(&path, "d").is_empty());
 }

@@ -78,6 +78,29 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   "NAME"] mirrored-collection-ids holds no collection id`, `... holds the
   invalid collection id 'ID'`, or `... holds 'ID', the collection-id of the
   remote`.
+- `OpenOptions::force` and `OpenOptions::fallback` set an override of a key
+  of a single group on the handle, in memory. A forced value is in effect
+  whether `config` sets the key or not. A fallback value is in effect when
+  `config` does not set the key. `RepoConfig::get` and `RepoConfig::lookup`
+  apply the overrides, and `Lookup` names the source. `file_value`,
+  `keyfile`, and each write give the file alone.
+  `UpdateGuard::read_config` and `UpdateGuard::read_config_file` keep the
+  overrides of the handle.
+- `CreateOptions::set` writes a key into the new `config`, and
+  `CreateOptions::fallback` sets a fallback value on the new handle.
+  `CreateOptions::set::<config::ex_ostrya::RemotesConfigDir>` gives the
+  handle the remotes directory of the key. A create with `remotes_dir` and
+  that key fails with `Error::InvalidInput` and writes nothing.
+- Breaking: the default of `[core] add-remotes-config-dir` is `false`.
+  `UpdateGuard::add_remote` on a handle with a remotes directory writes the
+  remote into `config` when `config` does not set the key. A program that
+  writes into the remotes directory sets the key to `true`, or gives the
+  handle `OpenOptions::fallback::<config::repo::AddRemotesConfigDir>(true)`.
+- Breaking: a create refuses a `CreateOptions::collection_id` value that
+  fails the collection-id rule, with `Error::InvalidInput` before it
+  writes. The release before it refused an id with a line break alone.
+  `collection_id` and `set::<config::repo::CollectionId>` store one value,
+  and the last call wins.
 
 ### CLI
 
@@ -95,6 +118,16 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `remote summary`, `remote gpg-list-keys`, `push`, and
   `pull --collection` do not see a remote with an empty name or with a
   name that holds `"`.
+- Breaking: `remote add` writes the remote into `config`, unless
+  `config` sets `[core] add-remotes-config-dir=true` or the repository is
+  the system repository. With `--remotes-config-dir`, or with the key
+  `[ex-ostrya] remotes-config-dir` on a repository that is not the system
+  repository, the remote goes into `config`. The system repository with no
+  `--remotes-config-dir` takes `true` when `config` does not set the key,
+  so `remote add` on `/ostree/repo` writes into `/etc/ostree/remotes.d`.
+- Fix: `init --collection-id` refuses an id that fails the collection-id rule
+  with `error: Invalid collection ID <id>`, exits 1, and writes no
+  repository, as the `ostree` command does.
 
 ## [0.16.0] - 2026-11-26
 

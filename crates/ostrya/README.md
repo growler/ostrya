@@ -166,3 +166,7 @@ crate maps that API to Rust as follows:
   `config`. The crate detects no system repository, so it reads
   `/etc/ostree/remotes.d` only when the caller or the key names that
   directory.
+- `OpenOptions::force` and `OpenOptions::fallback` set a key of `config` in
+  memory on the handle, for example the fallback `true` of
+  `[core] add-remotes-config-dir`, whose default `false` puts a new remote
+  into `config`.

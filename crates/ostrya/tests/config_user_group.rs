@@ -6,8 +6,8 @@
 mod common;
 
 use common::TmpDir;
-use ostrya::config::{Group, Lookup, Overridable, RepoConfig, Settable};
-use ostrya::{CreateOptions, Repo, RepoMode};
+use ostrya::config::{Group, Lookup, Overridable, RepoConfig, Settable, Value, ValueError};
+use ostrya::{CreateOptions, Error, OpenOptions, Repo, RepoMode};
 use ostrya_rt::block_on;
 
 ostrya::config_group! {
@@ -29,6 +29,32 @@ ostrya::config_group! {
         Arch: String = "arch", required;
         /// The tags of the image.
         Tags: Vec<String> = "tags", default Vec::new();
+    }
+}
+
+/// A value whose text the type gives as it holds it, with no escape.
+#[derive(Debug, Clone)]
+pub struct RawText {
+    text: String,
+}
+
+impl Value for RawText {
+    fn parse(raw: &str) -> Result<Self, ValueError> {
+        Ok(RawText {
+            text: raw.to_owned(),
+        })
+    }
+
+    fn format(&self) -> String {
+        self.text.clone()
+    }
+}
+
+ostrya::config_group! {
+    /// `[ex-raw]`
+    pub group raw = "ex-raw" {
+        /// A text that the key file holds as the value type gives it.
+        Text: Option<RawText> = "text";
     }
 }
 
@@ -167,4 +193,74 @@ fn the_marker_lists_follow_the_words_of_the_keys() {
     assert_eq!(<debles::Group as Group>::SETTABLE, ["target", "parallel"]);
     assert!(<image::Group as Group>::OVERRIDABLE.is_empty());
     assert!(<image::Group as Group>::SETTABLE.is_empty());
+}
+
+/// A user key with the word `overridable` takes a forced value and a
+/// fallback value of the handle. A settable user key takes a create value.
+#[test]
+fn a_user_key_takes_an_override_and_a_create_value() {
+    let dir = TmpDir::new("config-user-group-overrides");
+    let root = dir.path().join("repo");
+    block_on(async {
+        let created = CreateOptions::new(RepoMode::Archive)
+            .set::<debles::Target>("riscv64".to_owned())
+            .set::<debles::Parallel>(3)
+            .fallback::<debles::Parallel>(9)
+            .create(&root)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("config")).unwrap(),
+            "[core]\nrepo_version=1\nmode=archive-z2\n\n[ex-debles]\ntarget=riscv64\nparallel=3\n"
+        );
+        assert_eq!(
+            created.config().lookup::<debles::Parallel>().unwrap(),
+            Some(Lookup::File(3))
+        );
+
+        let forced = OpenOptions::new()
+            .force::<debles::Parallel>(2)
+            .open(&root)
+            .await
+            .unwrap();
+        assert_eq!(
+            forced.config().lookup::<debles::Parallel>().unwrap(),
+            Some(Lookup::Forced(2))
+        );
+        assert_eq!(
+            forced.config().file_value::<debles::Parallel>().unwrap(),
+            Some(3)
+        );
+    });
+
+    let other = dir.path().join("other");
+    let repo = block_on(
+        CreateOptions::new(RepoMode::Archive)
+            .fallback::<debles::Parallel>(9)
+            .create(&other),
+    )
+    .unwrap();
+    assert_eq!(
+        repo.config().lookup::<debles::Parallel>().unwrap(),
+        Some(Lookup::Fallback(9))
+    );
+}
+
+/// A create refuses a `set` text that a key file cannot hold, and writes
+/// nothing.
+#[test]
+fn a_create_refuses_a_set_text_that_a_key_file_cannot_hold() {
+    let dir = TmpDir::new("config-user-group-bad-text");
+    let root = dir.path().join("repo");
+    let text = RawText {
+        text: "a\n[core]\nmode=bare".to_owned(),
+    };
+    let err = block_on(
+        CreateOptions::new(RepoMode::Archive)
+            .set::<raw::Text>(text)
+            .create(&root),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)), "{err}");
+    assert!(!root.exists());
 }

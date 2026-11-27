@@ -89,6 +89,12 @@ for it.
 
 ## Gaps in the library
 
+- The full support of the system repository. The open detects no system
+  repository, so a program for an ostree host gives the remotes directory
+  with `OpenOptions::default_remotes_dir` and the fallback value
+  `add-remotes-config-dir=true` with `OpenOptions::fallback`. The `ostrya`
+  command gives both for the directory of `/ostree/repo`. A later change can
+  give the library a detection of the system repository and these defaults.
 - A tree handle that reads the staged objects of a transaction. A
   `TreeEntry::Dir` from `Transaction::read_dir` reads back through the
   transaction alone, so `RepoTree::read_dir` on it before the commit gives

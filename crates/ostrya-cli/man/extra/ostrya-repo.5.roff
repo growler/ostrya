@@ -136,6 +136,7 @@ The configuration file, in the key file format.
 A new repository gets the group \fB\%[core]\fR with \fB\%repo_version=1\fR, \fB\%mode\fR, and the optional \fB\%collection\-id\fR.
 A create through the ostrya library with a remotes directory also writes the key \fB\%remotes\-config\-dir\fR in the group \fB\%[ex\-ostrya]\fR.
 \fB\%ostrya init \-\-remotes\-config\-dir\fR writes it.
+A create through the ostrya library can also write other keys that the program gives.
 The key names the remotes directory that each open reads.
 \fB\%ostrya\-config\fR(1) lists the keys.
 Each open refuses a symbolic link at \fB\%objects\fR and at \fB\%config\fR.
@@ -625,7 +626,9 @@ ostrya follows a symbolic link at each component of the path of the directory.
 A read also follows a symbolic link at each entry in the directory.
 A write replaces a symbolic link at an entry with a regular file, and a removal removes the link, and the target of the link stays.
 Each open of the repository reads each file, and refuses a file larger than 1 MiB.
-\fB\%ostrya remote add\fR writes a new remote into the file \fB\%<remote>.conf\fR, at mode 0666 with the umask applied.
+\fB\%ostrya remote add\fR writes a new remote into the file \fB\%<remote>.conf\fR, at mode 0666 with the umask applied, when \fB\%add\-remotes\-config\-dir\fR of \fB\%[core]\fR is true in effect.
+Else it writes the remote into \fB\%config\fR.
+\fB\%ostrya\-config\fR(1) states the value in effect of the key.
 It creates an absent directory and each absent parent at mode 0777 with the umask applied.
 In a \fB\%bare\-user\-shared\fR repository, each directory that it creates for a relative value of the key gets mode 02770.
 ostrya writes each file through a temporary file \fB\%.ostrya\-tmp\-<pid>\-<6 characters>\fR in the directory and a rename.

@@ -2310,3 +2310,312 @@ fn create_refuses_a_collection_id_with_a_line_break() {
         assert!(!path.exists());
     }
 }
+
+// ---------------------------------------------------------------------------
+// The overrides of a handle and the values of a create.
+// ---------------------------------------------------------------------------
+
+/// Creates an archive repository at `path` and appends the `[core]` lines
+/// `core` to its `config`.
+fn create_with_core(path: &Path, core: &str) {
+    block_on(Repo::create(path, CreateOptions::new(RepoMode::Archive))).expect("create");
+    let mut config = std::fs::read_to_string(path.join("config")).unwrap();
+    config.push_str(core);
+    std::fs::write(path.join("config"), config).unwrap();
+}
+
+/// A forced value wins over the value of the file, and also applies when the
+/// file does not set the key. `file_value` and `keyfile` give the file.
+#[test]
+fn a_forced_value_wins_over_the_file() {
+    use ostrya::config::Lookup;
+    let tmp = TmpDir::new("ov-force");
+    let path = tmp.path().join("repo");
+    create_with_core(&path, "fsync=true\n");
+    let repo = block_on(
+        OpenOptions::new()
+            .force::<repo::Fsync>(false)
+            .force::<repo::TmpExpirySecs>(5)
+            .open(&path),
+    )
+    .expect("open");
+    let cfg = repo.config();
+    assert!(!cfg.get::<repo::Fsync>().unwrap());
+    assert_eq!(
+        cfg.lookup::<repo::Fsync>().unwrap(),
+        Some(Lookup::Forced(false))
+    );
+    assert_eq!(cfg.file_value::<repo::Fsync>().unwrap(), Some(true));
+    assert_eq!(cfg.keyfile().get_value("core", "fsync"), Some("true"));
+    assert_eq!(cfg.get::<repo::TmpExpirySecs>().unwrap(), 5);
+    assert_eq!(
+        cfg.lookup::<repo::TmpExpirySecs>().unwrap(),
+        Some(Lookup::Forced(5))
+    );
+    assert_eq!(cfg.file_value::<repo::TmpExpirySecs>().unwrap(), None);
+    assert_eq!(cfg.keyfile().get_value("core", "tmp-expiry-secs"), None);
+}
+
+/// A forced read does not parse the value of the file, so a bad value of the
+/// file does not fail it.
+#[test]
+fn a_forced_read_ignores_a_bad_value_of_the_file() {
+    use ostrya::config::Lookup;
+    let tmp = TmpDir::new("ov-force-bad");
+    let path = tmp.path().join("repo");
+    create_with_core(&path, "fsync=maybe\n");
+    let repo = block_on(OpenOptions::new().force::<repo::Fsync>(false).open(&path)).expect("open");
+    assert_eq!(
+        repo.config().lookup::<repo::Fsync>().unwrap(),
+        Some(Lookup::Forced(false))
+    );
+    assert!(repo.config().file_value::<repo::Fsync>().is_err());
+}
+
+/// A fallback value loses to the value of the file, and applies when the
+/// file does not set the key. With no override, an absent key gives its
+/// default.
+#[test]
+fn a_fallback_value_loses_to_the_file() {
+    use ostrya::config::Lookup;
+    let tmp = TmpDir::new("ov-fallback");
+    let path = tmp.path().join("repo");
+    create_with_core(&path, "fsync=true\n");
+    let opts = OpenOptions::new()
+        .fallback::<repo::Fsync>(false)
+        .fallback::<repo::AutoUpdateSummary>(true);
+    let repo = block_on(opts.open(&path)).expect("open");
+    let cfg = repo.config();
+    assert!(cfg.get::<repo::Fsync>().unwrap());
+    assert_eq!(
+        cfg.lookup::<repo::Fsync>().unwrap(),
+        Some(Lookup::File(true))
+    );
+    assert!(cfg.get::<repo::AutoUpdateSummary>().unwrap());
+    assert_eq!(
+        cfg.lookup::<repo::AutoUpdateSummary>().unwrap(),
+        Some(Lookup::Fallback(true))
+    );
+    assert_eq!(cfg.file_value::<repo::AutoUpdateSummary>().unwrap(), None);
+
+    let plain = block_on(Repo::open(&path)).expect("open");
+    assert_eq!(
+        plain.config().lookup::<repo::AutoUpdateSummary>().unwrap(),
+        Some(Lookup::Default(false))
+    );
+}
+
+/// A repeat of an override of one key replaces the value. A later call
+/// wins.
+#[test]
+fn a_repeated_override_replaces_the_value() {
+    let tmp = TmpDir::new("ov-repeat");
+    let path = tmp.path().join("repo");
+    create_with_core(&path, "");
+    let repo = block_on(
+        OpenOptions::new()
+            .force::<repo::TmpExpirySecs>(5)
+            .force::<repo::TmpExpirySecs>(7)
+            .open(&path),
+    )
+    .expect("open");
+    assert_eq!(repo.config().get::<repo::TmpExpirySecs>().unwrap(), 7);
+}
+
+/// A create writes each key of `set` into the new `config`: the `[core]`
+/// keys after `collection-id`, the other groups in the order of their first
+/// use, and the key of `remotes_dir` last in its group. A key of `fallback`
+/// is not in the file, and the handle reads it as a fallback.
+#[test]
+fn a_create_writes_each_set_key() {
+    use ostrya::config::{Lookup, archive, ex_ostrya};
+    let tmp = TmpDir::new("ov-create-set");
+    let cases = [
+        (
+            CreateOptions::new(RepoMode::Bare).set::<repo::Locking>(false),
+            "[core]\nrepo_version=1\nmode=bare\nlocking=false\n",
+        ),
+        (
+            CreateOptions::new(RepoMode::Archive)
+                .set::<repo::Locking>(false)
+                .set::<archive::ZlibLevel>(9)
+                .collection_id("org.example.Os")
+                .set::<ex_ostrya::KeepDetachedRelated>(false)
+                .set::<repo::Fsync>(true)
+                .set::<repo::Locking>(true)
+                .remotes_dir(RemotesDir::InRepo("remotes.d".into())),
+            "[core]\nrepo_version=1\nmode=archive-z2\ncollection-id=org.example.Os\n\
+             locking=true\nfsync=true\n\n[archive]\nzlib-level=9\n\n\
+             [ex-ostrya]\nkeep-detached-related=false\nremotes-config-dir=remotes.d\n",
+        ),
+    ];
+    for (i, (opts, expected)) in cases.into_iter().enumerate() {
+        let path = tmp.path().join(format!("repo{i}"));
+        block_on(opts.create(&path)).expect("create");
+        let bytes = std::fs::read_to_string(path.join("config")).unwrap();
+        assert_eq!(bytes, expected, "case {i}");
+    }
+
+    let path = tmp.path().join("fallback");
+    let repo = block_on(
+        CreateOptions::new(RepoMode::Bare)
+            .fallback::<repo::AutoUpdateSummary>(true)
+            .create(&path),
+    )
+    .expect("create");
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        "[core]\nrepo_version=1\nmode=bare\n"
+    );
+    assert_eq!(
+        repo.config().lookup::<repo::AutoUpdateSummary>().unwrap(),
+        Some(Lookup::Fallback(true))
+    );
+}
+
+/// `collection_id` and `set::<repo::CollectionId>` store one value, and the
+/// last call wins, in both orders.
+#[test]
+fn the_last_collection_id_call_wins() {
+    use ostrya::config::CollectionIdValue;
+    let tmp = TmpDir::new("ov-create-cid");
+    let id = |s: &str| CollectionIdValue::try_from(s).unwrap();
+    let cases = [
+        (
+            CreateOptions::new(RepoMode::Bare)
+                .collection_id("org.example.First")
+                .set::<repo::CollectionId>(id("org.example.Last")),
+            "org.example.Last",
+        ),
+        (
+            CreateOptions::new(RepoMode::Bare)
+                .set::<repo::CollectionId>(id("org.example.First"))
+                .collection_id("org.example.Last"),
+            "org.example.Last",
+        ),
+    ];
+    for (i, (opts, want)) in cases.into_iter().enumerate() {
+        let path = tmp.path().join(format!("repo{i}"));
+        let repo = block_on(opts.create(&path)).expect("create");
+        assert_eq!(repo.config().collection_id(), Some(want), "case {i}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("config")).unwrap(),
+            format!("[core]\nrepo_version=1\nmode=bare\ncollection-id={want}\n"),
+            "case {i}"
+        );
+    }
+}
+
+/// A create refuses a collection id that fails the collection-id rule, and
+/// writes nothing.
+#[test]
+fn create_refuses_an_invalid_collection_id() {
+    let tmp = TmpDir::new("ov-create-bad-cid");
+    let path = tmp.path().join("repo");
+    for id in ["a b", "nodot", "org..example", ""] {
+        let err = block_on(
+            CreateOptions::new(RepoMode::Archive)
+                .collection_id(id)
+                .create(&path),
+        )
+        .expect_err("create refuses");
+        assert!(matches!(err, Error::InvalidInput(_)), "{id:?}: {err}");
+        assert!(!path.exists(), "{id:?}");
+    }
+}
+
+/// A create with `remotes_dir` and `set::<ex_ostrya::RemotesConfigDir>`
+/// fails with `InvalidInput` and writes nothing, for each kind of the
+/// remotes directory.
+#[test]
+fn create_refuses_remotes_dir_with_the_key() {
+    use ostrya::config::{RemotesConfigPath, ex_ostrya};
+    let tmp = TmpDir::new("ov-create-dir-key");
+    let path = tmp.path().join("repo");
+    let dirs = [
+        RemotesDir::path(tmp.path().join("remotes.d")),
+        RemotesDir::InRepo("remotes.d".into()),
+        RemotesDir::from(scratch_dir_fd(&tmp, "fd.d")),
+    ];
+    for dir in dirs {
+        let err = block_on(
+            CreateOptions::new(RepoMode::Archive)
+                .set::<ex_ostrya::RemotesConfigDir>(
+                    RemotesConfigPath::try_from("remotes.d").unwrap(),
+                )
+                .remotes_dir(dir.clone())
+                .create(&path),
+        )
+        .expect_err("create refuses");
+        assert!(matches!(err, Error::InvalidInput(_)), "{dir:?}: {err}");
+        assert!(!path.exists(), "{dir:?}");
+    }
+}
+
+/// A create with `set::<ex_ostrya::RemotesConfigDir>` gives the handle the
+/// directory of the key: an absolute value gives a `Path` value, and a
+/// relative value an `InRepo` value.
+#[test]
+fn create_with_the_key_takes_its_directory() {
+    use ostrya::config::{RemotesConfigPath, ex_ostrya};
+    let tmp = TmpDir::new("ov-create-key-dir");
+    let dir = tmp.path().join("remotes.d");
+    write_conf(&dir, "x.conf", &remote_text("x"));
+    let path = tmp.path().join("abs");
+    let value = RemotesConfigPath::try_from(dir.to_str().unwrap()).unwrap();
+    let repo = block_on(
+        CreateOptions::new(RepoMode::Archive)
+            .set::<ex_ostrya::RemotesConfigDir>(value)
+            .create(&path),
+    )
+    .expect("create");
+    assert_same_dir(repo.remotes_dir(), &RemotesDir::path(&dir));
+    assert_eq!(remote_names(&repo), ["x"]);
+
+    let path = tmp.path().join("rel");
+    let repo = block_on(
+        CreateOptions::new(RepoMode::Archive)
+            .set::<ex_ostrya::RemotesConfigDir>(RemotesConfigPath::try_from("remotes.d").unwrap())
+            .create(&path),
+    )
+    .expect("create");
+    assert_same_dir(repo.remotes_dir(), &RemotesDir::InRepo("remotes.d".into()));
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        "[core]\nrepo_version=1\nmode=archive-z2\n\n[ex-ostrya]\nremotes-config-dir=remotes.d\n"
+    );
+}
+
+/// A forced `fsync=false` reaches the write path: with `fsync=maybe` in the
+/// file, a transaction, `begin_update`, and `write_config` fail, and with
+/// the override they pass.
+#[test]
+fn a_forced_fsync_reaches_the_write_path() {
+    let tmp = TmpDir::new("ov-fsync");
+    let path = tmp.path().join("repo");
+    create_with_core(&path, "fsync=maybe\n");
+
+    let plain = block_on(Repo::open(&path)).expect("open");
+    assert!(matches!(block_on(plain.transaction()), Err(Error::Core(_))));
+    assert!(matches!(
+        block_on(plain.begin_update()),
+        Err(Error::Core(_))
+    ));
+    let keyfile = plain.config().keyfile().clone();
+    assert!(matches!(
+        block_on(plain.write_config(&keyfile)),
+        Err(Error::Core(_))
+    ));
+
+    let forced =
+        block_on(OpenOptions::new().force::<repo::Fsync>(false).open(&path)).expect("open");
+    block_on(async {
+        forced.transaction().await.unwrap().abort().await.unwrap();
+        forced.begin_update().await.unwrap().finish().await.unwrap();
+        forced.write_config(&keyfile).await.unwrap();
+    });
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        "[core]\nrepo_version=1\nmode=archive-z2\nfsync=maybe\n"
+    );
+}

@@ -21,7 +21,7 @@ The values are \fB\%archive\fR, \fB\%archive\-z2\fR, \fB\%bare\fR, \fB\%bare\-us
 \fB\-\-collection\-id\fR \fICOLLECTION_ID\fR
 A globally unique id for this repository as a collection of refs.
 .IP
-The command writes the value to \fB\%[core] collection\-id\fR in the \fB\%config\fR file. \fB\%commit\fR records this id in the \fB\%ostree.collection\-binding\fR metadata key of each commit, unless \%\-\-no\-bindings is given.
+The command writes the value to \fB\%[core] collection\-id\fR in the \fB\%config\fR file. \fB\%commit\fR records this id in the \fB\%ostree.collection\-binding\fR metadata key of each commit, unless \%\-\-no\-bindings is given. The command refuses an id that fails the \%collection\-id rule, exits \%1, and writes no repository.
 .PP
 The global options are listed in \fBostrya\fR(1).
 .SH SEE ALSO

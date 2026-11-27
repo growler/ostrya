@@ -312,6 +312,12 @@ pub trait SingleKey: 'static {
 
 /// A key of a single group that takes an override of the repository handle.
 ///
+/// [`OpenOptions::force`](crate::OpenOptions::force),
+/// [`OpenOptions::fallback`](crate::OpenOptions::fallback), and
+/// [`CreateOptions::fallback`](crate::CreateOptions::fallback) take such a
+/// key. They also check at compile time that [`Group::OVERRIDABLE`] of the
+/// group lists the key.
+///
 /// The word `overridable` of [`config_group!`](crate::config_group) adds
 /// this trait and the name of the key to [`Group::OVERRIDABLE`]. A key that
 /// does not implement it takes no override:
@@ -360,6 +366,10 @@ pub trait SingleKey: 'static {
 pub trait Overridable: SingleKey {}
 
 /// A key of a single group that a create can write into a new `config`.
+///
+/// [`CreateOptions::set`](crate::CreateOptions::set) takes such a key. It
+/// also checks at compile time that [`Group::SETTABLE`] of the group lists
+/// the key.
 ///
 /// [`config_group!`](crate::config_group) adds this trait to each key of a
 /// single group, except a key with the word `fixed`, and adds the name of

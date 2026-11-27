@@ -125,9 +125,11 @@ If \fB\%ostrya media import\fR refuses a ref and writes another ref, the command
 The summary write follows \fB\%fsync\fR alone, so \fB\%ostrya commit \-\-fsync=false\fR and \fB\%ostrya pull \-\-disable\-fsync\fR do not change it.
 \fB\%ostrya receive \-\-one\-way\fR does not read the key and writes no summary.
 .TP
-\fB\%add\-remotes\-config\-dir\fR (boolean, default true)
+\fB\%add\-remotes\-config\-dir\fR (boolean, default false)
 Write a new remote of \fB\%ostrya remote add\fR into the remotes directory of the repository.
 With false, the add writes the group into \fB\%config\fR.
+When \fB\%config\fR does not set the key, the \fB\%ostrya\fR command takes true for the system repository \fB\%/ostree/repo\fR with no \fB\%\-\-remotes\-config\-dir\fR, as the \fB\%ostree\fR tool writes into \fB\%/etc/ostree/remotes.d\fR there.
+Each other repository takes the default false.
 The key has an effect only for a repository with a remotes directory, and only in \fB\%config\fR.
 A value that is not a boolean makes the add fail.
 "Remotes directory" under REMOTE KEYS gives the rules of the write.
@@ -206,15 +208,17 @@ a path that is not a directory, a directory or a file that ostrya cannot read, a
 The sources are \fB\%config\fR and each \fB\%.conf\fR file.
 The \fB\%ostree\fR tool reads a larger file, and fails on a value that is not valid UTF\-8 only when it reads that value.
 .PP
-\fB\%ostrya remote add\fR writes a new remote into the remotes directory when the repository has one and \fB\%add\-remotes\-config\-dir\fR of \fB\%[core]\fR is not false.
+\fB\%ostrya remote add\fR writes a new remote into the remotes directory when the repository has one and \fB\%add\-remotes\-config\-dir\fR of \fB\%[core]\fR is true in effect.
+The key is true in effect when \fB\%config\fR sets it to true, or when \fB\%config\fR does not set it and the repository is the system repository with no \fB\%\-\-remotes\-config\-dir\fR.
 Else it writes the group into \fB\%config\fR.
-The add writes the file \fB\%NAME.conf\fR with the one group \fB\%[remote "NAME"]\fR, at mode 0666 with the umask applied.
+An add into the directory writes the file \fB\%NAME.conf\fR with the one group \fB\%[remote "NAME"]\fR, at mode 0666 with the umask applied.
 If the directory is absent, the add creates it and each absent parent, at mode 0777 with the umask applied.
 In a \fB\%bare\-user\-shared\fR repository, each directory that the add creates for a relative value of \fB\%remotes\-config\-dir\fR gets mode 02770.
 A directory of an absolute path gets no forced mode.
 The add needs search permission on each parent that exists, as \fB\%mkdir \-p\fR does.
 With \fB\%fsync\fR on, it also needs read permission on the parent of each directory that it creates, because it syncs that parent.
-The add refuses NAME when a source holds the remote, and when the directory holds an entry \fB\%NAME.conf\fR of any type.
+The add refuses NAME when a source holds the remote.
+An add into the directory also refuses NAME when the directory holds an entry \fB\%NAME.conf\fR of any type.
 \fB\%\-\-if\-not\-exists\fR and \fB\%\-\-force\fR do not change the refusal of such an entry.
 The \fB\%ostree\fR tool writes over the entry, and the remotes in it are lost.
 .PP

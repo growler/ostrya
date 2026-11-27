@@ -5757,10 +5757,10 @@ records. Seventeen divergences stand:
   in place and imports nothing. In each other case, both import the keys of
   `FILE` into `<repo>/<name>.trustedkeys.gpg` after they write the section,
   and print the import count in the form of `remote gpg-import`;
-- `remote add` of a remote that no source holds, when the remotes directory
-  holds an entry `<name>.conf` of any type: a regular file with another
-  remote or with no remote, a directory, a symlink to no file, or a FIFO. The
-  port refuses the add with `error: i/o error: <dir>/<name>.conf: File
+- `remote add` into the remotes directory of a remote that no source holds,
+  when the directory holds an entry `<name>.conf` of any type: a regular file
+  with another remote or with no remote, a directory, a symlink to no file,
+  or a FIFO. The port refuses the add with `error: i/o error: <dir>/<name>.conf: File
   exists` at exit 1 and writes nothing, also with `--if-not-exists` and
   `--force`. The tool writes a temporary file, syncs it, and renames it over
   `<name>.conf`, so the remotes and the comments of the old file are lost. A
@@ -8349,6 +8349,16 @@ Observed by running the tool (2026.1).
   source repository of `pull-local` and each `--localcache-repo` of `pull`
   and `pull-local` open with the key alone, with no option and no
   `/etc/ostree/remotes.d` default.
+- `remote add` writes into the remotes directory when the value in effect of
+  `[core] add-remotes-config-dir` is `true`. The default of the key is
+  `false`. When `config` does not set the key, the port takes `true` for the
+  system repository opened with no `--remotes-config-dir`, so `remote add` on
+  `/ostree/repo` writes into `/etc/ostree/remotes.d`, as the tool does. With
+  `--remotes-config-dir`, or with the key `[ex-ostrya] remotes-config-dir` on
+  a repository that is not the system repository, `remote add` writes into
+  `config` unless `config` sets `add-remotes-config-dir=true`. The tool
+  reads neither the option nor the key, and writes the remote into `config`
+  of each repository other than the system repository.
 - At each open of a repository, the port reads the `.conf` files of its
   remotes directory. The port reads at most 1048576 bytes of each file, and
   refuses a larger file at the open. The tool reads a larger file: a file of

@@ -9,7 +9,8 @@ use ostrya_core::KeyFile;
 use super::typed::{OutputOf, ValueOf, lists, str_eq};
 use super::value::{ConfigPath, Value, ValueError, decode_string, encode_string, value_error};
 use super::{
-    Group, Key, KeyOrigin, KeyPath, RemoteFile, RemoteSource, RepoConfig, SingleKey, remote,
+    Group, Key, KeyOrigin, KeyPath, Overrides, RemoteFile, RemoteSource, RepoConfig, SingleKey,
+    remote,
 };
 use crate::error::{Error, Result};
 
@@ -18,18 +19,23 @@ use crate::error::{Error, Result};
 /// A read takes the first source that gives a value, in this order:
 ///
 /// 1. [`Forced`](Lookup::Forced): an override of the handle that applies
-///    when the file sets the key.
+///    whether the file sets the key or not.
 /// 2. [`File`](Lookup::File): the value of the file.
 /// 3. [`Fallback`](Lookup::Fallback): an override of the handle that applies
 ///    when the file does not set the key.
 /// 4. [`Default`](Lookup::Default): the built-in default of the key.
 ///
-/// The reads of [`RepoConfig`] and of [`Section`] take no override, so they
-/// give [`File`](Lookup::File) or [`Default`](Lookup::Default).
+/// [`OpenOptions::force`](crate::OpenOptions::force),
+/// [`OpenOptions::fallback`](crate::OpenOptions::fallback), and
+/// [`CreateOptions::fallback`](crate::CreateOptions::fallback) set the
+/// overrides of a handle. The reads of [`RepoConfig`] apply them. A
+/// [`Section`] and a [`RepoConfig`] with no handle, such as the result of
+/// [`RepoConfig::parse`], have no override, so their reads give
+/// [`File`](Lookup::File) or [`Default`](Lookup::Default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lookup<V> {
     /// The value comes from an override of the handle that wins over the
-    /// file.
+    /// file. The value applies also when the file does not set the key.
     Forced(V),
     /// The value comes from the file.
     File(V),
@@ -213,7 +219,7 @@ impl<'a, G: Group> Section<'a, G> {
     ///   [`ValueError`] states the text.
     /// - [`Error::InvalidFormat`] if the key is required and absent.
     pub fn get<K: Key<G>>(&self) -> Result<K::Output> {
-        read_in_effect::<G, K>(self.keyfile, self.header)
+        read_in_effect::<G, K>(self.keyfile, self.header, None)
     }
 
     /// Returns the value of the key `K` in the file, or `None` if the file
@@ -238,7 +244,7 @@ impl<'a, G: Group> Section<'a, G> {
     /// The error of the value type if the value does not parse.
     /// [`ValueError`] states the text.
     pub fn lookup<K: Key<G>>(&self) -> Result<Option<Lookup<K::Value>>> {
-        lookup::<G, K>(self.keyfile, self.header)
+        lookup::<G, K>(self.keyfile, self.header, None)
     }
 }
 
@@ -401,13 +407,17 @@ impl<'a> Section<'a, remote::Group> {
 
 /// Typed reads of the keys of `config`.
 impl RepoConfig {
-    /// Returns the value in effect of the key `K` of a single group: the
-    /// value of `config`, or the default of the key if `config` does not set
-    /// it.
+    /// Returns the value in effect of the key `K` of a single group.
+    ///
+    /// The value comes from the first source that gives one, in the order of
+    /// [`Lookup`]: a forced value of the handle, the value of `config`, a
+    /// fallback value of the handle, and the default of the key. A config
+    /// with no handle has no override.
     ///
     /// The result type is [`Key::Output`]. It is `Option<V>` for a key with
-    /// no default that is not required. The call parses the value of the
-    /// file each time that it is called.
+    /// no default that is not required. The call parses the value each time
+    /// that it is called. A forced value applies with no parse of the value
+    /// of the file.
     ///
     /// # Errors
     ///
@@ -431,12 +441,16 @@ impl RepoConfig {
         K: SingleKey + Key<<K as SingleKey>::Group>,
     {
         const { assert!(!<K as SingleKey>::Group::NAMED, "a key of a named group") };
-        read_in_effect::<K::Group, K>(&self.keyfile, <K as SingleKey>::Group::NAME)
+        read_in_effect::<K::Group, K>(
+            &self.keyfile,
+            <K as SingleKey>::Group::NAME,
+            Some(&self.overrides),
+        )
     }
 
     /// Returns the value of the key `K` of a single group in `config`, or
-    /// `None` if `config` does not set it. The default of the key does not
-    /// apply.
+    /// `None` if `config` does not set it. The overrides of the handle and
+    /// the default of the key do not apply.
     ///
     /// # Errors
     ///
@@ -451,10 +465,12 @@ impl RepoConfig {
     }
 
     /// Returns the value in effect of the key `K` of a single group and its
-    /// source, or `None` if `config` does not set the key and the key has no
-    /// default.
+    /// source, or `None` if no source gives a value.
     ///
-    /// The source is [`Lookup::File`] or [`Lookup::Default`].
+    /// The call takes the sources in the order of [`Lookup`]. A config with
+    /// no handle has no override, so the source is [`Lookup::File`] or
+    /// [`Lookup::Default`]. A forced value applies with no parse of the value
+    /// of the file.
     ///
     /// # Errors
     ///
@@ -465,7 +481,11 @@ impl RepoConfig {
         K: SingleKey + Key<<K as SingleKey>::Group>,
     {
         const { assert!(!<K as SingleKey>::Group::NAMED, "a key of a named group") };
-        lookup::<K::Group, K>(&self.keyfile, <K as SingleKey>::Group::NAME)
+        lookup::<K::Group, K>(
+            &self.keyfile,
+            <K as SingleKey>::Group::NAME,
+            Some(&self.overrides),
+        )
     }
 
     /// Returns the section `name` of the named group `G`, or `None` if no
@@ -594,21 +614,41 @@ fn read_file<G: Group, K: Key<G>>(keyfile: &KeyFile, header: &str) -> Result<Opt
         .map_err(|err| value_error(header, K::NAME, raw, err))
 }
 
-/// Returns the value of the key `K` in the group `header` of `keyfile` and
-/// its source, or the default of the key.
+/// Returns the value in effect of the key `K` in the group `header` of
+/// `keyfile` and its source: the forced value of `overrides`, the value of
+/// the file, the fallback value of `overrides`, or the default of the key.
+///
+/// A forced value applies with no read of the file.
 fn lookup<G: Group, K: Key<G>>(
     keyfile: &KeyFile,
     header: &str,
+    overrides: Option<&Overrides>,
 ) -> Result<Option<Lookup<K::Value>>> {
-    Ok(match read_file::<G, K>(keyfile, header)? {
-        Some(value) => Some(Lookup::File(value)),
-        None => K::default_value().map(Lookup::Default),
-    })
+    if let Some(raw) = overrides.and_then(|o| o.forced(header, K::NAME)) {
+        return parse_text::<G, K>(header, raw).map(|v| Some(Lookup::Forced(v)));
+    }
+    if let Some(value) = read_file::<G, K>(keyfile, header)? {
+        return Ok(Some(Lookup::File(value)));
+    }
+    if let Some(raw) = overrides.and_then(|o| o.fallback_of(header, K::NAME)) {
+        return parse_text::<G, K>(header, raw).map(|v| Some(Lookup::Fallback(v)));
+    }
+    Ok(K::default_value().map(Lookup::Default))
+}
+
+/// Parses `raw`, the text of an override of the key `K` in the group
+/// `header`, with the value type of `K`.
+fn parse_text<G: Group, K: Key<G>>(header: &str, raw: &str) -> Result<K::Value> {
+    K::Value::parse(raw).map_err(|err| value_error(header, K::NAME, raw, err))
 }
 
 /// Returns the output of a read of the key `K` in the group `header` of
-/// `keyfile`.
-fn read_in_effect<G: Group, K: Key<G>>(keyfile: &KeyFile, header: &str) -> Result<K::Output> {
-    let value = lookup::<G, K>(keyfile, header)?.map(Lookup::into_value);
+/// `keyfile`, with the overrides `overrides`.
+fn read_in_effect<G: Group, K: Key<G>>(
+    keyfile: &KeyFile,
+    header: &str,
+    overrides: Option<&Overrides>,
+) -> Result<K::Output> {
+    let value = lookup::<G, K>(keyfile, header, overrides)?.map(Lookup::into_value);
     K::output(value).ok_or_else(|| Error::InvalidFormat(format!("[{header}] has no {}", K::NAME)))
 }

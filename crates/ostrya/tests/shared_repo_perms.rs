@@ -23,6 +23,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use common::TmpDir;
+use ostrya::config::repo;
 use ostrya::{CreateOptions, FileMeta, OpenOptions, Ref, RemotesDir, Repo, RepoMode};
 use ostrya_core::{ObjectType, loose_path};
 use ostrya_rt::block_on;
@@ -191,7 +192,9 @@ fn shared_repo_forces_the_mode_of_a_tmp_a_ref_write_creates() {
 /// `bare-user-shared` repository forces `02770` on each directory that it
 /// creates. An existing in-repository directory keeps its mode, and a new
 /// directory of an absolute path gets the masked mode. The `.conf` file
-/// gets `0666` with the umask applied in each case.
+/// gets `0666` with the umask applied in each case. The `config` of the
+/// repository sets `add-remotes-config-dir=true`, so each add writes into
+/// the remotes directory.
 #[test]
 fn shared_repo_forces_the_mode_of_an_in_repo_remotes_dir() {
     let dir = TmpDir::new("shared-remotes-dir");
@@ -215,10 +218,11 @@ fn shared_repo_forces_the_mode_of_an_in_repo_remotes_dir() {
             .expect("create the probe file");
         mode_of(&probe)
     };
-    block_on(Repo::create(
-        &repo_path,
-        CreateOptions::new(RepoMode::BareUserShared),
-    ))
+    block_on(
+        CreateOptions::new(RepoMode::BareUserShared)
+            .set::<repo::AddRemotesConfigDir>(true)
+            .create(&repo_path),
+    )
     .expect("create the repository");
     std::fs::DirBuilder::new()
         .mode(0o777)

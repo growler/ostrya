@@ -54,6 +54,48 @@
 //! # Ok::<(), ostrya::Error>(())
 //! ```
 //!
+//! # Overrides
+//!
+//! A repository handle can hold overrides of the keys of the single groups,
+//! in memory. [`OpenOptions::force`](crate::OpenOptions::force) sets a value
+//! that is in effect whether `config` sets the key or not.
+//! [`OpenOptions::fallback`](crate::OpenOptions::fallback) and
+//! [`CreateOptions::fallback`](crate::CreateOptions::fallback) set a value
+//! that is in effect when `config` does not set the key. A key takes an
+//! override if it implements [`Overridable`].
+//!
+//! [`RepoConfig::get`] and [`RepoConfig::lookup`] of the config of the handle
+//! apply the overrides, and [`Lookup`] names the source of the value.
+//! [`RepoConfig::file_value`], [`RepoConfig::keyfile`], a [`Section`], and
+//! each write of `config` give the file alone, so no override goes to disk.
+//! A `RepoConfig` with no handle, such as the result of
+//! [`RepoConfig::parse`], has no override.
+//!
+//! [`CreateOptions::set`](crate::CreateOptions::set) writes a key that
+//! implements [`Settable`] into the `config` of a new repository.
+//!
+//! ```no_run
+//! # async fn run() -> ostrya::Result<()> {
+//! use ostrya::config::{Lookup, repo};
+//! use ostrya::{CreateOptions, OpenOptions, RepoMode};
+//!
+//! CreateOptions::new(RepoMode::Archive)
+//!     .set::<repo::Locking>(false)
+//!     .create("/srv/repo".as_ref())
+//!     .await?;
+//! let repo = OpenOptions::new()
+//!     .force::<repo::Fsync>(false)
+//!     .fallback::<repo::AutoUpdateSummary>(true)
+//!     .open("/srv/repo".as_ref())
+//!     .await?;
+//! let cfg = repo.config();
+//! assert_eq!(cfg.lookup::<repo::Fsync>()?, Some(Lookup::Forced(false)));
+//! assert_eq!(cfg.lookup::<repo::Locking>()?, Some(Lookup::File(false)));
+//! assert_eq!(cfg.lookup::<repo::AutoUpdateSummary>()?, Some(Lookup::Fallback(true)));
+//! assert_eq!(cfg.file_value::<repo::Fsync>()?, None);
+//! # Ok(()) }
+//! ```
+//!
 //! # Groups of a library user
 //!
 //! A library user defines its own groups with
@@ -81,6 +123,7 @@
 use std::collections::HashMap;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use ostrya_core::{KeyFile, RepoMode};
 use rustix::io::Errno;
@@ -93,6 +136,7 @@ use crate::repo_fs::{FsError, Publish, Reason, RootFile};
 
 mod edit;
 mod group_macro;
+mod overrides;
 mod section;
 mod typed;
 mod value;
@@ -100,7 +144,9 @@ mod value;
 #[doc(no_inline)]
 pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
+pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 pub use section::{GroupRef, Lookup, Section};
+pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
@@ -233,10 +279,15 @@ crate::__config_group! {
         /// `true` if an add of a remote writes the new remote into the remotes
         /// directory.
         ///
-        /// The default is `true`. The key has an effect only for a handle with
-        /// a remotes directory. A read gives [`Error::Core`] if the value is
-        /// not a boolean.
-        AddRemotesConfigDir: bool = "add-remotes-config-dir", default true, overridable;
+        /// The default is `false`, so an add writes the remote into `config`.
+        /// The key has an effect only for a handle with a remotes directory.
+        /// The `ostree` command writes into the remotes directory of the
+        /// system repository, and the open detects no system repository. A
+        /// program for an ostree host gives the system repository the
+        /// fallback value `true` with
+        /// [`OpenOptions::fallback`](crate::OpenOptions::fallback). A read
+        /// gives [`Error::Core`] if the value is not a boolean.
+        AddRemotesConfigDir: bool = "add-remotes-config-dir", default false, overridable;
     }
 }
 
@@ -817,6 +868,9 @@ pub struct RepoConfig {
     repo_version: i64,
     collection_id: Option<String>,
     remote_files: Vec<RemoteFile>,
+    /// The overrides of the handle that read the config. A config with no
+    /// handle has none.
+    overrides: Arc<Overrides>,
 }
 
 /// A `.conf` file of the remotes directory: its name in the directory and its
@@ -1063,6 +1117,7 @@ impl RepoConfig {
             repo_version,
             collection_id,
             remote_files: Vec::new(),
+            overrides: Arc::default(),
         })
     }
 
@@ -1249,6 +1304,17 @@ impl RepoConfig {
     /// Returns the parsed key file of `config` by value.
     pub(crate) fn into_keyfile(self) -> KeyFile {
         self.keyfile
+    }
+
+    /// Returns the config with the overrides `overrides` in place of its own.
+    pub(crate) fn with_overrides(mut self, overrides: Arc<Overrides>) -> RepoConfig {
+        self.overrides = overrides;
+        self
+    }
+
+    /// Returns the overrides of the config.
+    pub(crate) fn overrides(&self) -> &Arc<Overrides> {
+        &self.overrides
     }
 }
 
@@ -2180,6 +2246,40 @@ pub(crate) mod tests {
         assert!(cfg.remote_files.is_empty());
     }
 
+    /// A config of `RepoConfig::parse` and of `RepoConfig::from_keyfile` has
+    /// no override, also when its text comes from a config with overrides.
+    #[test]
+    fn from_keyfile_and_parse_have_no_override() {
+        let mut overrides = Overrides::default();
+        overrides.force::<repo::Fsync>(false);
+        overrides.fallback::<repo::TmpExpirySecs>(5);
+        let text = format!("{ARCHIVE_CONFIG}fsync=true\n");
+        let held = RepoConfig::parse(&text)
+            .unwrap()
+            .with_overrides(Arc::new(overrides));
+        assert_eq!(
+            held.lookup::<repo::Fsync>().unwrap(),
+            Some(Lookup::Forced(false))
+        );
+        assert_eq!(
+            held.lookup::<repo::TmpExpirySecs>().unwrap(),
+            Some(Lookup::Fallback(5))
+        );
+        for cfg in [
+            RepoConfig::parse(&text).unwrap(),
+            RepoConfig::from_keyfile(held.keyfile().clone()).unwrap(),
+        ] {
+            assert_eq!(
+                cfg.lookup::<repo::Fsync>().unwrap(),
+                Some(Lookup::File(true))
+            );
+            assert_eq!(
+                cfg.lookup::<repo::TmpExpirySecs>().unwrap(),
+                Some(Lookup::Default(86400))
+            );
+        }
+    }
+
     /// The verification keys a pull reads its policy from: the two sign-api
     /// switches, the per-engine key sources, and the GPG keyring list.
     #[test]
@@ -2917,7 +3017,7 @@ mod typed_key_tests {
             Some(FreeSpacePercent::try_from(3).unwrap()),
         );
         check_key::<repo::AutoUpdateSummary>("true", true, Some(false));
-        check_key::<repo::AddRemotesConfigDir>("false", false, Some(true));
+        check_key::<repo::AddRemotesConfigDir>("true", true, Some(false));
         check_key::<archive::ZlibLevel>("9", 9, Some(6));
         check_key::<ex_integrity::Composefs>("maybe", Tristate::Maybe, Some(Tristate::No));
         check_key::<ex_integrity::Fsverity>("yes", Tristate::Yes, None);
@@ -3235,7 +3335,7 @@ mod typed_key_tests {
                 "core",
                 "add-remotes-config-dir",
                 |c| c.get::<repo::AddRemotesConfigDir>(),
-                true,
+                false,
             ),
             (
                 "ex-ostrya",

@@ -2746,6 +2746,18 @@ reports the commit that it made on standard output in the same way.
 `m10-cli-behavior.matrix` holds the cells that require the output of the port
 to match the output of the tool.
 
+### `init`
+
+`init --collection-id=ID` checks `ID` before it writes. An `ID` that fails
+the collection-id rule, or that is longer than 255 bytes, gives `error:
+Invalid collection ID <id>` on standard error and exit 1. The tool then
+writes nothing, and the path of `--repo` does not come into existence. Runs
+with `--mode=archive` give this refusal for `a b`, for `nodot`, and for the
+ids of 256 and 264 bytes that `org.` and 252 or 260 `a` characters make. The
+id of 255 bytes that `org.` and 251 `a` characters make passes: the tool
+exits 0 and writes it into `config` as `collection-id`. The port gives the
+same text, exit status, and result for each of these ids.
+
 ### `commit`
 
 `commit` prints the 64-character checksum of the new commit and a newline. It

@@ -14,7 +14,11 @@ use std::time::Duration;
 use ostrya_core::{KeyFile, RepoMode};
 
 use crate::access::{AuthItem, ClientAccess, ReadAccess};
-use crate::config::{EX_OSTRYA, MinFreeSpace, REMOTES_CONFIG_DIR, RepoConfig, Tristate, repo};
+use crate::config::{
+    CollectionIdValue, EX_OSTRYA, Entry, Group, Key, MinFreeSpace, Overridable, Overrides,
+    REMOTES_CONFIG_DIR, RemotesConfigPath, RepoConfig, Settable, SingleKey, Tristate, Value,
+    ValueOf, find_entry, put_entry, put_settable, repo,
+};
 use crate::error::{Error, Result};
 use crate::lock::{self, LockGuard, LockKind, RepoLock, UpdateLock, UpdateLockHeld, UpdateLocks};
 use crate::remotes_dir;
@@ -43,12 +47,13 @@ const INIT_KINDS: [RepoLayout; 5] = [
 /// keeps no descriptor of it. Each later access resolves the value again, so
 /// a directory that does not exist at the open can come into existence later.
 /// The remote calls of an [`UpdateGuard`](crate::UpdateGuard) write the
-/// `.conf` files of the directory. An add creates the directory of a
-/// [`Path`](RemotesDir::Path) or an [`InRepo`](RemotesDir::InRepo) value if
-/// it is absent. In a `bare-user-shared` repository, each directory that an
-/// add creates for an [`InRepo`](RemotesDir::InRepo) value gets the mode
-/// `02770`. A directory of a [`Path`](RemotesDir::Path) value gets the mode
-/// `0777` with the umask applied.
+/// `.conf` files of the directory. An add into the directory creates the
+/// directory of a [`Path`](RemotesDir::Path) or an
+/// [`InRepo`](RemotesDir::InRepo) value if it is absent. In a
+/// `bare-user-shared` repository, each directory that an add creates for an
+/// [`InRepo`](RemotesDir::InRepo) value gets the mode `02770`. A directory
+/// of a [`Path`](RemotesDir::Path) value gets the mode `0777` with the umask
+/// applied.
 ///
 /// Each access follows a symlink at each component of the path of the
 /// directory, also to a directory outside the repository. A read follows a
@@ -157,8 +162,11 @@ impl From<OwnedFd> for RemotesDir {
 /// The open detects no system repository, so it reads `/etc/ostree/remotes.d`
 /// only when an option or the key names that directory. The `ostree` command
 /// uses `/etc/ostree/remotes.d` as the remotes directory of the system
-/// repository, the directory of `/ostree/repo`. A program for an ostree host
-/// gives `RemotesDir::path("/etc/ostree/remotes.d")` for that repository.
+/// repository, the directory of `/ostree/repo`, and writes a new remote into
+/// it. A program for an ostree host gives that repository
+/// `default_remotes_dir(RemotesDir::path("/etc/ostree/remotes.d"))` and
+/// `fallback::<repo::AddRemotesConfigDir>(true)`, as the example in
+/// "Overrides" shows.
 ///
 /// The open reads the `.conf` files of the selected directory into
 /// [`Repo::config`]:
@@ -181,6 +189,31 @@ impl From<OwnedFd> for RemotesDir {
 ///   other group.
 /// - An absent directory, or an absent parent of it, gives no remotes.
 ///
+/// [`UpdateGuard::add_remote`](crate::UpdateGuard::add_remote) writes a new
+/// remote into the remotes directory only when `[core]
+/// add-remotes-config-dir` is `true` in effect. The default of the key is
+/// `false`, so with no key and no override an add writes into `config`.
+///
+/// # Overrides
+///
+/// [`force`](OpenOptions::force) and [`fallback`](OpenOptions::fallback) set
+/// the value of a key of a single group on the handle, in memory:
+///
+/// - A forced value is in effect whether `config` sets the key or not.
+/// - A fallback value is in effect when `config` does not set the key.
+///
+/// [`RepoConfig::get`] and [`RepoConfig::lookup`] of [`Repo::config`] read
+/// the forced value, then the value of `config`, then the fallback value,
+/// then the default of the key. [`Lookup`](crate::config::Lookup) names the
+/// source. The config of
+/// [`UpdateGuard::read_config`](crate::UpdateGuard::read_config) takes the
+/// same overrides. [`RepoConfig::file_value`], [`RepoConfig::keyfile`], and
+/// each write of `config` give the file alone, so an override never goes to
+/// disk. A later open does not take the overrides of this handle.
+///
+/// A key takes an override if it implements [`Overridable`]. A key of a
+/// remote takes no override.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -194,10 +227,29 @@ impl From<OwnedFd> for RemotesDir {
 /// assert!(repo.remotes_dir().is_some());
 /// # Ok(()) }
 /// ```
+///
+/// The system repository of an ostree host, with the remotes directory and
+/// the add target of the `ostree` command, and with no sync of a write:
+///
+/// ```no_run
+/// # async fn run() -> ostrya::Result<()> {
+/// use ostrya::config::repo;
+/// use ostrya::repo::{OpenOptions, RemotesDir};
+///
+/// let repo = OpenOptions::new()
+///     .default_remotes_dir(RemotesDir::path("/etc/ostree/remotes.d"))
+///     .fallback::<repo::AddRemotesConfigDir>(true)
+///     .force::<repo::Fsync>(false)
+///     .open("/ostree/repo".as_ref())
+///     .await?;
+/// assert!(!repo.config().get::<repo::Fsync>()?);
+/// # Ok(()) }
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
     remotes_dir: Option<RemotesDir>,
     default_remotes_dir: Option<RemotesDir>,
+    overrides: Overrides,
 }
 
 impl OpenOptions {
@@ -217,6 +269,54 @@ impl OpenOptions {
     /// one.
     pub fn default_remotes_dir(mut self, dir: RemotesDir) -> Self {
         self.default_remotes_dir = Some(dir);
+        self
+    }
+
+    /// Sets a forced value of the key `K` on the handle.
+    ///
+    /// The value is in effect whether `config` sets the key or not. A read
+    /// of the key does not parse the value of the file, so a bad value of the
+    /// file does not fail the read. A later call for the same key replaces
+    /// the value. [`OpenOptions`], "Overrides", states the rules.
+    ///
+    /// The `config` that an [`ArchiveView`](crate::ArchiveView) serves holds
+    /// the text of `[core] indexed-deltas` of the file. A forced value of the
+    /// key does not change the served text.
+    ///
+    /// The key implements [`Overridable`]. Each other key fails to compile:
+    ///
+    /// ```
+    /// use ostrya::OpenOptions;
+    /// use ostrya::config::repo;
+    ///
+    /// let _ = OpenOptions::new().force::<repo::Fsync>(false);
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use ostrya::OpenOptions;
+    /// use ostrya::config::repo;
+    ///
+    /// let _ = OpenOptions::new().force::<repo::Locking>(false);
+    /// ```
+    pub fn force<K>(mut self, value: ValueOf<K>) -> Self
+    where
+        K: Overridable + Key<<K as SingleKey>::Group>,
+    {
+        self.overrides.force::<K>(value);
+        self
+    }
+
+    /// Sets a fallback value of the key `K` on the handle.
+    ///
+    /// The value is in effect when `config` does not set the key. A later
+    /// call for the same key replaces the value. [`OpenOptions`],
+    /// "Overrides", states the rules. The key implements [`Overridable`], as
+    /// for [`force`](OpenOptions::force).
+    pub fn fallback<K>(mut self, value: ValueOf<K>) -> Self
+    where
+        K: Overridable + Key<<K as SingleKey>::Group>,
+    {
+        self.overrides.fallback::<K>(value);
         self
     }
 
@@ -287,8 +387,7 @@ impl OpenOptions {
         let path = path.to_owned();
         let stored = path.clone();
         let materials =
-            ostrya_rt::unblock(move || open_materials(rustix::fs::CWD, &path, false, &opts))
-                .await?;
+            ostrya_rt::unblock(move || open_materials(rustix::fs::CWD, &path, false, opts)).await?;
         Ok(Repo::assemble(materials, stored))
     }
 
@@ -349,12 +448,20 @@ impl OpenOptions {
         let path = path.to_owned();
         let stored = path.clone();
         let materials =
-            ostrya_rt::unblock(move || open_materials(&dir, &path, false, &opts)).await?;
+            ostrya_rt::unblock(move || open_materials(&dir, &path, false, opts)).await?;
         Ok(Repo::assemble(materials, stored))
     }
 }
 
 /// The options of a new repository.
+///
+/// [`collection_id`](CreateOptions::collection_id),
+/// [`remotes_dir`](CreateOptions::remotes_dir), and
+/// [`set`](CreateOptions::set) give the keys of the new `config`.
+/// [`fallback`](CreateOptions::fallback) gives a value in memory to the
+/// handle that the create returns. A create writes no
+/// `[core] add-remotes-config-dir` of its own, and the default of the key is
+/// `false`.
 ///
 /// # Examples
 ///
@@ -374,8 +481,11 @@ impl OpenOptions {
 #[derive(Debug, Clone)]
 pub struct CreateOptions {
     mode: RepoMode,
-    collection_id: Option<String>,
+    /// The keys that the create writes into the new `config`, in the order
+    /// of the first call for each key.
+    values: Vec<Entry>,
     remotes_dir: Option<RemotesDir>,
+    overrides: Overrides,
 }
 
 impl Default for CreateOptions {
@@ -394,16 +504,81 @@ impl CreateOptions {
     pub fn new(mode: RepoMode) -> Self {
         CreateOptions {
             mode,
-            collection_id: None,
+            values: Vec::new(),
             remotes_dir: None,
+            overrides: Overrides::default(),
         }
     }
 
     /// Sets the collection id. The create writes it to
-    /// `[core] collection-id`. The create refuses an id that holds a line
-    /// break.
+    /// `[core] collection-id`.
+    ///
+    /// The call and [`set::<repo::CollectionId>`](CreateOptions::set) store
+    /// one value, and the last call wins. The create refuses an id that
+    /// fails the collection-id rule of [`CollectionIdValue`].
     pub fn collection_id(mut self, id: impl Into<String>) -> Self {
-        self.collection_id = Some(id.into());
+        let text = crate::config::encode_string(&id.into());
+        put_entry(
+            &mut self.values,
+            repo::Group::NAME,
+            <repo::CollectionId as Key<repo::Group>>::NAME,
+            text,
+        );
+        self
+    }
+
+    /// Sets the value of the key `K` in the new `config`.
+    ///
+    /// The create writes the text of [`Value::format`] as given. A later
+    /// call for the same key replaces the value. [`Repo::create`] states the
+    /// place of each key in the file. The value is in the file, so the handle
+    /// reads it as a value of the file.
+    ///
+    /// The key implements [`Settable`]. `[core] mode` and `[core]
+    /// repo_version` fail to compile, because [`new`](CreateOptions::new) and
+    /// the create write them:
+    ///
+    /// ```
+    /// use ostrya::{CreateOptions, RepoMode};
+    /// use ostrya::config::repo;
+    ///
+    /// let _ = CreateOptions::new(RepoMode::Archive).set::<repo::Locking>(false);
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use ostrya::{CreateOptions, RepoMode};
+    /// use ostrya::config::repo;
+    ///
+    /// let _ = CreateOptions::new(RepoMode::Archive).set::<repo::Mode>(RepoMode::Bare);
+    /// ```
+    ///
+    /// Two keys have more rules:
+    ///
+    /// - [`repo::CollectionId`]: the call and
+    ///   [`collection_id`](CreateOptions::collection_id) store one value, and
+    ///   the last call wins.
+    /// - [`ex_ostrya::RemotesConfigDir`](crate::config::ex_ostrya::RemotesConfigDir):
+    ///   the handle takes the remotes directory that the key names, as an
+    ///   open takes it. The create refuses the key together with
+    ///   [`remotes_dir`](CreateOptions::remotes_dir).
+    pub fn set<K>(mut self, value: ValueOf<K>) -> Self
+    where
+        K: Settable + Key<<K as SingleKey>::Group>,
+    {
+        put_settable::<K>(&mut self.values, value);
+        self
+    }
+
+    /// Sets a fallback value of the key `K` on the handle that the create
+    /// returns, as [`OpenOptions::fallback`] does.
+    ///
+    /// The value is in memory alone, and the create does not write it into
+    /// `config`. A later open of the repository does not take it.
+    pub fn fallback<K>(mut self, value: ValueOf<K>) -> Self
+    where
+        K: Overridable + Key<<K as SingleKey>::Group>,
+    {
+        self.overrides.fallback::<K>(value);
         self
     }
 
@@ -419,7 +594,9 @@ impl CreateOptions {
     ///
     /// The handle that a create returns holds `dir` in each case, and
     /// [`Repo::remotes_dir`] gives it. The create reads the remotes of the
-    /// directory, as an open does.
+    /// directory, as an open does. The create writes no
+    /// `[core] add-remotes-config-dir`. It refuses the call together with
+    /// [`set::<ex_ostrya::RemotesConfigDir>`](CreateOptions::set).
     pub fn remotes_dir(mut self, dir: RemotesDir) -> Self {
         self.remotes_dir = Some(dir);
         self
@@ -443,8 +620,13 @@ impl CreateOptions {
     ///   [`Path`](RemotesDir::Path) path, or an [`InRepo`](RemotesDir::InRepo)
     ///   path that is absolute or has a `..` component, or if the value of the
     ///   key is not valid UTF-8. The call checks the value before it writes.
-    /// - [`Error::InvalidInput`] if the collection id holds a line break. The
-    ///   call checks the id before it writes.
+    /// - [`Error::InvalidInput`] if the collection id fails the collection-id
+    ///   rule of [`CollectionIdValue`], if the value of
+    ///   `[ex-ostrya] remotes-config-dir` fails the rules of
+    ///   [`RemotesConfigPath`], if the call has a remotes directory value and
+    ///   that key together, or if a key file cannot hold the text of a value
+    ///   of [`set`](CreateOptions::set). The call checks the values before it
+    ///   writes.
     /// - [`Error::Io`] of kind `NotFound` if a component of `path` above the
     ///   last does not exist, or if a symlink in `path` has no target. The
     ///   message is `<path> does not exist`, with `path` as given.
@@ -468,7 +650,7 @@ impl CreateOptions {
         let path = path.to_owned();
         let stored = path.clone();
         let materials =
-            ostrya_rt::unblock(move || create_materials(rustix::fs::CWD, &path, &opts)).await?;
+            ostrya_rt::unblock(move || create_materials(rustix::fs::CWD, &path, opts)).await?;
         Ok(Repo::assemble(materials, stored))
     }
 
@@ -489,30 +671,45 @@ impl CreateOptions {
         let dir = dir.try_clone_to_owned()?;
         let path = path.to_owned();
         let stored = path.clone();
-        let materials = ostrya_rt::unblock(move || create_materials(&dir, &path, &opts)).await?;
+        let materials = ostrya_rt::unblock(move || create_materials(&dir, &path, opts)).await?;
         Ok(Repo::assemble(materials, stored))
     }
 
     /// Refuses a value that the create does not take: a collection id that
-    /// holds a line break, the remotes directory values that the open
+    /// fails the collection-id rule, a value of `remotes-config-dir` that
+    /// the open refuses, the key `remotes-config-dir` together with a
+    /// remotes directory value, the remotes directory values that the open
     /// refuses, and a remotes directory path that is not valid UTF-8, because
     /// `config` is UTF-8.
     fn check(&self) -> Result<()> {
-        if let Some(id) = &self.collection_id
-            && id.contains(['\n', '\r'])
-        {
-            return Err(Error::InvalidInput(format!(
-                "the collection id {id:?} holds a line break"
-            )));
-        }
+        let collection_id = <repo::CollectionId as Key<repo::Group>>::NAME;
+        self.check_value::<CollectionIdValue>(repo::Group::NAME, collection_id)?;
+        let key = self.check_value::<RemotesConfigPath>(EX_OSTRYA, REMOTES_CONFIG_DIR)?;
         let Some(dir) = &self.remotes_dir else {
             return Ok(());
         };
+        if key {
+            return Err(Error::InvalidInput(format!(
+                "a create takes a remotes directory or the key [{EX_OSTRYA}] \
+                 {REMOTES_CONFIG_DIR}, not both"
+            )));
+        }
         dir.check()?;
         match dir {
             RemotesDir::Path(path) | RemotesDir::InRepo(path) => utf8_key_value(path).map(drop),
             RemotesDir::Fd(_) => Ok(()),
         }
+    }
+
+    /// Refuses the text of the key `key` of `group` if it does not parse with
+    /// the value type `V`. Returns `true` if the create writes the key.
+    fn check_value<V: Value>(&self, group: &str, key: &str) -> Result<bool> {
+        let Some(raw) = find_entry(&self.values, group, key) else {
+            return Ok(false);
+        };
+        V::parse(raw)
+            .map(|_| true)
+            .map_err(|err| Error::InvalidInput(format!("[{group}] {key} {err}")))
     }
 }
 
@@ -717,7 +914,7 @@ impl Repo {
         let path = path.to_owned();
         let stored = path.clone();
         let materials =
-            ostrya_rt::unblock(move || open_materials(&dir, &path, true, &OpenOptions::default()))
+            ostrya_rt::unblock(move || open_materials(&dir, &path, true, OpenOptions::default()))
                 .await?;
         Ok(Repo::assemble(materials, stored))
     }
@@ -752,10 +949,12 @@ impl Repo {
     ///   `refs/remotes`, `refs/mirrors`, `state`, and `extensions`.
     /// - The `config` file. Its `[core]` group holds `repo_version=1`, `mode`,
     ///   and `collection-id` if [`collection_id`](CreateOptions::collection_id)
-    ///   is set. If [`remotes_dir`](CreateOptions::remotes_dir) is a
+    ///   is set. The keys of [`set`](CreateOptions::set) follow, in the order
+    ///   of the first call for each key. Each other group comes at the place
+    ///   of its first key. If [`remotes_dir`](CreateOptions::remotes_dir) is a
     ///   [`Path`](RemotesDir::Path) or an [`InRepo`](RemotesDir::InRepo)
-    ///   value, an `[ex-ostrya]` group with the key `remotes-config-dir`
-    ///   follows.
+    ///   value, the key `remotes-config-dir` comes last in the `[ex-ostrya]`
+    ///   group.
     ///
     /// A new directory gets the mode `0775`, reduced by the process umask, as
     /// the `ostree` command does. The `config` file gets the mode `0644`, and
@@ -766,6 +965,8 @@ impl Repo {
     /// at a path of the layout makes the call fail before it writes `config`.
     /// The call writes `config` to a temp file in `tmp/`, syncs it, and puts
     /// it at `config` in one step. A crash thus leaves no partial `config`.
+    /// The call syncs whatever value of `[core] fsync` the new `config`
+    /// holds.
     /// Where the file system of `tmp/` has `O_TMPFILE`, the temp file has no
     /// name, and the call links it at `config` through `/proc/self/fd`. The
     /// call then needs `/proc`. Without it, the call fails after it makes the
@@ -821,7 +1022,9 @@ impl Repo {
     /// Returns the parsed config of the repository and the remotes of its
     /// remotes directory, as the open read them.
     ///
-    /// A later change of the files does not change the value.
+    /// A later change of the files does not change the value. The reads of
+    /// the value apply the overrides of [`OpenOptions::force`],
+    /// [`OpenOptions::fallback`], and [`CreateOptions::fallback`].
     pub fn config(&self) -> &RepoConfig {
         &self.inner.config
     }
@@ -862,7 +1065,8 @@ impl Repo {
     /// `[ex-ostrya] remotes-config-dir` gives a [`Path`](RemotesDir::Path)
     /// value for an absolute path and an [`InRepo`](RemotesDir::InRepo) value
     /// for a relative path. For a create, the value is the value of
-    /// [`CreateOptions::remotes_dir`], or `None` if the create got no value.
+    /// [`CreateOptions::remotes_dir`], or the value of the key that
+    /// [`CreateOptions::set`] wrote, or `None` if the create got neither.
     /// A handle with no remotes directory gives `None`, for example a handle
     /// of [`Repo::open_at_strict`].
     pub fn remotes_dir(&self) -> Option<&RemotesDir> {
@@ -1172,27 +1376,34 @@ impl Repo {
     }
 
     /// Reads `config` from disk and parses it. The call does not read the
-    /// remotes directory.
+    /// remotes directory. The result takes the overrides of the handle.
     ///
     /// The handle keeps the config that it read at the open.
     pub(crate) async fn read_config_file(&self) -> Result<RepoConfig> {
         let repo = self.clone();
-        ostrya_rt::unblock(move || read_config(repo.root_dir())).await
+        ostrya_rt::unblock(move || repo.read_config_with_overrides()).await
     }
 
     /// Reads `config` and the `.conf` files of the remotes directory of the
     /// handle from disk and parses them. The call does not read the key
-    /// `[ex-ostrya] remotes-config-dir` again.
+    /// `[ex-ostrya] remotes-config-dir` again. The result takes the
+    /// overrides of the handle.
     pub(crate) async fn read_config_and_remotes(&self) -> Result<RepoConfig> {
         let repo = self.clone();
         ostrya_rt::unblock(move || {
-            let config = read_config(repo.root_dir())?;
+            let config = repo.read_config_with_overrides()?;
             match repo.remotes_dir() {
                 Some(dir) => remotes_dir::read_remotes(config, repo.repo_fd(), dir),
                 None => Ok(config),
             }
         })
         .await
+    }
+
+    /// Reads `config` from disk and parses it, with the overrides of the
+    /// handle. Blocks the calling thread.
+    fn read_config_with_overrides(&self) -> Result<RepoConfig> {
+        Ok(read_config(self.root_dir())?.with_overrides(self.config().overrides().clone()))
     }
 
     /// Returns the handle of the repository root.
@@ -1293,12 +1504,13 @@ fn open_materials<Fd: AsFd>(
     dir: Fd,
     path: &Path,
     strict: bool,
-    opts: &OpenOptions,
+    opts: OpenOptions,
 ) -> Result<Materials> {
-    let materials = materials_from_root(RepoDir::open_root(dir, path)?)?;
+    let mut materials = materials_from_root(RepoDir::open_root(dir, path)?)?;
     if strict {
         return Ok(materials);
     }
+    materials.config = materials.config.with_overrides(Arc::new(opts.overrides));
     materials.select_remotes_dir(opts.remotes_dir.as_ref(), opts.default_remotes_dir.as_ref())
 }
 
@@ -1311,8 +1523,8 @@ fn open_materials<Fd: AsFd>(
 /// directory, so that refusal writes nothing either. A symlink or an entry
 /// that is not a directory at a path of the layout fails the call before it
 /// writes `config`.
-fn create_materials<Fd: AsFd>(dir: Fd, path: &Path, opts: &CreateOptions) -> Result<Materials> {
-    let config = initial_config_text(opts)?;
+fn create_materials<Fd: AsFd>(dir: Fd, path: &Path, opts: CreateOptions) -> Result<Materials> {
+    let config = initial_config_text(&opts)?;
     let root = RepoDir::create_root(dir, path, opts.mode, true)?;
     if root.exists(RootFile::Config.name())? {
         return Err(Error::RepoExists(path.to_owned()));
@@ -1326,7 +1538,9 @@ fn create_materials<Fd: AsFd>(dir: Fd, path: &Path, opts: &CreateOptions) -> Res
         };
     }
     write_initial_config(&root, path, &config)?;
-    materials_from_root(root)?.select_remotes_dir(opts.remotes_dir.as_ref(), None)
+    let mut materials = materials_from_root(root)?;
+    materials.config = materials.config.with_overrides(Arc::new(opts.overrides));
+    materials.select_remotes_dir(opts.remotes_dir.as_ref(), None)
 }
 
 /// Reads and parses the config, and opens `objects/`, given the handle of the
@@ -1366,21 +1580,37 @@ fn write_initial_config(root: &RepoDir, path: &Path, text: &str) -> Result<()> {
 }
 
 /// Returns the exact config bytes of a new repository.
+///
+/// `[core]` starts with `repo_version`, `mode`, and `collection-id`. The
+/// other keys of the create follow in the order of their first call, and
+/// each group comes at the place of its first key. The key of the remotes
+/// directory value comes last in `[ex-ostrya]`.
+///
+/// # Errors
+///
+/// [`Error::InvalidInput`] if a key file cannot hold the text of a value.
 fn initial_config_text(opts: &CreateOptions) -> Result<String> {
-    let mut text = String::from("[core]\nrepo_version=1\nmode=");
-    text.push_str(opts.mode.as_mode_str());
-    text.push('\n');
-    if let Some(id) = &opts.collection_id {
-        text.push_str("collection-id=");
-        text.push_str(id);
-        text.push('\n');
+    let core = repo::Group::NAME;
+    let collection_id = <repo::CollectionId as Key<repo::Group>>::NAME;
+    let mut keyfile = KeyFile::default();
+    keyfile.set_value(core, "repo_version", "1")?;
+    keyfile.set_value(core, "mode", opts.mode.as_mode_str())?;
+    let is_id = |e: &&Entry| e.group == core && e.key == collection_id;
+    let ids = opts.values.iter().filter(is_id);
+    for entry in ids.chain(opts.values.iter().filter(|e| !is_id(e))) {
+        keyfile
+            .set_value(entry.group, entry.key, &entry.text)
+            .map_err(|err| {
+                Error::InvalidInput(format!(
+                    "the value of [{}] {}: {err}",
+                    entry.group, entry.key
+                ))
+            })?;
     }
-    if let Some(group) = remotes_dir_group(opts.remotes_dir.as_ref())? {
-        // A blank line separates two groups, as in the text of a `KeyFile`.
-        text.push('\n');
-        text.push_str(&group);
+    if let Some(value) = remotes_dir_value(opts.remotes_dir.as_ref())? {
+        keyfile.set_string(EX_OSTRYA, REMOTES_CONFIG_DIR, value)?;
     }
-    Ok(text)
+    Ok(keyfile.to_string())
 }
 
 /// Returns `path` as the UTF-8 text of the key `remotes-config-dir`, or
@@ -1394,21 +1624,17 @@ fn utf8_key_value(path: &Path) -> Result<&str> {
     })
 }
 
-/// Returns the `[ex-ostrya]` group that names `dir` in a new `config`, or
-/// `None` if the create writes no key.
+/// Returns the value of the key `remotes-config-dir` that names `dir` in a
+/// new `config`, or `None` if the create writes no key.
 ///
 /// A [`RemotesDir::Path`] value and a [`RemotesDir::InRepo`] value give
 /// their path as given. A [`RemotesDir::Fd`] value has no path, so it gives
 /// no key.
-fn remotes_dir_group(dir: Option<&RemotesDir>) -> Result<Option<String>> {
-    let value = match dir {
-        Some(RemotesDir::Path(path) | RemotesDir::InRepo(path)) => path,
-        Some(RemotesDir::Fd(_)) | None => return Ok(None),
-    };
-    let value = utf8_key_value(value)?;
-    let mut group = KeyFile::default();
-    group.set_string(EX_OSTRYA, REMOTES_CONFIG_DIR, value)?;
-    Ok(Some(group.to_string()))
+fn remotes_dir_value(dir: Option<&RemotesDir>) -> Result<Option<&str>> {
+    match dir {
+        Some(RemotesDir::Path(path) | RemotesDir::InRepo(path)) => utf8_key_value(path).map(Some),
+        Some(RemotesDir::Fd(_)) | None => Ok(None),
+    }
 }
 
 /// Checks at compile time that a repository handle and the options types are

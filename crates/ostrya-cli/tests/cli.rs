@@ -17829,12 +17829,15 @@ fn code_and_stderr(run: &Run) -> (Option<i32>, String) {
 /// the other remote of the file. `remote delete` removes the file of a
 /// remote. An entry `<name>.conf` that holds no such remote fails the add,
 /// also with `--if-not-exists` and `--force`. `config` does not change.
+/// `config` sets `add-remotes-config-dir=true`, so the add writes into the
+/// directory.
 #[test]
 fn remote_add_and_delete_write_the_remotes_dir() {
     let tmp = TmpDir::new("remote-dir");
     let repo = create_repo(tmp.path(), RepoMode::Archive);
     let dir = tmp.path().join("remotes.d");
     set_remotes_config_dir(&repo, &dir);
+    set_core_key(&repo, "add-remotes-config-dir=true");
     let before = config_text(&repo);
     let repo_arg = format!("--repo={}", repo.display());
     let run = |args: &[&str]| {
@@ -17921,6 +17924,8 @@ fn remote_add_and_delete_write_the_remotes_dir() {
 /// `--repo` and for the repository of the current directory. `remote add`
 /// writes into the directory of the option. A relative value is relative to
 /// the current directory. Without the option, the key gives the directory.
+/// `config` sets `add-remotes-config-dir=true`, so the add writes into the
+/// directory.
 #[test]
 fn the_remotes_config_dir_option_comes_before_the_key() {
     let tmp = TmpDir::new("remote-dir-option");
@@ -17940,6 +17945,7 @@ fn the_remotes_config_dir_option_comes_before_the_key() {
         .unwrap();
     }
     set_remotes_config_dir(&repo, &key_dir);
+    set_core_key(&repo, "add-remotes-config-dir=true");
     let before = config_text(&repo);
     let repo_arg = format!("--repo={}", repo.display());
     let opt_arg = format!("--remotes-config-dir={}", opt_dir.display());
@@ -17985,7 +17991,8 @@ fn the_remotes_config_dir_option_comes_before_the_key() {
 /// syncs the remotes directory after the unlink of the file, and the
 /// repository root after the removal of the keyring of the remote. Each call
 /// is an `fsync`. With `[core] fsync=false`, neither command makes a sync
-/// call.
+/// call. `config` sets `add-remotes-config-dir=true`, so the add writes into
+/// the directory.
 #[test]
 fn remote_add_into_the_remotes_dir_syncs_with_fsync() {
     if !strace_available() {
@@ -18000,6 +18007,7 @@ fn remote_add_into_the_remotes_dir_syncs_with_fsync() {
         if !fsync {
             set_core_key(&repo, "fsync=false");
         }
+        set_core_key(&repo, "add-remotes-config-dir=true");
         let remotes = dir.join("remotes.d");
         std::fs::create_dir(&remotes).unwrap();
         let repo_arg = format!("--repo={}", repo.display());
@@ -18096,7 +18104,8 @@ fn remote_add_without_a_remotes_dir_writes_config() {
 }
 
 /// `init --remotes-config-dir` writes the absolute path of a relative value
-/// into the key, and a later `remote add` with no option writes into that
+/// into the key, and writes no `add-remotes-config-dir`. So a later
+/// `remote add` with no option writes into `config`, and creates no remotes
 /// directory. An `init` over an existing `config` refuses at exit 1 and
 /// leaves it unchanged. An empty value is refused at exit 1.
 #[test]
@@ -18127,7 +18136,9 @@ fn init_writes_the_remotes_config_dir_key() {
         "https://example.invalid/x",
     ])
     .ok();
-    assert!(dir.join("x.conf").is_file());
+    assert!(!dir.exists(), "remote add created the remotes directory");
+    let config = format!("{config}\n[remote \"x\"]\nurl=https://example.invalid/x\n");
+    assert_eq!(config_text(&repo), config);
     let again = in_tmp(&[
         "init",
         "--repo=repo",
@@ -18144,6 +18155,22 @@ fn init_writes_the_remotes_config_dir_key() {
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("--remotes-config-dir"), "{stderr}");
     assert!(!tmp.path().join("empty").exists());
+}
+
+/// `init` refuses a `--collection-id` that fails the collection-id rule, at
+/// exit 1 with `error: Invalid collection ID <id>`, as the `ostree` command
+/// does. It writes no repository.
+#[test]
+fn init_refuses_an_invalid_collection_id() {
+    let tmp = TmpDir::new("init-bad-collection-id");
+    for id in ["a b", "nodot"] {
+        let arg = format!("--collection-id={id}");
+        let out = ostrya_in(Some(tmp.path()), &["init", "--repo=repo", &arg], None, &[]);
+        let (code, stderr) = code_and_stderr(&out);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(stderr, format!("error: Invalid collection ID {id}\n"));
+        assert!(!tmp.path().join("repo").exists(), "{id}");
+    }
 }
 
 /// `init` with no `--repo` finds the repository of the current directory with

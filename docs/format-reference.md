@@ -1545,7 +1545,13 @@ of a new archive repository is exactly
 `[core]\nrepo_version=1\nmode=archive-z2\n`. A library create with a remotes
 directory given as a path also writes the group `[ex-ostrya]` with the key
 `remotes-config-dir`. "Configuration keys of the port" in "Port extensions"
-states the value.
+states the value. A library create can also write the keys that a program
+gives with `CreateOptions::set`. The `[core]` group then holds
+`repo_version`, `mode`, and `collection-id` first, and the other keys follow
+in the order of their first call. Each other group comes at the place of its
+first key, with one blank line before its header. The key
+`remotes-config-dir` of a remotes directory value comes last in
+`[ex-ostrya]`.
 
 The port opens `config` with one `openat2` relative to the repository root,
 with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open
@@ -1597,19 +1603,22 @@ verification reads only when the repository holds no keyring of the remote
 ("GPG").
 
 The port writes a file of the remotes directory in this form. An add of the
-remote `NAME` writes the file `<dir>/NAME.conf` with the one group
-`[remote "NAME"]` and no blank line before it, as the tool writes it. The
-keys follow in the order of `remote add` (`conformance/cli-behavior.md`,
-"`remote add`"). The file mode is `0666` with the umask applied. An add
-creates an absent directory and each absent parent at mode `0777` with the
-umask applied. In a `bare-user-shared` repository, each directory that an add
-creates for a relative value of `remotes-config-dir` gets mode `02770`. A
-rewrite of a regular file keeps its mode, and a rewrite of a symlink replaces
-the link with a regular file at the mode of a new file. An add writes into
-the directory when `[core] add-remotes-config-dir` of `config` is not
-`false`, and into `config` when it is `false`. The key has no effect in a
-`.conf` file. A rewrite of a file writes the groups in the layout of
-`config`, with one blank line between two groups.
+remote `NAME` into the directory writes the file `<dir>/NAME.conf` with the
+one group `[remote "NAME"]` and no blank line before it, as the tool writes
+it. The keys follow in the order of `remote add`
+(`conformance/cli-behavior.md`, "`remote add`"). The file mode is `0666` with
+the umask applied. Such an add creates an absent directory and each absent
+parent at mode `0777` with the umask applied. In a `bare-user-shared`
+repository, each directory that an add creates for a relative value of
+`remotes-config-dir` gets mode `02770`. A rewrite of a regular file keeps its
+mode, and a rewrite of a symlink replaces the link with a regular file at the
+mode of a new file. An add writes into the directory when the value in effect
+of `[core] add-remotes-config-dir` is `true`, and into `config` when it is
+`false`. The default of the key is `false`. The `ostrya` command takes `true`
+for the system repository when `config` does not set the key and no
+`--remotes-config-dir` is given. The key has no effect in a `.conf` file. A
+rewrite of a file writes the groups in the layout of `config`, with one blank
+line between two groups.
 
 The port reads `[core] auto-update-summary` through the key type
 `config::repo::AutoUpdateSummary`, and does not read `commit-update-summary`.

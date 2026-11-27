@@ -151,7 +151,10 @@ struct Cli {
     /// directory of `/ostree/repo`, also through a symlink or a bind mount.
     ///
     /// `init` writes the absolute path of PATH into the key of a new `config`.
-    /// The option applies to the repository of the command alone. The source
+    /// `remote add` writes into the remotes directory only when `[core]
+    /// add-remotes-config-dir` is true, or for the system repository with no
+    /// option when `config` does not set that key. The option applies to the
+    /// repository of the command alone. The source
     /// repository of `pull-local` and each --localcache-repo take their
     /// remotes directory from the key alone.
     #[arg(long, value_name = "PATH", global = true)]
@@ -980,7 +983,8 @@ struct InitArgs {
     ///
     /// The command writes the value to `[core] collection-id` in the `config`
     /// file. `commit` records this id in the `ostree.collection-binding` metadata
-    /// key of each commit, unless --no-bindings is given.
+    /// key of each commit, unless --no-bindings is given. The command refuses an
+    /// id that fails the collection-id rule, exits 1, and writes no repository.
     #[arg(long = "collection-id")]
     collection_id: Option<String>,
 }
@@ -1961,13 +1965,16 @@ enum RemoteCommand {
     ///
     /// The command writes the `[remote "NAME"]` section, and prints nothing.
     /// If the repository has a remotes directory and `[core]
-    /// add-remotes-config-dir` is not false, the command writes the section
-    /// into the new file `NAME.conf` of that directory. Else it writes the
-    /// section into the `config` file of the repository. It refuses a name
+    /// add-remotes-config-dir` is true, the command writes the section into
+    /// the new file `NAME.conf` of that directory. Else it writes the section
+    /// into the `config` file of the repository. The default of the key is
+    /// false. When `config` does not set the key, the system repository with
+    /// no --remotes-config-dir takes true. The command refuses a name
     /// that is not a valid remote name. If the remote exists, the command
-    /// fails, unless --if-not-exists or --force is given. If no source holds
-    /// the remote and the remotes directory holds an entry `NAME.conf`, the
-    /// command fails, also with --if-not-exists or --force.
+    /// fails, unless --if-not-exists or --force is given. An add into the
+    /// remotes directory fails if no source holds the remote and the
+    /// directory holds an entry `NAME.conf`, also with --if-not-exists or
+    /// --force.
     Add(RemoteAddArgs),
     /// Create a bucket repository in an S3 bucket.
     ///
@@ -7412,15 +7419,20 @@ fn is_system_repo(path: &Path, system_repo: &Path) -> bool {
 ///    [`is_system_repo`];
 /// 4. no remotes directory.
 ///
+/// Without `remotes_dir`, the system repository also takes the fallback
+/// value `[core] add-remotes-config-dir=true`, so `remote add` writes into
+/// its remotes directory when `config` does not set the key. Each other
+/// open takes the default `false` of the key.
+///
 /// `system_repo` is the path of the system repository, [`SYSTEM_REPO`] in
 /// production. With `remotes_dir` set, the function does not stat `path`.
 fn open_options(path: &Path, remotes_dir: Option<&Path>, system_repo: &Path) -> OpenOptions {
     let opts = OpenOptions::new();
     match remotes_dir {
         Some(dir) => opts.remotes_dir(RemotesDir::path(dir)),
-        None if is_system_repo(path, system_repo) => {
-            opts.default_remotes_dir(RemotesDir::path(SYSTEM_REMOTES_DIR))
-        }
+        None if is_system_repo(path, system_repo) => opts
+            .default_remotes_dir(RemotesDir::path(SYSTEM_REMOTES_DIR))
+            .fallback::<repo::AddRemotesConfigDir>(true),
         None => opts,
     }
 }
@@ -7559,6 +7571,9 @@ async fn init(repo: RepoArgs<'_>, verbose: bool, name: &str, args: InitArgs) -> 
     let mode = parse_init_mode(&args.mode);
     let mut opts = CreateOptions::new(mode);
     if let Some(id) = args.collection_id {
+        if !ostrya::is_valid_collection_id(&id) {
+            exit_error(&format!("Invalid collection ID {id}"));
+        }
         opts = opts.collection_id(id);
     }
     if let Some(dir) = repo.remotes_dir {
@@ -19515,6 +19530,53 @@ mod tests {
             plain.remotes_dir(),
             Some(RemotesDir::Path(p)) if p == Path::new(SYSTEM_REMOTES_DIR)
         ));
+    }
+
+    /// The system repository takes the fallback value
+    /// `add-remotes-config-dir=true`, so an add writes into the remotes
+    /// directory. Each other repository takes the default `false`, so an add
+    /// writes into `config`. The repositories name their remotes directory
+    /// by the key, so the test does not touch [`SYSTEM_REMOTES_DIR`].
+    #[test]
+    fn the_system_repository_adds_into_the_remotes_directory() {
+        use ostrya::config::{Lookup, RemotesConfigPath, ex_ostrya};
+        let root =
+            std::env::temp_dir().join(format!("ostrya-cli-system-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (system, other, dir) = (root.join("system"), root.join("other"), root.join("dir.d"));
+        for path in [&system, &other] {
+            let key = RemotesConfigPath::try_from(dir.to_str().unwrap()).unwrap();
+            let opts =
+                CreateOptions::new(RepoMode::Archive).set::<ex_ostrya::RemotesConfigDir>(key);
+            ostrya_rt::block_on(Repo::create(path, opts)).unwrap();
+        }
+        let add = |repo: &Repo, name: &str| {
+            ostrya_rt::block_on(async {
+                let guard = repo.begin_update().await.unwrap();
+                guard
+                    .add_remote(name, &[("url", "https://example.invalid/r")])
+                    .await
+                    .unwrap();
+                guard.finish().await.unwrap();
+            })
+        };
+
+        let repo = ostrya_rt::block_on(open_options(&system, None, &system).open(&system)).unwrap();
+        let system_key = repo.config().lookup::<repo::AddRemotesConfigDir>().unwrap();
+        add(&repo, "x");
+        let repo = ostrya_rt::block_on(open_options(&other, None, &system).open(&other)).unwrap();
+        let other_key = repo.config().lookup::<repo::AddRemotesConfigDir>().unwrap();
+        add(&repo, "y");
+        let x_conf = dir.join("x.conf").exists();
+        let y_conf = dir.join("y.conf").exists();
+        let other_config = std::fs::read_to_string(other.join("config")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(system_key, Some(Lookup::Fallback(true)));
+        assert_eq!(other_key, Some(Lookup::Default(false)));
+        assert!(x_conf);
+        assert!(!y_conf);
+        assert!(other_config.contains("[remote \"y\"]"), "{other_config}");
     }
 
     /// Creates a scratch root for the tests of [`find_repo`]. The root holds

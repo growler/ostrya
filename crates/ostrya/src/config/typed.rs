@@ -38,6 +38,13 @@ pub trait Group: sealed::Sealed + 'static {
     const NAMED: bool;
     /// `true` if a key that [`KEYS`](Group::KEYS) does not list is not valid
     /// in the group.
+    ///
+    /// The crate enforces the flag for its own groups:
+    /// [`RepoConfig::check`](crate::config::RepoConfig::check) and the reader
+    /// of the group, such as
+    /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config),
+    /// refuse a key that the group does not list. No call of the crate checks
+    /// the key list of a group of a library user.
     const CLOSED: bool;
     /// The key names of the group, in the order of the definition.
     ///

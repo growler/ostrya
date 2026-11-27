@@ -10,7 +10,8 @@
 //! - The modules [`repo`], [`archive`], [`ex_integrity`], and [`ex_ostrya`]
 //!   hold one key type for each key that the port reads in `[core]`,
 //!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`. The module [`remote`]
-//!   holds the key types of `[remote "NAME"]`.
+//!   holds the key types of `[remote "NAME"]`, and the module [`server`]
+//!   holds the key types of `[ex-ostrya server]`.
 //! - [`Key`], [`Group`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait of
 //!   a group of a library user.
@@ -18,7 +19,10 @@
 //! - [`Value`] is the text form of a value, and [`ValueError`] is its parse
 //!   error. The value types [`LockTimeout`], [`FreeSpacePercent`],
 //!   [`CollectionIdValue`], [`RemotesConfigPath`], [`ConfigPath`],
-//!   [`KeyringPaths`], and [`CollectionIdList`] hold a checked value.
+//!   [`KeyringPaths`], and [`CollectionIdList`] hold a checked value. The
+//!   value types [`ListenAddrs`], [`TrustedNets`], [`HeaderName`],
+//!   [`PemPath`], [`PositiveInt`], [`UploadStreams`], and [`KeyGroupNames`]
+//!   hold a checked value of [`server`].
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
@@ -148,13 +152,14 @@ pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 pub use section::{GroupRef, Lookup, Section};
-pub(crate) use section::{lookup_text, read_file};
+pub(crate) use section::{lookup_text, read_file, refuse_unknown_keys};
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
-    CollectionIdList, CollectionIdValue, ConfigPath, FreeSpacePercent, KeyringPaths, LockTimeout,
-    RemotesConfigPath, Value, ValueError, decode_bool, decode_integer, decode_string,
+    CollectionIdList, CollectionIdValue, ConfigPath, FreeSpacePercent, HeaderName, KeyGroupNames,
+    KeyringPaths, ListenAddrs, LockTimeout, PemPath, PositiveInt, RemotesConfigPath, TrustedNets,
+    UploadStreams, Value, ValueError, decode_bool, decode_integer, decode_string,
     decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
 };
 
@@ -389,6 +394,102 @@ crate::__config_group! {
         /// NUL byte, or is a relative path with a `..` component, and
         /// [`Error::Core`] if the value holds a malformed escape sequence.
         RemotesConfigDir: Option<RemotesConfigPath> = "remotes-config-dir";
+    }
+}
+
+crate::__config_group! {
+    @builtin
+    /// The keys of the `[ex-ostrya server]` group. Each key of the group is
+    /// an ostrya extension.
+    ///
+    /// The group is closed: [`RepoConfig::check`] and
+    /// [`ClientAccess::from_config`] refuse a key that the group does not
+    /// list. No key has a default. A server takes its own default for an
+    /// absent key, and [`ServerSettings`] states the use of each key.
+    /// [`ClientAccess::from_config`] also checks that each name of
+    /// [`SignSummary`](server::SignSummary) names a key group, and
+    /// [`ClientAccess::check_server`] checks the rules between the keys.
+    ///
+    /// [`ClientAccess::from_config`]: crate::access::ClientAccess::from_config
+    /// [`ClientAccess::check_server`]: crate::access::ClientAccess::check_server
+    /// [`ServerSettings`]: crate::access::ServerSettings
+    pub group server = "ex-ostrya server", closed {
+        /// The addresses to listen on, each `ADDR:PORT`.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the list is empty or if an
+        /// item is not an IP address and a port, and [`Error::Core`] if the
+        /// value holds a malformed escape sequence.
+        Listen: Option<ListenAddrs> = "listen";
+        /// The PEM certificate chain of the server.
+        ///
+        /// A relative path is relative to the repository root. A read gives
+        /// [`Error::InvalidFormat`] if the value is empty or is a relative
+        /// path with a `..` component, and [`Error::Core`] if the value holds
+        /// a malformed escape sequence.
+        TlsCert: Option<PemPath> = "tls-cert";
+        /// The PEM private key of [`TlsCert`].
+        ///
+        /// A read gives the errors of [`TlsCert`].
+        TlsKey: Option<PemPath> = "tls-key";
+        /// The PEM CA certificates that verify a client certificate.
+        ///
+        /// A read gives the errors of [`TlsCert`].
+        TlsClientCa: Option<PemPath> = "tls-client-ca";
+        /// The networks of the peers whose forwarding data the server reads.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the list is empty or if an
+        /// item is not a network in the form of
+        /// [`IpNet`](crate::access::IpNet), and [`Error::Core`] if the value
+        /// holds a malformed escape sequence.
+        TrustedProxy: Option<TrustedNets> = "trusted-proxy";
+        /// The request header from which the server reads the client address
+        /// of a request from a trusted proxy.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is not
+        /// `forwarded`, `x-forwarded-for`, or `x-real-ip`, and [`Error::Core`]
+        /// if the value holds a malformed escape sequence.
+        TrustedProxyHeader: Option<crate::access::ForwardedHeader> = "trusted-proxy-header";
+        /// The name of the request header that carries the client
+        /// certificate from a trusted proxy.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is not a header
+        /// name, and [`Error::Core`] if the value holds a malformed escape
+        /// sequence.
+        TrustedProxyClientCert: Option<HeaderName> = "trusted-proxy-client-cert";
+        /// `true` if each connection starts with a PROXY protocol header.
+        ///
+        /// A read gives [`Error::Core`] if the value is not a boolean.
+        ProxyProtocol: Option<bool> = "proxy-protocol";
+        /// `true` if the server takes a credential on a connection with no
+        /// TLS.
+        ///
+        /// A read gives [`Error::Core`] if the value is not a boolean.
+        AllowCleartextCredentials: Option<bool> = "allow-cleartext-credentials";
+        /// The idle time of a push session, in seconds.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is less than
+        /// `1`, and [`Error::Core`] if the value is not an integer.
+        SessionTimeout: Option<PositiveInt> = "session-timeout";
+        /// The number of push sessions at the same time.
+        ///
+        /// A read gives the errors of [`SessionTimeout`].
+        MaxSessions: Option<PositiveInt> = "max-sessions";
+        /// The number of object streams of a push session, `1` to `31`.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is outside the
+        /// range, and [`Error::Core`] if the value is not an integer.
+        ParallelUploads: Option<UploadStreams> = "parallel-uploads";
+        /// The time in seconds that a response waits for the client.
+        ///
+        /// A read gives the errors of [`SessionTimeout`].
+        BodyTimeout: Option<PositiveInt> = "body-timeout";
+        /// The key groups that sign a summary that a push or a command
+        /// writes again.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the list is empty, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        /// The read does not check that a key group of a name exists.
+        SignSummary: Option<KeyGroupNames> = "sign-summary";
     }
 }
 
@@ -1270,8 +1371,7 @@ impl RepoConfig {
         refuse_no_positive(self.get::<ex_ostrya::GcWeakReferences>()?)
     }
 
-    /// Checks the value of each key of the groups of the port that the file
-    /// sets.
+    /// Checks the keys of the groups of the port that the file sets.
     ///
     /// The call parses the values of the file alone. The overrides of the
     /// handle and the defaults of the keys do not apply, so a forced value
@@ -1293,16 +1393,24 @@ impl RepoConfig {
     ///    config holds. A config of [`from_keyfile`](RepoConfig::from_keyfile)
     ///    or [`parse`](RepoConfig::parse) holds no `.conf` file, so the call
     ///    then checks the remote groups of the document alone.
+    /// 4. `[ex-ostrya server]`: first a key that [`server`] does not list,
+    ///    then each key of [`server`] that the file sets, in the order of the
+    ///    definition of the keys.
     ///
-    /// The call gives the first error that it finds, with the text of the
-    /// typed read of the key.
+    /// The call gives the first error that it finds. An unknown key of
+    /// `[ex-ostrya server]` gives the text `[ex-ostrya server] holds the
+    /// unknown key 'KEY'`, and a bad value gives the text of the typed read
+    /// of the key. The texts of the server group are the texts of
+    /// [`ClientAccess::from_config`]. The call does not check that a name of
+    /// [`server::SignSummary`] names a key group, and it does not check the
+    /// rules between the server keys of [`ClientAccess::check_server`].
     ///
-    /// The call does not check a key that its group does not list, for
+    /// The call does not check a key that an open group does not list, for
     /// example `[core] parent`. It does not check a group that the port does
     /// not define, such as `[ex-debles]`, or a group whose name starts with
-    /// `ex-ostrya` and a space, such as `[ex-ostrya client "NAME"]`. It does
-    /// not check a remote header that [`sections`](RepoConfig::sections)
-    /// skips.
+    /// `ex-ostrya` and a space other than `[ex-ostrya server]`, such as
+    /// `[ex-ostrya client "NAME"]`. It does not check a remote header that
+    /// [`sections`](RepoConfig::sections) skips.
     ///
     /// [`Repo::write_config`], [`UpdateGuard::write_config`], and
     /// [`UpdateGuard::edit_config`] do not call this check. The `ostrya
@@ -1313,9 +1421,13 @@ impl RepoConfig {
     ///
     /// [`UpdateGuard::write_config`]: crate::UpdateGuard::write_config
     /// [`UpdateGuard::edit_config`]: crate::UpdateGuard::edit_config
+    /// [`ClientAccess::from_config`]: crate::access::ClientAccess::from_config
+    /// [`ClientAccess::check_server`]: crate::access::ClientAccess::check_server
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidFormat`] if `[ex-ostrya server]` holds a key that
+    ///   [`server`] does not list.
     /// - The error of the typed read of the first key whose value does not
     ///   parse: [`Error::Core`] for a value that is not a boolean or not an
     ///   integer, or that holds a malformed escape sequence, and
@@ -1353,6 +1465,7 @@ impl RepoConfig {
         for section in self.sections::<remote::Group>() {
             section.check()?;
         }
+        server::check_file(keyfile, <server::Group as Group>::NAME)?;
         Ok(())
     }
 
@@ -1362,12 +1475,12 @@ impl RepoConfig {
     /// The `ostrya config get --effective` command reads a value with this
     /// call. The method is not a stable API.
     ///
-    /// - A key of [`repo`], [`archive`], [`ex_integrity`], [`ex_ostrya`], or
-    ///   [`remote`] gives the value of its typed read as the text of
-    ///   [`Value::format`]: a forced value of the handle, the value of the
-    ///   file, a fallback value of the handle, or the default of the key. A
-    ///   key with no value gives [`TextInEffect::NoKey`], also when the file
-    ///   does not hold the group.
+    /// - A key of [`repo`], [`archive`], [`ex_integrity`], [`ex_ostrya`],
+    ///   [`remote`], or [`server`] gives the value of its typed read as the
+    ///   text of [`Value::format`]: a forced value of the handle, the value
+    ///   of the file, a fallback value of the handle, or the default of the
+    ///   key. A key with no value gives [`TextInEffect::NoKey`], also when
+    ///   the file does not hold the group.
     /// - `[ex-integrity] fsverity` gives the value of
     ///   [`fsverity`](RepoConfig::fsverity), and `[ex-ostrya]
     ///   gc-weak-references` gives the value of
@@ -1418,6 +1531,8 @@ impl RepoConfig {
             } else {
                 ex_ostrya::text_in_effect(keyfile, group, overrides, key)
             }
+        } else if group == <server::Group as Group>::NAME {
+            server::text_in_effect(keyfile, group, overrides, key)
         } else {
             None
         };
@@ -3105,6 +3220,33 @@ mod typed_key_tests {
                 "remotes-config-dir"
             ]
         );
+        assert_eq!(<server::Group as Group>::NAME, "ex-ostrya server");
+        assert_eq!(
+            <server::Group as Group>::KEYS,
+            [
+                "listen",
+                "tls-cert",
+                "tls-key",
+                "tls-client-ca",
+                "trusted-proxy",
+                "trusted-proxy-header",
+                "trusted-proxy-client-cert",
+                "proxy-protocol",
+                "allow-cleartext-credentials",
+                "session-timeout",
+                "max-sessions",
+                "parallel-uploads",
+                "body-timeout",
+                "sign-summary",
+            ]
+        );
+        const { assert!(!<server::Group as Group>::NAMED) };
+        const { assert!(<server::Group as Group>::CLOSED) };
+        assert!(<server::Group as Group>::OVERRIDABLE.is_empty());
+        assert_eq!(
+            <server::Group as Group>::SETTABLE,
+            <server::Group as Group>::KEYS
+        );
         assert_eq!(<remote::Group as Group>::NAME, "remote");
         assert_eq!(
             <remote::Group as Group>::KEYS,
@@ -3224,6 +3366,47 @@ mod typed_key_tests {
         check_key::<ex_ostrya::RemotesConfigDir>(
             "/etc/r.d",
             RemotesConfigPath::try_from("/etc/r.d").unwrap(),
+            None,
+        );
+        check_key::<server::Listen>(
+            "127.0.0.1:80;[::1]:81",
+            ListenAddrs::try_from(vec![
+                "127.0.0.1:80".parse().unwrap(),
+                "[::1]:81".parse().unwrap(),
+            ])
+            .unwrap(),
+            None,
+        );
+        let pem = |p: &str| PemPath::try_from(p).unwrap();
+        check_key::<server::TlsCert>(r"c\s.pem", pem("c .pem"), None);
+        check_key::<server::TlsKey>("/k.pem", pem("/k.pem"), None);
+        check_key::<server::TlsClientCa>("ca.pem", pem("ca.pem"), None);
+        check_key::<server::TrustedProxy>(
+            "10.0.0.0/8",
+            TrustedNets::try_from(vec![crate::access::IpNet::parse("10.0.0.0/8").unwrap()])
+                .unwrap(),
+            None,
+        );
+        check_key::<server::TrustedProxyHeader>(
+            "x-real-ip",
+            crate::access::ForwardedHeader::XRealIp,
+            None,
+        );
+        check_key::<server::TrustedProxyClientCert>(
+            "X-Cert",
+            HeaderName::try_from("X-Cert").unwrap(),
+            None,
+        );
+        check_key::<server::ProxyProtocol>("1", true, None);
+        check_key::<server::AllowCleartextCredentials>("false", false, None);
+        let positive = |n: i64| PositiveInt::try_from(n).unwrap();
+        check_key::<server::SessionTimeout>("600", positive(600), None);
+        check_key::<server::MaxSessions>("9223372036854775807", positive(i64::MAX), None);
+        check_key::<server::ParallelUploads>("31", UploadStreams::try_from(31).unwrap(), None);
+        check_key::<server::BodyTimeout>("1", positive(1), None);
+        check_key::<server::SignSummary>(
+            "b;a;b",
+            KeyGroupNames::try_from(text(&["b", "a"])).unwrap(),
             None,
         );
 
@@ -4279,11 +4462,79 @@ mod check_tests {
              [ex-ostrya]\ngenerate-composefs=maybe\n\
              [ex-debles]\ntarget=anything\nparallel=many\n\
              [ex-ostrya client \"x\"]\nzzz=1\n\
-             [ex-ostrya server]\nzzz=1\n\
              [remote \"o\"]\nzzz=maybe\n\
              [remote \"\"]\ngpg-verify=maybe\n",
         );
         cfg.check().unwrap();
+    }
+
+    #[test]
+    fn an_unknown_key_of_the_server_group_is_refused() {
+        let cfg = config("[ex-ostrya server]\nlisten=bad\nzzz=1\nyyy=2\n");
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [ex-ostrya server] holds the unknown key 'zzz'"
+        );
+        config("[ex-ostrya server]\n").check().unwrap();
+        config("[ex-debles]\nzzz=1\n").check().unwrap();
+    }
+
+    /// The check refuses a bad server value with the text of the reader of
+    /// the server group.
+    #[test]
+    fn a_bad_server_value_is_refused_with_the_text_of_the_reader() {
+        for keys in [
+            "listen=\n",
+            "listen=localhost:8080\n",
+            "listen=a\\\n",
+            "tls-cert=\n",
+            "tls-key=../k.pem\n",
+            "tls-client-ca=a\\q\n",
+            "trusted-proxy=\n",
+            "trusted-proxy=10.0.0.1/24\n",
+            "trusted-proxy-header=X-Real-IP\n",
+            "trusted-proxy-client-cert=X Client\n",
+            "proxy-protocol=yes\n",
+            "allow-cleartext-credentials=2\n",
+            "session-timeout=0\n",
+            "max-sessions=9223372036854775808\n",
+            "parallel-uploads=32\n",
+            "body-timeout=+1\n",
+            "sign-summary=\n",
+        ] {
+            let cfg = config(&format!("[ex-ostrya server]\n{keys}"));
+            let read = crate::access::ClientAccess::from_config(&cfg)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(refusal(&cfg), read, "{keys:?}");
+        }
+    }
+
+    /// The check reads the server keys in the order of their definition,
+    /// after the remotes. It does not check the references of
+    /// `sign-summary`.
+    #[test]
+    fn the_server_group_is_checked_after_the_remotes_in_key_order() {
+        let cfg = config("[ex-ostrya server]\ntrusted-proxy=\ntls-cert=\n");
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [ex-ostrya server] tls-cert is empty; remove the key or name a file"
+        );
+        let cfg = config("[ex-ostrya server]\nzzz=1\n[remote \"o\"]\ngpg-verify=maybe\n");
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean"
+        );
+        config(
+            "[ex-ostrya server]\nlisten=127.0.0.1:80;[::1]:81\ntls-cert=c.pem\n\
+             tls-key=/k.pem\ntls-client-ca=ca.pem\ntrusted-proxy=10.0.0.0/8\n\
+             trusted-proxy-header=forwarded\ntrusted-proxy-client-cert=X-Cert\n\
+             proxy-protocol=1\nallow-cleartext-credentials=false\nsession-timeout=5\n\
+             max-sessions=9223372036854775807\nparallel-uploads=31\nbody-timeout=1\n\
+             sign-summary=nokey;nokey\n",
+        )
+        .check()
+        .unwrap();
     }
 
     #[test]
@@ -4337,7 +4588,7 @@ mod text_in_effect_tests {
         let keyfile = KeyFile::parse(BASE).unwrap();
         type Dispatch =
             fn(&KeyFile, &str, Option<&Overrides>, &str) -> Option<Result<Option<String>>>;
-        let groups: [(&[&str], &str, Dispatch); 5] = [
+        let groups: [(&[&str], &str, Dispatch); 6] = [
             (<repo::Group as Group>::KEYS, "core", repo::text_in_effect),
             (
                 <archive::Group as Group>::KEYS,
@@ -4358,6 +4609,11 @@ mod text_in_effect_tests {
                 <remote::Group as Group>::KEYS,
                 "remote \"o\"",
                 remote::text_in_effect,
+            ),
+            (
+                <server::Group as Group>::KEYS,
+                "ex-ostrya server",
+                server::text_in_effect,
             ),
         ];
         for (keys, header, dispatch) in groups {
@@ -4474,6 +4730,57 @@ mod text_in_effect_tests {
         );
         assert_eq!(
             cfg.text_in_effect("archive", "nope").unwrap(),
+            TextInEffect::NoGroup
+        );
+    }
+
+    #[test]
+    fn text_in_effect_reads_the_server_keys() {
+        let cfg = config(
+            "[ex-ostrya server]\nlisten=127.0.0.1:80\nproxy-protocol=1\n\
+             parallel-uploads=04\nsign-summary=b;a;b\nzzz=a\\sb\n",
+        );
+        let server = "ex-ostrya server";
+        assert_eq!(
+            cfg.text_in_effect(server, "listen").unwrap(),
+            value("127.0.0.1:80;")
+        );
+        assert_eq!(
+            cfg.text_in_effect(server, "proxy-protocol").unwrap(),
+            value("true")
+        );
+        assert_eq!(
+            cfg.text_in_effect(server, "parallel-uploads").unwrap(),
+            value("4")
+        );
+        assert_eq!(
+            cfg.text_in_effect(server, "sign-summary").unwrap(),
+            value("b;a;")
+        );
+        assert_eq!(
+            cfg.text_in_effect(server, "max-sessions").unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(cfg.text_in_effect(server, "zzz").unwrap(), value("a\\sb"));
+        assert_eq!(
+            cfg.text_in_effect(server, "nope").unwrap(),
+            TextInEffect::NoKey
+        );
+        let cfg = config("[ex-ostrya server]\nmax-sessions=0\n");
+        assert_eq!(
+            cfg.text_in_effect(server, "max-sessions")
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [ex-ostrya server] max-sessions is 0; the value is a positive \
+             integer"
+        );
+        let cfg = config("");
+        assert_eq!(
+            cfg.text_in_effect(server, "listen").unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(
+            cfg.text_in_effect(server, "zzz").unwrap(),
             TextInEffect::NoGroup
         );
     }

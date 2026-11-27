@@ -1957,10 +1957,11 @@ struct ConfigArgs {
     /// `get` prints the value. `set` writes the value, and creates the group
     /// if it does not exist. `unset` removes the key. `set` and `unset` check
     /// the edited file before the write, and refuse a bad value of a key that
-    /// ostrya defines with no write. The check reads the `config` file alone.
-    /// It does not check the remote groups of the `.conf` files of the
-    /// remotes directory. If the key or its group does not exist and the file
-    /// passes the check, `unset` changes nothing and exits 0.
+    /// ostrya defines and an unknown key of `ex-ostrya server` with no write.
+    /// The check reads the `config` file alone. It does not check the remote
+    /// groups of the `.conf` files of the remotes directory. If the key or
+    /// its group does not exist and the file passes the check, `unset`
+    /// changes nothing and exits 0.
     /// `set` and `unset` write the whole `config` file of the repository
     /// again. This write drops the comment lines and the blank lines of the
     /// file. `set` and `unset` refuse a key of the group `remote "NAME"` when

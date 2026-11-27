@@ -28,6 +28,8 @@
 /// - `named`: the group is a named group, `[NAME "SECTION"]`. Without the
 ///   word, the group is a single group, `[NAME]`.
 /// - `closed`: [`Group::CLOSED`](crate::config::Group::CLOSED) is `true`.
+///   The crate refuses an unknown key of a closed group of its own. It
+///   does not check the key list of a group of a library user.
 /// - `required`: the key has no default, and a read of an absent key fails
 ///   with [`Error::InvalidFormat`](crate::Error::InvalidFormat).
 /// - `default EXPR`: the built-in default of the key. `EXPR` is a value of
@@ -242,13 +244,15 @@ macro_rules! __config_group {
             const SETTABLE: &'static [&'static str] =
                 $crate::__config_group!(@list $kind settable [$(($key $flags))*]);
         }
-        /// Parses the value of each key of the group that the group `header`
-        /// of `keyfile` sets, in the order of the definition, and returns the
-        /// first error.
+        /// Checks the group `header` of `keyfile` and returns the first
+        /// error. A closed group first refuses a key that it does not list.
+        /// The call then parses the value of each key of the group that the
+        /// file sets, in the order of the definition.
         pub(crate) fn check_file(
             keyfile: &::ostrya_core::KeyFile,
             header: &str,
         ) -> $crate::Result<()> {
+            $crate::config::refuse_unknown_keys::<Group>(keyfile, header)?;
             $($crate::config::read_file::<Group, $key_type>(keyfile, header)?;)*
             ::core::result::Result::Ok(())
         }

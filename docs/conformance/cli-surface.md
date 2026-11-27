@@ -876,17 +876,26 @@ file as it stands.
 
 The port checks the edited document before it writes it, with
 `RepoConfig::from_keyfile` and `RepoConfig::check`. The check parses the value
-of each key of `[core]`, `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, and
-each `[remote "NAME"]` group that the file sets. It also refuses a
-`gc-weak-references` list with no positive entry and a
-`mirrored-collection-ids` that holds the `collection-id` of the remote. The
-check reads the `config` document alone. It does not check the remote groups
-of the `.conf` files of the remotes directory. A refusal exits 1 and writes
-nothing. The check does not read a key that the
-port does not define, a group whose name starts with `ex-` that the port does
-not define, or the groups `[ex-ostrya server]`, `[ex-ostrya client "NAME"]`,
+of each key of `[core]`, `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, each
+`[remote "NAME"]` group, and `[ex-ostrya server]` that the file sets. It also
+refuses a `gc-weak-references` list with no positive entry, a
+`mirrored-collection-ids` that holds the `collection-id` of the remote, and a
+key of `[ex-ostrya server]` that the port does not define. The check reads
+the `config` document alone. It does not check the remote groups of the
+`.conf` files of the remotes directory. A refusal exits 1 and writes nothing.
+Outside `[ex-ostrya server]`, the check does not read a key that the port
+does not define. It does not read a group whose name starts with `ex-` that
+the port does not define, or the groups `[ex-ostrya client "NAME"]`,
 `[ex-ostrya trust "NAME"]`, and `[ex-ostrya key "NAME"]`. The port writes such
 a key as given.
+
+In `[ex-ostrya server]`, the check gives the texts of the reader of the group,
+which `ostrya serve`, `ostrya receive`, and `ostrya send` use at start. These
+checks of the reader stay out of `config set` and `config unset`: the refusal
+of a group name that starts with `ex-ostrya ` and has no known form, the check
+that each name of `sign-summary` names an `[ex-ostrya key "NAME"]` group, and
+the rules between the server keys that the start of `ostrya serve` checks, for
+example `tls-key` with no `tls-cert`.
 
 The port refuses each value that the tool refuses at `config set`, except
 `core.parent` (`cli-behavior.md`, "`config set` and `config unset`"). The port
@@ -929,6 +938,18 @@ The divergences:
   `collection-id` of the remote, an empty `remotes-config-dir` or one with a
   `..` component, and a relative path with a `..` component in a remote key
   such as `tls-ca-path`.
+- The port refuses an unknown key of `[ex-ostrya server]` at exit 1, and the
+  tool writes it at exit 0. `config set 'ex-ostrya server.zzz' 1` and
+  `config --group='ex-ostrya server' set zzz 1` give `error: invalid format:
+  [ex-ostrya server] holds the unknown key 'zzz'` in the port and write
+  nothing. The tool writes `[ex-ostrya server]` with `zzz=1`. Such a key in
+  the file blocks each `config set` and `config unset` in the port, except
+  the `unset` of the key.
+- The port refuses a bad value of a key of `[ex-ostrya server]` at exit 1,
+  and the tool writes it at exit 0. For example, `config set 'ex-ostrya
+  server.parallel-uploads' 32` gives `error: invalid format: [ex-ostrya
+  server] parallel-uploads is 32; the value is 1 to 31` in the port. The tool
+  does not read the group.
 - The open of the tool checks some keys of the file. Over a bad value of
   such a key, the tool refuses each `config` command at the open, at exit 1,
   with `error: opening repo:` and the reason, and it repairs no such key.
@@ -1002,7 +1023,7 @@ rules. In summary:
 - A known key that the file does not set prints its default, also when the
   file does not hold the group. For example, `archive.zlib-level` prints
   `6`. A key with no default exits 1 with `error: Key file does not have key
-  “K” in group “G”`.
+  “K” in group “G”`. The keys of `[ex-ostrya server]` have no default.
 - The value includes the overrides of the repository handle. For the system
   repository with no `--remotes-config-dir`, `core.add-remotes-config-dir`
   prints `true` when `config` does not set it.

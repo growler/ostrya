@@ -17707,6 +17707,135 @@ fn config_set_checks_the_remote_and_extension_keys() {
     );
 }
 
+/// `config set` refuses an unknown key of `[ex-ostrya server]` and a bad
+/// value of a server key, and writes nothing. A valid server key is
+/// written.
+#[test]
+fn config_set_checks_the_server_group() {
+    let tmp = TmpDir::new("config-set-server");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let unknown = "invalid format: [ex-ostrya server] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "ex-ostrya server.zzz", "1"], unknown);
+    assert_config_refused(
+        &repo,
+        &["--group=ex-ostrya server", "set", "zzz", "1"],
+        unknown,
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "parallel-uploads",
+            "32",
+            "invalid format: [ex-ostrya server] parallel-uploads is 32; the value is 1 to 31",
+        ),
+        (
+            "max-sessions",
+            "0",
+            "invalid format: [ex-ostrya server] max-sessions is 0; the value is a positive \
+             integer",
+        ),
+        (
+            "proxy-protocol",
+            "yes",
+            "keyfile: value 'yes' for ex-ostrya server.proxy-protocol is not a boolean",
+        ),
+        (
+            "listen",
+            "localhost:8080",
+            "invalid format: malformed [ex-ostrya server] listen item 'localhost:8080': the \
+             item is ADDR:PORT, an IP address and a port",
+        ),
+        (
+            "trusted-proxy-header",
+            "X-Real-IP",
+            "invalid format: malformed [ex-ostrya server] trusted-proxy-header value \
+             'X-Real-IP': the value is forwarded, x-forwarded-for, or x-real-ip",
+        ),
+        (
+            "tls-cert",
+            "",
+            "invalid format: [ex-ostrya server] tls-cert is empty; remove the key or name a \
+             file",
+        ),
+        (
+            "tls-key",
+            "../k.pem",
+            "invalid format: [ex-ostrya server] tls-key ../k.pem has a `..` component, which \
+             a relative path in a config cannot have",
+        ),
+        (
+            "sign-summary",
+            "",
+            "invalid format: [ex-ostrya server] sign-summary is empty; remove the key or name \
+             a key group",
+        ),
+    ];
+    for (key, value, message) in cases {
+        let name = format!("ex-ostrya server.{key}");
+        assert_config_refused(&repo, &["set", &name, value], message);
+    }
+    assert_config_written(&repo, &["set", "ex-ostrya server.max-sessions", "4"]);
+    // The check of `config set` does not read the references of
+    // `sign-summary`.
+    assert_config_written(&repo, &["set", "ex-ostrya server.sign-summary", "nokey"]);
+    let text = config_text(&repo);
+    assert!(
+        text.contains("[ex-ostrya server]\nmax-sessions=4\nsign-summary=nokey\n"),
+        "{text}"
+    );
+}
+
+/// An unknown key of `[ex-ostrya server]` in the file blocks each `config
+/// set` and `config unset`, and the `unset` of the key repairs the file.
+#[test]
+fn config_set_is_blocked_by_an_unknown_server_key() {
+    let tmp = TmpDir::new("config-set-server-blocked");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[ex-ostrya server]\nzzz=1\n");
+    let message = "invalid format: [ex-ostrya server] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "core.locking", "false"], message);
+    assert_config_refused(&repo, &["unset", "nogroup.k"], message);
+    assert_config_written(&repo, &["unset", "ex-ostrya server.zzz"]);
+    assert!(!config_text(&repo).contains("zzz"));
+    assert_config_written(&repo, &["set", "core.locking", "false"]);
+}
+
+/// `config get --effective` prints the canonical text of a server key that
+/// the file sets, gives the text of a missing key for a server key that the
+/// file does not set, and prints the file value of an unknown server key.
+#[test]
+fn config_get_effective_reads_the_server_keys() {
+    let tmp = TmpDir::new("config-effective-server");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya server.listen"],
+        &no_key_text("ex-ostrya server", "listen"),
+    );
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya server.zzz"],
+        &no_group_text("ex-ostrya server"),
+    );
+    append_config(
+        &repo,
+        "\n[ex-ostrya server]\nproxy-protocol=1\nparallel-uploads=04\nzzz=a\\sb\n",
+    );
+    assert_eq!(
+        get_effective(&repo, &["ex-ostrya server.proxy-protocol"]),
+        "true\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["ex-ostrya server.parallel-uploads"]),
+        "4\n"
+    );
+    assert_eq!(get_effective(&repo, &["ex-ostrya server.zzz"]), "a b\n");
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya server.max-sessions"],
+        &no_key_text("ex-ostrya server", "max-sessions"),
+    );
+}
+
 /// `remote add` and `remote delete` write the same configuration as the
 /// `ostree` command, and both commands agree on every refusal. The one
 /// divergence is the blank line that `ostree` keeps in its file after it

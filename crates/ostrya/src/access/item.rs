@@ -286,7 +286,7 @@ fn masked_v6(addr: Ipv6Addr, len: u8) -> u128 {
 }
 
 /// Parses a network. The error is the reason.
-pub(super) fn parse_net(text: &str) -> std::result::Result<IpNet, String> {
+pub(crate) fn parse_net(text: &str) -> std::result::Result<IpNet, String> {
     let (addr_text, len_text) = match text.split_once('/') {
         Some((addr, len)) => (addr, Some(len)),
         None => (text, None),

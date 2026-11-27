@@ -6313,6 +6313,26 @@ note: the two reach different exit statuses, so no oracle reads the pair. The
 
 family: M10
 subcommand: config
+cell: config/set-refuses-unknown-server-key
+setup: repo
+modes: archive
+run: config --repo=$REPO set 'ex-ostrya server.zzz' 1
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [ex-ostrya server] holds the unknown key 'zzz'"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses a key that
+ `[ex-ostrya server]` does not define at exit 1 with no write. The tool does
+ not read the group, and writes the key at exit 0 (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
 cell: config/get-effective-extension
 setup: repo
 outcome: full
@@ -6330,6 +6350,7 @@ evidence: ostrya_cli::cli::config_get_effective_prints_the_canonical_text_of_a_f
  ostrya_cli::cli::config_get_effective_reads_a_remote_of_the_remotes_directory,
  ostrya_cli::cli::config_get_effective_prints_gpgkeypath_with_no_decode,
  ostrya_cli::cli::config_get_effective_prints_the_remotes_directory_of_the_handle,
+ ostrya_cli::cli::config_get_effective_reads_the_server_keys,
  ostrya_cli::cli::config_set_and_unset_refuse_the_effective_option
 spec: cli-surface.md#p1----reading-and-resolution
 note: `config get --effective` is a port extension the tool has no

@@ -387,8 +387,10 @@ type. The rules:
   copy of the codec.
 - Ranged values. A ranged value is a newtype with `TryFrom`, so a value
   out of range cannot be built: `LockTimeout`, `FreeSpacePercent`,
-  `CollectionIdValue`, `RemotesConfigPath`, `ConfigPath`, and
-  `CollectionIdList`. `KeyringPaths`, the value of `gpgkeypath`, comes from
+  `CollectionIdValue`, `RemotesConfigPath`, `ConfigPath`,
+  `CollectionIdList`, and the values of the server group: `ListenAddrs`,
+  `TrustedNets`, `HeaderName`, `PemPath`, `PositiveInt`, `UploadStreams`,
+  and `KeyGroupNames`. `KeyringPaths`, the value of `gpgkeypath`, comes from
   a parse alone.
 - Groups. `Group` is sealed. The crate implements it for its own groups. A
   library user implements `UserGroup`, and a blanket impl makes it a
@@ -431,19 +433,23 @@ type. The rules:
   crate.
 - Errors. A value that does not parse gives the error of its kind. A text
   that is not a boolean or an integer, and a malformed escape sequence,
-  give `Error::Core` with the text of the getters of `KeyFile`. Each other
-  refusal gives `Error::InvalidFormat` with the text
-  `[GROUP] KEY REASON`, where `GROUP` is the group header.
+  give `Error::Core` with the text of the getters of `KeyFile`. A
+  `ValueError` of `ValueError::malformed_item` or
+  `ValueError::malformed_value` gives `Error::InvalidFormat` with the text
+  `malformed [GROUP] KEY item 'TEXT': WHY` or `malformed [GROUP] KEY value
+  'TEXT': WHY`. Each other refusal gives `Error::InvalidFormat` with the
+  text `[GROUP] KEY REASON`, where `GROUP` is the group header.
 - Modules. The groups of the port are the modules `config::repo` for
   `[core]`, `config::archive`, `config::ex_integrity`, `config::ex_ostrya`,
-  and `config::remote` for `[remote "NAME"]`. A module named `core` hides
-  the `core` crate in the scope of a caller: after `use ostrya::config::*;`,
-  `core::mem::swap` fails with error E0433. A scratch test on rustc 1.92.0
-  showed this. The crate root also has a module `remote`, the re-export of
-  `ostrya_remote`. A caller that uses both names one of them by its path.
-  The key types `remote::SignVerify` and `remote::Proxy` have the names of
-  the types `config::SignVerify` and `fetch::Proxy`, so a glob import of
-  both modules makes the names ambiguous.
+  `config::remote` for `[remote "NAME"]`, and `config::server` for
+  `[ex-ostrya server]`. A module named `core` hides the `core` crate in the
+  scope of a caller: after `use ostrya::config::*;`, `core::mem::swap` fails
+  with error E0433. A scratch test on rustc 1.92.0 showed this. The crate
+  root also has a module `remote`, the re-export of `ostrya_remote`. A
+  caller that uses both names one of them by its path. The key types
+  `remote::SignVerify` and `remote::Proxy` have the names of the types
+  `config::SignVerify` and `fetch::Proxy`, so a glob import of both modules
+  makes the names ambiguous.
 - Remote sections. A remote is a `Section<'_, remote::Group>`.
   `RepoConfig::section`, `sections`, and `resolve` of the remote group read
   `config` and the `.conf` files of the remotes directory that the open
@@ -477,6 +483,25 @@ type. The rules:
   over the header of the trust group. The keys `verification-ENGINE-key`
   and `verification-ENGINE-file` of an engine with no key type give no
   value.
+- The server group. `[ex-ostrya server]` is a closed single group. Its keys
+  have no default, they are `Settable`, and they are not `Overridable`. The
+  group defines its keys in the order of `ostrya-config(1)`. The value types
+  and `ClientAccess::from_config` give the same texts for an empty list, an
+  empty path, a relative path with a `..` component, a value out of range, a
+  malformed item, and a malformed value. `access::ForwardedHeader`
+  implements `Value`. The integer values read with the integer decoder of
+  the key file, so a value above `i64::MAX` is not an integer.
+  `ClientAccess::from_config` refuses an unknown key of the group first, and
+  then reads each key through its key type. The reader reads the keys in its
+  own order, so the first error of a server start and the first error of
+  `RepoConfig::check` can differ. The reader also checks that each name of
+  `sign-summary` names a key group. That check needs the other groups of the
+  document, so the value type does not make it. The closed check is a
+  function private to the crate. It refuses the first key in the order of
+  the file that the group does not list, with the text `[GROUP] holds the
+  unknown key 'KEY'`. It applies to the groups of the port alone, and a
+  group of a library user with the word `closed` gets no check from the
+  crate.
 - Mirrored collections. The value of `mirrored-collection-ids` is a
   `CollectionIdList`: the parse refuses an empty list and an id that fails
   the collection-id rule, and keeps one copy of an id that occurs again.
@@ -502,28 +527,33 @@ type. The rules:
   applies the rule of `gc_weak_references`, then checks each section of
   `sections::<remote::Group>()`: the value of each key of the group, then
   the rule of `Section::mirrored_collection_ids`. The sections include the
-  remotes of the `.conf` files that the config holds. The check reads the
-  file values alone, so an override does not hide a bad value of the file.
-  It gives the first error, with the text of the typed read. The `@builtin`
-  arm of `config_group!` writes a function private to the crate that parses
-  each key of the group, so the check follows the key list of each group.
-  The check does not read an unknown key of an open group, a group that the
-  port does not define, or the groups whose names start with `ex-ostrya` and
-  a space. `ostrya config set` and `ostrya config unset` build a
-  `RepoConfig` of the edited document and call the check before the write,
-  also before the update lock. This `RepoConfig` holds no `.conf` file, so
-  the commands check the `config` document alone. They do not check the
-  remote groups of the `.conf` files of the remotes directory. A refusal
-  writes nothing, so a bad value in the file blocks each such command
-  except the one that repairs the key. The commands cannot repair `mode`,
-  `repo_version`, `remotes-config-dir`, and a `collection-id` with a
-  malformed escape, because the open refuses them, or `fsync`, `locking`,
-  and `lock-timeout-secs`, because the update guard reads them from the
-  handle. A hand edit repairs them. The commands repair a `collection-id`
-  that fails the collection-id rule. The tool refuses each `config`
-  command at its open over a bad value that the open checks, so it repairs
-  no such key either. The tool repairs a bad value of a key that its open
-  does not check, such as `tombstone-commits` or `lock-timeout-secs`.
+  remotes of the `.conf` files that the config holds. Then the check reads
+  `[ex-ostrya server]`: the closed check first, and then the value of each
+  key in the order of the definition. It does not check the names of
+  `sign-summary` against the key groups, the group-name rules of the reader,
+  or the rules between the server keys of `ClientAccess::check_server`. The
+  check reads the file values alone, so an override does not hide a bad
+  value of the file. It gives the first error, with the text of the typed
+  read. The `@builtin` arm of `config_group!` writes a function private to
+  the crate that parses each key of the group, so the check follows the key
+  list of each group. The check does not read an unknown key of an open
+  group, a group that the port does not define, or the groups whose names
+  start with `ex-ostrya` and a space other than `[ex-ostrya server]`.
+  `ostrya config set` and `ostrya config unset` build a `RepoConfig` of the
+  edited document and call the check before the write, also before the
+  update lock. This `RepoConfig` holds no `.conf` file, so the commands
+  check the `config` document alone. They do not check the remote groups of
+  the `.conf` files of the remotes directory. A refusal writes nothing, so a
+  bad value in the file blocks each such command except the one that repairs
+  the key. The commands cannot repair `mode`, `repo_version`,
+  `remotes-config-dir`, and a `collection-id` with a malformed escape,
+  because the open refuses them, or `fsync`, `locking`, and
+  `lock-timeout-secs`, because the update guard reads them from the handle.
+  A hand edit repairs them. The commands repair a `collection-id` that fails
+  the collection-id rule. The tool refuses each `config` command at its open
+  over a bad value that the open checks, so it repairs no such key either.
+  The tool repairs a bad value of a key that its open does not check, such
+  as `tombstone-commits` or `lock-timeout-secs`.
 - Methods. `RepoConfig` has no named getter for a key. A caller reads each
   key with `get::<K>()`. `mode`, `repo_version`, and `collection_id` stay
   as methods: they give the values that the open checks, and they do not
@@ -546,7 +576,9 @@ type. The rules:
   are not a stable API. The dispatch gives the text of `Value::format`, or
   the marker `TextInEffect::NoKey` or `TextInEffect::NoGroup`, and the
   command writes the text of `config get` for an absent key or an absent
-  group. `fsverity` and `gc-weak-references` read through their methods, and
+  group. A key of `[ex-ostrya server]` has no default, so a key that the
+  file does not set gives `TextInEffect::NoKey`. `fsverity` and
+  `gc-weak-references` read through their methods, and
   `mirrored-collection-ids` of a remote reads through
   `Section::mirrored_collection_ids`. A key that the group does not list,
   and a group that the port does not define, give the text of the file. The

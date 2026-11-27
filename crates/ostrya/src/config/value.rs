@@ -1,11 +1,14 @@
 //! The text form of a config value: the trait `Value`, its error, the codec
 //! of the key file, and the value types of the keys of the port.
 
+use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::{Component, Path};
 
 use ostrya_core::{KeyFile, RepoMode};
 
 use super::{SignVerify, SizeSpec, SizeUnit, Tristate, parse_sign_verify, parse_size};
+use crate::access::{ForwardedHeader, IpNet, is_header_name, parse_net};
 use crate::error::Error;
 
 /// The text form of a config value.
@@ -78,6 +81,10 @@ pub trait Value: Sized {
 ///   the same form.
 /// - A malformed escape sequence gives [`Error::Core`] with the text of
 ///   [`KeyFile::get_string`].
+/// - An error of [`malformed_item`](ValueError::malformed_item) or
+///   [`malformed_value`](ValueError::malformed_value) gives
+///   [`Error::InvalidFormat`] with the text `malformed [GROUP] KEY item
+///   'TEXT': WHY` or `malformed [GROUP] KEY value 'TEXT': WHY`.
 /// - Each other reason gives [`Error::InvalidFormat`] with the text
 ///   `[GROUP] KEY REASON`. `GROUP` is the group header, for example `core`
 ///   or `remote "origin"`.
@@ -97,6 +104,13 @@ enum Kind {
     KeyFile(String),
     /// Another refusal, with its reason.
     Invalid(String),
+    /// A malformed item of a list or a malformed value: the word `item` or
+    /// `value`, the text, and the reason.
+    Malformed {
+        part: &'static str,
+        text: String,
+        why: String,
+    },
 }
 
 impl ValueError {
@@ -110,6 +124,56 @@ impl ValueError {
             kind: Kind::Invalid(reason.into()),
         }
     }
+
+    /// Returns the error of the malformed item `text` of a list value, with
+    /// the reason `why`.
+    ///
+    /// A typed read gives the text `malformed [GROUP] KEY item 'TEXT': WHY`.
+    /// The [`Display`](std::fmt::Display) form of the error alone is
+    /// `malformed item 'TEXT': WHY`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::ValueError;
+    ///
+    /// let err = ValueError::malformed_item("x", "the item is a number");
+    /// assert_eq!(err.to_string(), "malformed item 'x': the item is a number");
+    /// ```
+    pub fn malformed_item(text: impl Into<String>, why: impl Into<String>) -> ValueError {
+        ValueError {
+            kind: Kind::Malformed {
+                part: "item",
+                text: text.into(),
+                why: why.into(),
+            },
+        }
+    }
+
+    /// Returns the error of the malformed value `text`, with the reason
+    /// `why`.
+    ///
+    /// A typed read gives the text `malformed [GROUP] KEY value 'TEXT':
+    /// WHY`. The [`Display`](std::fmt::Display) form of the error alone is
+    /// `malformed value 'TEXT': WHY`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::ValueError;
+    ///
+    /// let err = ValueError::malformed_value("x", "the value is a number");
+    /// assert_eq!(err.to_string(), "malformed value 'x': the value is a number");
+    /// ```
+    pub fn malformed_value(text: impl Into<String>, why: impl Into<String>) -> ValueError {
+        ValueError {
+            kind: Kind::Malformed {
+                part: "value",
+                text: text.into(),
+                why: why.into(),
+            },
+        }
+    }
 }
 
 impl std::fmt::Display for ValueError {
@@ -118,6 +182,7 @@ impl std::fmt::Display for ValueError {
             Kind::NotBoolean => f.write_str("is not a boolean"),
             Kind::NotInteger => f.write_str("is not an integer"),
             Kind::KeyFile(text) | Kind::Invalid(text) => f.write_str(text),
+            Kind::Malformed { part, text, why } => write!(f, "malformed {part} '{text}': {why}"),
         }
     }
 }
@@ -136,6 +201,9 @@ pub(crate) fn value_error(group: &str, key: &str, raw: &str, err: ValueError) ->
         ))),
         Kind::KeyFile(text) => Error::Core(ostrya_core::Error::KeyFile(text)),
         Kind::Invalid(reason) => Error::InvalidFormat(format!("[{group}] {key} {reason}")),
+        Kind::Malformed { part, text, why } => {
+            Error::InvalidFormat(format!("malformed [{group}] {key} {part} '{text}': {why}"))
+        }
     }
 }
 
@@ -895,6 +963,517 @@ impl Value for CollectionIdList {
     }
 }
 
+/// The value of `[ex-ostrya server] listen`: a list of socket addresses
+/// that is not empty.
+///
+/// Each item is `ADDR:PORT`, an IP address and a port. An IPv6 address is
+/// written in brackets, for example `[::1]:8080`. A host name is not an
+/// item. An empty list cannot be built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{ListenAddrs, Value};
+///
+/// let addrs = ListenAddrs::parse("127.0.0.1:8080;[::1]:8080")?;
+/// assert_eq!(addrs.addrs().len(), 2);
+/// assert_eq!(addrs.format(), "127.0.0.1:8080;[::1]:8080;");
+/// assert!(ListenAddrs::parse("").is_err());
+/// assert!(ListenAddrs::parse("localhost:8080").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ListenAddrs {
+    addrs: Vec<SocketAddr>,
+}
+
+impl ListenAddrs {
+    /// Returns the addresses, in the order of the value.
+    pub fn addrs(&self) -> &[SocketAddr] {
+        &self.addrs
+    }
+
+    /// Returns the addresses by value.
+    pub fn into_addrs(self) -> Vec<SocketAddr> {
+        self.addrs
+    }
+}
+
+impl TryFrom<Vec<SocketAddr>> for ListenAddrs {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `addrs` is empty, and a [`ValueError`] of
+    /// [`ValueError::malformed_item`] if an IPv6 address has a flow label,
+    /// a `flowinfo` that is not zero. The text of a value cannot hold a
+    /// flow label.
+    fn try_from(addrs: Vec<SocketAddr>) -> Result<ListenAddrs, ValueError> {
+        if addrs.is_empty() {
+            return Err(ValueError::new(
+                "is empty; remove the key for the default address",
+            ));
+        }
+        if let Some(addr) = addrs
+            .iter()
+            .find(|addr| matches!(addr, SocketAddr::V6(v6) if v6.flowinfo() != 0))
+        {
+            return Err(ValueError::malformed_item(
+                addr.to_string(),
+                "the address has a flow label, which a config cannot hold",
+            ));
+        }
+        Ok(ListenAddrs { addrs })
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. Each
+/// item is read as a [`SocketAddr`]. The parse refuses an item that is not
+/// `ADDR:PORT` with [`ValueError::malformed_item`], and an empty list.
+impl Value for ListenAddrs {
+    fn parse(raw: &str) -> Result<ListenAddrs, ValueError> {
+        let addrs = decode_string_list(raw)?
+            .iter()
+            .map(|text| {
+                text.parse::<SocketAddr>().map_err(|_| {
+                    ValueError::malformed_item(
+                        text.as_str(),
+                        "the item is ADDR:PORT, an IP address and a port",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ListenAddrs::try_from(addrs)
+    }
+
+    fn format(&self) -> String {
+        let items: Vec<String> = self.addrs.iter().map(SocketAddr::to_string).collect();
+        encode_string_list(&items)
+    }
+}
+
+/// The value of `[ex-ostrya server] trusted-proxy`: a list of networks that
+/// is not empty.
+///
+/// Each item is a network in the form of [`IpNet`]. An empty list cannot be
+/// built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{TrustedNets, Value};
+///
+/// let nets = TrustedNets::parse("10.0.0.0/8;2001:db8::1")?;
+/// assert_eq!(nets.format(), "10.0.0.0/8;2001:db8::1/128;");
+/// assert!(TrustedNets::parse("").is_err());
+/// assert!(TrustedNets::parse("10.0.0.1/24").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrustedNets {
+    nets: Vec<IpNet>,
+}
+
+impl TrustedNets {
+    /// Returns the networks, in the order of the value.
+    pub fn nets(&self) -> &[IpNet] {
+        &self.nets
+    }
+
+    /// Returns the networks by value.
+    pub fn into_nets(self) -> Vec<IpNet> {
+        self.nets
+    }
+}
+
+impl TryFrom<Vec<IpNet>> for TrustedNets {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `nets` is empty.
+    fn try_from(nets: Vec<IpNet>) -> Result<TrustedNets, ValueError> {
+        if nets.is_empty() {
+            return Err(ValueError::new(
+                "is empty; remove the key or name a network",
+            ));
+        }
+        Ok(TrustedNets { nets })
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. Each
+/// item is read as an [`IpNet`]. The parse refuses an item that is not a
+/// network with [`ValueError::malformed_item`], and an empty list.
+impl Value for TrustedNets {
+    fn parse(raw: &str) -> Result<TrustedNets, ValueError> {
+        let nets = decode_string_list(raw)?
+            .iter()
+            .map(|text| {
+                parse_net(text).map_err(|why| ValueError::malformed_item(text.as_str(), why))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        TrustedNets::try_from(nets)
+    }
+
+    fn format(&self) -> String {
+        let items: Vec<String> = self.nets.iter().map(IpNet::to_string).collect();
+        encode_string_list(&items)
+    }
+}
+
+/// The text is decoded, and then read as
+/// [`ForwardedHeader::parse`] reads it: `forwarded`, `x-forwarded-for`, or
+/// `x-real-ip`. The parse refuses each other text with
+/// [`ValueError::malformed_value`]. `format` gives the name of
+/// [`ForwardedHeader::as_str`].
+impl Value for ForwardedHeader {
+    fn parse(raw: &str) -> Result<ForwardedHeader, ValueError> {
+        let text = decode_string(raw)?;
+        ForwardedHeader::parse(&text).map_err(|_| {
+            ValueError::malformed_value(
+                text,
+                "the value is forwarded, x-forwarded-for, or x-real-ip",
+            )
+        })
+    }
+
+    fn format(&self) -> String {
+        self.as_str().to_owned()
+    }
+}
+
+/// The value of `[ex-ostrya server] trusted-proxy-client-cert`: the name of
+/// an HTTP header.
+///
+/// The name passes [`is_header_name`]. A name that fails the check cannot
+/// be built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::HeaderName;
+///
+/// assert_eq!(HeaderName::try_from("X-SSL-Client-Cert").unwrap().as_str(), "X-SSL-Client-Cert");
+/// assert!(HeaderName::try_from("X Client").is_err());
+/// assert!(HeaderName::try_from("").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HeaderName {
+    name: String,
+}
+
+impl HeaderName {
+    /// Returns the name.
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the name by value.
+    pub fn into_string(self) -> String {
+        self.name
+    }
+}
+
+impl TryFrom<String> for HeaderName {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] of [`ValueError::malformed_value`] if `name` fails
+    /// [`is_header_name`].
+    fn try_from(name: String) -> Result<HeaderName, ValueError> {
+        if !is_header_name(&name) {
+            return Err(ValueError::malformed_value(
+                name,
+                "the value is a header name, one or more letters, digits, and the \
+                 characters !#$%&'*+-.^_`|~",
+            ));
+        }
+        Ok(HeaderName { name })
+    }
+}
+
+impl TryFrom<&str> for HeaderName {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] of [`ValueError::malformed_value`] if `name` fails
+    /// [`is_header_name`].
+    fn try_from(name: &str) -> Result<HeaderName, ValueError> {
+        HeaderName::try_from(name.to_owned())
+    }
+}
+
+/// The text is decoded, and then checked as [`HeaderName::try_from`] checks
+/// it.
+impl Value for HeaderName {
+    fn parse(raw: &str) -> Result<HeaderName, ValueError> {
+        HeaderName::try_from(decode_string(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string(&self.name)
+    }
+}
+
+/// The value of a key of `[ex-ostrya server]` that names a PEM file:
+/// `tls-cert`, `tls-key`, or `tls-client-ca`.
+///
+/// The path is not empty. A relative path has no `..` component, and it is
+/// relative to the repository root. A path that breaks a rule cannot be
+/// built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::PemPath;
+///
+/// assert!(PemPath::try_from("certs/server.pem").is_ok());
+/// assert!(PemPath::try_from("/etc/../server.pem").is_ok());
+/// assert!(PemPath::try_from("../server.pem").is_err());
+/// assert!(PemPath::try_from("").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PemPath {
+    path: String,
+}
+
+impl PemPath {
+    /// Returns the path as text.
+    pub fn as_str(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the path.
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.path)
+    }
+
+    /// Returns the path as text by value.
+    pub fn into_string(self) -> String {
+        self.path
+    }
+}
+
+impl TryFrom<String> for PemPath {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `path` is empty, or is a relative path with a `..`
+    /// component.
+    fn try_from(path: String) -> Result<PemPath, ValueError> {
+        if path.is_empty() {
+            return Err(ValueError::new("is empty; remove the key or name a file"));
+        }
+        check_config_path(&path)?;
+        Ok(PemPath { path })
+    }
+}
+
+impl TryFrom<&str> for PemPath {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `path` is empty, or is a relative path with a `..`
+    /// component.
+    fn try_from(path: &str) -> Result<PemPath, ValueError> {
+        PemPath::try_from(path.to_owned())
+    }
+}
+
+/// The text is decoded, and then checked as [`PemPath::try_from`] checks it.
+impl Value for PemPath {
+    fn parse(raw: &str) -> Result<PemPath, ValueError> {
+        PemPath::try_from(decode_string(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string(&self.path)
+    }
+}
+
+/// A positive integer: `1` to `i64::MAX`.
+///
+/// The value of `[ex-ostrya server]` `session-timeout`, `max-sessions`, and
+/// `body-timeout`. A value outside the range cannot be built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::PositiveInt;
+///
+/// assert_eq!(PositiveInt::try_from(1).unwrap().get(), 1);
+/// assert!(PositiveInt::try_from(0).is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PositiveInt {
+    value: u64,
+}
+
+impl PositiveInt {
+    /// Returns the value.
+    pub fn get(self) -> u64 {
+        self.value
+    }
+}
+
+impl TryFrom<i64> for PositiveInt {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `value` is less than `1`.
+    fn try_from(value: i64) -> Result<PositiveInt, ValueError> {
+        match u64::try_from(value) {
+            Ok(n) if n >= 1 => Ok(PositiveInt { value: n }),
+            _ => Err(ValueError::new(format!(
+                "is {value}; the value is a positive integer"
+            ))),
+        }
+    }
+}
+
+/// The text is read with [`decode_integer`], and then checked as
+/// [`PositiveInt::try_from`] checks it. A value above `i64::MAX` is not an
+/// integer.
+impl Value for PositiveInt {
+    fn parse(raw: &str) -> Result<PositiveInt, ValueError> {
+        PositiveInt::try_from(decode_integer(raw)?)
+    }
+
+    fn format(&self) -> String {
+        self.value.to_string()
+    }
+}
+
+/// The value of `[ex-ostrya server] parallel-uploads`: the number of object
+/// streams of a push session, `1` to `31`.
+///
+/// A value outside the range cannot be built.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::UploadStreams;
+///
+/// assert_eq!(UploadStreams::try_from(31).unwrap().get(), 31);
+/// assert!(UploadStreams::try_from(32).is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UploadStreams {
+    streams: u32,
+}
+
+impl UploadStreams {
+    /// Returns the number of streams.
+    pub fn get(self) -> u32 {
+        self.streams
+    }
+}
+
+impl TryFrom<i64> for UploadStreams {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `streams` is outside the range `1` to `31`.
+    fn try_from(streams: i64) -> Result<UploadStreams, ValueError> {
+        match u32::try_from(streams) {
+            Ok(n) if (1..=31).contains(&n) => Ok(UploadStreams { streams: n }),
+            _ => Err(ValueError::new(format!(
+                "is {streams}; the value is 1 to 31"
+            ))),
+        }
+    }
+}
+
+/// The text is read with [`decode_integer`], and then checked as
+/// [`UploadStreams::try_from`] checks it.
+impl Value for UploadStreams {
+    fn parse(raw: &str) -> Result<UploadStreams, ValueError> {
+        UploadStreams::try_from(decode_integer(raw)?)
+    }
+
+    fn format(&self) -> String {
+        self.streams.to_string()
+    }
+}
+
+/// The value of `[ex-ostrya server] sign-summary`: a list of key group
+/// names that is not empty.
+///
+/// A name is the quoted part of the header of a group
+/// `[ex-ostrya key "NAME"]`. Each name occurs one time. An item can be
+/// empty. The value type does not check that a group of the name exists.
+/// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+/// checks it.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{KeyGroupNames, Value};
+///
+/// let names = KeyGroupNames::parse("b;a;b")?;
+/// assert_eq!(names.names(), ["b", "a"]);
+/// assert!(KeyGroupNames::parse("").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyGroupNames {
+    names: Vec<String>,
+}
+
+impl KeyGroupNames {
+    /// Returns the names, in the order of the value.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Returns the names by value.
+    pub fn into_names(self) -> Vec<String> {
+        self.names
+    }
+}
+
+impl TryFrom<Vec<String>> for KeyGroupNames {
+    type Error = ValueError;
+
+    /// Keeps the first copy of a name that occurs again.
+    ///
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `names` is empty.
+    fn try_from(names: Vec<String>) -> Result<KeyGroupNames, ValueError> {
+        if names.is_empty() {
+            return Err(ValueError::new(
+                "is empty; remove the key or name a key group",
+            ));
+        }
+        let mut seen = HashSet::with_capacity(names.len());
+        let kept: Vec<String> = names
+            .into_iter()
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        Ok(KeyGroupNames { names: kept })
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. The list
+/// is decoded, and then checked as [`KeyGroupNames::try_from`] checks it.
+impl Value for KeyGroupNames {
+    fn parse(raw: &str) -> Result<KeyGroupNames, ValueError> {
+        KeyGroupNames::try_from(decode_string_list(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string_list(&self.names)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,6 +1786,238 @@ mod tests {
         assert!(KeyringPaths::parse("/etc/../k").is_ok());
         assert_eq!(KeyringPaths::default().format(), "");
         assert_eq!(KeyringPaths::parse("a;;").unwrap().format(), "a;;");
+    }
+
+    #[test]
+    fn malformed_errors_render_with_the_group_and_the_key() {
+        let render = |err| value_error("ex-ostrya server", "listen", "x", err).to_string();
+        assert_eq!(
+            render(ValueError::malformed_item("x", "why")),
+            "invalid format: malformed [ex-ostrya server] listen item 'x': why"
+        );
+        assert_eq!(
+            render(ValueError::malformed_value("x", "why")),
+            "invalid format: malformed [ex-ostrya server] listen value 'x': why"
+        );
+        assert_eq!(
+            ValueError::malformed_item("x", "why").to_string(),
+            "malformed item 'x': why"
+        );
+        assert_eq!(
+            ValueError::malformed_value("x", "why").to_string(),
+            "malformed value 'x': why"
+        );
+    }
+
+    #[test]
+    fn listen_addresses_are_checked() {
+        let addrs = ListenAddrs::parse("127.0.0.1:80;[::1]:81;").unwrap();
+        assert_eq!(
+            addrs.addrs(),
+            [
+                "127.0.0.1:80".parse::<SocketAddr>().unwrap(),
+                "[::1]:81".parse().unwrap()
+            ]
+        );
+        assert_eq!(addrs.format(), "127.0.0.1:80;[::1]:81;");
+        round_trips(addrs);
+        assert_eq!(
+            ListenAddrs::parse("").unwrap_err().to_string(),
+            "is empty; remove the key for the default address"
+        );
+        assert_eq!(
+            ListenAddrs::parse("localhost:80").unwrap_err(),
+            ValueError::malformed_item(
+                "localhost:80",
+                "the item is ADDR:PORT, an IP address and a port"
+            )
+        );
+        assert_eq!(
+            ListenAddrs::parse("a\\").unwrap_err().to_string(),
+            "value ends with a lone backslash"
+        );
+        assert_eq!(
+            ListenAddrs::try_from(Vec::new()).unwrap_err().to_string(),
+            "is empty; remove the key for the default address"
+        );
+    }
+
+    #[test]
+    fn listen_addresses_refuse_a_flow_label() {
+        let addr: SocketAddr =
+            std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 80, 5, 0).into();
+        let err = ListenAddrs::try_from(vec![addr]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "malformed item '[::1]:80': the address has a flow label, which a config \
+             cannot hold"
+        );
+        assert_eq!(
+            value_error("ex-ostrya server", "listen", "x", err).to_string(),
+            "invalid format: malformed [ex-ostrya server] listen item '[::1]:80': the \
+             address has a flow label, which a config cannot hold"
+        );
+        let parsed = ListenAddrs::parse("[::1]:80").unwrap();
+        assert!(matches!(parsed.addrs(), [SocketAddr::V6(v6)] if v6.flowinfo() == 0));
+        assert_eq!(parsed.format(), "[::1]:80;");
+        round_trips(parsed);
+    }
+
+    #[test]
+    fn trusted_networks_are_checked() {
+        let nets = TrustedNets::parse("10.0.0.0/8;2001:db8::1").unwrap();
+        assert_eq!(nets.format(), "10.0.0.0/8;2001:db8::1/128;");
+        assert_eq!(nets.nets().len(), 2);
+        round_trips(nets);
+        assert_eq!(
+            TrustedNets::parse("").unwrap_err().to_string(),
+            "is empty; remove the key or name a network"
+        );
+        assert_eq!(
+            TrustedNets::parse("10.0.0.1/24").unwrap_err(),
+            ValueError::malformed_item("10.0.0.1/24", "the address has host bits set")
+        );
+        assert_eq!(
+            TrustedNets::try_from(Vec::new()).unwrap_err().to_string(),
+            "is empty; remove the key or name a network"
+        );
+    }
+
+    #[test]
+    fn forwarded_headers_and_header_names_are_checked() {
+        for header in [
+            ForwardedHeader::Forwarded,
+            ForwardedHeader::XForwardedFor,
+            ForwardedHeader::XRealIp,
+        ] {
+            round_trips(header);
+        }
+        assert_eq!(
+            ForwardedHeader::parse("x-real-ip").ok(),
+            <ForwardedHeader as Value>::parse("x-real-ip").ok()
+        );
+        assert_eq!(
+            <ForwardedHeader as Value>::parse("X-Real-IP").unwrap_err(),
+            ValueError::malformed_value(
+                "X-Real-IP",
+                "the value is forwarded, x-forwarded-for, or x-real-ip"
+            )
+        );
+        assert_eq!(
+            <ForwardedHeader as Value>::parse("")
+                .unwrap_err()
+                .to_string(),
+            "malformed value '': the value is forwarded, x-forwarded-for, or x-real-ip"
+        );
+
+        let name = HeaderName::parse("X-SSL-Client-Cert").unwrap();
+        assert_eq!(name.as_str(), "X-SSL-Client-Cert");
+        round_trips(name);
+        for bad in ["", "X Client", "X:Client"] {
+            assert_eq!(
+                HeaderName::try_from(bad).unwrap_err(),
+                ValueError::malformed_value(
+                    bad,
+                    "the value is a header name, one or more letters, digits, and the \
+                     characters !#$%&'*+-.^_`|~"
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            HeaderName::parse(r"X\sClient").unwrap_err().to_string(),
+            "malformed value 'X Client': the value is a header name, one or more letters, \
+             digits, and the characters !#$%&'*+-.^_`|~"
+        );
+    }
+
+    #[test]
+    fn pem_paths_refuse_an_empty_path_and_a_relative_parent() {
+        assert_eq!(
+            PemPath::parse("").unwrap_err().to_string(),
+            "is empty; remove the key or name a file"
+        );
+        assert_eq!(
+            PemPath::parse("../c.pem").unwrap_err().to_string(),
+            "../c.pem has a `..` component, which a relative path in a config cannot have"
+        );
+        assert_eq!(
+            PemPath::parse(r"\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
+        let path = PemPath::parse(r"\sc.pem").unwrap();
+        assert_eq!(path.as_path(), Path::new(" c.pem"));
+        round_trips(path);
+        round_trips(PemPath::try_from("/etc/../c.pem").unwrap());
+        assert_eq!(
+            PemPath::try_from("~/c.pem").map(PemPath::into_string),
+            Ok("~/c.pem".to_owned())
+        );
+    }
+
+    #[test]
+    fn positive_integers_and_upload_streams_keep_their_bounds() {
+        assert_eq!(PositiveInt::parse("1").map(PositiveInt::get), Ok(1));
+        assert_eq!(
+            PositiveInt::parse("9223372036854775807").map(PositiveInt::get),
+            Ok(9_223_372_036_854_775_807)
+        );
+        for bad in ["0", "-1", "-9223372036854775808"] {
+            assert_eq!(
+                PositiveInt::parse(bad).unwrap_err().to_string(),
+                format!("is {bad}; the value is a positive integer")
+            );
+        }
+        for bad in ["9223372036854775808", "+1", "1 ", "x", ""] {
+            assert_eq!(
+                PositiveInt::parse(bad).unwrap_err().to_string(),
+                "is not an integer",
+                "{bad:?}"
+            );
+        }
+        round_trips(PositiveInt::try_from(1).unwrap());
+        round_trips(PositiveInt::try_from(i64::MAX).unwrap());
+
+        assert_eq!(UploadStreams::parse("1").map(UploadStreams::get), Ok(1));
+        assert_eq!(UploadStreams::parse("31").map(UploadStreams::get), Ok(31));
+        for bad in ["0", "32", "-1", "4294967297"] {
+            assert_eq!(
+                UploadStreams::parse(bad).unwrap_err().to_string(),
+                format!("is {bad}; the value is 1 to 31")
+            );
+        }
+        assert_eq!(
+            UploadStreams::parse("0x4").unwrap_err().to_string(),
+            "is not an integer"
+        );
+        for n in [1, 16, 31] {
+            round_trips(UploadStreams::try_from(n).unwrap());
+        }
+    }
+
+    #[test]
+    fn key_group_names_drop_a_repeated_name() {
+        let names = KeyGroupNames::parse("b;a;b;").unwrap();
+        assert_eq!(names.names(), ["b", "a"]);
+        let names = KeyGroupNames::parse("c;a;c;b;a;c;").unwrap();
+        assert_eq!(names.names(), ["c", "a", "b"]);
+        round_trips(names);
+        let names = KeyGroupNames::parse(";").unwrap();
+        assert_eq!(names.names(), [""]);
+        round_trips(names);
+        round_trips(KeyGroupNames::try_from(vec!["a;b".to_owned(), " c".to_owned()]).unwrap());
+        assert_eq!(
+            KeyGroupNames::parse("").unwrap_err().to_string(),
+            "is empty; remove the key or name a key group"
+        );
+        assert_eq!(
+            KeyGroupNames::parse(r"k\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
+        assert_eq!(
+            KeyGroupNames::try_from(Vec::new()).unwrap_err().to_string(),
+            "is empty; remove the key or name a key group"
+        );
     }
 
     #[test]

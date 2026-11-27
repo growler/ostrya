@@ -107,6 +107,25 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `Section::mirrored_collection_ids`, and gives the first error. It reads
   the file values alone. `UpdateGuard::edit_config` and the writes of
   `config` do not call it.
+- Breaking: `RepoConfig::check` also checks `[ex-ostrya server]`, after
+  the remote sections. It refuses a key that the group does not define with
+  `[ex-ostrya server] holds the unknown key 'KEY'`, and a bad value of a
+  server key with the text of `ClientAccess::from_config`. It does not
+  check the key groups that `sign-summary` names, or the rules between the
+  server keys of `ClientAccess::check_server`.
+- `config::server` holds one key type for each key of `[ex-ostrya server]`.
+  Each key type implements `config::Settable`, so `CreateOptions::set`
+  takes it, for example `CreateOptions::set::<config::server::Listen>`.
+  `ClientAccess::from_config` reads the group through these key types. The
+  new value types `config::ListenAddrs`, `config::TrustedNets`,
+  `config::HeaderName`, `config::PemPath`, `config::PositiveInt`,
+  `config::UploadStreams`, and `config::KeyGroupNames` hold the checked
+  values, and `access::ForwardedHeader` implements `config::Value`.
+- `config::ValueError::malformed_item` and
+  `config::ValueError::malformed_value` give the error of a malformed list
+  item and of a malformed value. A typed read gives the text `malformed
+  [GROUP] KEY item 'TEXT': WHY` or `malformed [GROUP] KEY value 'TEXT':
+  WHY`.
 
 ### CLI
 
@@ -155,6 +174,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `ex-ostrya.remotes-config-dir` prints the remotes directory of the
   repository. A key that ostrya does not define prints the text of the
   file. `config set` and `config unset` refuse the option.
+- Breaking: `config set` and `config unset` refuse an unknown key of
+  `[ex-ostrya server]` and a bad value of a server key, exit 1, and write
+  nothing. The `ostree` command writes them. For example, `config set
+  'ex-ostrya server.zzz' 1` gives `error: invalid format: [ex-ostrya
+  server] holds the unknown key 'zzz'`. Such a key or value in the file
+  blocks each `config set` and `config unset`, except the one that
+  repairs it. `config get --effective` of a server key that `config` does
+  not set gives the text of a missing key.
 
 ## [0.16.0] - 2026-11-26
 

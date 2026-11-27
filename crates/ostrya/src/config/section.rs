@@ -635,6 +635,28 @@ fn is_section_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('"')
 }
 
+/// Refuses a key of the group `header` of `keyfile` that the closed group `G`
+/// does not list.
+///
+/// The call checks nothing if [`Group::CLOSED`] of `G` is `false`. It names
+/// the first such key in the order of the file.
+///
+/// # Errors
+///
+/// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
+/// 'KEY'`.
+pub(crate) fn refuse_unknown_keys<G: Group>(keyfile: &KeyFile, header: &str) -> Result<()> {
+    if !G::CLOSED {
+        return Ok(());
+    }
+    match keyfile.keys(header).find(|key| !G::KEYS.contains(key)) {
+        Some(key) => Err(Error::InvalidFormat(format!(
+            "[{header}] holds the unknown key '{key}'"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Returns the value of the key `K` in the group `header` of `keyfile`, or
 /// `None` if the key is absent.
 pub(crate) fn read_file<G: Group, K: Key<G>>(

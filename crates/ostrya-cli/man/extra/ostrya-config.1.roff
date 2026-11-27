@@ -34,6 +34,7 @@ An item of a list that holds \fB\%;\fR prints with no escape, as \fB\%ostrya con
 A value that does not parse is an error.
 If the file does not set the key, the command prints the default of the key, also when the file has no group of the key.
 A key with no default is then a missing key.
+The keys of \fB\%[ex\-ostrya server]\fR have no default, so a server key that the file does not set is a missing key.
 .IP \(bu 2
 \fB\%[ex\-integrity] fsverity\fR prints the value that \fB\%composefs\fR gives to an absent key.
 \fB\%[ex\-ostrya] gc\-weak\-references\fR prints the positive entries first, and refuses a list with no positive entry.
@@ -56,12 +57,13 @@ It reads each other key when a command needs it, and a malformed value makes tha
 .PP
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR check the edited file before they write it.
 The check applies the checks of the open to \fB\%repo_version\fR and \fB\%mode\fR.
-It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, and each \fB\%[remote "NAME"]\fR group of \fB\%config\fR.
+It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, each \fB\%[remote "NAME"]\fR group of \fB\%config\fR, and \fB\%[ex\-ostrya server]\fR.
+It refuses a key of \fB\%[ex\-ostrya server]\fR that ostrya does not define, with the text of \fB\%ostrya serve\fR.
 It also refuses a \fB\%collection\-id\fR that is not a valid collection ID, a \fB\%gc\-weak\-references\fR list with no positive entry, and a \fB\%mirrored\-collection\-ids\fR that holds the \fB\%collection\-id\fR of the remote.
 The check reads the \fB\%config\fR file alone.
 It does not read the remote groups of the \fB\%.conf\fR files of the remotes directory.
 If the check fails, the command exits 1 and writes nothing.
-So a bad value in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
+So a bad value or an unknown server key in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
 \fB\%ostrya config unset\fR refuses to remove \fB\%mode\fR or \fB\%repo_version\fR.
 .PP
 A \fB\%config\fR command cannot repair these keys:
@@ -70,8 +72,10 @@ A \fB\%config\fR command cannot repair these keys:
 Edit \fB\%config\fR by hand to correct such a value.
 A \fB\%config set\fR or \fB\%config unset\fR of \fB\%collection\-id\fR repairs an id that is not a valid collection ID.
 .PP
-The check does not read a key that ostrya does not define, a group whose name starts with \fB\%ex\-\fR that ostrya does not define, or the groups \fB\%[ex\-ostrya server]\fR, \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%[ex\-ostrya trust "NAME"]\fR, and \fB\%[ex\-ostrya key "NAME"]\fR.
+Outside \fB\%[ex\-ostrya server]\fR, the check does not read a key that ostrya does not define.
+It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does not define, or the groups \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%[ex\-ostrya trust "NAME"]\fR, and \fB\%[ex\-ostrya key "NAME"]\fR.
 \fB\%ostrya config set\fR writes such a key as given.
+In \fB\%[ex\-ostrya server]\fR, the check does not check that the key groups that \fB\%sign\-summary\fR names exist, and it does not apply the start checks of the server group.
 .PP
 ostrya keeps each group and each key that it does not know when it writes \fB\%config\fR.
 A write removes the comments and the blank lines.
@@ -331,8 +335,8 @@ A relative path in an option of the command, for example \fB\%\-\-tls\-ca\-path\
 ostrya refuses a relative path with a \fB\%..\fR component when it reads the key, and the command fails.
 It accepts an absolute path with a \fB\%..\fR component.
 It refuses an empty value of \fB\%tls\-cert\fR, \fB\%tls\-key\fR, or \fB\%tls\-client\-ca\fR of the server group, and the command fails.
-\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group.
-It writes the value of a key of the server group and of a trust group as given.
+\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group and in the server group, and an empty value of a path of the server group.
+It writes the value of a key of a trust group as given.
 ostrya does not expand \fB\%~\fR.
 A read follows a symlink at each component of the path, also to a path outside the repository.
 It opens the file with \fB\%O_NONBLOCK\fR, and refuses each file that is not a regular file.
@@ -739,6 +743,8 @@ It refuses \fB\%[ex\-ostrya receive]\fR and \fB\%[ex\-ostrya receive "PATTERN"]\
 It refuses the key \fB\%collection\fR of a client group, with a message that names \fB\%@ID:PATTERN\fR.
 The quoted part of a group name is not empty and holds no \fB\%"\fR and no control character.
 A repeated key takes the last value, so each list key is one line in a group.
+\fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR, and write nothing.
+They do not check a group name, a reference to another group, or the start checks.
 .PP
 \fB\%ostrya receive\fR and \fB\%ostrya send\fR without \fB\%\-\-one\-way\fR, and \fB\%ostrya serve\fR, read and check the client groups and the server group at start.
 \fB\%ostrya receive\fR without \fB\%\-\-one\-way\fR and \fB\%ostrya serve\fR also build each trust group and each key group one time, also a group that no client group names.
@@ -770,6 +776,8 @@ A relative path in an option of \fB\%ostrya serve\fR is relative to the current 
 \fB\%ostrya serve\fR reads each file one time, at start, and refuses a file larger than 1 MiB.
 An empty value of \fB\%listen\fR, \fB\%trusted\-proxy\fR, \fB\%sign\-summary\fR, \fB\%tls\-cert\fR, \fB\%tls\-key\fR, or \fB\%tls\-client\-ca\fR is refused.
 To get the default, remove the key.
+A default in this list is the value that a command takes for an absent key.
+The config holds no default of a server key, so \fB\%ostrya config get \-\-effective\fR gives the text of a missing key for a server key that the file does not set.
 .TP
 \fB\%listen\fR (list of \fB\%ADDR:PORT\fR, default \fB\%127.0.0.1:8080\fR)
 The addresses to listen on.

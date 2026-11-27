@@ -4,25 +4,21 @@
 //! references between the groups. It reads no file.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use ostrya_core::{Checksum, KeyFile, RefPattern};
 
-use super::item::{AuthItem, parse_item, parse_net};
+use super::item::{AuthItem, parse_item};
 use super::rights::{
     AccessModes, AccessRules, AllowItem, NamespaceRules, parse_allow_item, parse_deny_item,
 };
-use super::{
-    ClientAccess, ClientGroup, ForwardedHeader, ServerFile, ServerSettings, SummaryFiles,
-    is_header_name,
-};
-use crate::config::{RepoConfig, relative_with_parent};
+use super::{ClientAccess, ClientGroup, ServerFile, ServerSettings, SummaryFiles};
+use crate::config::{Key, PemPath, RepoConfig, refuse_unknown_keys, server};
 use crate::error::{Error, Result};
 use crate::summary::summary_stem;
 
 /// The name of the server group.
-pub(super) const SERVER_GROUP: &str = "ex-ostrya server";
+pub(super) const SERVER_GROUP: &str = <server::Group as crate::config::Group>::NAME;
 /// The name prefix of a client group, before the quoted name.
 const CLIENT_PREFIX: &str = "ex-ostrya client \"";
 /// The name prefix of a trust group, before the quoted name.
@@ -51,23 +47,6 @@ const CLIENT_KEYS: &[&str] = &[
     "allow-privileged",
     "disable-verify-bindings",
     "summary",
-];
-/// The keys of the server group.
-const SERVER_KEYS: &[&str] = &[
-    "listen",
-    "tls-cert",
-    "tls-key",
-    "tls-client-ca",
-    "trusted-proxy",
-    "trusted-proxy-header",
-    "trusted-proxy-client-cert",
-    "proxy-protocol",
-    "allow-cleartext-credentials",
-    "session-timeout",
-    "max-sessions",
-    "parallel-uploads",
-    "body-timeout",
-    "sign-summary",
 ];
 
 /// One group of the extensions, by the shape of its name.
@@ -114,7 +93,7 @@ pub(super) fn read(config: &RepoConfig) -> Result<ClientAccess> {
     }
 
     let server = match server {
-        Some(group) => parse_server(keyfile, group, &names)?,
+        Some(_) => parse_server(config, &names)?,
         None => ServerSettings::default(),
     };
     let mut groups = Vec::with_capacity(clients.len());
@@ -334,8 +313,8 @@ fn parse_verify(keyfile: &KeyFile, group: &str, names: &Names<'_>) -> Result<Opt
 
 /// Reads the list of key group names in the key `key` of `group`.
 ///
-/// Each entry must name a key group. An entry that occurs twice counts once.
-/// An empty value is refused.
+/// Each entry must name a key group, as [`check_key_groups`] checks. An
+/// entry that occurs twice counts once. An empty value is refused.
 fn key_list(
     keyfile: &KeyFile,
     group: &str,
@@ -350,19 +329,25 @@ fn key_list(
             "[{group}] {key} is empty; remove the key or name a key group"
         )));
     }
-    let mut kept: Vec<String> = Vec::new();
-    for name in entries {
-        if !names.keys.contains(name.as_str()) {
-            return Err(Error::InvalidFormat(format!(
-                "[{group}] {key} names the key group '{name}', and no \
-                 [{KEY_PREFIX}{name}\"] group exists"
-            )));
-        }
-        if !kept.contains(&name) {
-            kept.push(name);
-        }
-    }
+    let mut seen = HashSet::with_capacity(entries.len());
+    let kept: Vec<String> = entries
+        .into_iter()
+        .filter(|name| seen.insert(name.clone()))
+        .collect();
+    check_key_groups(group, key, &kept, names)?;
     Ok(Some(kept))
+}
+
+/// Refuses the first name of `list`, the value of the key `key` of `group`,
+/// that names no key group.
+fn check_key_groups(group: &str, key: &str, list: &[String], names: &Names<'_>) -> Result<()> {
+    match list.iter().find(|name| !names.keys.contains(name.as_str())) {
+        Some(name) => Err(Error::InvalidFormat(format!(
+            "[{group}] {key} names the key group '{name}', and no \
+             [{KEY_PREFIX}{name}\"] group exists"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Returns the implicit group of a config with no client group:
@@ -508,107 +493,62 @@ fn check_overlap(groups: &[ClientGroup], by_item: &HashMap<AuthItem, Vec<usize>>
     Ok(())
 }
 
-/// Reads the server group `group`.
-fn parse_server(keyfile: &KeyFile, group: &str, names: &Names<'_>) -> Result<ServerSettings> {
-    check_keys(keyfile, group, SERVER_KEYS)?;
-
-    let listen = match keyfile.get_string_list(group, "listen")? {
+/// Reads the server group of `config`.
+///
+/// The call first refuses a key that [`server::Group`] does not list. It
+/// then reads each key through its key type, in this order: `listen`,
+/// `trusted-proxy`, `trusted-proxy-header`, `trusted-proxy-client-cert`,
+/// `tls-cert`, `tls-key`, `tls-client-ca`, `proxy-protocol`,
+/// `allow-cleartext-credentials`, `session-timeout`, `max-sessions`,
+/// `parallel-uploads`, `body-timeout`, and `sign-summary`. The first error
+/// stops the read. Each name of `sign-summary` must name a key group.
+fn parse_server(config: &RepoConfig, names: &Names<'_>) -> Result<ServerSettings> {
+    refuse_unknown_keys::<server::Group>(config.keyfile(), SERVER_GROUP)?;
+    let listen = config.get::<server::Listen>()?.map(|v| v.into_addrs());
+    let trusted_proxy = config.get::<server::TrustedProxy>()?.map(|v| v.into_nets());
+    let trusted_proxy_header = config.get::<server::TrustedProxyHeader>()?;
+    let trusted_proxy_client_cert = config
+        .get::<server::TrustedProxyClientCert>()?
+        .map(|v| v.into_string());
+    let tls_cert = config.get::<server::TlsCert>()?.map(server_file);
+    let tls_key = config.get::<server::TlsKey>()?.map(server_file);
+    let tls_client_ca = config.get::<server::TlsClientCa>()?.map(server_file);
+    let proxy_protocol = config.get::<server::ProxyProtocol>()?;
+    let allow_cleartext_credentials = config.get::<server::AllowCleartextCredentials>()?;
+    let session_timeout = config.get::<server::SessionTimeout>()?.map(|v| v.get());
+    let max_sessions = config.get::<server::MaxSessions>()?.map(|v| v.get());
+    let parallel_uploads = config.get::<server::ParallelUploads>()?.map(|v| v.get());
+    let body_timeout = config.get::<server::BodyTimeout>()?.map(|v| v.get());
+    let sign_summary = match config.get::<server::SignSummary>()? {
         None => None,
-        Some(entries) if entries.is_empty() => {
-            return Err(Error::InvalidFormat(format!(
-                "[{group}] listen is empty; remove the key for the default address"
-            )));
+        Some(list) => {
+            let list = list.into_names();
+            let key = <server::SignSummary as Key<server::Group>>::NAME;
+            check_key_groups(SERVER_GROUP, key, &list, names)?;
+            Some(list)
         }
-        Some(entries) => Some(
-            entries
-                .iter()
-                .map(|text| {
-                    text.parse::<SocketAddr>().map_err(|_| {
-                        malformed_item(
-                            group,
-                            "listen",
-                            text,
-                            "the item is ADDR:PORT, an IP address and a port",
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
     };
-
-    let trusted_proxy = match keyfile.get_string_list(group, "trusted-proxy")? {
-        None => None,
-        Some(entries) if entries.is_empty() => {
-            return Err(Error::InvalidFormat(format!(
-                "[{group}] trusted-proxy is empty; remove the key or name a network"
-            )));
-        }
-        Some(entries) => Some(
-            entries
-                .iter()
-                .map(|text| {
-                    parse_net(text)
-                        .map_err(|why| malformed_item(group, "trusted-proxy", text, &why))
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
-    };
-
-    let trusted_proxy_header = match keyfile.get_string(group, "trusted-proxy-header")? {
-        None => None,
-        Some(text) => Some(ForwardedHeader::parse(&text).map_err(|_| {
-            Error::InvalidFormat(format!(
-                "malformed [{group}] trusted-proxy-header value '{text}': the value is \
-                 forwarded, x-forwarded-for, or x-real-ip"
-            ))
-        })?),
-    };
-
-    let trusted_proxy_client_cert = keyfile.get_string(group, "trusted-proxy-client-cert")?;
-    if let Some(name) = &trusted_proxy_client_cert
-        && !is_header_name(name)
-    {
-        return Err(Error::InvalidFormat(format!(
-            "malformed [{group}] trusted-proxy-client-cert value '{name}': the value is \
-             a header name, one or more letters, digits, and the characters \
-             !#$%&'*+-.^_`|~"
-        )));
-    }
-
     Ok(ServerSettings {
         listen,
-        tls_cert: path(keyfile, group, "tls-cert")?,
-        tls_key: path(keyfile, group, "tls-key")?,
-        tls_client_ca: path(keyfile, group, "tls-client-ca")?,
+        tls_cert,
+        tls_key,
+        tls_client_ca,
         trusted_proxy,
         trusted_proxy_header,
         trusted_proxy_client_cert,
-        proxy_protocol: keyfile.get_bool(group, "proxy-protocol")?,
-        allow_cleartext_credentials: keyfile.get_bool(group, "allow-cleartext-credentials")?,
-        session_timeout: positive(keyfile, group, "session-timeout", u64::MAX)?,
-        max_sessions: positive(keyfile, group, "max-sessions", u64::MAX)?,
-        parallel_uploads: positive(keyfile, group, "parallel-uploads", 31)?
-            .map(|n| u32::try_from(n).expect("the value is at most 31")),
-        body_timeout: positive(keyfile, group, "body-timeout", u64::MAX)?,
-        sign_summary: key_list(keyfile, group, "sign-summary", names)?,
+        proxy_protocol,
+        allow_cleartext_credentials,
+        session_timeout,
+        max_sessions,
+        parallel_uploads,
+        body_timeout,
+        sign_summary,
     })
 }
 
-/// Reads the path key `key` of `group`.
-///
-/// The value is a [`ServerFile::Config`] path. An empty value is refused,
-/// and so is a relative path with a `..` component.
-fn path(keyfile: &KeyFile, group: &str, key: &str) -> Result<Option<ServerFile>> {
-    match keyfile.get_string(group, key)? {
-        None => Ok(None),
-        Some(value) if value.is_empty() => Err(Error::InvalidFormat(format!(
-            "[{group}] {key} is empty; remove the key or name a file"
-        ))),
-        Some(value) if relative_with_parent(Path::new(&value)) => {
-            Err(parent_component(group, key, Path::new(&value)))
-        }
-        Some(value) => Ok(Some(ServerFile::Config(PathBuf::from(value)))),
-    }
+/// Returns the [`ServerFile::Config`] path of a value of a PEM path key.
+fn server_file(path: PemPath) -> ServerFile {
+    ServerFile::Config(PathBuf::from(path.into_string()))
 }
 
 /// Returns the [`Error::InvalidFormat`] of `value`, a relative path of the
@@ -622,28 +562,12 @@ pub(super) fn parent_component(group: &str, key: &str, value: &Path) -> Error {
     ))
 }
 
-/// Reads the integer key `key` of `group`, which must be from 1 to `max`.
-fn positive(keyfile: &KeyFile, group: &str, key: &str, max: u64) -> Result<Option<u64>> {
-    match keyfile.get_integer(group, key)? {
-        None => Ok(None),
-        Some(value) => match u64::try_from(value) {
-            Ok(n) if (1..=max).contains(&n) => Ok(Some(n)),
-            _ if max == u64::MAX => Err(Error::InvalidFormat(format!(
-                "[{group}] {key} is {value}; the value is a positive integer"
-            ))),
-            _ => Err(Error::InvalidFormat(format!(
-                "[{group}] {key} is {value}; the value is 1 to {max}"
-            ))),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
 
     use super::*;
-    use crate::access::{IpNet, Namespace};
+    use crate::access::{ForwardedHeader, IpNet, Namespace};
 
     const CORE: &str = "[core]\nrepo_version=1\nmode=archive-z2\n";
     const HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -1052,6 +976,8 @@ mod tests {
         let group = client("auth=anonymous\nsign=b;a;b\nallow-privileged=1\n", keys).unwrap();
         assert_eq!(group.sign(), ["b", "a"]);
         assert!(group.allow_privileged());
+        let group = client("auth=anonymous\nsign=a;b;a;b;a\n", keys).unwrap();
+        assert_eq!(group.sign(), ["a", "b"]);
         let group = client("auth=anonymous\n", keys).unwrap();
         assert!(group.sign().is_empty());
         assert!(!group.allow_privileged());
@@ -1365,6 +1291,201 @@ mod tests {
             let err = server(keys, "").unwrap_err();
             assert!(matches!(err, Error::Core(_)), "{keys:?}: {err}");
         }
+    }
+
+    /// Each refusal of a server value has its exact text and its error
+    /// variant.
+    #[test]
+    fn the_server_refusals_keep_their_texts() {
+        let invalid: &[(&str, &str)] = &[
+            (
+                "listen=\n",
+                "[ex-ostrya server] listen is empty; remove the key for the default address",
+            ),
+            (
+                "listen=localhost:8080\n",
+                "malformed [ex-ostrya server] listen item 'localhost:8080': the item is \
+                 ADDR:PORT, an IP address and a port",
+            ),
+            (
+                "listen=127.0.0.1:80;;[::1]:81;\n",
+                "malformed [ex-ostrya server] listen item '': the item is ADDR:PORT, an IP \
+                 address and a port",
+            ),
+            (
+                "listen=127.0.0.1:80; [::1]:80\n",
+                "malformed [ex-ostrya server] listen item ' [::1]:80': the item is \
+                 ADDR:PORT, an IP address and a port",
+            ),
+            (
+                "trusted-proxy=\n",
+                "[ex-ostrya server] trusted-proxy is empty; remove the key or name a network",
+            ),
+            (
+                "trusted-proxy=;\n",
+                "malformed [ex-ostrya server] trusted-proxy item '': the form is ADDR/LEN \
+                 or ADDR, with an IP address",
+            ),
+            (
+                "trusted-proxy=10.0.0.1/24\n",
+                "malformed [ex-ostrya server] trusted-proxy item '10.0.0.1/24': the address \
+                 has host bits set",
+            ),
+            (
+                "trusted-proxy-header=X-Forwarded-For\n",
+                "malformed [ex-ostrya server] trusted-proxy-header value 'X-Forwarded-For': \
+                 the value is forwarded, x-forwarded-for, or x-real-ip",
+            ),
+            (
+                "trusted-proxy-header=\n",
+                "malformed [ex-ostrya server] trusted-proxy-header value '': the value is \
+                 forwarded, x-forwarded-for, or x-real-ip",
+            ),
+            (
+                "trusted-proxy-client-cert=X Client\n",
+                "malformed [ex-ostrya server] trusted-proxy-client-cert value 'X Client': \
+                 the value is a header name, one or more letters, digits, and the \
+                 characters !#$%&'*+-.^_`|~",
+            ),
+            (
+                "trusted-proxy-client-cert=\n",
+                "malformed [ex-ostrya server] trusted-proxy-client-cert value '': the value \
+                 is a header name, one or more letters, digits, and the characters \
+                 !#$%&'*+-.^_`|~",
+            ),
+            (
+                "tls-cert=\n",
+                "[ex-ostrya server] tls-cert is empty; remove the key or name a file",
+            ),
+            (
+                "tls-key=\n",
+                "[ex-ostrya server] tls-key is empty; remove the key or name a file",
+            ),
+            (
+                "tls-client-ca=\n",
+                "[ex-ostrya server] tls-client-ca is empty; remove the key or name a file",
+            ),
+            (
+                "tls-cert=a/../b\n",
+                "[ex-ostrya server] tls-cert a/../b has a `..` component, which a relative \
+                 path in a config cannot have",
+            ),
+            (
+                "session-timeout=0\n",
+                "[ex-ostrya server] session-timeout is 0; the value is a positive integer",
+            ),
+            (
+                "max-sessions=-1\n",
+                "[ex-ostrya server] max-sessions is -1; the value is a positive integer",
+            ),
+            (
+                "body-timeout=-9223372036854775808\n",
+                "[ex-ostrya server] body-timeout is -9223372036854775808; the value is a \
+                 positive integer",
+            ),
+            (
+                "parallel-uploads=0\n",
+                "[ex-ostrya server] parallel-uploads is 0; the value is 1 to 31",
+            ),
+            (
+                "parallel-uploads=32\n",
+                "[ex-ostrya server] parallel-uploads is 32; the value is 1 to 31",
+            ),
+            (
+                "sign-summary=\n",
+                "[ex-ostrya server] sign-summary is empty; remove the key or name a key group",
+            ),
+            (
+                "sign-summary=k;nokey\n",
+                "[ex-ostrya server] sign-summary names the key group 'nokey', and no \
+                 [ex-ostrya key \"nokey\"] group exists",
+            ),
+            (
+                "sign-summary=;\n",
+                "[ex-ostrya server] sign-summary names the key group '', and no \
+                 [ex-ostrya key \"\"] group exists",
+            ),
+            (
+                "accept=true\n",
+                "[ex-ostrya server] holds the unknown key 'accept'",
+            ),
+            // An unknown key wins over a bad value, in either order.
+            (
+                "listen=bad\nzzz=1\n",
+                "[ex-ostrya server] holds the unknown key 'zzz'",
+            ),
+            (
+                "zzz=1\nlisten=bad\nyyy=2\n",
+                "[ex-ostrya server] holds the unknown key 'zzz'",
+            ),
+            // The reader reads `trusted-proxy` before `tls-cert`.
+            (
+                "tls-cert=\ntrusted-proxy=\n",
+                "[ex-ostrya server] trusted-proxy is empty; remove the key or name a network",
+            ),
+        ];
+        for (keys, message) in invalid {
+            assert_eq!(
+                refused(server(keys, "[ex-ostrya key \"k\"]\n")),
+                *message,
+                "{keys:?}"
+            );
+        }
+        let core: &[(&str, &str)] = &[
+            (
+                "proxy-protocol=yes\n",
+                "keyfile: value 'yes' for ex-ostrya server.proxy-protocol is not a boolean",
+            ),
+            (
+                "allow-cleartext-credentials=on\n",
+                "keyfile: value 'on' for ex-ostrya server.allow-cleartext-credentials is not \
+                 a boolean",
+            ),
+            (
+                "session-timeout=+5\n",
+                "keyfile: value '+5' for ex-ostrya server.session-timeout is not an integer",
+            ),
+            (
+                "max-sessions=9223372036854775808\n",
+                "keyfile: value '9223372036854775808' for ex-ostrya server.max-sessions is \
+                 not an integer",
+            ),
+            (
+                "parallel-uploads=4 \n",
+                "keyfile: value '4 ' for ex-ostrya server.parallel-uploads is not an \
+                 integer",
+            ),
+            ("tls-cert=a\\q\n", "keyfile: invalid escape '\\q'"),
+            ("listen=a\\\n", "keyfile: value ends with a lone backslash"),
+            ("sign-summary=k\\q\n", "keyfile: invalid escape '\\q'"),
+        ];
+        for (keys, message) in core {
+            let err = server(keys, "[ex-ostrya key \"k\"]\n").unwrap_err();
+            assert!(matches!(err, Error::Core(_)), "{keys:?}: {err}");
+            assert_eq!(err.to_string(), *message, "{keys:?}");
+        }
+    }
+
+    /// A repeated server key and white space around a value read as before.
+    #[test]
+    fn a_repeated_server_key_and_white_space_read_as_before() {
+        let settings = server(
+            "max-sessions=1\nmax-sessions=2\nbody-timeout = 7\nparallel-uploads= 4\n\
+             session-timeout=9223372036854775807\nlisten=127.0.0.1:80;[::1]:81;\n",
+            "",
+        )
+        .unwrap();
+        assert_eq!(settings.max_sessions, Some(2));
+        assert_eq!(settings.body_timeout, Some(7));
+        assert_eq!(settings.parallel_uploads, Some(4));
+        assert_eq!(settings.session_timeout, Some(9_223_372_036_854_775_807));
+        assert_eq!(
+            settings.listen,
+            Some(vec![
+                "127.0.0.1:80".parse().unwrap(),
+                "[::1]:81".parse().unwrap()
+            ])
+        );
     }
 
     /// The trust group of `verify` and the key groups of `sign` and

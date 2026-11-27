@@ -268,7 +268,9 @@ impl KeyFile {
     /// - [`Error::KeyFile`] with the reason "value ends with a lone backslash"
     ///   if the value ends with a backslash that starts no escape sequence.
     pub fn get_string(&self, group: &str, key: &str) -> Result<Option<String>> {
-        self.find(group, key).map(unescape).transpose()
+        self.find(group, key)
+            .map(KeyFile::decode_string)
+            .transpose()
     }
 
     /// Returns the boolean value of a key.
@@ -284,11 +286,9 @@ impl KeyFile {
     pub fn get_bool(&self, group: &str, key: &str) -> Result<Option<bool>> {
         match self.find(group, key) {
             None => Ok(None),
-            Some("true") | Some("1") => Ok(Some(true)),
-            Some("false") | Some("0") => Ok(Some(false)),
-            Some(other) => Err(Error::KeyFile(format!(
-                "value '{other}' for {group}.{key} is not a boolean"
-            ))),
+            Some(raw) => KeyFile::decode_bool(raw).map(Some).ok_or_else(|| {
+                Error::KeyFile(format!("value '{raw}' for {group}.{key} is not a boolean"))
+            }),
         }
     }
 
@@ -303,14 +303,11 @@ impl KeyFile {
     /// an integer" if the value text is not a decimal `i64`. White space in
     /// the text and a leading `+` sign cause this error.
     pub fn get_integer(&self, group: &str, key: &str) -> Result<Option<i64>> {
-        let not_integer =
-            |v: &str| Error::KeyFile(format!("value '{v}' for {group}.{key} is not an integer"));
         match self.find(group, key) {
             None => Ok(None),
-            // `str::parse` takes a leading `+`. The `ostree` command reads
-            // such a value as no value, so the port refuses it.
-            Some(v) if v.starts_with('+') => Err(not_integer(v)),
-            Some(v) => v.parse::<i64>().map(Some).map_err(|_| not_integer(v)),
+            Some(v) => KeyFile::decode_integer(v).map(Some).ok_or_else(|| {
+                Error::KeyFile(format!("value '{v}' for {group}.{key} is not an integer"))
+            }),
         }
     }
 
@@ -332,7 +329,7 @@ impl KeyFile {
     pub fn get_string_list(&self, group: &str, key: &str) -> Result<Option<Vec<String>>> {
         match self.find(group, key) {
             None => Ok(None),
-            Some(v) => split_list(v).map(Some),
+            Some(v) => KeyFile::decode_string_list(v).map(Some),
         }
     }
 
@@ -398,7 +395,7 @@ impl KeyFile {
     /// [`set_value`](KeyFile::set_value). The escaped value always passes the
     /// checks.
     pub fn set_string(&mut self, group: &str, key: &str, value: &str) -> Result<()> {
-        self.set_value(group, key, &escape(value))
+        self.set_value(group, key, &KeyFile::encode_string(value))
     }
 
     /// Sets the list value of a key and escapes each item.
@@ -423,21 +420,7 @@ impl KeyFile {
         key: &str,
         items: &[impl AsRef<str>],
     ) -> Result<()> {
-        let mut value = String::new();
-        for item in items {
-            // `escape` writes a backslash only as the first character of a
-            // two-character sequence. The second character is never `;`, so
-            // each `;` that `escape` writes stands alone. The `\;` added here
-            // stays a single escape sequence.
-            for c in escape(item.as_ref()).chars() {
-                if c == ';' {
-                    value.push('\\');
-                }
-                value.push(c);
-            }
-            value.push(';');
-        }
-        self.set_value(group, key, &value)
+        self.set_value(group, key, &KeyFile::encode_string_list(items))
     }
 
     /// Removes one key and returns `true` if the key was present.
@@ -471,6 +454,85 @@ impl KeyFile {
             }
         }
         true
+    }
+
+    /// Decodes the raw text of a string value, as
+    /// [`get_string`](KeyFile::get_string) does.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn decode_string(raw: &str) -> Result<String> {
+        unescape(raw)
+    }
+
+    /// Encodes a string value as raw text, as
+    /// [`set_string`](KeyFile::set_string) does.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn encode_string(value: &str) -> String {
+        escape(value)
+    }
+
+    /// Decodes the raw text of a boolean value, as
+    /// [`get_bool`](KeyFile::get_bool) does. Returns `None` if the text is
+    /// not `true`, `1`, `false`, or `0`.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn decode_bool(raw: &str) -> Option<bool> {
+        match raw {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Decodes the raw text of an integer value, as
+    /// [`get_integer`](KeyFile::get_integer) does. Returns `None` if the
+    /// text is not a decimal `i64`.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn decode_integer(raw: &str) -> Option<i64> {
+        // `str::parse` takes a leading `+`. The `ostree` command reads such a
+        // value as no value, so the port refuses it.
+        if raw.starts_with('+') {
+            return None;
+        }
+        raw.parse::<i64>().ok()
+    }
+
+    /// Decodes the raw text of a list value, as
+    /// [`get_string_list`](KeyFile::get_string_list) does.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn decode_string_list(raw: &str) -> Result<Vec<String>> {
+        split_list(raw)
+    }
+
+    /// Encodes a list value as raw text, as
+    /// [`set_string_list`](KeyFile::set_string_list) does.
+    ///
+    /// The function is not a stable API.
+    #[doc(hidden)]
+    pub fn encode_string_list(items: &[impl AsRef<str>]) -> String {
+        let mut value = String::new();
+        for item in items {
+            // `escape` writes a backslash only as the first character of a
+            // two-character sequence. The second character is never `;`, so
+            // each `;` that `escape` writes stands alone. The `\;` added here
+            // stays a single escape sequence.
+            for c in escape(item.as_ref()).chars() {
+                if c == ';' {
+                    value.push('\\');
+                }
+                value.push(c);
+            }
+            value.push(';');
+        }
+        value
     }
 }
 
@@ -1205,5 +1267,109 @@ mod tests {
             kf.to_string(),
             "[core]\nrepo_version=1\nmode=archive-z2\nknl=a\\nb\nklead=\\s\\s\\sab\n"
         );
+    }
+
+    // ---- the codec functions agree with the getters and the setters ---------
+
+    /// The raw values that the codec tests read, each as a `k=` line.
+    const CODEC_RAW: &[&str] = &[
+        "",
+        "plain",
+        r"a\sb\tc\nd\re\\f\;g",
+        "\\sleading",
+        "trailing  ",
+        "\\q",
+        "lone\\",
+        "true",
+        "1",
+        "false",
+        "0",
+        "yes",
+        "True",
+        "+1",
+        "-1",
+        "42",
+        "9223372036854775807",
+        "9223372036854775808",
+        "-9223372036854775809",
+        "1 ",
+        "a;b;",
+        r"a\;b;c",
+        ";",
+        ";;",
+        "a;;b",
+        "\\sa;b\\s;",
+    ];
+
+    #[test]
+    fn decode_functions_agree_with_the_getters() {
+        for raw in CODEC_RAW {
+            let kf = KeyFile::parse(&format!("[g]\nk={raw}\n")).unwrap();
+            let raw = kf.get_value("g", "k").unwrap();
+            assert_eq!(
+                KeyFile::decode_string(raw).map(Some),
+                kf.get_string("g", "k"),
+                "{raw:?}"
+            );
+            assert_eq!(
+                KeyFile::decode_bool(raw),
+                kf.get_bool("g", "k").ok().flatten(),
+                "{raw:?}"
+            );
+            assert_eq!(
+                kf.get_bool("g", "k").is_err(),
+                KeyFile::decode_bool(raw).is_none()
+            );
+            assert_eq!(
+                KeyFile::decode_integer(raw),
+                kf.get_integer("g", "k").ok().flatten(),
+                "{raw:?}"
+            );
+            assert_eq!(
+                kf.get_integer("g", "k").is_err(),
+                KeyFile::decode_integer(raw).is_none()
+            );
+            assert_eq!(
+                KeyFile::decode_string_list(raw).map(Some),
+                kf.get_string_list("g", "k"),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_bool_and_integer_take_exact_text() {
+        assert_eq!(KeyFile::decode_bool("true"), Some(true));
+        assert_eq!(KeyFile::decode_bool("0"), Some(false));
+        for raw in ["yes", "True", " true", "true ", ""] {
+            assert_eq!(KeyFile::decode_bool(raw), None, "{raw:?}");
+        }
+        assert_eq!(KeyFile::decode_integer("-1"), Some(-1));
+        for raw in ["+1", " 1", "1 ", "", "9223372036854775808", "1.0"] {
+            assert_eq!(KeyFile::decode_integer(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn encode_functions_agree_with_the_setters() {
+        for value in [
+            "", "plain", "  lead", "\ttab", "a\\b", "a\nb\r", "a;b", "trail  ",
+        ] {
+            let mut kf = KeyFile::default();
+            kf.set_string("g", "k", value).unwrap();
+            assert_eq!(
+                kf.get_value("g", "k"),
+                Some(KeyFile::encode_string(value).as_str()),
+                "{value:?}"
+            );
+        }
+        for &(items, stored) in LIST_CASES {
+            assert_eq!(KeyFile::encode_string_list(items), stored, "{items:?}");
+            let mut kf = KeyFile::default();
+            kf.set_string_list("g", "k", items).unwrap();
+            assert_eq!(kf.get_value("g", "k"), Some(stored), "{items:?}");
+        }
+        assert_eq!(KeyFile::encode_string_list(&[] as &[&str]), "");
+        assert_eq!(KeyFile::encode_string_list(&["a", ""]), "a;;");
     }
 }

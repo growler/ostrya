@@ -66,7 +66,9 @@ API documentation: <https://docs.rs/ostrya>
 - Signing: `sign`, `gpg`, and `spki`.
 - Signature trust: `verify`, the trusted keys, the trust of one pull, and the
   verifiers of one remote.
-- Maintenance: `prune`, `fsck`, `diff`, `update`, and `config`.
+- Config: `config`, a type for each key of the repository `config`, and
+  `config_group!`, which defines the keys of a group.
+- Maintenance: `prune`, `fsck`, `diff`, and `update`.
 - Static deltas: `DeltaSuperblock`, `DeltaOptions`, `AdvertisedDelta`, and
   `Repo::generate_static_delta`.
 
@@ -156,6 +158,9 @@ crate maps that API to Rust as follows:
   handles give live counters.
 - RAII guards hold the scoped state: a transaction aborts when it drops without a
   commit, a lock releases when its guard drops, and `Checksum` is a typed value.
+- A key of `config` is a type. `repo.config().get::<repo::Fsync>()` reads
+  `[core] fsync` and gives a `bool`, and a read of a key of another group does
+  not compile. The C API reads a key by its group name and its key name.
 - The remotes directory of a repository comes from `OpenOptions::remotes_dir`,
   `CreateOptions::remotes_dir`, or the key `[ex-ostrya] remotes-config-dir` of
   `config`. The crate detects no system repository, so it reads

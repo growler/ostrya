@@ -358,6 +358,102 @@ This form was rejected:
   directory into the live repository. `cli-surface.md`, "Global
   conventions", records the divergence from the tool.
 
+## Typed config keys
+
+The module `ostrya::config` reads and writes each key of `config` through a
+type. The rules:
+
+- Keys. Each key is a zero-sized type that implements `Key<G>`. The impl
+  states the key name, the value type, the built-in default, and the type
+  that a read gives. A key with a default or with the word `required` gives
+  its value type. Each other key gives `Option` of its value type.
+- Reads. `RepoConfig::get::<K>()` gives the value in effect,
+  `file_value::<K>()` gives the value of the file alone, and
+  `lookup::<K>()` gives the value and its source as a `Lookup`. Each read
+  parses the value of the file when it is called. The reads use the
+  `KeyFile` that `RepoConfig` holds, and borrow the raw text from it. The
+  open checks only the keys that it checks without the types.
+- Text. `Value::parse` takes the raw text of a value, as the key file holds
+  it, and `Value::format` gives raw text. The value types of the port that
+  hold text decode the escape sequences first. `SizeSpec` reads the raw
+  text, as the `ostree` command does. The helper functions
+  `decode_string`, `encode_string`, `decode_bool`, `encode_bool`,
+  `decode_integer`, `encode_integer`, `decode_string_list`, and
+  `encode_string_list` give the codec of the key file to a value type of a
+  library user. They call hidden functions of `ostrya_core::KeyFile`, and
+  the getters of `KeyFile` call the same functions, so the crate has one
+  copy of the codec.
+- Ranged values. A ranged value is a newtype with `TryFrom`, so a value
+  out of range cannot be built: `LockTimeout`, `FreeSpacePercent`,
+  `CollectionIdValue`, and `RemotesConfigPath`.
+- Groups. `Group` is sealed. The crate implements it for its own groups. A
+  library user implements `UserGroup`, and a blanket impl makes it a
+  `Group`. The blanket impl checks the group name and the key list in a
+  `const` block: the name starts with `ex-`, it is not `ex-integrity`,
+  `ex-ostrya`, or a name that starts with `ex-ostrya` and a space, and it
+  holds no `[`, `]`, `"`, or line break. Each key name is a key that a key
+  file can hold, and no key name occurs two times. A name that breaks a
+  rule fails the build with error E0080. A direct impl of `Group` fails
+  with error E0277.
+- Single keys. `Key<G>` is generic over its group, so a turbofish with the
+  key alone cannot name the group. The trait `SingleKey` names the group of
+  a key of a single group, and `RepoConfig::get::<K>()` takes it. A key of
+  a named group does not implement it, so its read on `RepoConfig` does not
+  compile. A read of a section, `Section<'_, G>::get::<K>()`, takes a key
+  of `G` alone.
+- Key lists. Each typed read and write checks at compile time that the key
+  name is in `Group::KEYS`. Thus a direct impl of `Key` by a library user
+  cannot add a key name to a group of the port. Such an impl can name a key
+  that the group lists, and a read of it gives the value with the value
+  type of the impl. The check fails the build with error E0080 when the
+  compiler instantiates the call, so `cargo check` does not run it.
+- Markers. `Overridable` marks a key that takes an override of the
+  repository handle. `Settable` marks a key that a create can write into a
+  new `config`. Both traits have `SingleKey` as their supertrait.
+- Marker lists. `Group::OVERRIDABLE` and `Group::SETTABLE` list the names
+  of the keys that take an override and a create value. The macro fills
+  them from the same words that add the marker traits, and `UserGroup`
+  declares them. The blanket impl checks that each name of the two lists is
+  in `KEYS`, and that both lists of a named group are empty. The lists
+  decide which keys of a group take an override or a create value. A marker
+  impl by a library user changes neither list.
+- Macro. `config_group!` defines one group, single or named, and writes a
+  module with the marker type `Group` and one type for each key. Its words
+  are `named`, `closed`, `required`, `default`, `overridable`, and `fixed`.
+  `overridable` adds `Overridable`. Each key of a single group implements
+  `Settable`, and `fixed` removes it. A key of a named group takes no
+  `overridable` and no `fixed`. A key line takes doc comments alone as
+  attributes. The grammar of the macro is part of the semver surface of the
+  crate.
+- Errors. A value that does not parse gives the error of its kind. A text
+  that is not a boolean or an integer, and a malformed escape sequence,
+  give `Error::Core` with the text of the getters of `KeyFile`. Each other
+  refusal gives `Error::InvalidFormat` with the text
+  `[GROUP] KEY REASON`, where `GROUP` is the group header.
+- Modules. The groups of the port are the modules `config::repo` for
+  `[core]`, `config::archive`, `config::ex_integrity`, and
+  `config::ex_ostrya`. A module named `core` hides the `core` crate in the
+  scope of a caller: after `use ostrya::config::*;`, `core::mem::swap`
+  fails with error E0433. A scratch test on rustc 1.92.0 showed this.
+- Edits. `ConfigEdit` edits the document of `config` in memory, through the
+  key types. A write takes each key of a single group, also a key that is
+  not `Settable`.
+
+`[core] parent` and `[core] commit-update-summary` have no key type.
+
+These alternatives were rejected:
+
+- A derived setting type, or a `Setting` trait, for a value that the port
+  computes from more than one key. Such a value is a method of
+  `RepoConfig`, for example `RepoConfig::fsverity`, which reads its key
+  and the default from `composefs`.
+- A raw read on `Section`. `RepoConfig::keyfile` is the one raw path to the
+  text of a key.
+- A parse of each key at open. The open checks the keys that it checks
+  without the types, and a read parses its key when it is called.
+- A direct impl of `Group` by a library user. The impl would skip the
+  check of the name.
+
 ## The bare-user-private mode
 
 `bare-user-private` is a repository mode of the port. It is the host
@@ -5762,6 +5858,10 @@ when the port owns its set of members and expects the set to grow.
   `Default::default()` and sets the fields, so a later field is additive.
 - `ostrya_server::ServeOptions` and `ostrya_mount::MountOptions` have the
   attribute. A caller starts from `Default::default()` and sets the fields.
+- `ostrya::config::Lookup` does not have the attribute. Its four sources
+  are the full set of sources of a value in effect. `ostrya::config::ValueError`
+  is a struct with private fields, and a new kind of refusal does not change
+  its form.
 - `ostrya_core::RepoMode` does not have the attribute. An exhaustive
   `match` over the enum makes each site answer for a new repository mode. A
   new variant is a breaking change, and it takes a minor version before 1.0.

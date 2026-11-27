@@ -2,6 +2,7 @@
 
 use ostrya_core::{Ref, RefNamespace, RefPattern};
 
+use crate::config::{Value, ValueError, decode_string_list, encode_string_list};
 use crate::error::{Error, Result};
 use crate::refs::is_component;
 
@@ -316,6 +317,32 @@ impl ReceiveSelector {
     /// Returns `true` if the list holds an entry with no `!`.
     pub(crate) fn has_positive(&self) -> bool {
         !self.positive.is_empty()
+    }
+}
+
+/// The text is a `;` list of entries, with the escape sequences of a key
+/// file. The list is decoded, and then read as [`ReceiveSelector::parse`]
+/// reads it. An empty list is a value.
+///
+/// `format` writes the positive entries in their order, and then the
+/// negative entries in their order.
+impl Value for ReceiveSelector {
+    fn parse(raw: &str) -> std::result::Result<ReceiveSelector, ValueError> {
+        let entries = decode_string_list(raw)?;
+        ReceiveSelector::parse(entries.iter().map(String::as_str)).map_err(|err| match err {
+            Error::InvalidFormat(m) => ValueError::new(format!("holds a malformed entry: {m}")),
+            other => ValueError::new(format!("holds a malformed entry: {other}")),
+        })
+    }
+
+    fn format(&self) -> String {
+        let entries: Vec<String> = self
+            .positive
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .chain(self.negative.iter().map(|p| format!("!{}", p.as_str())))
+            .collect();
+        encode_string_list(&entries)
     }
 }
 

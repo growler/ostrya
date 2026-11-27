@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use ostrya_core::KeyFile;
 
 use super::typed::{OutputOf, ValueOf, lists, str_eq};
-use super::value::{ConfigPath, Value, ValueError, decode_string, encode_string, value_error};
+use super::value::{
+    ConfigPath, Value, ValueError, decode_string, encode_string, encode_string_list, value_error,
+};
 use super::{
     Group, Key, KeyOrigin, KeyPath, Overrides, RemoteFile, RemoteSource, RepoConfig, SingleKey,
-    remote,
+    TextInEffect, remote,
 };
 use crate::error::{Error, Result};
 
@@ -317,6 +319,29 @@ impl<'a> Section<'a, remote::Group> {
     pub(crate) fn check(&self) -> Result<()> {
         remote::check_file(self.keyfile, self.header)?;
         self.mirrored_collection_ids().map(drop)
+    }
+
+    /// Returns the value in effect of the key `key` of the section, as
+    /// [`RepoConfig::text_in_effect`] states.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key, and the errors of
+    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids) for
+    /// `mirrored-collection-ids`.
+    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = if key == <remote::MirroredCollectionIds as Key<remote::Group>>::NAME {
+            if !self.contains::<remote::MirroredCollectionIds>() {
+                return Ok(TextInEffect::NoKey);
+            }
+            Some(encode_string_list(&self.mirrored_collection_ids()?))
+        } else {
+            match remote::text_in_effect(self.keyfile, self.header, None, key) {
+                Some(text) => text?,
+                None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+            }
+        };
+        Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
 
     /// Returns the path of the key `K`, with the source of the section, or
@@ -650,6 +675,17 @@ fn lookup<G: Group, K: Key<G>>(
         return parse_text::<G, K>(header, raw).map(|v| Some(Lookup::Fallback(v)));
     }
     Ok(K::default_value().map(Lookup::Default))
+}
+
+/// Returns the value in effect of the key `K` in the group `header` of
+/// `keyfile`, as [`lookup`] gives it, as the text of [`Value::format`], or
+/// `None` if no source gives a value.
+pub(crate) fn lookup_text<G: Group, K: Key<G>>(
+    keyfile: &KeyFile,
+    header: &str,
+    overrides: Option<&Overrides>,
+) -> Result<Option<String>> {
+    Ok(lookup::<G, K>(keyfile, header, overrides)?.map(|found| found.into_value().format()))
 }
 
 /// Parses `raw`, the text of an override of the key `K` in the group

@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use ostrya::config::{Section, remote, repo};
+use ostrya::config::{Section, TextInEffect, remote, repo};
 #[cfg(feature = "gpg")]
 use ostrya::gpg::MAX_KEYRING;
 use ostrya::{
@@ -322,7 +322,9 @@ enum Command {
     ///
     /// The command reads and writes the `config` file of the repository. `get`
     /// prints the value and a newline. `set` and `unset` print nothing. A
-    /// missing group or key is an error for `get`.
+    /// missing group or key is an error for `get`. With --effective, `get`
+    /// prints the value that ostrya uses, which can be the default of the
+    /// key.
     Config(ConfigArgs),
     /// Manage the configured remotes and their trusted GPG keys.
     ///
@@ -1935,6 +1937,21 @@ struct ConfigArgs {
     /// The key name can then hold `.` characters.
     #[arg(long, value_name = "GROUP")]
     group: Option<String>,
+    /// Print the value that ostrya uses, in place of the text of the file.
+    ///
+    /// This option is an ostrya extension, and it applies to `get` alone.
+    /// For a key that ostrya defines, the command prints the value of the
+    /// file in its canonical form, or the default of the key if the file
+    /// does not set it. For example, `fsync=1` prints `true`. A value that
+    /// does not parse is an error. A key with no default that the file does
+    /// not set is a missing key. `ex-integrity.fsverity` prints the value
+    /// that `ex-integrity.composefs` gives to an absent key.
+    /// `ex-ostrya.remotes-config-dir` prints the remotes directory of the
+    /// repository. A key of `remote "NAME"` also reads the `.conf` files of
+    /// the remotes directory. For each other key, the command prints the
+    /// text of the file, as `get` does with no option.
+    #[arg(long)]
+    effective: bool,
     /// The operation: `get`, `set`, or `unset`.
     ///
     /// `get` prints the value. `set` writes the value, and creates the group
@@ -14438,6 +14455,9 @@ async fn config(repo: Repo, name: &str, args: ConfigArgs) -> Result<()> {
     if args.args.len() > allowed {
         exit_with_error(name, "Too many arguments given");
     }
+    if args.effective && operation != "get" {
+        exit_error("--effective applies to get alone");
+    }
     match operation {
         "get" => config_get(&repo, &args),
         "set" => config_set(&repo, &args).await,
@@ -14471,19 +14491,88 @@ fn config_target(args: &ConfigArgs) -> (&str, &str) {
 /// Prints one configuration value.
 fn config_get(repo: &Repo, args: &ConfigArgs) -> Result<()> {
     let (group, key) = config_target(args);
+    if args.effective {
+        return config_get_effective(repo, group, key);
+    }
     let keyfile = repo.config().keyfile();
     if !keyfile.has_group(group) {
-        exit_error(&format!(
-            "Key file does not have group \u{201c}{group}\u{201d}"
-        ));
+        exit_no_config_group(group);
     }
     match keyfile.get_string(group, key)? {
         Some(value) => println!("{value}"),
-        None => exit_error(&format!(
-            "Key file does not have key \u{201c}{key}\u{201d} in group \u{201c}{group}\u{201d}"
-        )),
+        None => exit_no_config_key(group, key),
     }
     Ok(())
+}
+
+/// Exits with the error of `config get` for the absent group `group`.
+fn exit_no_config_group(group: &str) -> ! {
+    exit_error(&format!(
+        "Key file does not have group \u{201c}{group}\u{201d}"
+    ))
+}
+
+/// Exits with the error of `config get` for the absent key `key` of the
+/// group `group`.
+fn exit_no_config_key(group: &str, key: &str) -> ! {
+    exit_error(&format!(
+        "Key file does not have key \u{201c}{key}\u{201d} in group \u{201c}{group}\u{201d}"
+    ))
+}
+
+/// The value in effect of one key, as `config get --effective` prints it.
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    /// The decoded text of the value.
+    Text(String),
+    /// A path. Its bytes need not be UTF-8.
+    Path(PathBuf),
+    /// The group holds no value of the key.
+    NoKey,
+    /// The configuration holds no such group.
+    NoGroup,
+}
+
+/// Prints the value in effect of the key `key` of the group `group`.
+fn config_get_effective(repo: &Repo, group: &str, key: &str) -> Result<()> {
+    match config_value_in_effect(repo, group, key)? {
+        Shown::Text(value) => println!("{value}"),
+        Shown::Path(path) => {
+            use std::io::Write;
+            let mut line = path.into_os_string().into_vec();
+            line.push(b'\n');
+            let mut out = std::io::stdout().lock();
+            out.write_all(&line).map_err(Error::Io)?;
+            out.flush().map_err(Error::Io)?;
+        }
+        Shown::NoKey => exit_no_config_key(group, key),
+        Shown::NoGroup => exit_no_config_group(group),
+    }
+    Ok(())
+}
+
+/// Returns the value in effect of the key `key` of the group `group`.
+///
+/// `ex-ostrya.remotes-config-dir` gives the remotes directory of the handle.
+/// A directory that the handle holds as a descriptor has no path, so it
+/// gives [`Shown::NoKey`], as a handle with no remotes directory does. Each
+/// other key gives the value of [`RepoConfig::text_in_effect`], decoded as
+/// `config get` decodes the text of the file. `gpgkeypath` of a remote is
+/// the exception: its reader decodes no escape, so the text is not decoded.
+fn config_value_in_effect(repo: &Repo, group: &str, key: &str) -> Result<Shown> {
+    if group == "ex-ostrya" && key == "remotes-config-dir" {
+        return Ok(match repo.remotes_dir() {
+            Some(RemotesDir::Path(path) | RemotesDir::InRepo(path)) => Shown::Path(path.clone()),
+            Some(RemotesDir::Fd(_)) | None => Shown::NoKey,
+        });
+    }
+    let verbatim = key == "gpgkeypath" && ostrya::config::remote_group_name(group).is_some();
+    Ok(match repo.config().text_in_effect(group, key)? {
+        TextInEffect::Value(raw) if verbatim => Shown::Text(raw),
+        TextInEffect::Value(raw) => Shown::Text(KeyFile::decode_string(&raw)?),
+        TextInEffect::NoKey => Shown::NoKey,
+        TextInEffect::NoGroup => Shown::NoGroup,
+    })
 }
 
 /// Refuses a `config` operation on the group `[remote "NAME"]` when `NAME`
@@ -19602,6 +19691,71 @@ mod tests {
         assert!(x_conf);
         assert!(!y_conf);
         assert!(other_config.contains("[remote \"y\"]"), "{other_config}");
+    }
+
+    /// `config get --effective core.add-remotes-config-dir` gives `true` for
+    /// the system repository, from its fallback value, and `false` for each
+    /// other repository. The repositories name their remotes directory by the
+    /// key, so the test does not touch [`SYSTEM_REMOTES_DIR`].
+    #[test]
+    fn config_get_effective_applies_the_fallback_of_the_system_repository() {
+        use ostrya::config::{RemotesConfigPath, ex_ostrya};
+        let root =
+            std::env::temp_dir().join(format!("ostrya-cli-effective-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (system, other, dir) = (root.join("system"), root.join("other"), root.join("dir.d"));
+        for path in [&system, &other] {
+            let key = RemotesConfigPath::try_from(dir.to_str().unwrap()).unwrap();
+            let opts =
+                CreateOptions::new(RepoMode::Archive).set::<ex_ostrya::RemotesConfigDir>(key);
+            ostrya_rt::block_on(Repo::create(path, opts)).unwrap();
+        }
+        let value = |path: &Path| {
+            let repo = ostrya_rt::block_on(open_options(path, None, &system).open(path)).unwrap();
+            config_value_in_effect(&repo, "core", "add-remotes-config-dir").unwrap()
+        };
+        let (system_value, other_value) = (value(&system), value(&other));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(system_value, Shown::Text("true".to_owned()));
+        assert_eq!(other_value, Shown::Text("false".to_owned()));
+    }
+
+    /// `config get --effective ex-ostrya.remotes-config-dir` gives
+    /// [`SYSTEM_REMOTES_DIR`] for the system repository with no key, also
+    /// when the directory does not exist, and the value of the key as
+    /// written for the system repository with a relative key. The open of
+    /// the system repository reads the `.conf` files of
+    /// [`SYSTEM_REMOTES_DIR`], so the test skips with a note when that
+    /// directory exists.
+    #[test]
+    fn config_get_effective_prints_the_remotes_directory_of_the_system_repository() {
+        use ostrya::config::{RemotesConfigPath, ex_ostrya};
+        if Path::new(SYSTEM_REMOTES_DIR).exists() {
+            eprintln!("skipped: {SYSTEM_REMOTES_DIR} exists, and the open would read its files");
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("ostrya-cli-effective-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (plain, keyed) = (root.join("plain"), root.join("keyed"));
+        let opts = CreateOptions::new(RepoMode::Archive);
+        ostrya_rt::block_on(Repo::create(&plain, opts.clone())).unwrap();
+        let key = RemotesConfigPath::try_from("remotes.d").unwrap();
+        ostrya_rt::block_on(Repo::create(
+            &keyed,
+            opts.set::<ex_ostrya::RemotesConfigDir>(key),
+        ))
+        .unwrap();
+        let value = |path: &Path| {
+            let repo = ostrya_rt::block_on(open_options(path, None, path).open(path)).unwrap();
+            config_value_in_effect(&repo, "ex-ostrya", "remotes-config-dir").unwrap()
+        };
+        let (plain_value, keyed_value) = (value(&plain), value(&keyed));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(plain_value, Shown::Path(PathBuf::from(SYSTEM_REMOTES_DIR)));
+        assert_eq!(keyed_value, Shown::Path(PathBuf::from("remotes.d")));
     }
 
     /// Creates a scratch root for the tests of [`find_repo`]. The root holds

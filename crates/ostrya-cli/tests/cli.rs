@@ -16699,6 +16699,493 @@ fn config_get_matches_the_tool() {
     }
 }
 
+/// Runs `config get --effective` with `args` on the repository at `repo`,
+/// checks that the run exits 0 with no standard error, and returns the
+/// standard output.
+fn get_effective(repo: &Path, args: &[&str]) -> String {
+    let mut all = vec!["config", "get", "--effective"];
+    all.extend_from_slice(args);
+    let run = ostrya_at(repo, &all);
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr).into_owned()
+        ),
+        (Some(0), String::new()),
+        "{args:?}"
+    );
+    String::from_utf8(run.stdout).unwrap()
+}
+
+/// Runs `config get --effective` with `args` on the repository at `repo`,
+/// and checks that the run exits 1 with `error: MESSAGE` alone on standard
+/// error and nothing on standard output.
+fn get_effective_refused(repo: &Path, args: &[&str], message: &str) {
+    let mut all = vec!["config", "get", "--effective"];
+    all.extend_from_slice(args);
+    let run = ostrya_at(repo, &all);
+    refused_with_message(&run, message);
+    assert!(run.stdout.is_empty(), "{args:?}");
+}
+
+/// The text of `config get` for a key that its group does not hold.
+fn no_key_text(group: &str, key: &str) -> String {
+    format!("Key file does not have key \u{201c}{key}\u{201d} in group \u{201c}{group}\u{201d}")
+}
+
+/// The text of `config get` for a group that the file does not hold.
+fn no_group_text(group: &str) -> String {
+    format!("Key file does not have group \u{201c}{group}\u{201d}")
+}
+
+/// `config get --effective` prints the parsed value of a key that the file
+/// sets in its canonical text, decoded as `config get` decodes the file
+/// value. `config get` prints the text of the file.
+#[test]
+fn config_get_effective_prints_the_canonical_text_of_a_file_value() {
+    let tmp = TmpDir::new("config-effective-canonical");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    set_core_key(&repo, "fsync=1\ndefault-repo-finders=config;lan");
+    append_config(
+        &repo,
+        "[ex-ostrya]\ngc-weak-references=!tmp/keep;tmp/**\n\
+         [remote \"o\"]\nurl=https://o/a\\sb\ngpg-verify=0\n",
+    );
+    assert_eq!(get_effective(&repo, &["core.fsync"]), "true\n");
+    assert_eq!(get_effective(&repo, &["--group=core", "fsync"]), "true\n");
+    assert_eq!(
+        get_effective(&repo, &["core.default-repo-finders"]),
+        "config;lan;\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["ex-ostrya.gc-weak-references"]),
+        "tmp/**;!tmp/keep;\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["remote \"o\".url"]),
+        "https://o/a b\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["remote \"o\".gpg-verify"]),
+        "false\n"
+    );
+    let plain = ostrya_at(&repo, &["config", "get", "core.fsync"]);
+    assert_eq!(plain.ok().stdout, b"1\n");
+}
+
+/// `config get --effective` refuses a value of the file that does not parse
+/// with the text of the typed read. `config get` prints the value.
+#[test]
+fn config_get_effective_refuses_a_file_value_that_does_not_parse() {
+    let tmp = TmpDir::new("config-effective-bad-value");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    set_core_key(&repo, "tombstone-commits=maybe\ncollection-id=a b");
+    append_config(&repo, "[remote \"o\"]\ngpg-verify=maybe\n");
+    get_effective_refused(
+        &repo,
+        &["core.tombstone-commits"],
+        "keyfile: value 'maybe' for core.tombstone-commits is not a boolean",
+    );
+    get_effective_refused(
+        &repo,
+        &["core.collection-id"],
+        "invalid format: [core] collection-id value 'a b' is not a valid collection id",
+    );
+    get_effective_refused(
+        &repo,
+        &["remote \"o\".gpg-verify"],
+        "keyfile: value 'maybe' for remote \"o\".gpg-verify is not a boolean",
+    );
+    let plain = ostrya_at(&repo, &["config", "get", "core.tombstone-commits"]);
+    assert_eq!(plain.ok().stdout, b"maybe\n");
+}
+
+/// `config get --effective` prints the default of a known key that the file
+/// does not set, also when the file does not hold the group of the key.
+#[test]
+fn config_get_effective_prints_the_default_of_an_absent_key() {
+    let tmp = TmpDir::new("config-effective-default");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "[remote \"o\"]\nurl=https://o\n");
+    for (key, value) in [
+        ("archive.zlib-level", "6\n"),
+        ("core.fsync", "true\n"),
+        ("core.lock-timeout-secs", "300\n"),
+        ("core.tmp-expiry-secs", "86400\n"),
+        ("core.default-repo-finders", "config;mount;\n"),
+        ("core.add-remotes-config-dir", "false\n"),
+        ("ex-integrity.composefs", "no\n"),
+        ("ex-ostrya.keep-detached-related", "true\n"),
+        ("remote \"o\".gpg-verify", "true\n"),
+        ("remote \"o\".sign-verify", "false\n"),
+        ("remote \"o\".gpgkeypath", "\n"),
+    ] {
+        assert_eq!(get_effective(&repo, &[key]), value, "{key}");
+    }
+    let plain = ostrya_at(&repo, &["config", "get", "archive.zlib-level"]);
+    refused_with_message(&plain, &no_group_text("archive"));
+}
+
+/// `config get --effective` refuses a known key with no default that the
+/// file does not set with the text of an absent key, also when the file
+/// does not hold the group. A remote that no source defines gives the text
+/// of an absent group, and so does a remote name that the port does not
+/// take as a remote section.
+#[test]
+fn config_get_effective_refuses_an_absent_key_with_no_default() {
+    let tmp = TmpDir::new("config-effective-no-default");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "[remote \"o\"]\ngpg-verify=false\n[remote \"\"]\nurl=https://e\n",
+    );
+    for (group, key) in [
+        ("core", "min-free-space-size"),
+        ("core", "collection-id"),
+        ("ex-ostrya", "gc-weak-references"),
+        ("remote \"o\"", "url"),
+        ("remote \"o\"", "collection-id"),
+    ] {
+        get_effective_refused(
+            &repo,
+            &[&format!("{group}.{key}")],
+            &no_key_text(group, key),
+        );
+    }
+    get_effective_refused(
+        &repo,
+        &["remote \"nope\".url"],
+        &no_group_text("remote \"nope\""),
+    );
+    get_effective_refused(
+        &repo,
+        &["--group=remote \"\"", "url"],
+        &no_group_text("remote \"\""),
+    );
+    let plain = ostrya_at(&repo, &["config", "get", "--group=remote \"\"", "url"]);
+    assert_eq!(plain.ok().stdout, b"https://e\n");
+}
+
+/// `config get --effective ex-integrity.fsverity` prints the value of the
+/// key, and for an absent key the default that `composefs` gives.
+#[test]
+fn config_get_effective_prints_the_fsverity_in_effect() {
+    let tmp = TmpDir::new("config-effective-fsverity");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let base = config_text(&repo);
+    let with = |text: &str| std::fs::write(repo.join("config"), format!("{base}{text}")).unwrap();
+    assert_eq!(get_effective(&repo, &["ex-integrity.fsverity"]), "no\n");
+    with("[ex-integrity]\ncomposefs=maybe\n");
+    assert_eq!(get_effective(&repo, &["ex-integrity.fsverity"]), "maybe\n");
+    with("[ex-integrity]\ncomposefs=yes\n");
+    assert_eq!(get_effective(&repo, &["ex-integrity.fsverity"]), "maybe\n");
+    with("[ex-integrity]\ncomposefs=yes\nfsverity=no\n");
+    assert_eq!(get_effective(&repo, &["ex-integrity.fsverity"]), "no\n");
+    with("[ex-integrity]\nfsverity=yes\n");
+    assert_eq!(get_effective(&repo, &["ex-integrity.fsverity"]), "yes\n");
+    with("[ex-integrity]\ncomposefs=bogus\n");
+    get_effective_refused(
+        &repo,
+        &["ex-integrity.fsverity"],
+        "invalid format: [ex-integrity] composefs value 'bogus' is not no, maybe, or yes",
+    );
+}
+
+/// `config get --effective` prints the `mirrored-collection-ids` of a remote
+/// with one copy of each id, and refuses a list that holds the
+/// `collection-id` of the remote.
+#[test]
+fn config_get_effective_applies_the_rule_of_mirrored_collection_ids() {
+    let tmp = TmpDir::new("config-effective-mirrored");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "[remote \"o\"]\ncollection-id=org.a.B\nmirrored-collection-ids=org.a.C;org.a.C\n\
+         [remote \"p\"]\ncollection-id=org.a.B\nmirrored-collection-ids=org.a.C;org.a.B\n",
+    );
+    assert_eq!(
+        get_effective(&repo, &["remote \"o\".mirrored-collection-ids"]),
+        "org.a.C;\n"
+    );
+    get_effective_refused(
+        &repo,
+        &["remote \"p\".mirrored-collection-ids"],
+        "invalid format: [remote \"p\"] mirrored-collection-ids holds 'org.a.B', \
+         the collection-id of the remote",
+    );
+    let plain = ostrya_at(
+        &repo,
+        &["config", "get", "remote \"o\".mirrored-collection-ids"],
+    );
+    assert_eq!(plain.ok().stdout, b"org.a.C;org.a.C\n");
+}
+
+/// `config get --effective` prints the value of each of the two
+/// `min-free-space` keys alone. A set `min-free-space-size` does not change
+/// the value of `min-free-space-percent`.
+#[test]
+fn config_get_effective_reads_the_two_min_free_space_keys_alone() {
+    let tmp = TmpDir::new("config-effective-min-free");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    set_core_key(&repo, "min-free-space-size=5GB");
+    assert_eq!(get_effective(&repo, &["core.min-free-space-size"]), "5GB\n");
+    assert_eq!(
+        get_effective(&repo, &["core.min-free-space-percent"]),
+        "3\n"
+    );
+    set_core_key(&repo, "min-free-space-percent=10");
+    assert_eq!(get_effective(&repo, &["core.min-free-space-size"]), "5GB\n");
+    assert_eq!(
+        get_effective(&repo, &["core.min-free-space-percent"]),
+        "10\n"
+    );
+}
+
+/// `config get --effective` refuses a `gc-weak-references` list with no
+/// positive entry.
+#[test]
+fn config_get_effective_refuses_a_gc_weak_references_with_no_positive_pattern() {
+    let tmp = TmpDir::new("config-effective-gc-weak");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "[ex-ostrya]\ngc-weak-references=!tmp/keep\n");
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya.gc-weak-references"],
+        "invalid format: [ex-ostrya] gc-weak-references: the list holds no pattern without '!'",
+    );
+}
+
+/// `config get --effective` prints the decoded file text of
+/// `commit-update-summary` and of `parent` with no parse, and refuses an
+/// absent `commit-update-summary` with the text of an absent key.
+/// `auto-update-summary` prints its own value.
+#[test]
+fn config_get_effective_prints_the_file_value_of_commit_update_summary() {
+    let tmp = TmpDir::new("config-effective-update-summary");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    get_effective_refused(
+        &repo,
+        &["core.commit-update-summary"],
+        &no_key_text("core", "commit-update-summary"),
+    );
+    get_effective_refused(&repo, &["core.parent"], &no_key_text("core", "parent"));
+    set_core_key(&repo, "commit-update-summary=maybe\nparent=/srv/a\\sb");
+    assert_eq!(
+        get_effective(&repo, &["core.commit-update-summary"]),
+        "maybe\n"
+    );
+    assert_eq!(get_effective(&repo, &["core.parent"]), "/srv/a b\n");
+    assert_eq!(
+        get_effective(&repo, &["core.auto-update-summary"]),
+        "false\n"
+    );
+}
+
+/// `config get --effective` prints the file value of a key that the port
+/// does not define, as `config get` does, and gives the texts of `config
+/// get` for an absent key and an absent group.
+#[test]
+fn config_get_effective_prints_the_file_value_of_an_unknown_key() {
+    let tmp = TmpDir::new("config-effective-unknown");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    set_core_key(&repo, "zzz=a\\sb");
+    append_config(
+        &repo,
+        "[ex-debles]\nparallel=many\n[remote \"o\"]\nzzz=1\n[a]\nb.c=2\n",
+    );
+    for args in [
+        &["core.zzz"][..],
+        &["ex-debles.parallel"],
+        &["remote \"o\".zzz"],
+        &["a.b.c"],
+        &["--group=a", "b.c"],
+    ] {
+        let plain = ostrya_at(&repo, &[&["config", "get"][..], args].concat());
+        assert_eq!(
+            get_effective(&repo, args).as_bytes(),
+            plain.ok().stdout,
+            "{args:?}"
+        );
+    }
+    assert_eq!(get_effective(&repo, &["core.zzz"]), "a b\n");
+    get_effective_refused(&repo, &["core.nope"], &no_key_text("core", "nope"));
+    get_effective_refused(
+        &repo,
+        &["ex-debles.nope"],
+        &no_key_text("ex-debles", "nope"),
+    );
+    get_effective_refused(&repo, &["nope.x"], &no_group_text("nope"));
+}
+
+/// `config get --effective` reads a remote of a `.conf` file of the remotes
+/// directory: a known key, its default, and a key that the port does not
+/// define. `config get` reads `config` alone.
+#[test]
+fn config_get_effective_reads_a_remote_of_the_remotes_directory() {
+    let tmp = TmpDir::new("config-effective-remotes-dir");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let dir = tmp.path().join("remotes.d");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.conf"),
+        "[remote \"a\"]\nurl=https://a\ngpg-verify=0\nzzz=1\n",
+    )
+    .unwrap();
+    set_remotes_config_dir(&repo, &dir);
+    assert_eq!(get_effective(&repo, &["remote \"a\".url"]), "https://a\n");
+    assert_eq!(
+        get_effective(&repo, &["remote \"a\".gpg-verify"]),
+        "false\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["remote \"a\".tls-permissive"]),
+        "false\n"
+    );
+    assert_eq!(get_effective(&repo, &["remote \"a\".zzz"]), "1\n");
+    get_effective_refused(
+        &repo,
+        &["remote \"a\".nope"],
+        &no_key_text("remote \"a\"", "nope"),
+    );
+    let plain = ostrya_at(&repo, &["config", "get", "remote \"a\".url"]);
+    refused_with_message(&plain, &no_group_text("remote \"a\""));
+}
+
+/// `config get --effective` prints `gpgkeypath` of a remote as written,
+/// with no escape decode, because the reader of the key decodes no escape.
+/// This applies to a remote of `config` and to a remote of a `.conf` file
+/// of the remotes directory. `config get` decodes the text of the file.
+#[test]
+fn config_get_effective_prints_gpgkeypath_with_no_decode() {
+    let tmp = TmpDir::new("config-effective-gpgkeypath");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "[remote \"o\"]\nurl=https://o\ngpgkeypath=k\\sspace.gpg\n",
+    );
+    let dir = tmp.path().join("remotes.d");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.conf"),
+        "[remote \"a\"]\nurl=https://a\ngpgkeypath=/a\\b.gpg;/c\n",
+    )
+    .unwrap();
+    set_remotes_config_dir(&repo, &dir);
+    assert_eq!(
+        get_effective(&repo, &["remote \"o\".gpgkeypath"]),
+        "k\\sspace.gpg\n"
+    );
+    assert_eq!(
+        get_effective(&repo, &["remote \"a\".gpgkeypath"]),
+        "/a\\b.gpg;/c\n"
+    );
+    let plain = ostrya_at(&repo, &["config", "get", "remote \"o\".gpgkeypath"]);
+    assert_eq!(plain.ok().stdout, b"k space.gpg\n");
+}
+
+/// `config get --effective ex-ostrya.remotes-config-dir` prints the remotes
+/// directory of the handle: the absolute path of `--remotes-config-dir`,
+/// else the value of the key as written. With neither, it refuses with the
+/// text of an absent key. A path that is not UTF-8 prints its bytes.
+#[test]
+fn config_get_effective_prints_the_remotes_directory_of_the_handle() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = TmpDir::new("config-effective-handle-dir");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let key = ["ex-ostrya.remotes-config-dir"];
+    get_effective_refused(&repo, &key, &no_key_text("ex-ostrya", "remotes-config-dir"));
+
+    let repo_arg = format!("--repo={}", repo.display());
+    let run = ostrya_in(
+        Some(tmp.path()),
+        &[
+            "--remotes-config-dir=opt.d",
+            &repo_arg,
+            "config",
+            "get",
+            "--effective",
+            key[0],
+        ],
+        None,
+        &[],
+    );
+    let cwd = tmp.path().canonicalize().unwrap();
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", cwd.join("opt.d").display())
+    );
+    assert_eq!(
+        get_effective(&repo, &["core.add-remotes-config-dir"]),
+        "false\n"
+    );
+
+    append_config(&repo, "[ex-ostrya]\nremotes-config-dir=./remotes.d\n");
+    assert_eq!(get_effective(&repo, &key), "./remotes.d\n");
+    let run = ostrya_in(
+        Some(tmp.path()),
+        &[
+            "--remotes-config-dir=opt.d",
+            &repo_arg,
+            "config",
+            "get",
+            "--effective",
+            key[0],
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", cwd.join("opt.d").display())
+    );
+
+    let mut bytes = b"/nonexistent/r\xffd".to_vec();
+    let out = Command::new(env!("CARGO_BIN_EXE_ostrya"))
+        .arg(std::ffi::OsStr::from_bytes(
+            &[b"--remotes-config-dir=".as_slice(), &bytes].concat(),
+        ))
+        .arg(&repo_arg)
+        .args(["config", "get", "--effective", key[0]])
+        .env("OSTREE_GPG_HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        ),
+        (Some(0), String::new())
+    );
+    bytes.push(b'\n');
+    assert_eq!(out.stdout, bytes);
+}
+
+/// `config set`, `config unset`, and an unknown operation refuse
+/// `--effective`, and write nothing. The operand count is checked first.
+#[test]
+fn config_set_and_unset_refuse_the_effective_option() {
+    let tmp = TmpDir::new("config-effective-refused");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let message = "--effective applies to get alone";
+    assert_config_refused(
+        &repo,
+        &["set", "--effective", "core.fsync", "false"],
+        message,
+    );
+    assert_config_refused(&repo, &["unset", "--effective", "core.fsync"], message);
+    assert_config_refused(&repo, &["badop", "--effective", "core.fsync"], message);
+    let run = ostrya_at(
+        &repo,
+        &["config", "unset", "--effective", "core.fsync", "x"],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("error: Too many arguments given"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// Two repositories of one mode, one for each command, for a cell whose
 /// invocation writes. Each command acts on its own repository, and then the
 /// test compares the two `config` files.

@@ -147,8 +147,8 @@ mod value;
 pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
-pub(crate) use section::read_file;
 pub use section::{GroupRef, Lookup, Section};
+pub(crate) use section::{lookup_text, read_file};
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
@@ -1356,6 +1356,84 @@ impl RepoConfig {
         Ok(())
     }
 
+    /// Returns the value in effect of the key `key` of the group `group`, as
+    /// the raw text of a key file.
+    ///
+    /// The `ostrya config get --effective` command reads a value with this
+    /// call. The method is not a stable API.
+    ///
+    /// - A key of [`repo`], [`archive`], [`ex_integrity`], [`ex_ostrya`], or
+    ///   [`remote`] gives the value of its typed read as the text of
+    ///   [`Value::format`]: a forced value of the handle, the value of the
+    ///   file, a fallback value of the handle, or the default of the key. A
+    ///   key with no value gives [`TextInEffect::NoKey`], also when the file
+    ///   does not hold the group.
+    /// - `[ex-integrity] fsverity` gives the value of
+    ///   [`fsverity`](RepoConfig::fsverity), and `[ex-ostrya]
+    ///   gc-weak-references` gives the value of
+    ///   [`gc_weak_references`](RepoConfig::gc_weak_references).
+    /// - `[ex-ostrya] remotes-config-dir` gives the value of the key.
+    ///   [`Repo::remotes_dir`] gives the remotes directory of a handle.
+    /// - A group `remote "NAME"` reads the section that
+    ///   [`section`](RepoConfig::section) gives, so it also reads the `.conf`
+    ///   files of the remotes directory that the config holds. A name with no
+    ///   section gives [`TextInEffect::NoGroup`]. `mirrored-collection-ids`
+    ///   gives the value of [`Section::mirrored_collection_ids`], and
+    ///   [`TextInEffect::NoKey`] if the section does not set it.
+    /// - Each other key gives the raw text of the file:
+    ///   [`TextInEffect::NoGroup`] if the file does not hold the group, and
+    ///   [`TextInEffect::NoKey`] if the group does not hold the key. The file
+    ///   of a remote is the file that holds its section.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the typed read of the key, and the errors of the methods
+    /// that the list names.
+    #[doc(hidden)]
+    pub fn text_in_effect(&self, group: &str, key: &str) -> Result<TextInEffect> {
+        if let Some(name) = remote_group_name(group) {
+            return match self.section::<remote::Group>(name) {
+                Some(section) => section.text_in_effect(key),
+                None => Ok(TextInEffect::NoGroup),
+            };
+        }
+        let keyfile = &self.keyfile;
+        let overrides: Option<&Overrides> = Some(&self.overrides);
+        let typed = if group == <repo::Group as Group>::NAME {
+            repo::text_in_effect(keyfile, group, overrides, key)
+        } else if group == <archive::Group as Group>::NAME {
+            archive::text_in_effect(keyfile, group, overrides, key)
+        } else if group == <ex_integrity::Group as Group>::NAME {
+            if key == <ex_integrity::Fsverity as Key<ex_integrity::Group>>::NAME {
+                Some(self.fsverity().map(|value| Some(value.format())))
+            } else {
+                ex_integrity::text_in_effect(keyfile, group, overrides, key)
+            }
+        } else if group == <ex_ostrya::Group as Group>::NAME {
+            if key == <ex_ostrya::GcWeakReferences as Key<ex_ostrya::Group>>::NAME {
+                Some(
+                    self.gc_weak_references()
+                        .map(|value| value.map(|selector| selector.format())),
+                )
+            } else {
+                ex_ostrya::text_in_effect(keyfile, group, overrides, key)
+            }
+        } else {
+            None
+        };
+        if let Some(text) = typed {
+            return Ok(text?.map_or(TextInEffect::NoKey, TextInEffect::Value));
+        }
+        if !keyfile.has_group(group) {
+            return Ok(TextInEffect::NoGroup);
+        }
+        Ok(keyfile
+            .get_value(group, key)
+            .map_or(TextInEffect::NoKey, |raw| {
+                TextInEffect::Value(raw.to_owned())
+            }))
+    }
+
     /// Returns the `[ex-integrity] fsverity` setting.
     ///
     /// [`ex_integrity::Fsverity`] states the effect of each value. An explicit
@@ -1615,6 +1693,21 @@ pub fn remote_group_name(group: &str) -> Option<&str> {
     group
         .strip_prefix("remote \"")
         .and_then(|rest| rest.strip_suffix('"'))
+}
+
+/// The value in effect of one key, as [`RepoConfig::text_in_effect`] gives
+/// it.
+///
+/// The type is not a stable API.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInEffect {
+    /// The raw text of the value, as a key file holds it.
+    Value(String),
+    /// The group holds no value of the key.
+    NoKey,
+    /// The config holds no such group.
+    NoGroup,
 }
 
 /// Parses a `min-free-space-size` value with the pattern `^([0-9]+)(G|M|T)B$`.
@@ -4219,6 +4312,218 @@ mod check_tests {
         assert_eq!(
             refusal(&cfg),
             "keyfile: value 'maybe' for remote \"a\".tls-permissive is not a boolean"
+        );
+    }
+}
+
+#[cfg(test)]
+mod text_in_effect_tests {
+    use super::*;
+
+    const BASE: &str = "[core]\nrepo_version=1\nmode=archive-z2\n";
+
+    /// Returns the config of `BASE` followed by `text`.
+    fn config(text: &str) -> RepoConfig {
+        RepoConfig::parse(&format!("{BASE}{text}")).unwrap()
+    }
+
+    /// Returns the value text `text`.
+    fn value(text: &str) -> TextInEffect {
+        TextInEffect::Value(text.to_owned())
+    }
+
+    #[test]
+    fn each_key_of_each_builtin_group_dispatches() {
+        let keyfile = KeyFile::parse(BASE).unwrap();
+        type Dispatch =
+            fn(&KeyFile, &str, Option<&Overrides>, &str) -> Option<Result<Option<String>>>;
+        let groups: [(&[&str], &str, Dispatch); 5] = [
+            (<repo::Group as Group>::KEYS, "core", repo::text_in_effect),
+            (
+                <archive::Group as Group>::KEYS,
+                "archive",
+                archive::text_in_effect,
+            ),
+            (
+                <ex_integrity::Group as Group>::KEYS,
+                "ex-integrity",
+                ex_integrity::text_in_effect,
+            ),
+            (
+                <ex_ostrya::Group as Group>::KEYS,
+                "ex-ostrya",
+                ex_ostrya::text_in_effect,
+            ),
+            (
+                <remote::Group as Group>::KEYS,
+                "remote \"o\"",
+                remote::text_in_effect,
+            ),
+        ];
+        for (keys, header, dispatch) in groups {
+            for key in keys {
+                assert!(
+                    dispatch(&keyfile, header, None, key).is_some(),
+                    "[{header}] {key}"
+                );
+            }
+            assert!(
+                dispatch(&keyfile, header, None, "zzz").is_none(),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_in_effect_applies_the_forced_and_the_fallback_values() {
+        let mut overrides = Overrides::default();
+        overrides.force::<repo::Fsync>(false);
+        overrides.fallback::<repo::TmpExpirySecs>(5);
+        overrides.fallback::<archive::ZlibLevel>(9);
+        let cfg = config("fsync=true\n").with_overrides(Arc::new(overrides));
+        assert_eq!(cfg.text_in_effect("core", "fsync").unwrap(), value("false"));
+        assert_eq!(
+            cfg.text_in_effect("core", "tmp-expiry-secs").unwrap(),
+            value("5")
+        );
+        assert_eq!(
+            cfg.text_in_effect("archive", "zlib-level").unwrap(),
+            value("9")
+        );
+        let cfg = config("fsync=true\ntmp-expiry-secs=7\n");
+        assert_eq!(cfg.text_in_effect("core", "fsync").unwrap(), value("true"));
+        assert_eq!(
+            cfg.text_in_effect("core", "tmp-expiry-secs").unwrap(),
+            value("7")
+        );
+    }
+
+    #[test]
+    fn text_in_effect_reads_a_remote_of_a_conf_file() {
+        let cfg = config("[remote \"o\"]\nurl=https://o\n")
+            .with_remote_files(
+                Path::new("/etc/r.d"),
+                vec![RemoteFile {
+                    name: "a.conf".to_owned(),
+                    keyfile: KeyFile::parse("[remote \"a\"]\nurl=https://a\nzzz=1\n").unwrap(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            cfg.text_in_effect("remote \"a\"", "url").unwrap(),
+            value("https://a")
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"a\"", "zzz").unwrap(),
+            value("1")
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"a\"", "gpg-verify").unwrap(),
+            value("true")
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"a\"", "nope").unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"b\"", "url").unwrap(),
+            TextInEffect::NoGroup
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"o\"", "url").unwrap(),
+            value("https://o")
+        );
+    }
+
+    #[test]
+    fn text_in_effect_gives_the_raw_file_text_of_an_unknown_key() {
+        let cfg = config(
+            "zzz=a\\sb\ncommit-update-summary=maybe\n[ex-debles]\nparallel=many\n\
+             [remote \"\"]\nurl=https://e\n",
+        );
+        assert_eq!(cfg.text_in_effect("core", "zzz").unwrap(), value("a\\sb"));
+        assert_eq!(
+            cfg.text_in_effect("core", "commit-update-summary").unwrap(),
+            value("maybe")
+        );
+        assert_eq!(
+            cfg.text_in_effect("ex-debles", "parallel").unwrap(),
+            value("many")
+        );
+        assert_eq!(
+            cfg.text_in_effect("core", "nope").unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(
+            cfg.text_in_effect("nope", "x").unwrap(),
+            TextInEffect::NoGroup
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"\"", "url").unwrap(),
+            TextInEffect::NoGroup
+        );
+        // A known key of a group that the file does not hold.
+        assert_eq!(
+            cfg.text_in_effect("archive", "zlib-level").unwrap(),
+            value("6")
+        );
+        assert_eq!(
+            cfg.text_in_effect("ex-ostrya", "gc-weak-references")
+                .unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(
+            cfg.text_in_effect("archive", "nope").unwrap(),
+            TextInEffect::NoGroup
+        );
+    }
+
+    #[test]
+    fn text_in_effect_reads_the_keys_of_the_methods() {
+        let cfg = config(
+            "[ex-integrity]\ncomposefs=yes\n[ex-ostrya]\ngc-weak-references=!a;b\n\
+             remotes-config-dir=r.d\n\
+             [remote \"o\"]\ncollection-id=org.a.B\nmirrored-collection-ids=org.a.C;org.a.C\n\
+             [remote \"p\"]\ncollection-id=org.a.B\nmirrored-collection-ids=org.a.B\n\
+             [remote \"q\"]\nurl=https://q\n",
+        );
+        assert_eq!(
+            cfg.text_in_effect("ex-integrity", "fsverity").unwrap(),
+            value("maybe")
+        );
+        assert_eq!(
+            cfg.text_in_effect("ex-ostrya", "gc-weak-references")
+                .unwrap(),
+            value("b;!a;")
+        );
+        assert_eq!(
+            cfg.text_in_effect("ex-ostrya", "remotes-config-dir")
+                .unwrap(),
+            value("r.d")
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"o\"", "mirrored-collection-ids")
+                .unwrap(),
+            value("org.a.C;")
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"p\"", "mirrored-collection-ids")
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [remote \"p\"] mirrored-collection-ids holds 'org.a.B', \
+             the collection-id of the remote"
+        );
+        assert_eq!(
+            cfg.text_in_effect("remote \"q\"", "mirrored-collection-ids")
+                .unwrap(),
+            TextInEffect::NoKey
+        );
+        let cfg = config("[ex-ostrya]\ngc-weak-references=!a\n");
+        assert_eq!(
+            cfg.text_in_effect("ex-ostrya", "gc-weak-references")
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [ex-ostrya] gc-weak-references: the list holds no pattern without '!'"
         );
     }
 }

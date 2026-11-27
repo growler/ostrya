@@ -147,6 +147,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `gc-weak-references` list with no positive entry, and an empty or `..`
   `remotes-config-dir`. `config unset core.mode` and `config unset
   core.repo_version` exit 1 and write nothing.
+- `config get --effective` prints the value that ostrya uses: the parsed
+  value of the file in its canonical form, or the default of the key, with
+  the overrides of the repository. For example, `fsync=1` prints `true`,
+  and `archive.zlib-level` prints `6` when `config` does not set it. A key
+  of a remote also reads the `.conf` files of the remotes directory, and
+  `ex-ostrya.remotes-config-dir` prints the remotes directory of the
+  repository. A key that ostrya does not define prints the text of the
+  file. `config set` and `config unset` refuse the option.
 
 ## [0.16.0] - 2026-11-26
 

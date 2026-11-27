@@ -6311,6 +6311,34 @@ spec: cli-surface.md#p1----reading-and-resolution
 note: the two reach different exit statuses, so no oracle reads the pair. The
  absolute claims state each side.
 
+family: M10
+subcommand: config
+cell: config/get-effective-extension
+setup: repo
+outcome: full
+severity: interop
+evidence: ostrya_cli::cli::config_get_effective_prints_the_canonical_text_of_a_file_value,
+ ostrya_cli::cli::config_get_effective_refuses_a_file_value_that_does_not_parse,
+ ostrya_cli::cli::config_get_effective_prints_the_default_of_an_absent_key,
+ ostrya_cli::cli::config_get_effective_refuses_an_absent_key_with_no_default,
+ ostrya_cli::cli::config_get_effective_prints_the_fsverity_in_effect,
+ ostrya_cli::cli::config_get_effective_applies_the_rule_of_mirrored_collection_ids,
+ ostrya_cli::cli::config_get_effective_reads_the_two_min_free_space_keys_alone,
+ ostrya_cli::cli::config_get_effective_refuses_a_gc_weak_references_with_no_positive_pattern,
+ ostrya_cli::cli::config_get_effective_prints_the_file_value_of_commit_update_summary,
+ ostrya_cli::cli::config_get_effective_prints_the_file_value_of_an_unknown_key,
+ ostrya_cli::cli::config_get_effective_reads_a_remote_of_the_remotes_directory,
+ ostrya_cli::cli::config_get_effective_prints_gpgkeypath_with_no_decode,
+ ostrya_cli::cli::config_get_effective_prints_the_remotes_directory_of_the_handle,
+ ostrya_cli::cli::config_set_and_unset_refuse_the_effective_option
+spec: cli-surface.md#p1----reading-and-resolution
+note: `config get --effective` is a port extension the tool has no
+ counterpart for, so the cited tests state the port's own claims and compare
+ nothing. The option prints the value that the port uses: the parsed value of
+ the file in its canonical text, or the default of the key, with the overrides
+ of the handle. `config set`, `config unset`, and an unknown operation refuse
+ the option.
+
 # ---------------------------------------------------------------------------
 # remote -- the configured remotes and their trusted keys (Phase 17e).
 # ---------------------------------------------------------------------------

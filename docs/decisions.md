@@ -534,6 +534,25 @@ type. The rules:
   default from `composefs`, and `gc_weak_references` refuses a list with no
   positive entry. Each one reads its keys with `get::<K>()`, and gives the
   error texts of the typed read.
+- Value in effect. `ostrya config get --effective` prints the value in
+  effect of a key that the command names by text. The `@builtin` arm of
+  `config_group!` writes a function private to the crate for each group
+  that maps a key name to the typed read of the key, with the overrides of
+  the handle and the default of the key. Each group that the port defines
+  with the `@builtin` arm gets this function, and the dispatch of
+  `RepoConfig::text_in_effect` calls the function of each such group. The
+  public grammar of the macro does not change. `RepoConfig::text_in_effect`
+  and its result type `TextInEffect` are hidden from the documentation, and
+  are not a stable API. The dispatch gives the text of `Value::format`, or
+  the marker `TextInEffect::NoKey` or `TextInEffect::NoGroup`, and the
+  command writes the text of `config get` for an absent key or an absent
+  group. `fsverity` and `gc-weak-references` read through their methods, and
+  `mirrored-collection-ids` of a remote reads through
+  `Section::mirrored_collection_ids`. A key that the group does not list,
+  and a group that the port does not define, give the text of the file. The
+  command reads `remotes-config-dir` from the handle, with
+  `Repo::remotes_dir`, so it prints the directory that the handle uses. The
+  command prints the value alone, with no source.
 - Overrides. `OpenOptions::force` and `OpenOptions::fallback` set an
   override of a key on the handle, in memory. A forced value is in effect
   whether the file sets the key or not, and a read of the key does not

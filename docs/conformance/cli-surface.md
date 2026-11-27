@@ -654,7 +654,8 @@ Done, Phase 17d:
 - `log` -- the default form and `--raw`.
 - `ls` -- `-d/--dironly`, `-R/--recursive`, `-C/--checksum`, `-X/--xattrs`,
   `--nul-filenames-only`, `COMMIT`, and zero or more `PATH`.
-- `config get` -- the dotted key and `--group=GROUP`.
+- `config get` -- the dotted key, `--group=GROUP`, and the port extension
+  `--effective`.
 
 Their output formats, and the GVariant text form they share, are recorded in
 `cli-behavior.md`, "The GVariant text form", "`show`", "`log`", "`ls`",
@@ -973,8 +974,8 @@ where `<name>` is a remote of a `.conf` file of the remotes directory, refuse
 at exit 1 with `error: Reloading remotes: Multiple specifications found for
 remote "<name>"`, and write nothing. The tool refuses `config set` in the
 same words. Not observed: the answer of the tool to `config unset` in this
-case. `config get` reads `config` alone in both, so it reports a group that
-`config` does not hold.
+case. Without `--effective`, `config get` reads `config` alone in both, so it
+reports a group that `config` does not hold.
 
 `config get` unescapes a value by the rules of `../format-reference.md`,
 "Config file (`<repo>/config`, GKeyFile / INI)". Not observed: the answer of
@@ -983,6 +984,46 @@ not name. The second value ends in a lone backslash. The port refuses the
 first value at exit 1 with `error: keyfile: invalid escape '\X'`, where `X` is
 the character after the backslash. The port refuses the second value at exit 1
 with `error: keyfile: value ends with a lone backslash`.
+
+`config get --effective` is a port extension, and the tool has no
+counterpart. The option prints the value that the port uses, and nothing
+about the source of the value. The `ostrya-config(1)` man page states the
+rules. In summary:
+
+- A key that the port defines prints the parsed value of the file in its
+  canonical text, decoded as `config get` decodes the file value. For
+  example, `fsync=1` prints `true`, a list ends with `;`, and a
+  `gc-weak-references` selector prints its positive entries first. A list
+  item that holds `;` prints with no escape, as `config get` prints it.
+  `gpgkeypath` of a remote prints with no decode of escape sequences,
+  because the port reads the raw value of the key. A value that does not
+  parse exits 1 with the text of the typed read, for example `error:
+  keyfile: value 'maybe' for core.tombstone-commits is not a boolean`.
+- A known key that the file does not set prints its default, also when the
+  file does not hold the group. For example, `archive.zlib-level` prints
+  `6`. A key with no default exits 1 with `error: Key file does not have key
+  “K” in group “G”`.
+- The value includes the overrides of the repository handle. For the system
+  repository with no `--remotes-config-dir`, `core.add-remotes-config-dir`
+  prints `true` when `config` does not set it.
+- `ex-integrity.fsverity` prints the value that `composefs` gives to an
+  absent key. `ex-ostrya.gc-weak-references` refuses a list with no positive
+  entry. `mirrored-collection-ids` of a remote prints each id one time, and
+  refuses an id that is the `collection-id` of the remote.
+- `ex-ostrya.remotes-config-dir` prints the remotes directory of the
+  repository: the absolute path of `--remotes-config-dir`, else the value of
+  the key as written, else `/etc/ostree/remotes.d` for the system
+  repository. With no remotes directory, it exits 1 with the text of an
+  absent key.
+- A key of the group `remote "<name>"` also reads the `.conf` files of the
+  remotes directory. A remote that no source defines exits 1 with `error:
+  Key file does not have group “remote "<name>"”`, and so does a name that is
+  empty or holds `"`.
+- Each other key prints the text of the file, as `config get` does. This
+  includes `core.parent` and `core.commit-update-summary`.
+- `config set`, `config unset`, and an unknown operation refuse
+  `--effective` at exit 1 with `error: --effective applies to get alone`,
+  after the check of the operand count.
 
 Nothing in this section is absent.
 

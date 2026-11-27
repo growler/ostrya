@@ -252,6 +252,25 @@ macro_rules! __config_group {
             $($crate::config::read_file::<Group, $key_type>(keyfile, header)?;)*
             ::core::result::Result::Ok(())
         }
+        /// Returns the value in effect of the key `key` of the group in the
+        /// group `header` of `keyfile`, with the overrides `overrides`, as the
+        /// text of `Value::format`. The inner `None` is a key with no value.
+        /// The outer `None` is a key that the group does not list.
+        pub(crate) fn text_in_effect(
+            keyfile: &::ostrya_core::KeyFile,
+            header: &str,
+            overrides: ::core::option::Option<&$crate::config::Overrides>,
+            key: &str,
+        ) -> ::core::option::Option<
+            $crate::Result<::core::option::Option<::std::string::String>>,
+        > {
+            match key {
+                $($key => ::core::option::Option::Some(
+                    $crate::config::lookup_text::<Group, $key_type>(keyfile, header, overrides),
+                ),)*
+                _ => ::core::option::Option::None,
+            }
+        }
     };
     (@lines $ctx:tt [$($keys:tt)*] $($rest:tt)+) => {
         $crate::__config_group! { @bad_line $($rest)+ }

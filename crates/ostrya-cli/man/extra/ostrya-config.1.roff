@@ -22,6 +22,33 @@ The last \fB\%;\fR is optional.
 In a string, \fB\%\es\fR is a space, \fB\%\et\fR a tab, \fB\%\en\fR a newline, \fB\%\er\fR a carriage return, and \fB\%\e\e\fR a backslash.
 \fB\%ostrya config set\fR writes these escapes, and \fB\%ostrya config get\fR prints the value without them.
 .PP
+\fB\%ostrya config get\fR prints the text of the file.
+\fB\%ostrya config get \-\-effective\fR prints the value that ostrya uses.
+It prints the value alone, and does not state where the value comes from.
+The option is an ostrya extension.
+.IP \(bu 2
+For a key that ostrya defines, the command prints the parsed value of the file in its canonical form.
+For example, \fB\%fsync=1\fR prints \fB\%true\fR, and a list ends with \fB\%;\fR.
+An item of a list that holds \fB\%;\fR prints with no escape, as \fB\%ostrya config get\fR prints it.
+\fB\%gpgkeypath\fR of a remote prints with no decode of escape sequences, because ostrya reads the raw value of the key.
+A value that does not parse is an error.
+If the file does not set the key, the command prints the default of the key, also when the file has no group of the key.
+A key with no default is then a missing key.
+.IP \(bu 2
+\fB\%[ex\-integrity] fsverity\fR prints the value that \fB\%composefs\fR gives to an absent key.
+\fB\%[ex\-ostrya] gc\-weak\-references\fR prints the positive entries first, and refuses a list with no positive entry.
+\fB\%mirrored\-collection\-ids\fR of a remote prints each ID one time, and refuses an ID that is the \fB\%collection\-id\fR of the remote.
+.IP \(bu 2
+\fB\%[ex\-ostrya] remotes\-config\-dir\fR prints the remotes directory of the repository, in the order of "Remotes directory" under REMOTE KEYS.
+A relative value of the key prints as written.
+A relative \fB\%\-\-remotes\-config\-dir\fR prints as an absolute path, relative to the current directory.
+If the repository has no remotes directory, the key is a missing key.
+.IP \(bu 2
+A key of a group \fB\%[remote "NAME"]\fR also reads the \fB\%.conf\fR files of the remotes directory.
+A remote that no file defines is a missing group.
+.IP \(bu 2
+For each other key, for example \fB\%[core] parent\fR, the command prints the text of the file, as \fB\%ostrya config get\fR does.
+.PP
 ostrya reads at most 1048576 bytes of \fB\%config\fR, and refuses a larger file.
 ostrya checks \fB\%repo_version\fR and \fB\%mode\fR of \fB\%[core]\fR when it opens the repository.
 The open also refuses a \fB\%collection\-id\fR that holds a malformed escape sequence.
@@ -149,6 +176,7 @@ Write a new remote of \fB\%ostrya remote add\fR into the remotes directory of th
 With false, the add writes the group into \fB\%config\fR.
 When \fB\%config\fR does not set the key, the \fB\%ostrya\fR command takes true for the system repository \fB\%/ostree/repo\fR with no \fB\%\-\-remotes\-config\-dir\fR, as the \fB\%ostree\fR tool writes into \fB\%/etc/ostree/remotes.d\fR there.
 Each other repository takes the default false.
+\fB\%ostrya config get \-\-effective core.add\-remotes\-config\-dir\fR prints the value that the repository takes.
 The key has an effect only for a repository with a remotes directory, and only in \fB\%config\fR.
 A value that is not a boolean makes the add fail.
 "Remotes directory" under REMOTE KEYS gives the rules of the write.
@@ -283,6 +311,7 @@ For \fB\%ostrya \%remote \%add \%\-\-gpg\-import\fR, run this command after the 
 A later remote of the same name trusts that keyring while no file is at \fB\%<repo>/NAME.trustedkeys.gpg\fR.
 .PP
 \fB\%ostrya config get\fR, \fB\%ostrya config set\fR, and \fB\%ostrya config unset\fR read and write \fB\%config\fR alone.
+\fB\%ostrya config get \-\-effective\fR also reads the remote groups of the directory.
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse a key of the group \fB\%[remote "NAME"]\fR when NAME is a remote of the directory, and write nothing.
 .SS "Paths in keys"
 The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR name files.
@@ -1167,6 +1196,7 @@ It writes \fB\%parent\fR as given, and does not open the path.
 .TP
 \fB\%[core] commit\-update\-summary\fR
 The \fB\%ostree\fR command reads this key as an alias of \fB\%auto\-update\-summary\fR, and ostrya does not read it.
+\fB\%ostrya config get \-\-effective\fR prints the text of the file for this key and for \fB\%parent\fR.
 .TP
 \fB\%contenturl\fR, \fB\%metalink\fR, and \fB\%custom\-backend\fR of a remote
 \fB\%ostrya remote add\fR writes them, and a pull does not read them.
@@ -1215,6 +1245,12 @@ Show the mode of the repository:
 .PP
 .nf
 ostrya \-\-repo=repo config get core.mode
+.fi
+.PP
+Show the zlib level that ostrya uses, which is the default 6 if \fB\%config\fR does not set it:
+.PP
+.nf
+ostrya \-\-repo=repo config get \-\-effective archive.zlib\-level
 .fi
 .PP
 Read a key of a remote:

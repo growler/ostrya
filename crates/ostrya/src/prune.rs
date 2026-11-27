@@ -23,6 +23,7 @@ use ostrya_core::{Checksum, ObjectName, ObjectType, Ref, RepoMode, loose_path};
 use rustix::fs::FileType;
 use rustix::io::Errno;
 
+use crate::config::repo;
 use crate::error::{Error, Result};
 use crate::lock::LockKind;
 use crate::related::RelationWarning;
@@ -1000,7 +1001,7 @@ impl Repo {
                 .count_objects(move |ty| counted(ty, commit_only))
                 .await?;
             if !opts.no_prune {
-                let fsync = self.config().fsync()?;
+                let fsync = self.config().get::<repo::Fsync>()?;
                 let root = self.root_dir().clone();
                 ostrya_rt::unblock(move || {
                     crate::delta::prune_delta_dirs(&root, fsync, |to| *to == delta_target)
@@ -1176,8 +1177,9 @@ impl Repo {
             no_prune: opts.no_prune,
             // `delete_commit` turns tombstone writing on for the whole run, as
             // the config key does for a run that names no commit.
-            tombstones: opts.delete_commit.is_some() || self.config().tombstone_commits()?,
-            fsync: self.config().fsync()?,
+            tombstones: opts.delete_commit.is_some()
+                || self.config().get::<repo::TombstoneCommits>()?,
+            fsync: self.config().get::<repo::Fsync>()?,
             commit_only: opts.commit_only,
         };
 

@@ -44,6 +44,7 @@ use crate::bucket::{
     BucketPushOutcome, BucketRepo, LockOperation, ObjectListing, WriterLock, check_prefixes,
     marker_key, object_key, release_on_error,
 };
+use crate::config::{archive, ex_ostrya};
 use crate::error::{Error, Result};
 use crate::hashing::VerifyingReader;
 use crate::pull::drive::Slots;
@@ -144,8 +145,8 @@ pub(super) async fn read_state(bucket: &BucketRepo, refs: &[&Ref]) -> Result<Buc
             bucket.address()
         )));
     };
-    let level = archive_level(config.zlib_level()?);
-    let keep_related = config.keep_detached_related()?;
+    let level = archive_level(config.get::<archive::ZlibLevel>()?);
+    let keep_related = config.get::<ex_ostrya::KeepDetachedRelated>()?;
     let collection_id = config.collection_id().map(str::to_owned);
     let namespaces: BTreeSet<Namespace> = refs
         .iter()

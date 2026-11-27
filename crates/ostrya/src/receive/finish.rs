@@ -626,7 +626,7 @@ pub(super) async fn publish(
             .await
             .map_err(Failure::Internal)?;
     }
-    let marker_fsync = txn.fsync_flags().map_err(Failure::Internal)?.0;
+    let marker_fsync = txn.fsync_flags().0;
     let stats = txn.commit_under(&held).await.map_err(Failure::Internal)?;
     let mut warnings: Vec<ReceiveWarning> = match repo
         .remove_partial_markers(session_commits, marker_fsync)

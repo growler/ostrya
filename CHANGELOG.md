@@ -12,6 +12,50 @@ first.
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
 
+## [0.17.0] - unreleased
+
+### Library
+
+- Breaking: `RepoConfig` has no named getter for a key. These methods are
+  removed: `fsync`, `per_object_fsync`, `locking`, `lock_timeout_secs`,
+  `tmp_expiry_secs`, `tombstone_commits`, `indexed_deltas`,
+  `disable_xattrs`, `parent`, `default_repo_finders`, `zlib_level`,
+  `keep_detached_related`, `auto_update_summary`, and `composefs`. A caller
+  reads each key with `RepoConfig::get` and the key type of its group, for
+  example `config.get::<config::repo::Fsync>()`. The key types are in
+  `config::repo` for `[core]`, `config::archive` for `[archive]`,
+  `config::ex_integrity` for `[ex-integrity]`, and `config::ex_ostrya` for
+  `[ex-ostrya]`. `config::repo::LockTimeoutSecs` gives a
+  `config::LockTimeout`. `[core] parent` has no key type, and a caller reads
+  it through `RepoConfig::keyfile`. `mode`, `repo_version`, `collection_id`,
+  `min_free_space`, `fsverity`, and `gc_weak_references` stay.
+- Breaking: the library reads `[core] auto-update-summary` alone.
+  `[core] commit-update-summary` has no effect, and
+  `Repo::regenerate_summaries_if_configured` and
+  `ReceivePolicies::from_config` do not read it.
+- Breaking: the error text of a bad value of `min-free-space-size`,
+  `min-free-space-percent`, `lock-timeout-secs`, `fsverity`, `composefs`,
+  or `gc-weak-references` changes. Each text names the group and the key.
+- Breaking: `Repo::transaction` and `Repo::transaction_with_lock` read
+  `[core] fsync`, `[core] per-object-fsync`, and `[ex-integrity] fsverity`
+  when the transaction starts, and in an archive repository also
+  `[archive] zlib-level`. A bad value of one of these keys fails the start
+  of the transaction, also when the transaction stages no object. The
+  transaction keeps the values and does not read the keys again for each
+  staged object.
+- `UpdateGuard::edit_config` edits `config` through the key types, under
+  the config lock of the guard. Its closure gets a `ConfigEdit`. The call
+  writes the file as `UpdateGuard::write_config` does, and an error of the
+  closure writes nothing.
+
+### CLI
+
+- Breaking: `ostrya commit`, `refs`, `pull`, `pull-local`, and
+  `media import` read `[core] auto-update-summary` alone. With
+  `commit-update-summary=true` and no `auto-update-summary`, they write no
+  summary. `ostrya-config(1)` lists `commit-update-summary` under "KEYS
+  WITHOUT EFFECT".
+
 ## [0.16.0] - 2026-11-26
 
 ### Library

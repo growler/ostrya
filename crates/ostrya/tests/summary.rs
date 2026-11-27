@@ -3698,16 +3698,20 @@ fn an_auto_update_with_the_key_off_writes_nothing() {
     }
 }
 
-/// With the key true, or with the alias alone true, the call writes the
-/// summary of each ref and removes the old `summary.sig`.
+/// With the key true, the call writes the summary of each ref and removes
+/// the old `summary.sig`. A value of `commit-update-summary` does not change
+/// the result.
 #[test]
 fn an_auto_update_with_the_key_on_writes_the_summary() {
     for (case, config) in [
         ("key", "auto-update-summary=true\n"),
-        ("alias", "commit-update-summary=true\n"),
         (
             "key-and-alias-false",
             "auto-update-summary=true\ncommit-update-summary=false\n",
+        ),
+        (
+            "key-and-alias-yes",
+            "auto-update-summary=true\ncommit-update-summary=yes\n",
         ),
     ] {
         block_on(async {
@@ -3724,20 +3728,38 @@ fn an_auto_update_with_the_key_on_writes_the_summary() {
     }
 }
 
-/// A value of either key that is not a boolean is an `Error::Core`, also when
-/// the other key is true. The call writes nothing.
+/// The call does not read `commit-update-summary`. With that key alone, true
+/// or not a boolean, the call returns `None` and writes nothing.
+#[test]
+fn an_auto_update_ignores_commit_update_summary() {
+    for (case, config) in [
+        ("true", "commit-update-summary=true\n"),
+        ("yes", "commit-update-summary=yes\n"),
+    ] {
+        block_on(async {
+            let (_tmp, repo_dir, repo) =
+                auto_fixture("summary", &format!("auto-alias-{case}"), config).await;
+            let report = repo.regenerate_summaries_if_configured().await.unwrap();
+            assert!(report.is_none(), "{case}");
+            assert!(!repo_dir.join("summary").exists(), "{case}");
+            assert_eq!(
+                std::fs::read(repo_dir.join("summary.sig")).unwrap(),
+                MARKER,
+                "{case}"
+            );
+        });
+    }
+}
+
+/// A value of the key that is not a boolean is an `Error::Core`, also when
+/// `commit-update-summary` is true. The call writes nothing.
 #[test]
 fn an_auto_update_refuses_a_value_that_is_not_a_boolean() {
     for (case, config) in [
         ("key", "auto-update-summary=yes\n"),
-        ("alias", "commit-update-summary=yes\n"),
         (
             "key-alias-true",
             "auto-update-summary=yes\ncommit-update-summary=true\n",
-        ),
-        (
-            "alias-key-true",
-            "auto-update-summary=true\ncommit-update-summary=yes\n",
         ),
     ] {
         block_on(async {

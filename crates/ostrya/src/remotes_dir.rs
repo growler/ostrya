@@ -14,15 +14,13 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use ostrya_core::{KeyFile, RepoMode};
 use rustix::fs::FileType;
 use rustix::io::Errno;
 
-use crate::config::{
-    EX_OSTRYA, REMOTES_CONFIG_DIR, RemoteFile, RepoConfig, remote_group, remote_group_name,
-};
+use crate::config::{RemoteFile, RepoConfig, ex_ostrya, remote_group, remote_group_name};
 use crate::error::{Error, Result, io_error};
 use crate::repo::{MAX_CONFIG_SIZE, RemotesDir};
 use crate::repo_fs::{
@@ -45,29 +43,12 @@ const SUFFIX: &[u8] = b".conf";
 ///   a relative path with a `..` component.
 /// - [`Error::Core`] if the value holds a malformed escape sequence.
 pub(crate) fn from_key(config: &RepoConfig) -> Result<Option<RemotesDir>> {
-    let Some(value) = config.keyfile().get_string(EX_OSTRYA, REMOTES_CONFIG_DIR)? else {
+    let Some(value) = config.get::<ex_ostrya::RemotesConfigDir>()? else {
         return Ok(None);
     };
-    if value.is_empty() {
-        return Err(Error::InvalidFormat(format!(
-            "[{EX_OSTRYA}] {REMOTES_CONFIG_DIR} is empty"
-        )));
-    }
-    if value.contains('\0') {
-        return Err(Error::InvalidFormat(format!(
-            "[{EX_OSTRYA}] {REMOTES_CONFIG_DIR} holds a NUL byte"
-        )));
-    }
-    let path = PathBuf::from(value);
+    let path = value.as_path().to_path_buf();
     if path.is_absolute() {
         return Ok(Some(RemotesDir::Path(path)));
-    }
-    if path.components().any(|c| c == Component::ParentDir) {
-        return Err(Error::InvalidFormat(format!(
-            "[{EX_OSTRYA}] {REMOTES_CONFIG_DIR} {} has a `..` component, which a relative path \
-             in a config cannot have",
-            path.display()
-        )));
     }
     Ok(Some(RemotesDir::InRepo(path)))
 }

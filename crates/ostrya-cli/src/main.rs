@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use ostrya::config::repo;
 #[cfg(feature = "gpg")]
 use ostrya::gpg::MAX_KEYRING;
 use ostrya::{
@@ -212,13 +213,13 @@ enum Command {
     /// ref.
     ///
     /// After a run that writes a tag or a branch that is not a remote ref,
-    /// the command reads `[core] auto-update-summary` and its alias
-    /// `commit-update-summary`. If one of the two is true, the command writes
-    /// the root summary and each summary of an item again. The key groups of
-    /// `sign-summary` of `[ex-ostrya server]` sign them. The command writes
-    /// no new `ostree-metadata` commit. A run that writes no such ref does
-    /// not read the two keys. After a run that writes such a ref, a value
-    /// that is not a boolean, or a failed write, makes the command exit 1.
+    /// the command reads `[core] auto-update-summary`. If the key is true,
+    /// the command writes the root summary and each summary of an item again.
+    /// The key groups of `sign-summary` of `[ex-ostrya server]` sign them.
+    /// The command writes no new `ostree-metadata` commit. A run that writes
+    /// no such ref does not read the key. After a run that writes such a ref,
+    /// a value that is not a boolean, or a failed write, makes the command
+    /// exit 1.
     /// The commit and the refs stay.
     Commit(CommitArgs),
     /// Check a commit out onto the file system, or write its composefs image.
@@ -255,15 +256,15 @@ enum Command {
     /// the refs and print nothing. --create wins over --delete.
     ///
     /// After --create writes a ref that is not a remote ref, or after --delete
-    /// removes such a ref, the command reads `[core] auto-update-summary` and
-    /// its alias `commit-update-summary`. If one of the two is true, the
-    /// command writes the root summary and each summary of an item again. The
-    /// key groups of `sign-summary` of `[ex-ostrya server]` sign them. The
+    /// removes such a ref, the command reads `[core] auto-update-summary`. If
+    /// the key is true, the command writes the root summary and each summary
+    /// of an item again. The key groups of `sign-summary` of
+    /// `[ex-ostrya server]` sign them. The
     /// command writes no new `ostree-metadata` commit. An alias under
     /// `refs/heads/` or `refs/mirrors/` is such a ref. With --force, --create
     /// writes the summaries also if NEWREF already points at the commit. A
     /// removal that fails with an I/O error counts as a removal of the ref. A
-    /// run that writes or removes no such ref does not read the two keys. If
+    /// run that writes or removes no such ref does not read the key. If
     /// a PREFIX of --delete fails after an earlier PREFIX removed such a ref,
     /// the command prints the error, writes the summaries, and exits 1. After
     /// a run that writes or removes such a ref, a value that is not a boolean,
@@ -498,13 +499,12 @@ enum Command {
     /// runs, and the first statistics line is drawn over it.
     ///
     /// After a pull that creates or moves a ref that is not a remote ref, the
-    /// command reads `[core] auto-update-summary` and its alias
-    /// `commit-update-summary`. If one of the two is true, the command writes
-    /// the root summary and each summary of an item again, after the
-    /// statistics lines. The key groups of `sign-summary` of
+    /// command reads `[core] auto-update-summary`. If the key is true, the
+    /// command writes the root summary and each summary of an item again,
+    /// after the statistics lines. The key groups of `sign-summary` of
     /// `[ex-ostrya server]` sign them. The command writes no new
     /// `ostree-metadata` commit. A pull that creates or moves no such ref,
-    /// and a --mirror pull with no REF, do not read the two keys. After a
+    /// and a --mirror pull with no REF, do not read the key. After a
     /// pull that creates or moves such a ref, a value that is not a boolean,
     /// or a failed write, makes the command exit 1. The objects and the refs
     /// stay.
@@ -533,13 +533,12 @@ enum Command {
     /// remote. The command writes no progress line.
     ///
     /// After a pull that creates or moves a ref that is not a remote ref, the
-    /// command reads `[core] auto-update-summary` and its alias
-    /// `commit-update-summary`. If one of the two is true, the command writes
-    /// the root summary and each summary of an item again, after the
-    /// statistics line. The key groups of `sign-summary` of
+    /// command reads `[core] auto-update-summary`. If the key is true, the
+    /// command writes the root summary and each summary of an item again,
+    /// after the statistics line. The key groups of `sign-summary` of
     /// `[ex-ostrya server]` sign them. The command writes no new
     /// `ostree-metadata` commit. A pull that creates or moves no such ref
-    /// does not read the two keys. With --remote, a REF operand writes a
+    /// does not read the key. With --remote, a REF operand writes a
     /// remote ref, so a pull of REF operands alone writes no summary. After
     /// a pull that creates or moves such a ref, a value that is not a
     /// boolean, or a failed write, makes the command exit 1. The objects and
@@ -5527,12 +5526,12 @@ enum MediaCommand {
     /// exits 1.
     ///
     /// After the last pull, if the command wrote a ref, it reads `[core]
-    /// auto-update-summary` and its alias `commit-update-summary`. If one of
-    /// the two is true, the command writes the root summary and each summary
-    /// of an item again, after the output lines and the `error:` lines of the
-    /// refused refs. The key groups of `sign-summary` of `[ex-ostrya server]`
-    /// sign them. The command writes no new `ostree-metadata` commit. A run
-    /// that writes no ref does not read the two keys. If the command refuses
+    /// auto-update-summary`. If the key is true, the command writes the root
+    /// summary and each summary of an item again, after the output lines and
+    /// the `error:` lines of the refused refs. The key groups of
+    /// `sign-summary` of `[ex-ostrya server]` sign them. The command writes
+    /// no new `ostree-metadata` commit. A run that writes no ref does not
+    /// read the key. If the command refuses
     /// a ref and writes another ref, it writes the summaries and then exits 1.
     /// After a run that writes a ref, a value that is not a boolean, or a
     /// failed write, makes the command exit 1. The objects and the refs stay.
@@ -7746,7 +7745,11 @@ async fn pull(
     // makes the list only if the summary update can follow. A value that is
     // not a boolean makes the list, so that the update refuses the value
     // after a change of a listed ref alone.
-    let summary_wanted = !mirror_all && repo.config().auto_update_summary().unwrap_or(true);
+    let summary_wanted = !mirror_all
+        && repo
+            .config()
+            .get::<repo::AutoUpdateSummary>()
+            .unwrap_or(true);
     let opts = PullOptions {
         refs,
         flags,
@@ -8359,7 +8362,10 @@ async fn pull_local(repo: Repo, name: &str, args: PullLocalArgs) -> Result<()> {
     // makes the list only if the summary update can follow. A value that is
     // not a boolean makes the list, so that the update refuses the value
     // after a change of a listed ref alone.
-    let summary_wanted = repo.config().auto_update_summary().unwrap_or(true);
+    let summary_wanted = repo
+        .config()
+        .get::<repo::AutoUpdateSummary>()
+        .unwrap_or(true);
     let (stats, changed) = if summary_wanted {
         let report = repo.pull_local_with_report(&src, opts).await?;
         (report.stats, report.changed_refs)
@@ -9644,12 +9650,12 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     // paths read. It is also parsed here, so `--fsync` does not change the
     // place of a refusal.
     let config = repo.config();
-    config.locking()?;
-    config.lock_timeout_secs()?;
-    config.tmp_expiry_secs()?;
+    config.get::<repo::Locking>()?;
+    config.get::<repo::LockTimeoutSecs>()?;
+    config.get::<repo::TmpExpirySecs>()?;
     config.min_free_space()?;
-    config.fsync()?;
-    config.per_object_fsync()?;
+    config.get::<repo::Fsync>()?;
+    config.get::<repo::PerObjectFsync>()?;
 
     // `--parent` takes a revision, so its errors use the resolution words of
     // each subcommand that takes a revision.
@@ -12267,7 +12273,7 @@ async fn checkout(repo: Repo, args: CheckoutArgs, fsync: Option<bool>) -> Result
     // `[core] fsync=false` syncs nothing under `--fsync=true`. The read comes
     // after the composefs export, which applies no such policy, and before
     // each checkout. One read covers the plain path and each pair of a batch.
-    let enable_fsync = repo.config().fsync()? && fsync != Some(false);
+    let enable_fsync = repo.config().get::<repo::Fsync>()? && fsync != Some(false);
 
     let dest_dir = std::fs::File::open(".").map_err(Error::Io)?;
     let Some(pairs) = pairs else {
@@ -15928,7 +15934,7 @@ async fn prune(repo: Repo, args: PruneArgs) -> Result<()> {
     // after each option refusal. `Repo::prune` reads the same key again when
     // it takes the lock. This is a lookup in the config that the handle
     // already parsed, and it reads no file.
-    if !repo.config().locking()? {
+    if !repo.config().get::<repo::Locking>()? {
         eprintln!(
             "ostrya: [core] locking is false, so this prune holds no repository \
              lock. Another writer can change the repository while the prune runs."
@@ -16621,8 +16627,7 @@ fn print_invalid_collection_dirs(names: &[String]) {
     }
 }
 
-/// Writes each summary again if `[core] auto-update-summary` or its alias
-/// `commit-update-summary` is true.
+/// Writes each summary again if `[core] auto-update-summary` is true.
 ///
 /// A command calls this function after it changes a ref that a summary
 /// lists. The key groups that `sign-summary` of `[ex-ostrya server]` names

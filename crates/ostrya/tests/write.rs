@@ -596,101 +596,100 @@ fn free_space_guard_trips_on_an_exhausted_budget() {
     });
 }
 
-/// Checks that each write path refuses a `[core] fsync` value that the reader
-/// does not accept.
-///
-/// The test runs with no [`Transaction::set_fsync`] override and with an
-/// override of each polarity. An override replaces the configured policy. The
-/// reader parses the configured value in all cases, so the bad value stops the
-/// write.
-#[test]
-fn a_bad_configured_fsync_is_refused_under_every_override() {
-    let tmp = TmpDir::new("write-fsync-bad-config");
-    let root = tmp.path().join("repo");
-    block_on(async {
-        Repo::create(&root, CreateOptions::new(RepoMode::BareUser))
-            .await
-            .unwrap();
-        let config = root.join("config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("fsync=bogus\n");
-        std::fs::write(&config, text).unwrap();
-        let repo = Repo::open(&root).await.unwrap();
+/// Writes `line` into the `[group]` group of the config of a new repository
+/// in `mode`, and opens the repository.
+async fn open_with_config_line(root: &Path, mode: RepoMode, group: &str, line: &str) -> Repo {
+    Repo::create(root, CreateOptions::new(mode)).await.unwrap();
+    let config = root.join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    if group == "core" {
+        text = text.replacen("[core]\n", &format!("[core]\n{line}\n"), 1);
+    } else {
+        text.push_str(&format!("\n[{group}]\n{line}\n"));
+    }
+    std::fs::write(&config, text).unwrap();
+    Repo::open(root).await.unwrap()
+}
 
-        for override_value in [None, Some(true), Some(false)] {
-            let mut txn = repo.transaction().await.unwrap();
-            if let Some(enabled) = override_value {
-                txn.set_fsync(enabled);
-            }
-            let err = txn
-                .write_regfile_inline(None, &reg(), HELLO)
-                .await
-                .unwrap_err();
+/// Checks that a `[core] fsync` or `[core] per-object-fsync` value that the
+/// reader does not accept refuses the start of a transaction.
+///
+/// The transaction reads both keys when it starts, so no override of
+/// [`Transaction::set_fsync`] or [`Transaction::set_per_object_fsync`] can
+/// hide the value.
+#[test]
+fn a_bad_configured_fsync_refuses_the_start_of_a_transaction() {
+    let tmp = TmpDir::new("write-fsync-bad-config");
+    block_on(async {
+        for key in ["fsync", "per-object-fsync"] {
+            let root = tmp.path().join(key);
+            let repo =
+                open_with_config_line(&root, RepoMode::BareUser, "core", &format!("{key}=bogus"))
+                    .await;
+            let err = match repo.transaction().await {
+                Ok(_) => panic!("{key}: the transaction started"),
+                Err(err) => err,
+            };
+            let want = format!("value 'bogus' for core.{key} is not a boolean");
             assert!(
-                matches!(
-                    &err,
-                    Error::Core(ostrya_core::Error::KeyFile(text))
-                        if text.contains("core.fsync")
-                ),
-                "override {override_value:?} gave {err:?} in place of the config refusal",
+                matches!(&err, Error::Core(ostrya_core::Error::KeyFile(text)) if *text == want),
+                "{key}: {err:?}",
             );
-            txn.abort().await.unwrap();
         }
     });
 }
 
-/// Checks that each write path refuses a `[core] per-object-fsync` value that
-/// the reader does not accept.
-///
-/// The test runs with no [`Transaction::set_per_object_fsync`] override, with
-/// an override of each polarity, and with fsync turned off by
-/// [`Transaction::set_fsync`]. An override replaces the configured setting. The
-/// reader parses the configured value in all cases, so the bad value stops the
-/// write.
+/// Checks that an `[ex-integrity] fsverity` value that the reader does not
+/// accept refuses the start of a transaction, and that a bad `[archive]
+/// zlib-level` refuses it in an archive repository alone.
 #[test]
-fn a_bad_configured_per_object_fsync_is_refused_under_every_override() {
-    let tmp = TmpDir::new("write-per-object-fsync-bad-config");
-    let root = tmp.path().join("repo");
+fn a_bad_configured_fsverity_or_zlib_level_refuses_the_start_of_a_transaction() {
+    let tmp = TmpDir::new("write-fsverity-bad-config");
     block_on(async {
-        Repo::create(&root, CreateOptions::new(RepoMode::BareUser))
-            .await
-            .unwrap();
-        let config = root.join("config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("per-object-fsync=bogus\n");
-        std::fs::write(&config, text).unwrap();
-        let repo = Repo::open(&root).await.unwrap();
+        let repo = open_with_config_line(
+            &tmp.path().join("fsverity"),
+            RepoMode::BareUser,
+            "ex-integrity",
+            "fsverity=bogus",
+        )
+        .await;
+        let err = match repo.transaction().await {
+            Ok(_) => panic!("fsverity: the transaction started"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(&err, Error::InvalidFormat(text)
+                if text.starts_with("[ex-integrity] fsverity ")),
+            "fsverity: {err:?}",
+        );
 
-        // (per-object override, fsync override)
-        let rows = [
-            (None, None),
-            (Some(true), None),
-            (Some(false), None),
-            (None, Some(false)),
-            (Some(true), Some(false)),
-        ];
-        for (per_object, fsync) in rows {
-            let mut txn = repo.transaction().await.unwrap();
-            if let Some(enabled) = per_object {
-                txn.set_per_object_fsync(enabled);
-            }
-            if let Some(enabled) = fsync {
-                txn.set_fsync(enabled);
-            }
-            let err = txn
-                .write_regfile_inline(None, &reg(), HELLO)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(
-                    &err,
-                    Error::Core(ostrya_core::Error::KeyFile(text))
-                        if text.contains("core.per-object-fsync")
-                ),
-                "overrides {per_object:?}/{fsync:?} gave {err:?} in place of the config refusal",
-            );
-            txn.abort().await.unwrap();
-        }
+        let repo = open_with_config_line(
+            &tmp.path().join("zlib-archive"),
+            RepoMode::Archive,
+            "archive",
+            "zlib-level=bogus",
+        )
+        .await;
+        let err = match repo.transaction().await {
+            Ok(_) => panic!("zlib-level: the transaction started"),
+            Err(err) => err,
+        };
+        let want = "value 'bogus' for archive.zlib-level is not an integer";
+        assert!(
+            matches!(&err, Error::Core(ostrya_core::Error::KeyFile(text)) if text == want),
+            "zlib-level: {err:?}",
+        );
+
+        let repo = open_with_config_line(
+            &tmp.path().join("zlib-bare-user"),
+            RepoMode::BareUser,
+            "archive",
+            "zlib-level=bogus",
+        )
+        .await;
+        let txn = repo.transaction().await.unwrap();
+        txn.write_regfile_inline(None, &reg(), HELLO).await.unwrap();
+        txn.abort().await.unwrap();
     });
 }
 

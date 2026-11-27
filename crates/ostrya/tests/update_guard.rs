@@ -17,6 +17,7 @@ use common::{
     lock_holder_main,
 };
 use futures_lite::future::poll_once;
+use ostrya::config::repo;
 use ostrya::{
     Checksum, CreateOptions, Error, LockKind, ObjectType, OpenOptions, PruneOptions, Ref,
     RemoteSource, RemotesDir, Repo, RepoMode, UpdateGuard,
@@ -115,7 +116,10 @@ fn assert_timeout<T: std::fmt::Debug>(result: ostrya::Result<T>) {
 /// update lock, each at the first attempt.
 async fn assert_locks_free(path: &Path) {
     let repo = Repo::open(path).await.unwrap();
-    assert_eq!(repo.config().lock_timeout_secs().unwrap(), 0);
+    assert_eq!(
+        repo.config().get::<repo::LockTimeoutSecs>().unwrap().get(),
+        0
+    );
     let txn = repo
         .transaction_with_lock(LockKind::Exclusive)
         .await
@@ -630,6 +634,113 @@ fn a_guard_reads_the_config_another_handle_wrote() {
         assert_eq!(a.config().keyfile().get_value("ex-test", "written"), None);
         guard.finish().await.unwrap();
     });
+}
+
+ostrya::config_group! {
+    /// `[ex-test image "NAME"]`
+    pub group image = named "ex-test image" {
+        /// The architecture of the image.
+        Arch: String = "arch", required;
+    }
+}
+
+/// `edit_config` writes the edited document: a typed set and remove of a
+/// key, a set in a section of a user group, and a raw set. An edit that
+/// changes nothing also writes the file, and each write drops the comment
+/// lines and the blank lines. The handle keeps the config that it read at
+/// open, and `read_config` reads the new file.
+#[test]
+fn edit_config_writes_the_edited_document() {
+    let tmp = TmpDir::new("guard-edit-config");
+    let path = create(&tmp, RepoMode::BareUser, "");
+    std::fs::write(
+        path.join("config"),
+        "# a comment\n[core]\nrepo_version=1\n\nmode=bare-user\nfsync=false\n\n\
+         [ex-test image \"a\"]\narch=x86_64\n",
+    )
+    .unwrap();
+    let repo = open(&path);
+
+    let (_, ino) = config_file(&path);
+    guarded(&repo, async |guard| guard.edit_config(|_| Ok(())).await).unwrap();
+    let (text, new_ino) = config_file(&path);
+    assert_ne!(new_ino, ino);
+    assert_eq!(
+        String::from_utf8(text).unwrap(),
+        "[core]\nrepo_version=1\nmode=bare-user\nfsync=false\n\n\
+         [ex-test image \"a\"]\narch=x86_64\n"
+    );
+
+    let config = guarded(&repo, async |guard| {
+        let removed = guard
+            .edit_config(|edit| {
+                edit.set::<repo::TmpExpirySecs>(60)?;
+                let removed = edit.remove::<repo::Fsync>();
+                edit.section_mut::<image::Group>("b")?
+                    .set::<image::Arch>("arm64".to_owned())?;
+                edit.keyfile_mut().set_value("ex-test", "raw", "x")?;
+                Ok(removed)
+            })
+            .await
+            .unwrap();
+        assert!(removed);
+        guard.read_config().await.unwrap()
+    });
+    assert_eq!(
+        std::fs::read_to_string(path.join("config")).unwrap(),
+        "[core]\nrepo_version=1\nmode=bare-user\ntmp-expiry-secs=60\n\n\
+         [ex-test image \"a\"]\narch=x86_64\n\n[ex-test image \"b\"]\narch=arm64\n\n\
+         [ex-test]\nraw=x\n"
+    );
+    assert_eq!(config.get::<repo::TmpExpirySecs>().unwrap(), 60);
+    assert_eq!(config.file_value::<repo::Fsync>().unwrap(), None);
+    assert_eq!(repo.config().get::<repo::TmpExpirySecs>().unwrap(), 86400);
+    assert_eq!(
+        repo.config().file_value::<repo::Fsync>().unwrap(),
+        Some(false)
+    );
+}
+
+/// An edit that adds the group of a remote of a `.conf` file fails with
+/// `RemoteExists`, and an edit whose closure fails gives that error. Both
+/// write nothing.
+#[test]
+fn edit_config_refusals_write_nothing() {
+    let tmp = TmpDir::new("guard-edit-config-refused");
+    let path = create(&tmp, RepoMode::BareUser, "");
+    let dir = tmp.path().join("remotes.d");
+    write_conf(&dir, "f.conf", "[remote \"f\"]\nurl=x\n");
+    let before = config_file(&path);
+    let repo = open_with_dir(&path, RemotesDir::path(&dir));
+
+    let added = guarded(&repo, async |guard| {
+        guard
+            .edit_config(|edit| {
+                edit.set::<repo::Fsync>(false)?;
+                edit.keyfile_mut().set_value(&group("f"), "url", "y")?;
+                Ok(())
+            })
+            .await
+    });
+    match added {
+        Err(Error::RemoteExists(name)) => assert_eq!(name, "f"),
+        other => panic!("expected RemoteExists, got {other:?}"),
+    }
+    assert_eq!(config_file(&path), before);
+
+    let failed = guarded(&repo, async |guard| {
+        guard
+            .edit_config(|edit| {
+                edit.set::<repo::Fsync>(false)?;
+                Err::<(), _>(Error::InvalidInput("the closure fails".into()))
+            })
+            .await
+    });
+    match failed {
+        Err(Error::InvalidInput(text)) => assert_eq!(text, "the closure fails"),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+    assert_eq!(config_file(&path), before);
 }
 
 // ---------------------------------------------------------------------------

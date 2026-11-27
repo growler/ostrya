@@ -21,6 +21,7 @@ use ostrya_core::{
     Checksum, Commit, DirTree, ObjectType, RepoMode, Type, Value, loose_path, to_bytes,
 };
 
+use crate::config::repo;
 use crate::error::{Error, Result};
 use crate::file::FileKind;
 use crate::related::{self, CommitRelations, RelationField};
@@ -830,7 +831,7 @@ impl Repo {
             }
             None => Vec::new(),
         };
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let repo_mode = self.mode();
         let dest = loose_path(checksum, ObjectType::CommitMeta, repo_mode);
         self.write_locked(move |repo| {
@@ -911,7 +912,7 @@ impl Repo {
         if name.is_empty() {
             return Err(empty_supplement_name(commit));
         }
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let repo_mode = self.mode();
         let checksum = *commit;
         let supplements = vec![(name.to_owned(), *source)];

@@ -41351,15 +41351,15 @@ fn assert_no_auto_summary(repo: &Path, case: &str) {
     );
 }
 
-/// `commit -b` writes the summary when `auto-update-summary` or its alias
-/// `commit-update-summary` is true. The write removes the old `summary.sig`.
-/// With both keys false or absent, the run writes no summary and keeps
-/// `summary.sig`. `--fsync=false` does not stop the write.
+/// `commit -b` writes the summary when `auto-update-summary` is true. The
+/// write removes the old `summary.sig`. With the key false or absent, the run
+/// writes no summary and keeps `summary.sig`. A value of
+/// `commit-update-summary` does not change the result. `--fsync=false` does
+/// not stop the write.
 #[test]
-fn commit_auto_update_summary_follows_the_two_keys() {
-    let values = [None, Some("true"), Some("false")];
-    for key in values {
-        for alias in values {
+fn commit_auto_update_summary_follows_the_key() {
+    for key in [None, Some("true"), Some("false")] {
+        for alias in [None, Some("true"), Some("false"), Some("yes")] {
             let case = format!("auto-update-summary={key:?} commit-update-summary={alias:?}");
             let tmp = TmpDir::new("commit-auto-keys");
             let mut core = String::new();
@@ -41373,7 +41373,7 @@ fn commit_auto_update_summary_follows_the_two_keys() {
             let run = auto_commit(&repo, &["-b", "main"]);
             run.ok();
             assert!(run.stderr.is_empty(), "{case}");
-            if key == Some("true") || alias == Some("true") {
+            if key == Some("true") {
                 assert_eq!(summary_ref_names(&repo), ["main"], "{case}");
                 assert!(!repo.join("summary.sig").exists(), "{case}");
             } else {
@@ -41389,16 +41389,15 @@ fn commit_auto_update_summary_follows_the_two_keys() {
     assert!(!repo.join("summary.sig").exists());
 }
 
-/// A value of either key that is not a boolean, also with the other key
-/// true: the commit writes the ref and prints the checksum. Then the command
-/// prints one `error:` line and exits 1. It writes no summary.
+/// A value of `auto-update-summary` that is not a boolean, also with
+/// `commit-update-summary` true: the commit writes the ref and prints the
+/// checksum. Then the command prints one `error:` line and exits 1. It writes
+/// no summary.
 #[test]
 fn commit_auto_update_summary_refuses_a_value_that_is_not_a_boolean() {
     for core in [
         "auto-update-summary=yes\n",
-        "commit-update-summary=yes\n",
         "auto-update-summary=yes\ncommit-update-summary=true\n",
-        "auto-update-summary=true\ncommit-update-summary=yes\n",
     ] {
         let tmp = TmpDir::new("commit-auto-yes");
         let repo = auto_summary_repo(tmp.path(), core, "");
@@ -41406,16 +41405,28 @@ fn commit_auto_update_summary_refuses_a_value_that_is_not_a_boolean() {
         assert_eq!(run.status.code(), Some(1), "{core}");
         let commit = resolve(&repo, "main").expect("the commit moved the branch");
         assert_eq!(run.stdout_trimmed(), commit, "{core}");
-        let key = if core.starts_with("auto-update-summary=yes") {
-            "auto-update-summary"
-        } else {
-            "commit-update-summary"
-        };
         assert_eq!(
             String::from_utf8_lossy(&run.stderr),
-            format!("error: keyfile: value 'yes' for core.{key} is not a boolean\n"),
+            "error: keyfile: value 'yes' for core.auto-update-summary is not a boolean\n",
             "{core}"
         );
+        assert_no_auto_summary(&repo, core);
+    }
+}
+
+/// `commit -b` does not read `commit-update-summary`. With that key alone,
+/// true or not a boolean, the run exits 0 and writes no summary.
+#[test]
+fn commit_ignores_commit_update_summary() {
+    for core in [
+        "commit-update-summary=true\n",
+        "commit-update-summary=yes\n",
+    ] {
+        let tmp = TmpDir::new("commit-auto-alias");
+        let repo = auto_summary_repo(tmp.path(), core, "");
+        let run = auto_commit(&repo, &["-b", "main"]);
+        run.ok();
+        assert!(run.stderr.is_empty(), "{core}");
         assert_no_auto_summary(&repo, core);
     }
 }
@@ -42296,9 +42307,9 @@ fn summary_collection_names(repo: &Path) -> Vec<(String, Vec<String>)> {
 }
 
 /// `refs --create=NEWREF` writes the ref and then the summary, which lists
-/// it. The write removes the old `summary.sig`. The alias
-/// `commit-update-summary=true` alone writes the summary too. With the key
-/// absent or false, the run writes no summary.
+/// it. The write removes the old `summary.sig`. With the key absent or
+/// false, or with `commit-update-summary=true` alone, the run writes no
+/// summary.
 #[test]
 fn refs_create_writes_the_auto_summary() {
     let tmp = TmpDir::new("refs-auto-create");
@@ -42307,7 +42318,7 @@ fn refs_create_writes_the_auto_summary() {
         (
             "commit-update-summary",
             "commit-update-summary=true\n",
-            true,
+            false,
         ),
         ("absent", "", false),
         ("false", "auto-update-summary=false\n", false),

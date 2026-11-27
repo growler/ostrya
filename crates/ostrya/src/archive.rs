@@ -27,7 +27,7 @@ use ostrya_rt::FileReader;
 use rustix::io::Errno;
 
 use crate::access::{AuthItem, ReadAccess};
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, archive};
 use crate::error::Result;
 use crate::file::{Contained, ContentReader, FileKind};
 use crate::repo::Repo;
@@ -590,7 +590,9 @@ impl ArchiveView {
         .await;
         let level = match (fixed, stat) {
             (Some(level), _) => level,
-            (None, Some(stat)) => archive_level(self.config_for(&stat?).await?.zlib_level()?),
+            (None, Some(stat)) => {
+                archive_level(self.config_for(&stat?).await?.get::<archive::ZlibLevel>()?)
+            }
             (None, None) => unreachable!("a view with no fixed level reads the statx of config"),
         };
         let contained = match loaded? {

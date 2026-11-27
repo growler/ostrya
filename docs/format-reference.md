@@ -1611,10 +1611,13 @@ the directory when `[core] add-remotes-config-dir` of `config` is not
 `.conf` file. A rewrite of a file writes the groups in the layout of
 `config`, with one blank line between two groups.
 
-`RepoConfig::auto_update_summary` reads `auto-update-summary` and
-`commit-update-summary` together. Its callers in the port are the reader of
-the receive policies, `ReceivePolicies::from_config`, and
-`Repo::regenerate_summaries_if_configured`. `ostrya commit` calls
+The port reads `[core] auto-update-summary` through the key type
+`config::repo::AutoUpdateSummary`, and does not read `commit-update-summary`.
+Its readers in the port are the reader of the receive policies,
+`ReceivePolicies::from_config`, `Repo::regenerate_summaries_if_configured`,
+and the commands `ostrya pull` and `ostrya pull-local`. Before the pull, the
+two commands read the key to decide if they list the refs that the pull
+changes. `ostrya commit` calls
 `Repo::regenerate_summaries_if_configured` after a run that writes a tag or a
 branch that is not a remote ref. `ostrya pull` and `ostrya pull-local` call it
 after a run that creates or moves a ref that is not a remote ref, except
@@ -1623,9 +1626,9 @@ after a run that creates or moves a ref that is not a remote ref, except
 remote ref. For `ostrya refs --delete`, a removal that fails with an I/O
 error counts as a removal of the ref. `ostrya media import` calls it after
 the last pull of a run that writes a ref, also when the run refuses other
-refs. A run that writes or removes no such ref does not read the two keys.
+refs. A run that writes or removes no such ref does not read the key.
 `conformance/cli-surface.md`, "P2", `commit` and `pull`, records the effect
-of the two keys on a commit and on a pull, and "P1", `refs`, records it on
+of the key on a commit and on a pull, and "P1", `refs`, records it on
 `refs`.
 
 Observed behavior: the tool reads and writes `config` by these rules.
@@ -3433,9 +3436,8 @@ field names, and does not read the key `trust`.
 `TrustedKeys::from_trust_group` reads the one trust group that its argument
 names. `SigningKey::from_key_group` reads the one key group that its argument
 names. `Repo::regenerate_summaries_if_configured` reads
-`[core] auto-update-summary` and `commit-update-summary`. When one of the two
-keys is true, it also reads the client groups, the server group, and each key
-group that `sign-summary` names.
+`[core] auto-update-summary`. When the key is true, it also reads the client
+groups, the server group, and each key group that `sign-summary` names.
 
 The key `[ex-ostrya] remotes-config-dir` names the remotes directory of the
 repository: a directory of `.conf` files that hold remotes. A library create
@@ -6610,8 +6612,8 @@ way after a run that creates or moves a ref that is not a remote ref. The
 changed refs come from `PullReport::changed_refs` of `Repo::pull_with_report`
 and `Repo::pull_local_with_report`, and from
 `CollectionPullStats::changed_refs` of a pull with `--collection`. With
-`auto-update-summary` and its alias `commit-update-summary` false or absent,
-a pull with no `--collection` calls `Repo::pull` or `Repo::pull_local`,
+`auto-update-summary` false or absent, a pull with no `--collection` calls
+`Repo::pull` or `Repo::pull_local`,
 which read no old ref. `ostrya refs --create` and `ostrya refs --delete` write
 the same summaries in the same way after a run that writes or removes a ref
 that is not a remote ref. An alias under `refs/heads/` or `refs/mirrors/` is

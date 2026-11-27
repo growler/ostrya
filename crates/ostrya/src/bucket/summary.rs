@@ -12,7 +12,7 @@ use super::lock::{LockHolder, LockOperation, WriterLock};
 use super::prune::UNBLOCK_SIZE;
 use super::state::{BucketRefs, OwnMirrors, check_prefixes, summary_refs};
 use super::{BucketRepo, invalid, object_key, release_on_error};
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, repo};
 use crate::delta::{MAX_SUPERBLOCK, parse_delta_dir};
 use crate::deltagen::{DeltaDigest, delta_name, summary_delta_map};
 use crate::error::Result;
@@ -377,8 +377,8 @@ impl BucketRepo {
         let (local, collections) = summary_refs(input.refs);
         check_summary_size(summary_floor(&local, &collections))?;
         let config = input.config;
-        let tombstone_commits = config.tombstone_commits()?;
-        let indexed_deltas = config.indexed_deltas()?;
+        let tombstone_commits = config.get::<repo::TombstoneCommits>()?;
+        let indexed_deltas = config.get::<repo::IndexedDeltas>()?;
         let last_modified = resolve_last_modified(input.last_modified)?;
         let (facts, deltas) = zip(
             self.commit_facts(&local, &collections),

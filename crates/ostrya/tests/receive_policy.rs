@@ -274,16 +274,17 @@ fn a_malformed_boolean_is_refused() {
     assert!(matches!(err, Error::Core(_)), "{err}");
 }
 
-/// `update_summary` reads `[core] auto-update-summary` and its alias
-/// `commit-update-summary`. If either key is true, `update_summary` is `true`.
+/// `update_summary` reads `[core] auto-update-summary` alone. The value of
+/// `commit-update-summary` does not change it.
 #[test]
-fn update_summary_reads_the_core_keys() {
+fn update_summary_reads_the_core_key() {
     for (core, expected) in [
         ("auto-update-summary=true\n", true),
-        ("commit-update-summary=true\n", true),
+        ("commit-update-summary=true\n", false),
+        ("commit-update-summary=yes\n", false),
         (
             "auto-update-summary=false\ncommit-update-summary=true\n",
-            true,
+            false,
         ),
         (
             "auto-update-summary=true\ncommit-update-summary=false\n",

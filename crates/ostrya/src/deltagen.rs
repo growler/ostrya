@@ -40,6 +40,7 @@ use ostrya_rt::File as RtFile;
 use sha2::{Digest, Sha256};
 
 use crate::commit::append_dict_entry;
+use crate::config::repo;
 use crate::delta::{
     Blob, COMMIT_SIG, COMPRESSION_XZ, DeltaEndianness, ENDIANNESS_BIG, ENDIANNESS_KEY,
     ENDIANNESS_LITTLE, IO_CHUNK, MAX_SUPERBLOCK, MAX_TABLE_BYTES, MMAP_THRESHOLD, OP_BSPATCH,
@@ -509,7 +510,7 @@ impl Repo {
         };
 
         let mut selection = self.select_objects(from, to, opts).await?;
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let (dir_path, dest, superblock_name) = match superblock_target {
             Some((path, fd, name)) => (path, DeltaDest::Dir(fd), name),
             None => {
@@ -665,7 +666,7 @@ impl Repo {
         let encoded = sign_superblock(payload, signatures, &[signer]).await?;
 
         let dir_fd = open_dir_path(dir).await?;
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         write_delta_file(&dir_fd, SUPERBLOCK_FILE, &encoded, fsync).await
     }
 
@@ -710,7 +711,7 @@ impl Repo {
     /// - [`Error::Io`] if a scan, a read, a write, or an unlink on the file
     ///   system fails.
     pub async fn reindex_static_deltas(&self) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let root = self.root_dir().clone();
         ostrya_rt::unblock(move || reindex_blocking(&root, fsync)).await
     }
@@ -751,7 +752,7 @@ impl Repo {
     /// - [`Error::Io`] if a scan, a read, a write, or an unlink on the file
     ///   system fails.
     pub async fn reindex_static_deltas_to(&self, to: &Checksum) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let root = self.root_dir().clone();
         let to = *to;
         ostrya_rt::unblock(move || {

@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use ostrya_core::{Checksum, ObjectType, Value, base64};
 
+use crate::config::repo;
 use crate::repo::Repo;
 
 pub(crate) mod key_group;
@@ -129,7 +130,7 @@ impl Repo {
     pub async fn sign_commit(&self, checksum: &Checksum, signer: &dyn Signer) -> crate::Result<()> {
         let data = self.load_object_bytes(ObjectType::Commit, checksum).await?;
         let signature = signer.sign(&data).await?;
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let repo_mode = self.mode();
         let checksum = *checksum;
         let appends = vec![(signer.metadata_key().to_owned(), signature)];
@@ -345,7 +346,7 @@ impl Repo {
         mut remove: impl FnMut(&[u8], &[u8]) -> bool + Send + 'static,
     ) -> crate::Result<usize> {
         let payload = self.load_object_bytes(ObjectType::Commit, checksum).await?;
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let repo_mode = self.mode();
         let checksum = *checksum;
         let metadata_key = metadata_key.to_owned();

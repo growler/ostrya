@@ -476,14 +476,14 @@ impl Transaction {
 
         let (temp, mut file) = self.object_temp().await?;
 
-        let sink = if mode.is_archive() {
+        // The transaction holds a deflate level in archive mode alone.
+        let sink = if let Some(level) = self.zlib_level() {
             // Reserve the region of the archive header. `finish` writes the
             // uncompressed size into it. The byte length of the region does
             // not depend on the payload, so the length prefix written here is
             // final.
             let placeholder = frame(&header.serialize_archive(0)?)?;
             write_all(&mut file, &placeholder).await?;
-            let level = archive_level(self.repo().config().zlib_level()?);
             Sink::Archive(DeflateSink::new(file, level))
         } else {
             Sink::Plain(file)

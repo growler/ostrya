@@ -33,7 +33,7 @@ use ostrya_core::{
     Checksum, Commit, DirTree, FileHeader, ObjectName, ObjectType, Ref, RepoMode, Value, loose_path,
 };
 
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, repo};
 use crate::delta::IO_CHUNK;
 use crate::endpoint::{EndpointOverrides, resolve_pull};
 use crate::error::{Error, Result};
@@ -452,7 +452,7 @@ impl Repo {
     /// and what a failure leaves.
     ///
     /// If `[ex-ostrya] keep-detached-related` of this repository is `false`
-    /// ([`RepoConfig::keep_detached_related`](crate::RepoConfig::keep_detached_related)),
+    /// ([`ex_ostrya::KeepDetachedRelated`](crate::config::ex_ostrya::KeepDetachedRelated)),
     /// the pull drops `ostrya.related` from each `.commitmeta` that it stores,
     /// also through a static delta.
     ///
@@ -1018,8 +1018,8 @@ impl Repo {
         let related = RelatedRule::of(self.config())?;
         // The writes of the transaction read these keys again. This read
         // fails a bad value before the first request.
-        self.config().fsync()?;
-        self.config().per_object_fsync()?;
+        self.config().get::<repo::Fsync>()?;
+        self.config().get::<repo::PerObjectFsync>()?;
         // A pull with no ref and no `MIRROR` takes the refs of `branches` and
         // the refs that `pull-branches` selects. A malformed value of either
         // key stops the pull here, before it resolves the endpoint and before
@@ -1208,8 +1208,8 @@ impl Repo {
     ) -> Result<PullStats> {
         let started = Instant::now();
         let checked = match RelatedRule::of(self.config())
-            .and_then(|related| self.config().fsync().map(|_| related))
-            .and_then(|related| self.config().per_object_fsync().map(|_| related))
+            .and_then(|related| self.config().get::<repo::Fsync>().map(|_| related))
+            .and_then(|related| self.config().get::<repo::PerObjectFsync>().map(|_| related))
         {
             Ok(related) => match check_session_pull(&mut opts).await {
                 Ok(checked) => check_commit_operands(self, &opts)
@@ -1386,7 +1386,7 @@ impl Repo {
             && let Some(bytes) = summary_bytes
         {
             // The early read before the first request checked the value.
-            let fsync = self.config().fsync()? && !opts.disable_fsync;
+            let fsync = self.config().get::<repo::Fsync>()? && !opts.disable_fsync;
             // The pull writes both files under one hold of the update lock. It
             // takes the lock after the transaction commit released its own
             // hold, so no other writer of the summary lands between the files.
@@ -1606,7 +1606,7 @@ impl Repo {
 
         let mut txn = self.transaction().await?;
         apply_durability(&mut txn, opts);
-        *marker_fsync = txn.fsync_flags()?.0;
+        *marker_fsync = txn.fsync_flags().0;
         // A part of a later step of a chain can patch against an object that
         // an earlier step wrote. So the run of each level of intermediate
         // commits ends before the next run starts. The jobs of a level live
@@ -3871,10 +3871,7 @@ fn check_remote_mode(config: Option<Vec<u8>>) -> Result<RemoteConfig> {
     if config.mode().is_archive() {
         return Ok(RemoteConfig {
             collection_id: config.collection_id().map(str::to_owned),
-            indexed_deltas: matches!(
-                config.keyfile().get_bool("core", "indexed-deltas"),
-                Ok(Some(true))
-            ),
+            indexed_deltas: matches!(config.file_value::<repo::IndexedDeltas>(), Ok(Some(true))),
         });
     }
     Err(Error::Unsupported(format!(

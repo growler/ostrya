@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ostrya_core::{Checksum, RepoMode, is_ref_name, is_valid_collection_id};
 
 use super::BucketRepo;
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, archive, ex_ostrya, repo};
 use crate::error::{Error, Result};
 use crate::pull::drive::Slots;
 use crate::remote::s3::Object;
@@ -133,15 +133,15 @@ impl BucketRepo {
             )));
         }
         for checked in [
-            config.tombstone_commits(),
-            config.indexed_deltas(),
-            config.keep_detached_related(),
+            config.get::<repo::TombstoneCommits>(),
+            config.get::<repo::IndexedDeltas>(),
+            config.get::<ex_ostrya::KeepDetachedRelated>(),
         ] {
             checked.map_err(|e| {
                 self.malformed(format!("its config has a key that is no boolean: {e}"))
             })?;
         }
-        config.zlib_level().map_err(|e| {
+        config.get::<archive::ZlibLevel>().map_err(|e| {
             self.malformed(format!(
                 "its config has a zlib-level that is no integer: {e}"
             ))

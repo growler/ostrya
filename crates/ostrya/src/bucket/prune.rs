@@ -8,6 +8,7 @@ use ostrya_core::{Checksum, ObjectName, ObjectType, RepoMode};
 use super::lock::{LockHolder, LockOperation, WriterLock};
 use super::state::{BucketRefs, OwnMirrors, marker_key};
 use super::{BucketRepo, ObjectListing, each_slot, invalid, object_key, release_on_error};
+use crate::config::repo;
 use crate::delta::parse_delta_dir;
 use crate::deltagen::delta_name;
 use crate::error::{Error, Result};
@@ -358,7 +359,7 @@ impl BucketRepo {
                 self.address()
             )));
         };
-        if config.tombstone_commits()? {
+        if config.get::<repo::TombstoneCommits>()? {
             return Err(invalid(format!(
                 "the config of the bucket repository {} sets [core] tombstone-commits to true, \
                  and the prune of a bucket repository writes no tombstone",

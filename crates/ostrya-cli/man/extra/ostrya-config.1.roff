@@ -125,11 +125,6 @@ If \fB\%ostrya media import\fR refuses a ref and writes another ref, the command
 The summary write follows \fB\%fsync\fR alone, so \fB\%ostrya commit \-\-fsync=false\fR and \fB\%ostrya pull \-\-disable\-fsync\fR do not change it.
 \fB\%ostrya receive \-\-one\-way\fR does not read the key and writes no summary.
 .TP
-\fB\%commit\-update\-summary\fR (boolean, default false)
-A deprecated name of \fB\%auto\-update\-summary\fR.
-If one of the two keys is true, the summary is written.
-A value that is not a boolean in one of the two keys is refused.
-.TP
 \fB\%add\-remotes\-config\-dir\fR (boolean, default true)
 Write a new remote of \fB\%ostrya remote add\fR into the remotes directory of the repository.
 With false, the add writes the group into \fB\%config\fR.
@@ -1143,6 +1138,9 @@ ostrya keeps these keys and does not use them:
 \fB\%[core] disable\-xattrs\fR, \fB\%[core] parent\fR, \fB\%[core] default\-repo\-finders\fR
 ostrya does not read these keys.
 The default of \fB\%default\-repo\-finders\fR is \fB\%config;mount\fR.
+.TP
+\fB\%[core] commit\-update\-summary\fR
+The \fB\%ostree\fR command reads this key as an alias of \fB\%auto\-update\-summary\fR, and ostrya does not read it.
 .TP
 \fB\%contenturl\fR, \fB\%metalink\fR, and \fB\%custom\-backend\fR of a remote
 \fB\%ostrya remote add\fR writes them, and a pull does not read them.

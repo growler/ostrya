@@ -19,6 +19,7 @@ mod common;
 use std::path::Path;
 
 use common::{Field2Entry, TmpDir, file_inventory, store_with_field2};
+use ostrya::config::ex_ostrya;
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CommitRelations, CreateOptions,
     DictBuilder, DummySigner, Error, LockKind, MutableTree, ObjectType, PullOptions, Ref,
@@ -1339,7 +1340,12 @@ fn a_local_write_keeps_the_related_key_under_the_switch() {
         text.push_str("\n[ex-ostrya]\nkeep-detached-related=false\n");
         std::fs::write(&config, text).unwrap();
         let repo = Repo::open(repo.path()).await.unwrap();
-        assert!(!repo.config().keep_detached_related().unwrap());
+        assert!(
+            !repo
+                .config()
+                .get::<ex_ostrya::KeepDetachedRelated>()
+                .unwrap()
+        );
         let src = commit(&repo, tmp.path(), "src", &[]).await;
         let [one, two, three, four] = [
             commit(&repo, tmp.path(), "one", &[]).await,

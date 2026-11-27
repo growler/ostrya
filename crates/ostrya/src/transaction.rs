@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 
 use ostrya_core::{Checksum, Commit, ObjectType, RepoMode, Value};
 
-use crate::config::Tristate;
+use crate::config::{RepoConfig, Tristate, archive, repo};
 use crate::error::{Error, Result};
 use crate::jobs::{Jobs, Tracked};
 use crate::lock::{LockGuard, UpdateLockHeld};
@@ -295,6 +295,8 @@ struct DetachedQueue {
 /// ```
 pub struct Transaction {
     repo: Repo,
+    /// The config values that the transaction read when it started.
+    settings: Settings,
     /// The `[core] fsync` value of this transaction alone, from
     /// [`set_fsync`](Transaction::set_fsync). `None` leaves the config value in
     /// force.
@@ -345,19 +347,65 @@ pub struct Transaction {
     lock: LockGuard,
 }
 
+/// The config values that a transaction reads one time, when it starts.
+///
+/// Each staged object uses these values, so the transaction does not read
+/// their keys again for each object.
+pub(crate) struct Settings {
+    /// `[core] fsync`.
+    fsync: bool,
+    /// `[core] per-object-fsync`.
+    per_object_fsync: bool,
+    /// The value of [`RepoConfig::fsverity`].
+    fsverity: Tristate,
+    /// The deflate level of an archive content object, from `[archive]
+    /// zlib-level`. It is `Some` in an archive repository alone, and the
+    /// other modes do not read the key.
+    zlib_level: Option<u8>,
+}
+
+impl Settings {
+    /// Reads the values from `config`, the config of a repository in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Core`] if `[core] fsync` or `[core] per-object-fsync` is
+    ///   not a boolean, or, in archive mode, if `[archive] zlib-level` is not
+    ///   an integer.
+    /// - The errors of [`RepoConfig::fsverity`].
+    pub(crate) fn read(config: &RepoConfig, mode: RepoMode) -> Result<Settings> {
+        let zlib_level = if mode.is_archive() {
+            Some(crate::write::archive_level(
+                config.get::<archive::ZlibLevel>()?,
+            ))
+        } else {
+            None
+        };
+        Ok(Settings {
+            fsync: config.get::<repo::Fsync>()?,
+            per_object_fsync: config.get::<repo::PerObjectFsync>()?,
+            fsverity: config.fsverity()?,
+            zlib_level,
+        })
+    }
+}
+
 /// Methods that set the options of a transaction, read its staged trees, queue
 /// detached metadata, and end it.
 impl Transaction {
     /// Assembles a transaction from a repository handle, an acquired lock, a
-    /// staging directory, and the initial free-space budget.
+    /// staging directory, the initial free-space budget, and the config
+    /// values that the transaction keeps.
     pub(crate) fn new(
         repo: Repo,
         lock: LockGuard,
         staging: StagingDir,
         free_budget: u64,
+        settings: Settings,
     ) -> Transaction {
         Transaction {
             repo,
+            settings,
             fsync_override: None,
             per_object_fsync_override: None,
             generate_sizes: AtomicBool::new(false),
@@ -1005,7 +1053,7 @@ impl Transaction {
     /// step ran its `syncfs`, which also makes the staged files durable.
     fn detached_job(&self, synced: bool) -> Result<DetachedJob> {
         let queued = std::mem::take(&mut self.detached.lock().unwrap().edits);
-        let (fsync, _) = self.fsync_flags()?;
+        let (fsync, _) = self.fsync_flags();
         Ok(DetachedJob {
             queued,
             fsync,
@@ -1038,7 +1086,7 @@ impl Transaction {
         counted: bool,
     ) -> Result<Checksum> {
         let mode = self.repo.mode();
-        let (fsync, per_object_fsync) = self.fsync_flags()?;
+        let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
@@ -1069,7 +1117,7 @@ impl Transaction {
         header: ostrya_core::FileHeader,
     ) -> Result<Checksum> {
         let mode = self.repo.mode();
-        let (fsync, per_object_fsync) = self.fsync_flags()?;
+        let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
@@ -1117,7 +1165,7 @@ impl Transaction {
         bytes: Vec<u8>,
     ) -> Result<bool> {
         let mode = self.repo.mode();
-        let (fsync, per_object_fsync) = self.fsync_flags()?;
+        let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         // After `sync_staged` each metadata object is synced on its own, so the
         // `syncfs` that already ran still covers every staged object.
@@ -1169,7 +1217,7 @@ impl Transaction {
         force_copy: bool,
     ) -> Result<bool> {
         let mode = self.repo.mode();
-        let (fsync, per_object_fsync) = self.fsync_flags()?;
+        let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
@@ -1222,7 +1270,7 @@ impl Transaction {
         unpacked: u64,
     ) -> Result<()> {
         let mode = self.repo.mode();
-        let (fsync, per_object_fsync) = self.fsync_flags()?;
+        let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
@@ -1382,33 +1430,36 @@ impl Transaction {
     /// path of the transaction reads this pair: the per-object writes, the
     /// publication step, the detached-metadata writes, and the ref writes.
     ///
-    /// The call reads `[core] fsync` and `[core] per-object-fsync` in all
-    /// cases, also when an override is set. So each transaction reports a value
-    /// that the reader refuses, and an override never hides it.
-    pub(crate) fn fsync_flags(&self) -> Result<(bool, bool)> {
-        let config = self.repo.config();
-        let configured = config.fsync()?;
-        let configured_per_object = config.per_object_fsync()?;
-        let fsync = self.fsync_override.unwrap_or(configured);
+    /// The transaction reads `[core] fsync` and `[core] per-object-fsync` when
+    /// it starts, also when a caller sets an override later. So a value that
+    /// the reader refuses fails the start, and an override never hides it.
+    pub(crate) fn fsync_flags(&self) -> (bool, bool) {
+        let fsync = self.fsync_override.unwrap_or(self.settings.fsync);
         let per_object = self
             .per_object_fsync_override
-            .unwrap_or(configured_per_object);
-        Ok((fsync, per_object))
+            .unwrap_or(self.settings.per_object_fsync);
+        (fsync, per_object)
     }
 
     /// Returns the fs-verity setting that the stage of each regular-file
     /// object applies.
     ///
-    /// It is the `[ex-integrity] fsverity` value of the repository config,
-    /// with one change: `maybe` gives [`Tristate::No`] if the probe of
-    /// [`Repo::seals_objects`] gives `false`. The repository handle runs that
-    /// probe one time, so a file system with no fs-verity costs no failed
-    /// seal for each object.
+    /// It is the value of [`RepoConfig::fsverity`] that the transaction read
+    /// when it started, with one change: `maybe` gives [`Tristate::No`] if the
+    /// probe of [`Repo::seals_objects`] gives `false`. The repository handle
+    /// runs that probe one time, so a file system with no fs-verity costs no
+    /// failed seal for each object.
     pub(crate) async fn verity(&self) -> Result<Tristate> {
-        match self.repo.config().fsverity()? {
-            Tristate::Maybe if !self.repo.seals_objects().await? => Ok(Tristate::No),
+        match self.settings.fsverity {
+            Tristate::Maybe if !self.repo.probe_seal().await? => Ok(Tristate::No),
             verity => Ok(verity),
         }
+    }
+
+    /// Returns the deflate level of an archive content object, or `None`
+    /// outside archive mode.
+    pub(crate) fn zlib_level(&self) -> Option<u8> {
+        self.settings.zlib_level
     }
 
     /// Publishes the staged objects into `objects/` and writes the queued refs.
@@ -1619,7 +1670,7 @@ impl Transaction {
         record: bool,
     ) -> Result<(TransactionStats, Vec<RefChange>)> {
         let detached = self.detached_job(synced)?;
-        let (fsync, _) = self.fsync_flags()?;
+        let (fsync, _) = self.fsync_flags();
         let root = self.repo.root_dir().clone();
         let stats = self.staged.lock().unwrap().stats;
         let staging = self
@@ -1660,7 +1711,7 @@ impl Transaction {
     /// nothing.
     #[cfg(feature = "receive")]
     pub(crate) async fn sync_staged(&self) -> Result<()> {
-        let (fsync, _) = self.fsync_flags()?;
+        let (fsync, _) = self.fsync_flags();
         if !fsync {
             return Ok(());
         }
@@ -1704,7 +1755,7 @@ impl Transaction {
         if objects.is_empty() {
             return Ok(false);
         }
-        let (fsync, _) = self.fsync_flags()?;
+        let (fsync, _) = self.fsync_flags();
         let syncfs = self.syncfs_at_publish(fsync);
         let root = self.repo.root_dir().clone();
         let objects_dir = self.repo.objects().clone();

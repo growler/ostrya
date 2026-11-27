@@ -18,7 +18,7 @@ The pull also fetches the full set of attachments of each pulled commit, unless 
 .PP
 On success, the command prints one statistics line to standard output. A pull with \%\-\-collection can print two lines, as \%\-\-collection states. If standard output is a terminal, a progress line shows while the pull runs, and the first statistics line is drawn over it.
 .PP
-After a pull that creates or moves a ref that is not a remote ref, the command reads \fB\%[core] auto\-update\-summary\fR and its alias \fB\%commit\-update\-summary\fR\&. If one of the two is true, the command writes the root summary and each summary of an item again, after the statistics lines. The key groups of \fB\%sign\-summary\fR of \fB\%[ex\-ostrya server]\fR sign them. The command writes no new \fB\%ostree\-metadata\fR commit. A pull that creates or moves no such ref, and a \%\-\-mirror pull with no REF, do not read the two keys. After a pull that creates or moves such a ref, a value that is not a boolean, or a failed write, makes the command exit \%1. The objects and the refs stay.
+After a pull that creates or moves a ref that is not a remote ref, the command reads \fB\%[core] auto\-update\-summary\fR\&. If the key is true, the command writes the root summary and each summary of an item again, after the statistics lines. The key groups of \fB\%sign\-summary\fR of \fB\%[ex\-ostrya server]\fR sign them. The command writes no new \fB\%ostree\-metadata\fR commit. A pull that creates or moves no such ref, and a \%\-\-mirror pull with no REF, do not read the key. After a pull that creates or moves such a ref, a value that is not a boolean, or a failed write, makes the command exit \%1. The objects and the refs stay.
 .SH ARGUMENTS
 .TP
 \fIREMOTE\fR

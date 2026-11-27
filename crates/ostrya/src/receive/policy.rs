@@ -203,9 +203,8 @@ impl ReceivePolicies {
     /// - [`summary_signers`](ReceivePolicy::summary_signers) from
     ///   `sign-summary` of `[ex-ostrya server]`
     /// - [`update_summary`](ReceivePolicy::update_summary) from
-    ///   `[core] auto-update-summary` and its alias, as
-    ///   [`auto_update_summary`](crate::RepoConfig::auto_update_summary) reads
-    ///   them.
+    ///   `[core] auto-update-summary`
+    ///   ([`repo::AutoUpdateSummary`](crate::config::repo::AutoUpdateSummary))
     ///
     /// # Trust groups and key groups
     ///

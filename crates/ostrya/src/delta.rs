@@ -31,6 +31,7 @@ use rustix::fs::FileType;
 use sha2::{Digest, Sha256};
 
 use crate::bspatch::bspatch;
+use crate::config::repo;
 use crate::deltagen::SUPERBLOCK_FILE;
 use crate::error::{Error, Result};
 use crate::hashing::HashingReader;
@@ -753,7 +754,7 @@ impl Repo {
     ///   moves during the removal.
     pub async fn delete_static_delta(&self, from: Option<&Checksum>, to: &Checksum) -> Result<()> {
         let (from, to) = (from.copied(), *to);
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let root = self.root_dir().clone();
         ostrya_rt::unblock(move || delete_static_delta_blocking(&root, fsync, from.as_ref(), &to))
             .await

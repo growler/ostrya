@@ -14,8 +14,8 @@ use ostrya_core::{Checksum, KeyFile, Ref};
 use rustix::io::Errno;
 
 use crate::config::{
-    RemoteSource, RepoConfig, remote_group, remote_group_name, remote_keyring_name,
-    valid_remote_name,
+    ConfigEdit, RemoteSource, RepoConfig, remote_group, remote_group_name, remote_keyring_name,
+    repo, valid_remote_name,
 };
 use crate::error::{Error, Result};
 use crate::lock::UpdateLocks;
@@ -84,8 +84,9 @@ const KEY_CHECK_GROUP: &str = "remote";
 /// one entry of the directory, so a race of the two loses at most the edit
 /// of one file.
 ///
-/// These calls and [`write_config`](UpdateGuard::write_config) run one at a
-/// time on one guard.
+/// These calls, [`write_config`](UpdateGuard::write_config), and
+/// [`edit_config`](UpdateGuard::edit_config) run one at a time on one
+/// guard.
 ///
 /// # Writers that wait for the guard
 ///
@@ -311,7 +312,7 @@ impl Repo {
     ///   a device there for write, the error is [`Error::Io`].
     /// - [`Error::Io`] if the open of a lock file or a lock request fails.
     pub async fn begin_update(&self) -> Result<UpdateGuard> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let locks = self.lock_for_update().await?;
         Ok(UpdateGuard {
             held: Arc::new(Held {
@@ -539,9 +540,57 @@ impl UpdateGuard {
         let bytes = config_bytes(keyfile)?;
         let names = remotes_dir::config_remote_names(keyfile);
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             remotes_dir::check_config_remotes(root.as_fd(), dir.as_ref(), &names)?;
             put_config_blocking(root, &bytes, fsync, dirs)
+        })
+        .await
+    }
+
+    /// Edits `config` through the key types, and returns the result of `f`.
+    ///
+    /// The call reads `config` from disk, gives its document to `f` as a
+    /// [`ConfigEdit`], and writes the edited document as
+    /// [`write_config`](UpdateGuard::write_config) writes it. It writes the
+    /// file also when `f` changes nothing. The read, the edit, and the write
+    /// are one step on the blocking pool, under the `config` lock of the
+    /// guard, so `f` runs on a thread of the blocking pool.
+    ///
+    /// The edit changes `config` alone. It does not read or write a `.conf`
+    /// file of the remotes directory. The rewrite keeps the groups and keys
+    /// of the file in their order. It drops the comment lines and the blank
+    /// lines of the file. The repository handle and the guard keep the
+    /// config that they read before, as `write_config` states.
+    ///
+    /// The call does not check the values of the other keys of the
+    /// document, except the `[core]` keys that [`RepoConfig::parse`] checks:
+    /// `repo_version`, `mode`, and the escapes of `collection-id`. If `f`
+    /// returns an error, the call writes nothing and returns that error.
+    ///
+    /// # Errors
+    ///
+    /// - The error of `f`. The call then writes nothing.
+    /// - [`Error::Io`] of kind `NotFound` if `config` does not exist.
+    /// - [`Error::InvalidFormat`] if `config` is a symlink, is not a regular
+    ///   file, is larger than 1 MiB (1048576 bytes), or is not UTF-8.
+    /// - An error of [`RepoConfig::parse`] if `config` does not parse.
+    /// - The errors of [`write_config`](UpdateGuard::write_config), for
+    ///   example [`Error::RemoteExists`] if the edited document has a group
+    ///   of a remote of the remotes directory. The call then writes nothing.
+    pub async fn edit_config<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut ConfigEdit<'_>) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let dir = self.repo().remotes_dir().cloned();
+        self.with_config_lock(move |root, fsync, dirs| {
+            let mut keyfile = read_config(root)?.into_keyfile();
+            let value = f(&mut ConfigEdit::new(&mut keyfile))?;
+            let bytes = config_bytes(&keyfile)?;
+            let names = remotes_dir::config_remote_names(&keyfile);
+            remotes_dir::check_config_remotes(root.as_fd(), dir.as_ref(), &names)?;
+            put_config_blocking(root, &bytes, fsync, dirs)?;
+            Ok(value)
         })
         .await
     }
@@ -612,13 +661,13 @@ impl UpdateGuard {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             let (config, writer) = read_sources(root, dir.as_ref(), fsync)?;
             if config.remote(&name).is_some() {
                 return Err(Error::RemoteExists(name));
             }
             let writer = match writer {
-                Some(writer) if config.add_remotes_config_dir()? => Some(writer),
+                Some(writer) if config.get::<repo::AddRemotesConfigDir>()? => Some(writer),
                 _ => None,
             };
             let group = remote_group(&name);
@@ -665,7 +714,7 @@ impl UpdateGuard {
         let key = key.to_owned();
         let value = value.to_owned();
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             let group = remote_group(&name);
             let mut source = Source::read(root, dir.as_ref(), fsync, &name)?;
             check_key(&key)?;
@@ -700,7 +749,7 @@ impl UpdateGuard {
         let name = name.to_owned();
         let key = key.to_owned();
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             let group = remote_group(&name);
             let mut source = Source::read(root, dir.as_ref(), fsync, &name)?;
             if !source.keyfile_mut().remove_key(&group, &key) {
@@ -747,7 +796,7 @@ impl UpdateGuard {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             let group = remote_group(&name);
             let mut source = Source::read(root, dir.as_ref(), fsync, &name)?;
             let keyfile = source.keyfile_mut();
@@ -804,7 +853,7 @@ impl UpdateGuard {
         }
         let name = name.to_owned();
         let dir = self.repo().remotes_dir().cloned();
-        self.edit_config(move |root, fsync, dirs| {
+        self.with_config_lock(move |root, fsync, dirs| {
             let group = remote_group(&name);
             let keyring = remote_keyring_name(&name);
             match Source::read(root, dir.as_ref(), fsync, &name)? {
@@ -894,7 +943,7 @@ impl UpdateGuard {
 
     /// Runs `edit` as a write of the guard, as [`write`](UpdateGuard::write)
     /// runs it, and holds the `config` lock of the guard for the whole edit.
-    async fn edit_config<T, F>(&self, edit: F) -> Result<T>
+    async fn with_config_lock<T, F>(&self, edit: F) -> Result<T>
     where
         F: FnOnce(&RepoDir, bool, &mut Vec<String>) -> Result<T> + Send + 'static,
         T: Send + 'static,

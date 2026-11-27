@@ -437,7 +437,31 @@ type. The rules:
   fails with error E0433. A scratch test on rustc 1.92.0 showed this.
 - Edits. `ConfigEdit` edits the document of `config` in memory, through the
   key types. A write takes each key of a single group, also a key that is
-  not `Settable`.
+  not `Settable`. `UpdateGuard::edit_config` reads `config` under the config
+  lock of the guard, runs a closure on a `ConfigEdit` of it, and writes the
+  document as `UpdateGuard::write_config` writes it. It writes the file also
+  when the closure changes nothing, and an error of the closure writes
+  nothing. The handle keeps the config that it read at open. The edit does
+  not check the values of the other keys, so a bad value of one key does not
+  stop an edit of another key. The exception is the `[core]` keys that the
+  parse of `config` checks: a missing or bad `repo_version`, a missing or bad
+  `mode`, and a malformed escape in `collection-id` stop each edit.
+- Methods. `RepoConfig` has no named getter for a key. A caller reads each
+  key with `get::<K>()`. `mode`, `repo_version`, and `collection_id` stay
+  as methods: they give the values that the open checks, and they do not
+  fail. `min_free_space`, `fsverity`, and `gc_weak_references` stay as
+  methods, because each one adds a rule to the reads of its keys:
+  `min_free_space` reads `min-free-space-size` first and
+  `min-free-space-percent` only if the size is absent, `fsverity` gives the
+  default from `composefs`, and `gc_weak_references` refuses a list with no
+  positive entry. Each one reads its keys with `get::<K>()`, and gives the
+  error texts of the typed read.
+- Transactions. A `Transaction` reads `[core] fsync`, `[core]
+  per-object-fsync`, and `RepoConfig::fsverity` when it starts, and in an
+  archive repository also `[archive] zlib-level`. It keeps the values, and
+  each staged object uses them. A bad value of one of these keys fails the
+  start of the transaction. The reason: a read for each staged object parses
+  the keys again for each object of a commit.
 
 `[core] parent` and `[core] commit-update-summary` have no key type.
 
@@ -447,6 +471,9 @@ These alternatives were rejected:
   computes from more than one key. Such a value is a method of
   `RepoConfig`, for example `RepoConfig::fsverity`, which reads its key
   and the default from `composefs`.
+- A named getter for each key next to the typed read. Two read paths of one
+  key can give two values or two error texts, and each new key would need a
+  new method.
 - A raw read on `Section`. `RepoConfig::keyfile` is the one raw path to the
   text of a key.
 - A parse of each key at open. The open checks the keys that it checks
@@ -5712,24 +5739,28 @@ and `Repo::import_media`, do not read the key. A library caller thus keeps
 control of the summary write, as "The weak refs of a prune" states for the
 prune.
 
-`Repo::regenerate_summaries_if_configured` reads the key and its alias
-`commit-update-summary`. With both false or absent, it returns `None` and
-writes nothing. With one true, it builds the keys of each key group that
-`sign-summary` of `[ex-ostrya server]` names, and builds no other key group.
-The GPG keys sign first, and the order comes from one function, which the
-summary write of `ostrya receive` also calls. Then it writes the root summary
-and the summary of each auth item with `SummaryOptions::default()`. In a
-repository with a collection id, it writes no new `ostree-metadata` anchor
-commit, as the `ostree` command does under the same key
-(`conformance/cli-behavior.md`, `commit`, "The summary update"). `ostrya
-commit` calls it after a run that writes a tag or a branch that is not a
-remote ref. A run that writes no such ref does not read the key.
+`Repo::regenerate_summaries_if_configured` reads the key alone. It does not
+read `commit-update-summary`, which the `ostree` command reads as an alias of
+the key. The reason: each key of the config has one key type, which reads
+that one key, and a value that the port computes from more than one key is a
+method of `RepoConfig`. The port gives `auto-update-summary` no such method,
+so `commit-update-summary` has no key type and no effect. With the key false
+or absent, the call returns `None` and writes nothing. With the key true, it
+builds the keys of each key group that `sign-summary` of `[ex-ostrya server]`
+names, and builds no other key group. The GPG keys sign first, and the order
+comes from one function, which the summary write of `ostrya receive` also
+calls. Then it writes the root summary and the summary of each auth item with
+`SummaryOptions::default()`. In a repository with a collection id, it writes
+no new `ostree-metadata` anchor commit, as the `ostree` command does under the
+same key (`conformance/cli-behavior.md`, `commit`, "The summary update").
+`ostrya commit` calls it after a run that writes a tag or a branch that is not
+a remote ref. A run that writes no such ref does not read the key.
 
 `ostrya pull` and `ostrya pull-local` call it after a run that creates or
 moves a ref that is not a remote ref. The changed refs come from
 `Repo::pull_with_report`, `Repo::pull_local_with_report`, and
 `CollectionPullStats::changed_refs`. The list costs a read of each old ref
-under the update lock. With both keys false or absent, a pull with no
+under the update lock. With the key false or absent, a pull with no
 `--collection` calls `Repo::pull` or `Repo::pull_local`, which make no list.
 These rules apply to a pull:
 
@@ -5780,7 +5811,7 @@ One rule applies to the one-way stream:
   The reason: the command reads no server group and no key group, so
   `sign-summary` does not apply to it.
 
-Five alternatives were rejected:
+Six alternatives were rejected:
 
 - The ref writers of the library read the key and write the summary. A
   library caller that writes many refs in a sequence then writes the
@@ -5798,6 +5829,11 @@ Five alternatives were rejected:
   prefixes then writes the summary many times.
 - A `refs --delete` that fails writes no summary. The summary then lists the
   refs that the earlier prefixes removed.
+- The port reads the alias `commit-update-summary`, as the `ostree` command
+  does. The value then comes from two keys, so it needs a method of
+  `RepoConfig` in place of the key type of `auto-update-summary`. The
+  config has no derived setting type, and the summary update reads the one
+  key ("Typed config keys").
 
 ## The pull scheduler
 

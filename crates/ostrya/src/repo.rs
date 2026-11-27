@@ -14,13 +14,13 @@ use std::time::Duration;
 use ostrya_core::{KeyFile, RepoMode};
 
 use crate::access::{AuthItem, ClientAccess, ReadAccess};
-use crate::config::{EX_OSTRYA, MinFreeSpace, REMOTES_CONFIG_DIR, RepoConfig, Tristate};
+use crate::config::{EX_OSTRYA, MinFreeSpace, REMOTES_CONFIG_DIR, RepoConfig, Tristate, repo};
 use crate::error::{Error, Result};
 use crate::lock::{self, LockGuard, LockKind, RepoLock, UpdateLock, UpdateLockHeld, UpdateLocks};
 use crate::remotes_dir;
 use crate::repo_fs::{self, Publish, Published, RepoDir, RepoLayout, RootFile};
 use crate::staging::StagingDir;
-use crate::transaction::Transaction;
+use crate::transaction::{Settings, Transaction};
 
 /// The largest `config` file that a read accepts, in bytes. A read refuses a
 /// larger file with [`Error::InvalidFormat`].
@@ -909,17 +909,27 @@ impl Repo {
         match self.inner.config.fsverity()? {
             Tristate::Yes => Ok(true),
             Tristate::No => Ok(false),
-            Tristate::Maybe => {
-                if let Some(sealed) = self.inner.seal_probe.get() {
-                    return Ok(*sealed);
-                }
-                let repo = self.clone();
-                let sealed =
-                    ostrya_rt::unblock(move || crate::write::probe_seal_blocking(repo.root_dir()))
-                        .await?;
-                Ok(*self.inner.seal_probe.get_or_init(|| sealed))
-            }
+            Tristate::Maybe => self.probe_seal().await,
         }
+    }
+
+    /// Returns `true` if the file system of the repository seals a staged
+    /// object, for the `maybe` value of `[ex-integrity] fsverity`.
+    ///
+    /// The handle runs the probe one time and keeps the result. The call
+    /// does not read the config.
+    ///
+    /// # Errors
+    ///
+    /// The probe errors of [`seals_objects`](Repo::seals_objects).
+    pub(crate) async fn probe_seal(&self) -> Result<bool> {
+        if let Some(sealed) = self.inner.seal_probe.get() {
+            return Ok(*sealed);
+        }
+        let repo = self.clone();
+        let sealed =
+            ostrya_rt::unblock(move || crate::write::probe_seal_blocking(repo.root_dir())).await?;
+        Ok(*self.inner.seal_probe.get_or_init(|| sealed))
     }
 
     /// Begins a transaction that holds the repository lock shared.
@@ -937,12 +947,14 @@ impl Repo {
     ///
     /// - [`Error::LockTimeout`] if the wait for the lock passes
     ///   `[core] lock-timeout-secs`.
-    /// - [`Error::Core`] if `[core] locking` is not a boolean, or if
-    ///   `lock-timeout-secs`, `tmp-expiry-secs`, or `min-free-space-percent`
-    ///   is not an integer.
+    /// - [`Error::Core`] if `[core] locking`, `fsync`, or `per-object-fsync`
+    ///   is not a boolean, or if `lock-timeout-secs`, `tmp-expiry-secs`, or
+    ///   `min-free-space-percent` is not an integer. In an archive
+    ///   repository, also if `[archive] zlib-level` is not an integer.
     /// - [`Error::InvalidFormat`] if `lock-timeout-secs` is less than `-1`,
     ///   if `min-free-space-size` is malformed, or if `min-free-space-percent`
     ///   is outside the range `0` to `100`.
+    /// - The errors of [`RepoConfig::fsverity`].
     /// - [`Error::InvalidFormat`] if `tmp` or `tmp/cache` is a symlink or is
     ///   not a directory. The call makes each of them that is absent.
     /// - [`Error::InvalidFormat`] if a symlink or an entry that is not a
@@ -985,12 +997,14 @@ impl Repo {
     ///
     /// - [`Error::LockTimeout`] if the wait for the lock passes
     ///   `[core] lock-timeout-secs`.
-    /// - [`Error::Core`] if `[core] locking` is not a boolean, or if
-    ///   `lock-timeout-secs`, `tmp-expiry-secs`, or `min-free-space-percent`
-    ///   is not an integer.
+    /// - [`Error::Core`] if `[core] locking`, `fsync`, or `per-object-fsync`
+    ///   is not a boolean, or if `lock-timeout-secs`, `tmp-expiry-secs`, or
+    ///   `min-free-space-percent` is not an integer. In an archive
+    ///   repository, also if `[archive] zlib-level` is not an integer.
     /// - [`Error::InvalidFormat`] if `lock-timeout-secs` is less than `-1`,
     ///   if `min-free-space-size` is malformed, or if `min-free-space-percent`
     ///   is outside the range `0` to `100`.
+    /// - The errors of [`RepoConfig::fsverity`].
     /// - [`Error::InvalidFormat`] if `tmp` or `tmp/cache` is a symlink or is
     ///   not a directory. The call makes each of them that is absent.
     /// - [`Error::InvalidFormat`] if a symlink or an entry that is not a
@@ -1004,8 +1018,9 @@ impl Repo {
         // The call parses each `[core]` key that it reads before it takes the
         // lock. So a value that the config cannot carry fails the call before
         // any wait on a contended repository.
-        let expiry_secs = self.inner.config.tmp_expiry_secs()?;
+        let expiry_secs = self.inner.config.get::<repo::TmpExpirySecs>()?;
         let min_free = self.inner.config.min_free_space()?;
+        let settings = Settings::read(&self.inner.config, self.mode())?;
         let guard = self.lock_repo(kind).await?;
 
         let repo = self.clone();
@@ -1017,7 +1032,13 @@ impl Repo {
         let repo_fd = self.repo_fd().try_clone_to_owned()?;
         let budget = ostrya_rt::unblock(move || free_budget(repo_fd.as_fd(), min_free)).await?;
 
-        Ok(Transaction::new(self.clone(), guard, staging, budget))
+        Ok(Transaction::new(
+            self.clone(),
+            guard,
+            staging,
+            budget,
+            settings,
+        ))
     }
 
     /// Takes the repository lock in `kind` and holds it until the guard drops.
@@ -1031,8 +1052,8 @@ impl Repo {
     /// `lock-timeout-secs` in both cases, so a value that the config cannot
     /// carry fails the call.
     pub(crate) async fn lock_repo(&self, kind: LockKind) -> Result<LockGuard> {
-        let locking = self.inner.config.locking()?;
-        let timeout_secs = self.inner.config.lock_timeout_secs()?;
+        let locking = self.inner.config.get::<repo::Locking>()?;
+        let timeout_secs = self.inner.config.get::<repo::LockTimeoutSecs>()?.get();
         if !locking {
             return Ok(LockGuard::disabled());
         }
@@ -1074,7 +1095,7 @@ impl Repo {
     /// Against other processes the lock has no order. A waiter can lose every
     /// retry to another process until the timeout passes.
     pub(crate) async fn lock_update(&self) -> Result<UpdateLockHeld> {
-        let timeout_secs = self.inner.config.lock_timeout_secs()?;
+        let timeout_secs = self.inner.config.get::<repo::LockTimeoutSecs>()?.get();
         // The calling task reads a cached lock, so the call joins the queue on
         // its first poll. Only the first use of the handle opens the
         // lock file on the blocking pool.
@@ -1098,8 +1119,8 @@ impl Repo {
     /// false, the call does not take the repository lock. It always takes the
     /// update lock.
     pub(crate) async fn lock_for_update(&self) -> Result<UpdateLocks> {
-        self.inner.config.locking()?;
-        self.inner.config.lock_timeout_secs()?;
+        self.inner.config.get::<repo::Locking>()?;
+        self.inner.config.get::<repo::LockTimeoutSecs>()?;
         let repo = self.lock_repo(LockKind::Shared).await?;
         let update = self.lock_update().await?;
         Ok(UpdateLocks { update, repo })

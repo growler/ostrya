@@ -25,7 +25,7 @@ use rustix::io::Errno;
 
 use crate::access::{AccessRules, Namespace, ReadAccess};
 use crate::archive::resolve_alias;
-use crate::config::valid_remote_name;
+use crate::config::{repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, FsResultExt, Publish, Reason, RepoDir, RepoLayout, TempLink};
@@ -1622,7 +1622,7 @@ impl Repo {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         self.write_locked(move |repo| {
             let root = repo.root_dir();
             check_resolved_refs_blocking(root, &resolved)?;
@@ -1641,7 +1641,7 @@ impl Repo {
         relpath: String,
         checksum: Option<&Checksum>,
     ) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let checksum = checksum.copied();
         self.write_locked(move |repo| {
             write_ref_blocking(repo.root_dir(), &name, &relpath, checksum, fsync)
@@ -1708,7 +1708,7 @@ impl Repo {
     ///   lock-timeout-secs`.
     /// - [`Error::Io`] if a file system operation fails.
     pub async fn set_ref_alias_immediate(&self, alias: &Ref, target: &Ref) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let own = self.config().collection_id();
         let relpath = ref_relpath(own, alias)?;
         let target = ref_relpath(own, target)?;
@@ -1748,7 +1748,7 @@ impl Repo {
     ///   lock-timeout-secs`.
     /// - [`Error::Io`] if a file system operation fails.
     pub async fn remove_ref_alias_immediate(&self, alias: &Ref) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let own = self.config().collection_id();
         let relpath = ref_relpath(own, alias)?;
         let name = alias.clone().canonical(own).to_string();

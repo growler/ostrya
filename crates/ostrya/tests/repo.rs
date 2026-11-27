@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{fixture_repo, ostree_available};
 use futures_lite::future::poll_once;
+use ostrya::config::repo;
 use ostrya::{CreateOptions, Error, OpenOptions, RemotesDir, Repo, RepoMode};
 use ostrya_rt::block_on;
 
@@ -500,9 +501,9 @@ fn write_config_replaces_the_document_and_keeps_the_mode() {
 
     // The handle that wrote the config keeps the config that it opened with. A
     // reopen reads the new config.
-    assert!(repo.config().fsync().expect("fsync"));
+    assert!(repo.config().get::<repo::Fsync>().expect("fsync"));
     let reopened = block_on(Repo::open(&repo_path)).expect("reopen");
-    assert!(!reopened.config().fsync().expect("fsync"));
+    assert!(!reopened.config().get::<repo::Fsync>().expect("fsync"));
     assert_eq!(
         reopened
             .config()

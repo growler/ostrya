@@ -108,8 +108,6 @@ pub use value::{
 };
 
 const CORE: &str = "core";
-const ARCHIVE: &str = "archive";
-const EX_INTEGRITY: &str = "ex-integrity";
 pub(crate) const EX_OSTRYA: &str = "ex-ostrya";
 /// The key of the `[ex-ostrya]` group that names the remotes directory of the
 /// repository.
@@ -298,9 +296,25 @@ crate::__config_group! {
         ///
         /// The default is `true`. If the value is `false`, each transfer that
         /// writes into this repository drops `ostrya.related` from each
-        /// detached metadata dict that it stores.
-        /// [`RepoConfig::keep_detached_related`] states the transfers and the
-        /// rules. A read gives [`Error::Core`] if the value is not a boolean.
+        /// detached metadata dict that it stores: [`Repo::pull`], also through
+        /// a static delta, [`Repo::pull_with_session`],
+        /// [`Repo::pull_collection`], and [`Repo::pull_local`]. Under the
+        /// `receive` feature, the receive path also applies it: the push
+        /// session and the one-way stream. A push to a bucket repository reads
+        /// the key from the `config` of the bucket.
+        ///
+        /// A local write does not read the key: a commit write,
+        /// [`Repo::write_commit_detached_metadata`], and
+        /// [`Repo::add_supplement`] store `ostrya.related`. The key controls
+        /// what a transfer stores. A pull, also a local pull and a pull
+        /// through a static delta, and a push to a bucket replace the whole
+        /// stored `.commitmeta` with the dict that the key leaves. So a stored
+        /// `ostrya.related` stays only if that dict is empty: the transfer
+        /// then writes nothing, and the destination keeps the copy that it
+        /// holds. A receive merges the incoming dict into the stored dict, so
+        /// a stored value stays.
+        ///
+        /// A read gives [`Error::Core`] if the value is not a boolean.
         KeepDetachedRelated: bool = "keep-detached-related", default true, overridable;
         /// The selector of the refs that a prune marks weak.
         ///
@@ -333,18 +347,26 @@ crate::__config_group! {
 /// [`remote`](RepoConfig::remote) give the remotes of both sources.
 /// [`keyfile`](RepoConfig::keyfile) gives `config` alone.
 ///
+/// [`get`](RepoConfig::get), [`file_value`](RepoConfig::file_value), and
+/// [`lookup`](RepoConfig::lookup) read one key of a single group through its
+/// key type.
+///
 /// # Groups
 ///
-/// - `[core]`: `repo_version`, `mode`, and the other tunables, each with its
-///   default.
-/// - `[archive]`: [`zlib_level`](RepoConfig::zlib_level).
-/// - `[ex-integrity]`: [`composefs`](RepoConfig::composefs) and
-///   [`fsverity`](RepoConfig::fsverity).
+/// - `[core]`: the keys of [`repo`]. [`mode`](RepoConfig::mode),
+///   [`repo_version`](RepoConfig::repo_version), and
+///   [`collection_id`](RepoConfig::collection_id) give the values that the
+///   open checks. [`min_free_space`](RepoConfig::min_free_space) reads
+///   `min-free-space-size` and `min-free-space-percent` together.
+/// - `[archive]`: the keys of [`archive`].
+/// - `[ex-integrity]`: the keys of [`ex_integrity`].
+///   [`fsverity`](RepoConfig::fsverity) gives the value in effect of
+///   `fsverity`, with its default from `composefs`.
 /// - `[remote "<name>"]`: one section for each remote, read through
 ///   [`Remote`].
-/// - `[ex-ostrya]`: the keys that are ostrya extensions,
-///   [`keep_detached_related`](RepoConfig::keep_detached_related) and
-///   [`gc_weak_references`](RepoConfig::gc_weak_references).
+/// - `[ex-ostrya]`: the keys of [`ex_ostrya`], which are ostrya extensions.
+///   [`gc_weak_references`](RepoConfig::gc_weak_references) also refuses a
+///   list with no positive entry.
 /// - The groups whose names start with `ex-ostrya` and a space, for example
 ///   `[ex-ostrya client "NAME"]`: the access of the clients of a server, and
 ///   the keys that verify and sign the commits that it receives.
@@ -359,10 +381,10 @@ crate::__config_group! {
 /// when it loads the config. The `ostree` command also refuses to open a
 /// repository whose version is not `1`.
 ///
-/// Each other accessor reads its key when it is called. If the key is absent,
-/// the accessor returns the default. If the value is malformed, the accessor
-/// returns an error, as the `ostree` command reports a value that it cannot
-/// read.
+/// Each other read parses its key when it is called. If the key is absent,
+/// the read returns the default of the key. If the value is malformed, the
+/// read returns an error, as the `ostree` command reports a value that it
+/// cannot read.
 #[derive(Debug, Clone)]
 pub struct RepoConfig {
     keyfile: KeyFile,
@@ -575,19 +597,6 @@ pub enum Tristate {
     Yes,
 }
 
-impl Tristate {
-    /// Parses the `no`, `maybe`, or `yes` spelling that the `ostree` command
-    /// writes.
-    fn parse(raw: &str) -> Option<Tristate> {
-        match raw {
-            "no" => Some(Tristate::No),
-            "maybe" => Some(Tristate::Maybe),
-            "yes" => Some(Tristate::Yes),
-            _ => None,
-        }
-    }
-}
-
 impl RepoConfig {
     /// Creates a typed view of a parsed [`KeyFile`].
     ///
@@ -753,171 +762,11 @@ impl RepoConfig {
             .map(|held| held.keyfile)
     }
 
-    /// Returns `true` if `[core] add-remotes-config-dir` lets an add write a
-    /// new remote into the remotes directory.
-    ///
-    /// The default is `true`. The key has an effect only for a handle with a
-    /// remotes directory.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub(crate) fn add_remotes_config_dir(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(CORE, "add-remotes-config-dir")?
-            .unwrap_or(true))
-    }
-
-    /// Returns `true` if `[core] fsync` is on.
-    ///
-    /// The default is `true`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn fsync(&self) -> Result<bool> {
-        Ok(self.keyfile.get_bool(CORE, "fsync")?.unwrap_or(true))
-    }
-
-    /// Returns `true` if each content object file is synced when it is staged.
-    ///
-    /// The key is `[core] per-object-fsync`, and the default is `false`. A
-    /// metadata object is not synced alone.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn per_object_fsync(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(CORE, "per-object-fsync")?
-            .unwrap_or(false))
-    }
-
-    /// Returns `true` if `[core] locking` turns on the repository lock.
-    ///
-    /// The default is `true`. [`LockKind`](crate::LockKind) describes the
-    /// repository lock.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn locking(&self) -> Result<bool> {
-        Ok(self.keyfile.get_bool(CORE, "locking")?.unwrap_or(true))
-    }
-
-    /// Returns the `[core] lock-timeout-secs` limit of a lock wait, in seconds.
-    ///
-    /// The default is `300`. The value `-1` means no limit.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is less than `-1`.
-    /// - [`Error::Core`] if the value is not an integer.
-    pub fn lock_timeout_secs(&self) -> Result<i64> {
-        let secs = self
-            .keyfile
-            .get_integer(CORE, "lock-timeout-secs")?
-            .unwrap_or(300);
-        if secs < -1 {
-            return Err(Error::InvalidFormat(format!(
-                "lock-timeout-secs {secs} is below -1"
-            )));
-        }
-        Ok(secs)
-    }
-
-    /// Returns the `[core] tmp-expiry-secs` expiry of a stale entry in `tmp/`,
-    /// in seconds.
-    ///
-    /// The default is `86400`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not an integer.
-    pub fn tmp_expiry_secs(&self) -> Result<i64> {
-        Ok(self
-            .keyfile
-            .get_integer(CORE, "tmp-expiry-secs")?
-            .unwrap_or(86400))
-    }
-
-    /// Returns `true` if the summary announces tombstone commits.
-    ///
-    /// The key is `[core] tombstone-commits`, and the default is `false`. The
-    /// summary writes this value as `ostree.summary.tombstone-commits`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn tombstone_commits(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(CORE, "tombstone-commits")?
-            .unwrap_or(false))
-    }
-
-    /// Returns `true` if the repository indexes its static deltas.
-    ///
-    /// The key is `[core] indexed-deltas`, and the default is `true`. A
-    /// summary that names deltas writes this value as
-    /// `ostree.summary.indexed-deltas`: the root summary, and in an `archive`
-    /// repository the summary of each auth item
-    /// ([`Repo::regenerate_summaries`](crate::Repo::regenerate_summaries),
-    /// "Static deltas").
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn indexed_deltas(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(CORE, "indexed-deltas")?
-            .unwrap_or(true))
-    }
-
-    /// Returns `true` if `[core] disable-xattrs` turns off xattr storage.
-    ///
-    /// The default is `false`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn disable_xattrs(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(CORE, "disable-xattrs")?
-            .unwrap_or(false))
-    }
-
-    /// Returns the `[core] parent` repository path, if it is set.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn parent(&self) -> Result<Option<String>> {
-        self.keyfile.get_string(CORE, "parent").map_err(Error::from)
-    }
-
-    /// Returns the `[core] default-repo-finders` list.
-    ///
-    /// The default is `["config", "mount"]`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn default_repo_finders(&self) -> Result<Vec<String>> {
-        Ok(self
-            .keyfile
-            .get_string_list(CORE, "default-repo-finders")?
-            .unwrap_or_else(|| vec!["config".to_owned(), "mount".to_owned()]))
-    }
-
     /// Returns the minimum free space that a write must leave.
     ///
-    /// If `[core] min-free-space-size` is set, it applies. If it is not set,
-    /// `[core] min-free-space-percent` applies, with the default `3`.
+    /// If [`repo::MinFreeSpaceSize`] is set, it applies, and the call does not
+    /// read [`repo::MinFreeSpacePercent`]. If it is not set,
+    /// [`repo::MinFreeSpacePercent`] applies, with the default `3`.
     ///
     /// # Errors
     ///
@@ -927,69 +776,12 @@ impl RepoConfig {
     ///   range `0` to `100`.
     /// - [`Error::Core`] if `min-free-space-percent` is not an integer.
     pub fn min_free_space(&self) -> Result<MinFreeSpace> {
-        if let Some(raw) = self.keyfile.get_value(CORE, "min-free-space-size") {
-            let spec = parse_size(raw).ok_or_else(|| {
-                Error::InvalidFormat(format!("malformed min-free-space-size '{raw}'"))
-            })?;
+        if let Some(spec) = self.get::<repo::MinFreeSpaceSize>()? {
             return Ok(MinFreeSpace::Size(spec));
         }
-        let percent = self
-            .keyfile
-            .get_integer(CORE, "min-free-space-percent")?
-            .unwrap_or(3);
-        if !(0..=100).contains(&percent) {
-            return Err(Error::InvalidFormat(format!(
-                "min-free-space-percent {percent} is out of the range 0-100"
-            )));
-        }
-        Ok(MinFreeSpace::Percent(percent as u32))
-    }
-
-    /// Returns the `[archive] zlib-level` compression level.
-    ///
-    /// The default is `6`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not an integer.
-    pub fn zlib_level(&self) -> Result<i64> {
-        Ok(self
-            .keyfile
-            .get_integer(ARCHIVE, "zlib-level")?
-            .unwrap_or(6))
-    }
-
-    /// Returns `true` if a transfer into this repository stores
-    /// `ostrya.related`.
-    ///
-    /// The key is `[ex-ostrya] keep-detached-related`, and the default is
-    /// `true`. The key is an ostrya extension. If it is `false`, each transfer
-    /// that writes into this repository drops `ostrya.related` from each
-    /// detached metadata dict that it stores: [`Repo::pull`], also through a
-    /// static delta, [`Repo::pull_with_session`], [`Repo::pull_collection`],
-    /// and [`Repo::pull_local`]. Under the `receive` feature, the receive
-    /// path also applies it: the push session and the one-way stream. A push
-    /// to a bucket repository reads the key from the `config` of the bucket.
-    ///
-    /// A local write does not read the key: a commit write,
-    /// [`Repo::write_commit_detached_metadata`], and
-    /// [`Repo::add_supplement`] store `ostrya.related`. The key controls
-    /// what a transfer stores. A pull, also a local pull and a pull through a
-    /// static delta, and a push to a bucket replace the whole stored
-    /// `.commitmeta` with the dict that the key leaves. So a stored
-    /// `ostrya.related` stays only if that dict is empty: the transfer then
-    /// writes nothing, and the destination keeps the copy that it holds. A
-    /// receive merges the incoming dict into the stored dict, so a stored
-    /// value stays.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if the value is not a boolean.
-    pub fn keep_detached_related(&self) -> Result<bool> {
-        Ok(self
-            .keyfile
-            .get_bool(EX_OSTRYA, "keep-detached-related")?
-            .unwrap_or(true))
+        Ok(MinFreeSpace::Percent(
+            self.get::<repo::MinFreeSpacePercent>()?.get(),
+        ))
     }
 
     /// Returns the selector of the refs that a prune marks weak, or `None` if
@@ -1029,7 +821,7 @@ impl RepoConfig {
     ///
     /// [`PruneOptions::weak_ref_filter`]: crate::PruneOptions::weak_ref_filter
     pub fn gc_weak_references(&self) -> Result<Option<ReceiveSelector>> {
-        let selector = read_selector(&self.keyfile, EX_OSTRYA, "gc-weak-references")?;
+        let selector = self.get::<ex_ostrya::GcWeakReferences>()?;
         if selector.as_ref().is_some_and(|s| !s.has_positive()) {
             return Err(Error::InvalidFormat(format!(
                 "[{EX_OSTRYA}] gc-weak-references: the list holds no pattern without '!'"
@@ -1038,85 +830,27 @@ impl RepoConfig {
         Ok(selector)
     }
 
-    /// Returns `true` if a ref change regenerates the summary.
-    ///
-    /// The keys are `[core] auto-update-summary` and its deprecated alias
-    /// `commit-update-summary`. The default is `false`.
-    ///
-    /// The call reads the two keys together. If either key is true, the
-    /// regeneration is on. An observation of the `ostree` command shows the
-    /// same rule: with one key true and the other false, in either order,
-    /// `ostree commit` writes a summary.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Core`] if either key is not a boolean, also when the other key
-    /// is true. The `ostree` command also refuses this value.
-    pub fn auto_update_summary(&self) -> Result<bool> {
-        let canonical = self.keyfile.get_bool(CORE, "auto-update-summary")?;
-        let alias = self.keyfile.get_bool(CORE, "commit-update-summary")?;
-        Ok(canonical.unwrap_or(false) || alias.unwrap_or(false))
-    }
-
-    /// Returns the `[ex-integrity] composefs` setting.
-    ///
-    /// The default is [`Tristate::No`]. The setting sets the default of
-    /// [`fsverity`](RepoConfig::fsverity). The write path does not use the
-    /// composefs deployment behavior that the key also controls.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidFormat`] if the value is not `no`, `maybe`, or `yes`.
-    /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    pub fn composefs(&self) -> Result<Tristate> {
-        Ok(self
-            .tristate(EX_INTEGRITY, "composefs")?
-            .unwrap_or(Tristate::No))
-    }
-
     /// Returns the `[ex-integrity] fsverity` setting.
     ///
-    /// The setting controls the fs-verity seal of the loose objects:
-    ///
-    /// - `maybe` or `yes`: each loose object that the object store holds as a
-    ///   regular file gets a seal at staging, in every repository mode.
-    /// - `yes`: if a seal fails, the write fails with [`Error::Unsupported`].
-    /// - `maybe`: the write ignores a seal that fails.
-    ///
-    /// With `yes`, the image lookup of
-    /// [`Repo::open_composefs_image`](crate::Repo::open_composefs_image)
-    /// also requires a sealed `/root.cfs` in the image commit.
-    ///
-    /// An explicit value applies as written. If the key is absent, the default
-    /// is `No`. If the key is absent and [`composefs`](RepoConfig::composefs)
-    /// is `Yes` or `Maybe`, the default is `Maybe`. The call reads `composefs`
-    /// only when the key is absent.
+    /// [`ex_integrity::Fsverity`] states the effect of each value. An explicit
+    /// value applies as written. If the key is absent, the default is `No`. If
+    /// the key is absent and [`ex_integrity::Composefs`] is `Yes` or `Maybe`,
+    /// the default is `Maybe`. The call reads `composefs` only when the key is
+    /// absent.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidFormat`] if the value is not `no`, `maybe`, or `yes`.
     /// - [`Error::Core`] if the value holds a malformed escape sequence.
-    /// - If the key is absent, the errors of
-    ///   [`composefs`](RepoConfig::composefs).
+    /// - If the key is absent, the same errors for `composefs`.
     pub fn fsverity(&self) -> Result<Tristate> {
-        if let Some(explicit) = self.tristate(EX_INTEGRITY, "fsverity")? {
+        if let Some(explicit) = self.get::<ex_integrity::Fsverity>()? {
             return Ok(explicit);
         }
-        Ok(match self.composefs()? {
+        Ok(match self.get::<ex_integrity::Composefs>()? {
             Tristate::No => Tristate::No,
             Tristate::Maybe | Tristate::Yes => Tristate::Maybe,
         })
-    }
-
-    /// Reads a tri-state key. Returns `None` if the key is absent. A value
-    /// other than `no`, `maybe`, or `yes` is a malformed config error.
-    fn tristate(&self, group: &str, key: &str) -> Result<Option<Tristate>> {
-        match self.keyfile.get_string(group, key)? {
-            None => Ok(None),
-            Some(raw) => Tristate::parse(&raw).map(Some).ok_or_else(|| {
-                Error::InvalidFormat(format!("malformed [{group}] {key} value '{raw}'"))
-            }),
-        }
     }
 
     /// Returns the parsed key file of `config`.
@@ -1206,7 +940,7 @@ impl Repo {
     /// - [`Error::Io`] if a lock file, the write, the rename, or a sync fails
     ///   on the file system.
     pub async fn write_config(&self, keyfile: &KeyFile) -> Result<()> {
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let bytes = keyfile.to_string().into_bytes();
         check_config_size(&bytes)?;
         let names = remotes_dir::config_remote_names(keyfile);
@@ -1255,7 +989,7 @@ impl Repo {
             )));
         }
         let name = remote_keyring_name(remote);
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         self.write_locked(move |repo| {
             repo.root_dir().remove_file(&name, fsync)?;
             Ok(())
@@ -2112,18 +1846,17 @@ pub(crate) mod tests {
     #[test]
     fn tunables_default_when_absent() {
         let cfg = RepoConfig::parse(ARCHIVE_CONFIG).unwrap();
-        assert!(cfg.fsync().unwrap());
-        assert!(!cfg.per_object_fsync().unwrap());
-        assert!(cfg.locking().unwrap());
-        assert_eq!(cfg.lock_timeout_secs().unwrap(), 300);
-        assert_eq!(cfg.tmp_expiry_secs().unwrap(), 86400);
-        assert!(!cfg.disable_xattrs().unwrap());
-        assert_eq!(cfg.parent().unwrap(), None);
+        assert!(cfg.get::<repo::Fsync>().unwrap());
+        assert!(!cfg.get::<repo::PerObjectFsync>().unwrap());
+        assert!(cfg.get::<repo::Locking>().unwrap());
+        assert_eq!(cfg.get::<repo::LockTimeoutSecs>().unwrap().get(), 300);
+        assert_eq!(cfg.get::<repo::TmpExpirySecs>().unwrap(), 86400);
+        assert!(!cfg.get::<repo::DisableXattrs>().unwrap());
         assert_eq!(
-            cfg.default_repo_finders().unwrap(),
+            cfg.get::<repo::DefaultRepoFinders>().unwrap(),
             vec!["config".to_owned(), "mount".to_owned()]
         );
-        assert_eq!(cfg.zlib_level().unwrap(), 6);
+        assert_eq!(cfg.get::<archive::ZlibLevel>().unwrap(), 6);
         assert_eq!(cfg.min_free_space().unwrap(), MinFreeSpace::Percent(3));
     }
 
@@ -2133,11 +1866,11 @@ pub(crate) mod tests {
                     per-object-fsync=1\nlock-timeout-secs=30\nmin-free-space-percent=5\n\
                     [archive]\nzlib-level=9\n";
         let cfg = RepoConfig::parse(text).unwrap();
-        assert!(!cfg.fsync().unwrap());
-        assert!(cfg.per_object_fsync().unwrap());
-        assert_eq!(cfg.lock_timeout_secs().unwrap(), 30);
+        assert!(!cfg.get::<repo::Fsync>().unwrap());
+        assert!(cfg.get::<repo::PerObjectFsync>().unwrap());
+        assert_eq!(cfg.get::<repo::LockTimeoutSecs>().unwrap().get(), 30);
         assert_eq!(cfg.min_free_space().unwrap(), MinFreeSpace::Percent(5));
-        assert_eq!(cfg.zlib_level().unwrap(), 9);
+        assert_eq!(cfg.get::<archive::ZlibLevel>().unwrap(), 9);
     }
 
     #[test]
@@ -2148,16 +1881,17 @@ pub(crate) mod tests {
             ))
             .unwrap()
         };
-        assert_eq!(with("-1").lock_timeout_secs().unwrap(), -1);
-        assert_eq!(with("0").lock_timeout_secs().unwrap(), 0);
-        let err = with("-2").lock_timeout_secs().unwrap_err();
+        let read = |v: &str| with(v).get::<repo::LockTimeoutSecs>();
+        assert_eq!(read("-1").unwrap().get(), -1);
+        assert_eq!(read("0").unwrap().get(), 0);
+        let err = read("-2").unwrap_err();
         assert!(err.to_string().contains("lock-timeout-secs -2 is below -1"));
     }
 
     #[test]
     fn bad_boolean_value_is_an_error() {
         let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nfsync=yes\n").unwrap();
-        assert!(cfg.fsync().is_err());
+        assert!(cfg.get::<repo::Fsync>().is_err());
     }
 
     #[test]
@@ -2200,7 +1934,7 @@ pub(crate) mod tests {
     #[test]
     fn ex_integrity_defaults_off() {
         let cfg = RepoConfig::parse(ARCHIVE_CONFIG).unwrap();
-        assert_eq!(cfg.composefs().unwrap(), Tristate::No);
+        assert_eq!(cfg.get::<ex_integrity::Composefs>().unwrap(), Tristate::No);
         assert_eq!(cfg.fsverity().unwrap(), Tristate::No);
     }
 
@@ -2256,7 +1990,7 @@ pub(crate) mod tests {
     #[test]
     fn keep_detached_related_is_true_when_absent() {
         let cfg = RepoConfig::parse(ARCHIVE_CONFIG).unwrap();
-        assert!(cfg.keep_detached_related().unwrap());
+        assert!(cfg.get::<ex_ostrya::KeepDetachedRelated>().unwrap());
     }
 
     #[test]
@@ -2267,7 +2001,7 @@ pub(crate) mod tests {
                  keep-detached-related={value}\n"
             ))
             .unwrap()
-            .keep_detached_related()
+            .get::<ex_ostrya::KeepDetachedRelated>()
         };
         assert!(!read("false").unwrap());
         assert!(!read("0").unwrap());
@@ -2406,38 +2140,37 @@ pub(crate) mod tests {
         );
     }
 
-    /// Summary regeneration is off by default, each key alone turns it on, and
-    /// either key true wins over the other key false.
+    /// Summary regeneration is off by default, and `auto-update-summary`
+    /// turns it on. The read does not see `commit-update-summary`.
     #[test]
-    fn auto_update_summary_reads_both_keys() {
+    fn auto_update_summary_reads_its_key_alone() {
         let read = |extra: &str| {
             RepoConfig::parse(&format!("[core]\nrepo_version=1\nmode=archive\n{extra}"))
                 .unwrap()
-                .auto_update_summary()
+                .get::<repo::AutoUpdateSummary>()
         };
         assert!(!read("").unwrap());
         assert!(read("auto-update-summary=true\n").unwrap());
-        assert!(read("commit-update-summary=1\n").unwrap());
-        assert!(!read("auto-update-summary=false\ncommit-update-summary=0\n").unwrap());
-        assert!(read("auto-update-summary=true\ncommit-update-summary=false\n").unwrap());
-        assert!(read("auto-update-summary=false\ncommit-update-summary=true\n").unwrap());
+        assert!(!read("auto-update-summary=false\n").unwrap());
+        assert!(!read("commit-update-summary=true\n").unwrap());
+        assert!(!read("commit-update-summary=yes\n").unwrap());
+        assert!(read("auto-update-summary=true\ncommit-update-summary=yes\n").unwrap());
+        assert!(!read("auto-update-summary=false\ncommit-update-summary=true\n").unwrap());
     }
 
-    /// A malformed value in either key is an error, also when the other key is
-    /// true.
+    /// A value of `auto-update-summary` that is not a boolean is an error, also
+    /// when `commit-update-summary` is true.
     #[test]
     fn a_malformed_auto_update_summary_is_an_error() {
         for extra in [
             "auto-update-summary=yes\n",
-            "commit-update-summary=yes\n",
-            "auto-update-summary=true\ncommit-update-summary=yes\n",
             "auto-update-summary=yes\ncommit-update-summary=true\n",
         ] {
             let cfg = RepoConfig::parse(&format!("[core]\nrepo_version=1\nmode=archive\n{extra}"))
                 .unwrap();
             assert!(
                 matches!(
-                    cfg.auto_update_summary(),
+                    cfg.get::<repo::AutoUpdateSummary>(),
                     Err(Error::Core(ostrya_core::Error::KeyFile(_)))
                 ),
                 "{extra:?}"
@@ -2597,7 +2330,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(cfg.remotes().collect::<Vec<_>>(), ["x"]);
-        assert!(cfg.fsync().unwrap());
+        assert!(cfg.get::<repo::Fsync>().unwrap());
         assert!(!cfg.keyfile().has_group("ex-ostrya"));
     }
 
@@ -3375,237 +3108,222 @@ mod typed_key_tests {
         assert!(<test_named::Group as Group>::SETTABLE.is_empty());
     }
 
-    /// Checks that `typed` and `named` give the same value, or errors of one
-    /// variant. An error of [`Error::Core`] has the same text in both. Each
-    /// other error of `typed` holds the text of `named`, or equals `text`
-    /// when it is given.
-    fn same<T: PartialEq + Debug>(
-        typed: Result<T>,
-        named: Result<T>,
-        text: Option<&str>,
+    /// Checks that `got` is `want`: the same value, or an error whose text is
+    /// the text of `want`.
+    fn expect<T: PartialEq + Debug>(
+        got: Result<T>,
+        want: std::result::Result<T, &str>,
         case: &str,
     ) {
-        match (typed, named) {
-            (Ok(a), Ok(b)) => assert_eq!(a, b, "{case}"),
-            (Err(a), Err(b)) => {
-                assert_eq!(
-                    std::mem::discriminant(&a),
-                    std::mem::discriminant(&b),
-                    "{case}: {a} / {b}"
-                );
-                match (&a, text) {
-                    (Error::Core(_), _) => assert_eq!(a.to_string(), b.to_string(), "{case}"),
-                    (_, Some(text)) => assert_eq!(a.to_string(), text, "{case}"),
-                    (_, None) => assert!(
-                        a.to_string()
-                            .contains(&b.to_string()["invalid format: ".len()..]),
-                        "{case}: {a} / {b}"
-                    ),
-                }
-            }
-            (a, b) => panic!("{case}: {a:?} / {b:?}"),
-        }
+        assert_eq!(
+            got.map_err(|err| err.to_string()),
+            want.map_err(str::to_owned),
+            "{case}"
+        );
     }
 
     #[test]
-    fn typed_reads_agree_with_the_named_getters() {
+    fn typed_reads_give_the_value_of_the_file_or_the_default() {
         type Bool = fn(&RepoConfig) -> Result<bool>;
-        let bools: [(&str, &str, Bool, Bool); 9] = [
-            (
-                "core",
-                "fsync",
-                |c| c.get::<repo::Fsync>(),
-                RepoConfig::fsync,
-            ),
+        let bools: [(&str, &str, Bool, bool); 9] = [
+            ("core", "fsync", |c| c.get::<repo::Fsync>(), true),
             (
                 "core",
                 "per-object-fsync",
                 |c| c.get::<repo::PerObjectFsync>(),
-                RepoConfig::per_object_fsync,
+                false,
             ),
-            (
-                "core",
-                "locking",
-                |c| c.get::<repo::Locking>(),
-                RepoConfig::locking,
-            ),
+            ("core", "locking", |c| c.get::<repo::Locking>(), true),
             (
                 "core",
                 "tombstone-commits",
                 |c| c.get::<repo::TombstoneCommits>(),
-                RepoConfig::tombstone_commits,
+                false,
             ),
             (
                 "core",
                 "indexed-deltas",
                 |c| c.get::<repo::IndexedDeltas>(),
-                RepoConfig::indexed_deltas,
+                true,
             ),
             (
                 "core",
                 "disable-xattrs",
                 |c| c.get::<repo::DisableXattrs>(),
-                RepoConfig::disable_xattrs,
+                false,
             ),
             (
                 "core",
                 "auto-update-summary",
                 |c| c.get::<repo::AutoUpdateSummary>(),
-                RepoConfig::auto_update_summary,
+                false,
             ),
             (
                 "core",
                 "add-remotes-config-dir",
                 |c| c.get::<repo::AddRemotesConfigDir>(),
-                RepoConfig::add_remotes_config_dir,
+                true,
             ),
             (
                 "ex-ostrya",
                 "keep-detached-related",
                 |c| c.get::<ex_ostrya::KeepDetachedRelated>(),
-                RepoConfig::keep_detached_related,
+                true,
             ),
         ];
-        for (group, key, typed, named) in bools {
-            for raw in [None, Some("true"), Some("0"), Some("yes"), Some("")] {
+        for (group, key, read, default) in bools {
+            let not_bool =
+                |raw: &str| format!("keyfile: value '{raw}' for {group}.{key} is not a boolean");
+            let (yes, empty) = (not_bool("yes"), not_bool(""));
+            for (raw, want) in [
+                (None, Ok(default)),
+                (Some("true"), Ok(true)),
+                (Some("0"), Ok(false)),
+                (Some("yes"), Err(yes.as_str())),
+                (Some(""), Err(empty.as_str())),
+            ] {
                 let line = raw.map(|r| format!("{key}={r}")).unwrap_or_default();
                 let cfg = config_with(group, &line);
-                same(typed(&cfg), named(&cfg), None, &format!("{key}={raw:?}"));
+                expect(read(&cfg), want, &format!("{key}={raw:?}"));
             }
         }
 
         type Int = fn(&RepoConfig) -> Result<i64>;
-        let ints: [(&str, &str, Int, Int); 3] = [
+        let ints: [(&str, &str, Int, i64, Option<&str>); 3] = [
             (
                 "core",
                 "lock-timeout-secs",
                 |c| c.get::<repo::LockTimeoutSecs>().map(LockTimeout::get),
-                RepoConfig::lock_timeout_secs,
+                300,
+                Some("invalid format: [core] lock-timeout-secs -2 is below -1"),
             ),
             (
                 "core",
                 "tmp-expiry-secs",
                 |c| c.get::<repo::TmpExpirySecs>(),
-                RepoConfig::tmp_expiry_secs,
+                86400,
+                None,
             ),
             (
                 "archive",
                 "zlib-level",
                 |c| c.get::<archive::ZlibLevel>(),
-                RepoConfig::zlib_level,
+                6,
+                None,
             ),
         ];
-        for (group, key, typed, named) in ints {
-            for raw in [
-                None,
-                Some("-1"),
-                Some("30"),
-                Some("-2"),
-                Some("+3"),
-                Some("x"),
+        for (group, key, read, default, below) in ints {
+            let not_int =
+                |raw: &str| format!("keyfile: value '{raw}' for {group}.{key} is not an integer");
+            let (plus, x) = (not_int("+3"), not_int("x"));
+            for (raw, want) in [
+                (None, Ok(default)),
+                (Some("-1"), Ok(-1)),
+                (Some("30"), Ok(30)),
+                (Some("-2"), below.map_or(Ok(-2), Err)),
+                (Some("+3"), Err(plus.as_str())),
+                (Some("x"), Err(x.as_str())),
             ] {
                 let line = raw.map(|r| format!("{key}={r}")).unwrap_or_default();
                 let cfg = config_with(group, &line);
-                same(typed(&cfg), named(&cfg), None, &format!("{key}={raw:?}"));
+                expect(read(&cfg), want, &format!("{key}={raw:?}"));
             }
         }
 
-        for raw in [None, Some("a;b;"), Some(r"a\sb"), Some(r"a\q")] {
+        let finders = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for (raw, want) in [
+            (None, Ok(finders(&["config", "mount"]))),
+            (Some("a;b;"), Ok(finders(&["a", "b"]))),
+            (Some(r"a\sb"), Ok(finders(&["a b"]))),
+            (Some(r"a\q"), Err(r"keyfile: invalid escape '\q'")),
+        ] {
             let line = raw
                 .map(|r| format!("default-repo-finders={r}"))
                 .unwrap_or_default();
             let cfg = config_with("core", &line);
-            same(
+            expect(
                 cfg.get::<repo::DefaultRepoFinders>(),
-                cfg.default_repo_finders(),
-                None,
+                want,
                 &format!("default-repo-finders={raw:?}"),
             );
         }
 
-        for (raw, text) in [
-            (None, None),
-            (Some("0"), None),
-            (Some("100"), None),
+        for (raw, want) in [
+            (None, Ok(MinFreeSpace::Percent(3))),
+            (Some("0"), Ok(MinFreeSpace::Percent(0))),
+            (Some("100"), Ok(MinFreeSpace::Percent(100))),
             (
                 Some("101"),
-                Some("invalid format: [core] min-free-space-percent 101 is out of the range 0-100"),
+                Err("invalid format: [core] min-free-space-percent 101 is out of the range 0-100"),
             ),
             (
                 Some("-1"),
-                Some("invalid format: [core] min-free-space-percent -1 is out of the range 0-100"),
+                Err("invalid format: [core] min-free-space-percent -1 is out of the range 0-100"),
             ),
-            (Some("x"), None),
+            (
+                Some("x"),
+                Err("keyfile: value 'x' for core.min-free-space-percent is not an integer"),
+            ),
         ] {
             let line = raw
                 .map(|r| format!("min-free-space-percent={r}"))
                 .unwrap_or_default();
             let cfg = config_with("core", &line);
-            same(
-                cfg.get::<repo::MinFreeSpacePercent>()
-                    .map(|p| MinFreeSpace::Percent(p.get())),
+            expect(
                 cfg.min_free_space(),
-                text,
+                want,
                 &format!("min-free-space-percent={raw:?}"),
             );
         }
-        for (raw, text) in [
-            ("2GB", None),
-            ("1TB", None),
+        let size = |value, unit| Ok(MinFreeSpace::Size(SizeSpec { value, unit }));
+        for (raw, want) in [
+            ("min-free-space-size=2GB", size(2, SizeUnit::Giga)),
+            ("min-free-space-size=1TB", size(1, SizeUnit::Tera)),
             (
-                "5XB",
-                Some(
+                "min-free-space-size=5XB",
+                Err(
                     "invalid format: [core] min-free-space-size value '5XB' is not of the form \
                      123MB, 123GB, or 123TB",
                 ),
             ),
+            // The size wins, and the call does not read the percent.
+            (
+                "min-free-space-size=3MB\nmin-free-space-percent=x",
+                size(3, SizeUnit::Mega),
+            ),
         ] {
-            let cfg = config_with("core", &format!("min-free-space-size={raw}"));
-            same(
-                cfg.get::<repo::MinFreeSpaceSize>()
-                    .map(|s| MinFreeSpace::Size(s.unwrap())),
-                cfg.min_free_space(),
-                text,
-                raw,
-            );
+            expect(config_with("core", raw).min_free_space(), want, raw);
         }
 
-        for (raw, text) in [
-            (None, None),
-            (Some("maybe"), None),
+        for (raw, want) in [
+            (None, Ok(Tristate::No)),
+            (Some("maybe"), Ok(Tristate::Maybe)),
             (
                 Some("x"),
-                Some("invalid format: [ex-integrity] composefs value 'x' is not no, maybe, or yes"),
+                Err("invalid format: [ex-integrity] composefs value 'x' is not no, maybe, or yes"),
             ),
-            (Some(r"\q"), None),
+            (Some(r"\q"), Err(r"keyfile: invalid escape '\q'")),
         ] {
             let line = raw.map(|r| format!("composefs={r}")).unwrap_or_default();
             let cfg = config_with("ex-integrity", &line);
-            same(
+            expect(
                 cfg.get::<ex_integrity::Composefs>(),
-                cfg.composefs(),
-                text,
+                want,
                 &format!("composefs={raw:?}"),
             );
         }
-        for (raw, text) in [
-            ("yes", None),
+        for (raw, want) in [
+            ("yes", Ok(Tristate::Yes)),
             (
                 "true",
-                Some(
+                Err(
                     "invalid format: [ex-integrity] fsverity value 'true' is not no, maybe, or yes",
                 ),
             ),
-            (r"\q", None),
+            (r"\q", Err(r"keyfile: invalid escape '\q'")),
         ] {
             let cfg = config_with("ex-integrity", &format!("fsverity={raw}"));
-            same(
-                cfg.get::<ex_integrity::Fsverity>()
-                    .map(|v| v.expect("the key is set")),
-                cfg.fsverity(),
-                text,
-                raw,
-            );
+            expect(cfg.fsverity(), want, raw);
         }
         assert_eq!(
             config_with("ex-integrity", "")
@@ -3614,26 +3332,36 @@ mod typed_key_tests {
             None
         );
 
-        for (raw, text) in [
-            (None, None),
-            (Some("tmp/**;!tmp/keep;"), None),
+        for (raw, want) in [
+            (None, Ok(None)),
+            (
+                Some("tmp/**;!tmp/keep;"),
+                Ok(Some("tmp/**;!tmp/keep;".to_owned())),
+            ),
             (
                 Some("tmp/**;r*:x"),
-                Some(
+                Err(
                     "invalid format: [ex-ostrya] gc-weak-references holds a malformed entry: \
                      malformed receive pattern 'r*:x': a remote part is one remote or '*'",
                 ),
             ),
-            (Some(r"a\q"), None),
+            (
+                Some("!tmp/**"),
+                Err(
+                    "invalid format: [ex-ostrya] gc-weak-references: the list holds no pattern \
+                     without '!'",
+                ),
+            ),
+            (Some(r"a\q"), Err(r"keyfile: invalid escape '\q'")),
         ] {
             let line = raw
                 .map(|r| format!("gc-weak-references={r}"))
                 .unwrap_or_default();
             let cfg = config_with("ex-ostrya", &line);
-            same(
-                cfg.get::<ex_ostrya::GcWeakReferences>(),
-                cfg.gc_weak_references(),
-                text,
+            expect(
+                cfg.gc_weak_references()
+                    .map(|s| s.as_ref().map(Value::format)),
+                want,
                 &format!("gc-weak-references={raw:?}"),
             );
         }
@@ -3665,29 +3393,43 @@ mod typed_key_tests {
         assert_eq!(cfg.get::<repo::Mode>().unwrap(), cfg.mode());
         assert_eq!(cfg.get::<repo::RepoVersion>().unwrap(), cfg.repo_version());
 
-        for raw in [
-            "/etc/r.d",
-            "r.d",
-            "",
-            "a\0b",
-            "../r.d",
-            "/etc/../r.d",
-            r"\q",
+        let dir = |kind: &'static str, path: &str| Ok(Some((kind, PathBuf::from(path))));
+        for (raw, want) in [
+            ("/etc/r.d", dir("path", "/etc/r.d")),
+            ("r.d", dir("in-repo", "r.d")),
+            ("/etc/../r.d", dir("path", "/etc/../r.d")),
+            (
+                "",
+                Err("invalid format: [ex-ostrya] remotes-config-dir is empty"),
+            ),
+            (
+                "a\0b",
+                Err("invalid format: [ex-ostrya] remotes-config-dir holds a NUL byte"),
+            ),
+            (
+                "../r.d",
+                Err(
+                    "invalid format: [ex-ostrya] remotes-config-dir ../r.d has a `..` \
+                     component, which a relative path in a config cannot have",
+                ),
+            ),
+            (r"\q", Err(r"keyfile: invalid escape '\q'")),
         ] {
             let cfg = config_with("ex-ostrya", &format!("remotes-config-dir={raw}"));
-            same(
-                cfg.get::<ex_ostrya::RemotesConfigDir>()
-                    .map(|p| p.map(|p| p.as_path().to_path_buf())),
-                crate::remotes_dir::from_key(&cfg).map(|dir| {
-                    dir.map(|dir| match dir {
-                        crate::repo::RemotesDir::Path(p) | crate::repo::RemotesDir::InRepo(p) => p,
-                        crate::repo::RemotesDir::Fd(_) => unreachable!(),
-                    })
-                }),
-                None,
-                raw,
-            );
+            let read = crate::remotes_dir::from_key(&cfg).map(|dir| {
+                dir.map(|dir| match dir {
+                    crate::repo::RemotesDir::Path(p) => ("path", p),
+                    crate::repo::RemotesDir::InRepo(p) => ("in-repo", p),
+                    crate::repo::RemotesDir::Fd(_) => unreachable!(),
+                })
+            });
+            expect(read, want, raw);
         }
+        assert!(
+            crate::remotes_dir::from_key(&config_with("ex-ostrya", ""))
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Returns the text of the error of a typed read of `collection-id` in

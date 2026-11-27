@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::access::{ClientAccess, Group, classify};
+use crate::config::repo;
 use crate::error::Result;
 use crate::repo::Repo;
 use crate::sign::SigningKey;
@@ -73,7 +74,7 @@ pub(crate) async fn read(repo: &Repo) -> Result<(ClientAccess, Vec<Arc<ReceivePo
             .collect()
     };
     let summary_signers = named(access.server().sign_summary.as_deref().unwrap_or_default());
-    let update_summary = config.auto_update_summary()?;
+    let update_summary = config.get::<repo::AutoUpdateSummary>()?;
     let policies = access
         .groups()
         .iter()

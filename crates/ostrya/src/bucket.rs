@@ -667,6 +667,7 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::archive;
 
     #[test]
     fn the_config_of_a_new_bucket_repository_has_three_or_four_lines() {
@@ -684,7 +685,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.mode(), ostrya_core::RepoMode::Archive);
         assert_eq!(config.collection_id(), Some("org.example.Os"));
-        assert_eq!(config.zlib_level().unwrap(), 6);
+        assert_eq!(config.get::<archive::ZlibLevel>().unwrap(), 6);
     }
 
     #[test]
@@ -697,7 +698,7 @@ mod tests {
         );
         let config =
             crate::config::RepoConfig::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        assert_eq!(config.zlib_level().unwrap(), 9);
+        assert_eq!(config.get::<archive::ZlibLevel>().unwrap(), 9);
         assert_eq!(config.collection_id(), Some("org.example.Os"));
         assert_eq!(
             config_bytes(None, Some(1)),

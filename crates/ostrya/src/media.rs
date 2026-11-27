@@ -24,7 +24,7 @@ use ostrya_core::{Checksum, ObjectType, Ref, RefSelector, RepoMode, is_valid_col
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::config::{RepoConfig, valid_remote_name};
+use crate::config::{RepoConfig, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::pull::{
     PullVerify, TimestampCheck, check_collection_binding, check_ref_binding, collection_refs,
@@ -305,10 +305,10 @@ impl Repo {
         // handle, and an absent key reads as `true`. Only a key with another
         // value needs a new handle that reads the written config.
         if !matches!(
-            media.config().keyfile().get_bool("core", "indexed-deltas"),
+            media.config().file_value::<repo::IndexedDeltas>(),
             Ok(Some(true))
         ) {
-            let stale = !matches!(media.config().indexed_deltas(), Ok(true));
+            let stale = !matches!(media.config().get::<repo::IndexedDeltas>(), Ok(true));
             let mut keyfile = media.config().keyfile().clone();
             keyfile.set_value("core", "indexed-deltas", "true")?;
             media.write_config(&keyfile).await?;

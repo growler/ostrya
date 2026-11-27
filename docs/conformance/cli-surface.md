@@ -553,8 +553,8 @@ tool. The port extension has these rules:
   writes the local alias `NAME`.
 
 `refs --create` and `refs --delete` of the port read `[core]
-auto-update-summary` and its alias `commit-update-summary` by the rule of the
-tool on `commit` ("P2", `commit`). They read the two keys only after a run
+auto-update-summary` by the rule of `ostrya commit` ("P2", `commit`), and do
+not read its alias `commit-update-summary`. They read the key only after a run
 that writes or removes a ref or an alias under `refs/heads/` or
 `refs/mirrors/`. Then they write the summaries as `ostrya commit` does, with
 no new `ostree-metadata` commit, and with no `sign-summary` each write
@@ -571,9 +571,12 @@ matches no ref writes no summary in the tool and in the port.
 `cli-behavior.md`, `refs`, "The summary update", records the tool. The two
 commands differ in these points:
 
+- With `commit-update-summary=true` alone, `refs --create=NEWREF REF`
+  writes `summary` in the tool. The port does not read
+  `commit-update-summary`, and writes none.
 - A run that writes or removes remote refs alone, `refs --create=REMOTE:NAME`
   and `refs --delete REMOTE:NAME`, writes `summary` in the tool. The port
-  writes none and reads neither key. No record observes the tool with
+  writes none and does not read the key. No record observes the tool with
   `auto-update-summary=yes` for these runs. The port exits 0.
 - An alias under `refs/heads/` whose target is under `refs/remotes/` is in no
   summary of the port. A run that writes or removes such an alias writes the
@@ -2174,41 +2177,52 @@ example, makes the commit exit 1 with `error: Key file contains key
 “auto-update-summary” which has a value that cannot be interpreted.`, also when
 the other key is `true`. The ref is written and the summary is not.
 
-`ostrya commit` reads the two keys by the rule of the tool after a run that
-writes a tag or a branch that is not a remote ref. It reads them after it
-writes the refs and prints its output. A run that writes no such ref does not
-read the two keys and writes no summary. So `--skip-if-unchanged` with no new
-commit and `--orphan` with no ref write no summary, as in the tool. With no
+`ostrya commit` reads `[core] auto-update-summary` after a run that writes a
+tag or a branch that is not a remote ref. It reads the key after it writes the
+refs and prints its output. A run that writes no such ref does not read the
+key and writes no summary. So `--skip-if-unchanged` with no new commit and
+`--orphan` with no ref write no summary, as in the tool. With no
 `sign-summary`, each write removes the old `summary.sig`, as in the tool.
-After a run that writes such a ref, a value that is not a boolean in either
-key makes both commands exit 1, with the ref written and no summary. The port
-reports `error: keyfile: value 'yes' for core.auto-update-summary is not a
-boolean`, and the same text with `core.commit-update-summary` for the alias.
-The two commands differ in these points:
+After a run that writes such a ref, a value of `auto-update-summary` that is
+not a boolean makes both commands exit 1, with the ref written and no
+summary. The port reports `error: keyfile: value 'yes' for
+core.auto-update-summary is not a boolean`. The two commands differ in these
+points:
 
+- The port does not read `commit-update-summary`. With
+  `commit-update-summary=true` alone, or with `auto-update-summary=false`
+  and `commit-update-summary=true`, the tool writes `summary` and the port
+  does not. With `commit-update-summary=yes`, the tool exits 1 and the port
+  exits 0. The port then writes the summary if `auto-update-summary` is
+  true. Each key of the config of the port has one key type, which reads
+  that one key. A value that the port computes from more than one key is a
+  method of `RepoConfig`, and the port gives `auto-update-summary` no such
+  method. So the port reads `auto-update-summary` alone, and
+  `commit-update-summary` has no key type and no effect. `ostrya-config(1)`
+  lists `commit-update-summary` under "KEYS WITHOUT EFFECT".
 - The port signs the summary with the key groups that `sign-summary` of
   `[ex-ostrya server]` names, the GPG keys first. The tool never signs this
   summary.
 - The port also writes the summary of each auth item under
   `extensions/ostrya/summary/`, as `ostrya summary -u` does.
 - `-b REMOTE:REF` with no `--tag` writes a remote ref alone, and the port then
-  reads neither key and writes no summary. No record observes the tool for
-  this case.
+  does not read `auto-update-summary` and writes no summary. No record
+  observes the tool for this case.
 
 In a repository with a collection id, neither command writes a new
 `ostree-metadata` commit on a commit, and the summary lists `ostree-metadata`
 at its current commit. `ostrya receive` and `ostrya serve` write a new
 `ostree-metadata` commit on a push.
 
-`ostrya pull` and `ostrya pull-local` read the two keys by the same rule
-after a run that creates or moves a ref that is not a remote ref ("P2",
-`pull`). `ostrya refs --create` and `ostrya refs --delete` read them by the
-same rule after a run that writes or removes such a ref ("P1", `refs`).
-`ostrya media import` reads them by the same rule after the last pull of a
-run that writes a ref ("Port extensions", `media import`).
-`ostrya receive` and `ostrya serve` read the two keys by the rule of the
-tool. They refuse a value that is not a boolean in either one
-(`ostrya-config(1)`).
+`ostrya pull` and `ostrya pull-local` read the key by the same rule after a
+run that creates or moves a ref that is not a remote ref ("P2", `pull`).
+`ostrya refs --create` and `ostrya refs --delete` read it by the same rule
+after a run that writes or removes such a ref ("P1", `refs`).
+`ostrya media import` reads it by the same rule after the last pull of a run
+that writes a ref ("Port extensions", `media import`).
+`ostrya receive` and `ostrya serve` read `auto-update-summary` alone too.
+They refuse a value of the key that is not a boolean (`ostrya-config(1)`).
+None of these commands reads `commit-update-summary`.
 
 Not observed: the answer of the tool to a repeated `-s/--subject`. No test
 runs the tool with a repeated `-s`. The port refuses a repeated `-s` with
@@ -4008,19 +4022,22 @@ until a prune. `pull-local` does the same. An alias under `refs/remotes` or
 `refs/mirrors` comes from a write of the library or from an out-of-band
 write. The `ostrya` command writes none.
 
-`ostrya pull` and `ostrya pull-local` read `[core] auto-update-summary` and
-its alias `commit-update-summary` by the rule of the tool on `commit`
-("P2", `commit`), after they print the statistics lines. They read the two
-keys only after a run that creates or moves a ref under `refs/heads/` or
+`ostrya pull` and `ostrya pull-local` read `[core] auto-update-summary` by
+the rule of `ostrya commit` ("P2", `commit`), after they print the statistics
+lines, and do not read its alias `commit-update-summary`. They read the key
+only after a run that creates or moves a ref under `refs/heads/` or
 `refs/mirrors/`. Then they write the summaries as `ostrya commit` does, with
 no new `ostree-metadata` commit, and with no `sign-summary` each write removes
 the old `summary.sig`, as in the tool. After such a run, a value that is not
 a boolean makes both commands exit 1, with the refs written and no summary.
 `pull --mirror` with no ref keeps the `summary` and the `summary.sig` that it
-copies from the remote, and reads neither key. `cli-behavior.md`, "The
+copies from the remote, and does not read the key. `cli-behavior.md`, "The
 summary update of a pull", records the tool. The two commands differ in these
 points:
 
+- With `commit-update-summary=true` alone, `pull --mirror REMOTE REF`
+  writes `summary` in the tool. The port does not read
+  `commit-update-summary`, and writes none.
 - A run that changes remote refs alone, `pull REMOTE REF` and
   `pull-local --remote=REMOTE SRC REF`, writes `summary` in the tool. The port
   writes none. With `auto-update-summary=yes`, the tool exits 1 and the port
@@ -7691,15 +7708,15 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
   `error: @ID:NAME: TEXT` to standard error for each refused ref, then exits
   1. A run that writes no ref and refuses no ref exits 0 with no output.
 - After the last pull, if the command wrote a ref, it reads `[core]
-  auto-update-summary` and its alias `commit-update-summary`, as `ostrya
-  commit` does ("P2", `commit`). If one of the two is true, the command
-  writes the root summary and each summary of an item again, after the
+  auto-update-summary`, as `ostrya commit` does ("P2", `commit`). If the key
+  is true, the command writes the root summary and each summary of an item
+  again, after the
   output lines and the `error:` lines of the refused refs. The key groups of
   `sign-summary` of `[ex-ostrya server]` sign them, the GPG keys first. With
   no `sign-summary`, each write removes the old `summary.sig`. The command
   writes no new `ostree-metadata` commit. Each written ref is under
   `refs/heads/` or `refs/mirrors/ID/`, so each written ref counts. A run that
-  writes no ref does not read the two keys. A run that refuses a ref and
+  writes no ref does not read the key. A run that refuses a ref and
   writes another ref writes the summaries, and then exits 1. After a run
   that writes a ref, a value that is not a boolean, or a failed write,
   prints one `error:` line after the lines of the refused refs, and the

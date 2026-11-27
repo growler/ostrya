@@ -34,7 +34,9 @@ use std::path::{Path, PathBuf};
 use ostrya_sign::{gpg_keyring_keys, gpg_merge_keyring, gpg_offered_keys};
 use rustix::fs::FileType;
 
-use crate::config::{KeyPath, io_of, relative_with_parent, remote_keyring_name, valid_remote_name};
+use crate::config::{
+    KeyPath, io_of, relative_with_parent, remote_keyring_name, repo, valid_remote_name,
+};
 use crate::error::{Error, Result};
 use crate::remotes_dir;
 use crate::repo::{RemotesDir, Repo};
@@ -624,7 +626,7 @@ impl Repo {
             )));
         }
         let name = remote_keyring_name(remote);
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let subject = format!("the keyring '{name}'");
         // Parsing untrusted certificate streams is CPU work over owned copies
         // of its inputs, so it runs on the blocking pool. The offered streams

@@ -223,6 +223,7 @@ use ostrya_core::{
     Checksum, Commit, ContentHasher, DirTree, ObjectName, ObjectType, Ref, RepoMode, Value,
 };
 
+use crate::config::repo;
 use crate::error::{Error, Result, io_error};
 use crate::file::FileKind;
 use crate::refs::{ref_relpath, refspec_ref};
@@ -1743,7 +1744,7 @@ impl Repo {
     /// It copies no `.commitmeta` of an attachment that this repository holds
     /// complete, as `# Attachments` states. If
     /// `[ex-ostrya] keep-detached-related` of this repository is `false`
-    /// ([`RepoConfig::keep_detached_related`](crate::RepoConfig::keep_detached_related)),
+    /// ([`ex_ostrya::KeepDetachedRelated`](crate::config::ex_ostrya::KeepDetachedRelated)),
     /// the pull drops `ostrya.related` from it. A zero-length `.commitmeta` in
     /// a source is the "no metadata" marker, and it replaces the copy of this
     /// repository. If no source holds a `.commitmeta`, the signature
@@ -2175,7 +2176,7 @@ impl Repo {
             ),
             None if by_name
                 && matches!(
-                    src.config().keyfile().get_bool("core", "indexed-deltas"),
+                    src.config().file_value::<repo::IndexedDeltas>(),
                     Ok(Some(true))
                 ) =>
             {
@@ -2472,7 +2473,7 @@ impl Repo {
         }
         apply_durability(&mut txn, &opts);
         // The markers follow the `fsync` rule of the transaction.
-        let marker_fsync = txn.fsync_flags()?.0;
+        let marker_fsync = txn.fsync_flags().0;
 
         // The markers that the pull writes. The list is outside the span that
         // writes them, so a failure in that span clears the markers that it

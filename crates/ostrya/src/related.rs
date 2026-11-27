@@ -43,7 +43,7 @@ use std::sync::LazyLock;
 
 use ostrya_core::{Checksum, ObjectType, Type, Value, tuple_field_from_bytes};
 
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, ex_ostrya};
 use crate::error::{Error, Result};
 use crate::read::CommitState;
 use crate::repo::Repo;
@@ -334,7 +334,7 @@ impl RelatedRule {
     /// [`Error::Core`] if the value is not a boolean.
     pub(crate) fn of(config: &RepoConfig) -> Result<RelatedRule> {
         Ok(RelatedRule {
-            drop_related: !config.keep_detached_related()?,
+            drop_related: !config.get::<ex_ostrya::KeepDetachedRelated>()?,
         })
     }
 

@@ -565,7 +565,7 @@ impl Repo {
             txn.abort().await?;
             return Ok(result);
         };
-        let fsync = txn.fsync_flags()?.0;
+        let fsync = txn.fsync_flags().0;
         txn.commit().await?;
         if was_partial {
             let failed = self.remove_partial_markers(vec![image], fsync).await?;

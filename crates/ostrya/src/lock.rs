@@ -45,8 +45,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// [`Exclusive`](LockKind::Exclusive).
 ///
 /// If `[core] locking` is `false`, ostrya does not take the repository lock
-/// ([`RepoConfig::locking`](crate::config::RepoConfig::locking)). The default
-/// is `true`.
+/// ([`repo::Locking`](crate::config::repo::Locking)). The default is `true`.
 ///
 /// # Lock file
 ///
@@ -124,7 +123,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// timeout.
 ///
 /// `[core] lock-timeout-secs` sets the limit of the wait, in seconds
-/// ([`RepoConfig::lock_timeout_secs`](crate::config::RepoConfig::lock_timeout_secs)).
+/// ([`repo::LockTimeoutSecs`](crate::config::repo::LockTimeoutSecs)).
 /// The default is `300`. If the wait passes the limit, the acquire fails with
 /// [`Error::LockTimeout`]. The value `0` makes one attempt. The value `-1`
 /// means no limit, as in the `ostree` command.

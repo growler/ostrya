@@ -18,6 +18,7 @@ use super::ingest::{self, Counted, ModeRules, limit_exceeded};
 use super::merge::check_incoming;
 use super::policy::SessionPolicy;
 use super::session::{Failure, ReceiveCommit, aborted, codec, next, out_of_order};
+use crate::config::{ex_ostrya, repo};
 use crate::error::Result;
 use crate::object::MAX_METADATA_SIZE;
 use crate::refs::ref_relpath;
@@ -172,15 +173,11 @@ impl<P: Deref<Target: SessionPolicy + Sized>> SessionCore<P> {
         let txn = repo.transaction().await.map_err(Failure::Internal)?;
         // Read the settings that the writes of the session use. A malformed
         // value then fails here as a fault of the server, before an object
-        // can fail on it.
-        txn.fsync_flags().map_err(Failure::Internal)?;
-        repo.config().fsverity().map_err(Failure::Internal)?;
+        // can fail on it. The start of the transaction reads `fsync`,
+        // `per-object-fsync`, `fsverity`, and, in archive mode, `zlib-level`.
         repo.config()
-            .keep_detached_related()
+            .get::<ex_ostrya::KeepDetachedRelated>()
             .map_err(Failure::Internal)?;
-        if mode.is_archive() {
-            repo.config().zlib_level().map_err(Failure::Internal)?;
-        }
         if mode == RepoMode::Bare {
             let (uid, _) = txn.fresh_owner().await.map_err(Failure::Internal)?;
             if uid != 0 {
@@ -487,7 +484,12 @@ pub(super) fn check_hello(repo: &Repo, hello: &Hello) -> std::result::Result<Vec
             "the repository mode bare-split-xattrs is read-only".into(),
         )));
     }
-    if !hello.one_way && !repo.config().locking().map_err(Failure::Internal)? {
+    if !hello.one_way
+        && !repo
+            .config()
+            .get::<repo::Locking>()
+            .map_err(Failure::Internal)?
+    {
         return Err(Failure::Wire(remote::Error::LockingDisabled(
             "the repository sets [core] locking=false".into(),
         )));

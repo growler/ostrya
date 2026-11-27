@@ -13,6 +13,7 @@ use ostrya_core::{
     Checksum, Commit, ContentHasher, DirMetaRef, DirTree, DirTreeRef, ObjectName, ObjectType,
 };
 
+use crate::config::repo;
 use crate::error::{Error, Result, io_error};
 use crate::refs::CollectionRefEntry;
 use crate::related::{self, RelatedEntry, RelationField, RelationWarning};
@@ -903,7 +904,7 @@ impl Repo {
         opts: &FsckOptions,
         ctx: &mut Ctx,
     ) -> Result<Option<FsckFailure>> {
-        let fsync = opts.delete && self.config().fsync()?;
+        let fsync = opts.delete && self.config().get::<repo::Fsync>()?;
         for (name, commit) in targets {
             let commit = *commit;
             let bytes = match self
@@ -982,7 +983,7 @@ impl Repo {
         opts: &FsckOptions,
         ctx: &mut Ctx,
     ) -> Result<Option<FsckFailure>> {
-        let fsync = opts.delete && self.config().fsync()?;
+        let fsync = opts.delete && self.config().get::<repo::Fsync>()?;
         for entry in entries {
             let bytes = if entry.local {
                 self.load_object_bytes(ObjectType::Commit, &entry.commit)
@@ -1335,7 +1336,7 @@ impl Repo {
                 }
             }
         }
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         // The markers go first, so a commit whose object goes is partial
         // before the object goes.
         if opts.mark_partial {
@@ -1394,7 +1395,7 @@ impl Repo {
                 to_mark.push(commit);
             }
             if !to_mark.is_empty() {
-                let fsync = self.config().fsync()?;
+                let fsync = self.config().get::<repo::Fsync>()?;
                 ctx.marked_partial.extend(to_mark.iter().copied());
                 self.mark_commits_partial(to_mark, fsync).await?;
             }
@@ -1411,7 +1412,7 @@ impl Repo {
     /// of a commit, the next run removes the commit.
     async fn fsck_add_tombstones(&self, all: &[Checksum], ctx: &mut Ctx) -> Result<()> {
         let present: HashSet<Checksum> = all.iter().copied().collect();
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         for commit in all.iter().copied() {
             let Ok(bytes) = self.load_object_bytes(ObjectType::Commit, &commit).await else {
                 continue;

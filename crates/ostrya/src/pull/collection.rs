@@ -41,6 +41,7 @@ use std::time::Instant;
 
 use ostrya_core::{Checksum, Commit, ObjectType, Ref, RefSelector, Value, is_valid_collection_id};
 
+use crate::config::repo;
 use crate::endpoint::{EndpointOverrides, local_pull_path, resolve_pull};
 use crate::error::{Error, Result};
 use crate::fetch::{Fetcher, Priority};
@@ -930,8 +931,8 @@ impl Repo {
         let related = RelatedRule::of(self.config())?;
         // The writes of the transaction read these keys again. This read
         // fails a bad value before the first request.
-        self.config().fsync()?;
-        self.config().per_object_fsync()?;
+        self.config().get::<repo::Fsync>()?;
+        self.config().get::<repo::PerObjectFsync>()?;
         let names: Vec<&str> = operands
             .refs
             .iter()

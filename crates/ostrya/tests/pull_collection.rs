@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{TmpDir, anyone, store_with_field2};
+use ostrya::config::ex_ostrya;
 use ostrya::endpoint::EndpointOverrides;
 use ostrya::{
     Checksum, CollectionPullEvent, CollectionPullOptions, CollectionPullStats, CommitModifier,
@@ -1149,7 +1150,12 @@ fn the_switch_drops_the_related_key_of_a_collection_pull() {
         let server_a = RepoServer::start(&dir.path().join("a"), false).await;
         drop(dest(dir.path(), None, &[("a", &server_a.url(), "")]).await);
         let dest = reconfigure(dir.path(), "\n[ex-ostrya]\nkeep-detached-related=false\n").await;
-        assert!(!dest.config().keep_detached_related().unwrap());
+        assert!(
+            !dest
+                .config()
+                .get::<ex_ostrya::KeepDetachedRelated>()
+                .unwrap()
+        );
 
         let (opts, _) = options(&[REF]);
         dest.pull_collection(ID, &["a"], opts).await.unwrap();

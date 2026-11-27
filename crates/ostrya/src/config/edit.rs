@@ -16,13 +16,15 @@ use crate::error::{Error, Result};
 /// stores the text of [`Value::format`], and the other keys and groups keep
 /// their order and their text. A write takes each key of a single group,
 /// also a key that is not [`Settable`](super::Settable).
+///
+/// [`UpdateGuard::edit_config`](crate::UpdateGuard::edit_config) gives an
+/// edit of the document of `config`, and writes the edited document.
 pub struct ConfigEdit<'a> {
     keyfile: &'a mut KeyFile,
 }
 
 impl<'a> ConfigEdit<'a> {
     /// Returns an edit of `keyfile`.
-    #[cfg(test)]
     pub(crate) fn new(keyfile: &'a mut KeyFile) -> ConfigEdit<'a> {
         ConfigEdit { keyfile }
     }

@@ -40,6 +40,7 @@ use ostrya_core::{
 
 use crate::access::{AuthItem, ClientAccess, ReadAccess, SummaryFiles};
 use crate::commit::{CommitOptions, append_dict_entry};
+use crate::config::repo;
 use crate::deltagen::{
     DeltaDigest, STATIC_DELTAS_KEY, advertised_delta_map, parse_delta_name, summary_delta_map,
 };
@@ -965,16 +966,17 @@ impl Repo {
             .await
     }
 
-    /// Writes the summaries again if `[core] auto-update-summary` or its alias
-    /// `commit-update-summary` is true, and signs each one with the key
-    /// groups that `sign-summary` of `[ex-ostrya server]` names.
+    /// Writes the summaries again if `[core] auto-update-summary` is true, and
+    /// signs each one with the key groups that `sign-summary` of
+    /// `[ex-ostrya server]` names.
     ///
-    /// The call first reads the two keys with
-    /// [`RepoConfig::auto_update_summary`](crate::RepoConfig::auto_update_summary).
-    /// If both keys are false or absent, the call returns `None`. It then
-    /// reads no other key and writes no file.
+    /// The call first reads the key [`repo::AutoUpdateSummary`]. If the key
+    /// is false or absent, the call returns `None`. It then reads no other
+    /// key and writes no file. The call does not read
+    /// `commit-update-summary`, which the `ostree` command reads as an alias
+    /// of the key.
     ///
-    /// If one key is true, the call reads the client groups and the server
+    /// If the key is true, the call reads the client groups and the server
     /// group with [`ClientAccess::from_config`]. It builds the keys of each
     /// key group that [`ServerSettings::sign_summary`] names, in the order of
     /// the value, with [`SigningKey::from_key_group`]. It builds no other key
@@ -998,8 +1000,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// - [`Error::Core`] if either key is not a boolean, also when the other
-    ///   key is true. The call writes nothing.
+    /// - [`Error::Core`] if the key is not a boolean. The call writes
+    ///   nothing.
     /// - [`Error::InvalidFormat`] if a client group or the server group is
     ///   malformed, or if `sign-summary` names a key group that the config
     ///   does not hold ([`ClientAccess::from_config`]). The call writes
@@ -1011,7 +1013,7 @@ impl Repo {
     ///
     /// [`ServerSettings::sign_summary`]: crate::access::ServerSettings::sign_summary
     pub async fn regenerate_summaries_if_configured(&self) -> Result<Option<SummaryReport>> {
-        if !self.config().auto_update_summary()? {
+        if !self.config().get::<repo::AutoUpdateSummary>()? {
             return Ok(None);
         }
         let access = ClientAccess::from_config(self.config())?;
@@ -1070,7 +1072,7 @@ impl Repo {
             Some(access) => access,
             None => ClientAccess::from_config(self.config())?,
         });
-        self.config().fsync()?;
+        self.config().get::<repo::Fsync>()?;
 
         // The repository lock comes before the update lock. The anchor
         // transaction takes the repository lock shared too, before the update
@@ -1131,7 +1133,7 @@ impl Repo {
             key: None,
             error,
         };
-        let fsync = self.config().fsync().map_err(write)?;
+        let fsync = self.config().get::<repo::Fsync>().map_err(write)?;
         let run = self.summary_run(access, opts).await.map_err(build)?;
         let items: Vec<(AuthItem, SummaryFiles)> = if opts.root_summary_only {
             Vec::new()
@@ -1409,8 +1411,8 @@ impl Repo {
             deltas,
             mode: kind.mode(self.mode()),
             names_deltas: kind.names_deltas(self.mode()),
-            tombstone_commits: self.config().tombstone_commits()?,
-            indexed_deltas: self.config().indexed_deltas()?,
+            tombstone_commits: self.config().get::<repo::TombstoneCommits>()?,
+            indexed_deltas: self.config().get::<repo::IndexedDeltas>()?,
             collection_id: self.config().collection_id(),
             last_modified: run.last_modified,
             added,
@@ -1843,7 +1845,7 @@ impl Repo {
         if signers.is_empty() {
             return Ok(());
         }
-        let fsync = self.config().fsync()?;
+        let fsync = self.config().get::<repo::Fsync>()?;
         let locks = self.lock_for_update().await?;
         let repo = self.clone();
         // The one open of the summary directory, for each read and each
@@ -3514,8 +3516,8 @@ mod tests {
                 deltas: None,
                 mode: config.mode(),
                 names_deltas: true,
-                tombstone_commits: config.tombstone_commits().unwrap(),
-                indexed_deltas: config.indexed_deltas().unwrap(),
+                tombstone_commits: config.get::<repo::TombstoneCommits>().unwrap(),
+                indexed_deltas: config.get::<repo::IndexedDeltas>().unwrap(),
                 collection_id: config.collection_id(),
                 last_modified: 1_700_000_000,
                 added: &[],

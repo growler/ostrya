@@ -1948,8 +1948,10 @@ struct ConfigArgs {
     /// that `ex-integrity.composefs` gives to an absent key.
     /// `ex-ostrya.remotes-config-dir` prints the remotes directory of the
     /// repository. A key of `remote "NAME"` also reads the `.conf` files of
-    /// the remotes directory. For each other key, the command prints the
-    /// text of the file, as `get` does with no option.
+    /// the remotes directory. `ex-ostrya client "NAME".allow-unsigned`
+    /// prints `true` without `verify` and `false` with it, if the file does
+    /// not set it. For each other key, the command prints the text of the
+    /// file, as `get` does with no option.
     #[arg(long)]
     effective: bool,
     /// The operation: `get`, `set`, or `unset`.
@@ -1957,7 +1959,8 @@ struct ConfigArgs {
     /// `get` prints the value. `set` writes the value, and creates the group
     /// if it does not exist. `unset` removes the key. `set` and `unset` check
     /// the edited file before the write, and refuse a bad value of a key that
-    /// ostrya defines and an unknown key of `ex-ostrya server` with no write.
+    /// ostrya defines, and an unknown key of `ex-ostrya server` and of
+    /// `ex-ostrya client "NAME"`, with no write.
     /// The check reads the `config` file alone. It does not check the remote
     /// groups of the `.conf` files of the remotes directory. If the key or
     /// its group does not exist and the file passes the check, `unset`

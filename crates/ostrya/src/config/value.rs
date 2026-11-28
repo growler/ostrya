@@ -5,10 +5,15 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Component, Path};
 
-use ostrya_core::{KeyFile, RepoMode};
+use ostrya_core::{KeyFile, RefPattern, RepoMode};
 
-use super::{SignVerify, SizeSpec, SizeUnit, Tristate, parse_sign_verify, parse_size};
-use crate::access::{ForwardedHeader, IpNet, is_header_name, parse_net};
+use super::{
+    GroupRef, SignVerify, SizeSpec, SizeUnit, Tristate, parse_sign_verify, parse_size, trust,
+};
+use crate::access::{
+    AllowItem, AuthItem, ForwardedHeader, IpNet, is_header_name, parse_allow_item, parse_deny_item,
+    parse_item, parse_net,
+};
 use crate::error::Error;
 
 /// The text form of a config value.
@@ -935,6 +940,7 @@ impl TryFrom<Vec<String>> for CollectionIdList {
         if ids.is_empty() {
             return Err(ValueError::new("holds no collection id"));
         }
+        let mut seen = HashSet::with_capacity(ids.len());
         let mut out: Vec<String> = Vec::with_capacity(ids.len());
         for id in ids {
             if !ostrya_core::is_valid_collection_id(&id) {
@@ -942,7 +948,7 @@ impl TryFrom<Vec<String>> for CollectionIdList {
                     "holds the invalid collection id '{id}'"
                 )));
             }
-            if !out.contains(&id) {
+            if seen.insert(id.clone()) {
                 out.push(id);
             }
         }
@@ -1403,8 +1409,9 @@ impl Value for UploadStreams {
     }
 }
 
-/// The value of `[ex-ostrya server] sign-summary`: a list of key group
-/// names that is not empty.
+/// The value of `[ex-ostrya server] sign-summary` and of
+/// `[ex-ostrya client "NAME"] sign`: a list of key group names that is not
+/// empty.
 ///
 /// A name is the quoted part of the header of a group
 /// `[ex-ostrya key "NAME"]`. Each name occurs one time. An item can be
@@ -1471,6 +1478,322 @@ impl Value for KeyGroupNames {
 
     fn format(&self) -> String {
         encode_string_list(&self.names)
+    }
+}
+
+/// The value of `[ex-ostrya client "NAME"] auth`: a list of authentication
+/// items.
+///
+/// Each item occurs one time, also an item that the value gives in two
+/// spellings, such as two forms of one network. The list can be empty.
+/// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+/// refuses a client group with no item.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::access::AuthItem;
+/// use ostrya::config::{AuthItems, Value};
+///
+/// let items = AuthItems::parse("ssh:ci;anonymous;ssh:ci;")?;
+/// assert_eq!(items.items(), [AuthItem::Ssh("ci".into()), AuthItem::Anonymous]);
+/// assert!(AuthItems::parse("").unwrap().items().is_empty());
+/// assert!(AuthItems::parse("bogus").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthItems {
+    items: Vec<AuthItem>,
+}
+
+impl AuthItems {
+    /// Returns the items, in the order of the value.
+    pub fn items(&self) -> &[AuthItem] {
+        &self.items
+    }
+
+    /// Returns the items by value.
+    pub fn into_items(self) -> Vec<AuthItem> {
+        self.items
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. Each
+/// item is read as [`AuthItem::parse`] reads it. The parse refuses an item
+/// that is not an authentication item with [`ValueError::malformed_item`],
+/// and keeps the first copy of an item that occurs again.
+impl Value for AuthItems {
+    fn parse(raw: &str) -> Result<AuthItems, ValueError> {
+        let entries = decode_string_list(raw)?;
+        let mut seen = HashSet::with_capacity(entries.len());
+        let mut items = Vec::with_capacity(entries.len());
+        for text in entries {
+            let item =
+                parse_item(&text).map_err(|why| ValueError::malformed_item(text.as_str(), why))?;
+            if seen.insert(item.clone()) {
+                items.push(item);
+            }
+        }
+        Ok(AuthItems { items })
+    }
+
+    fn format(&self) -> String {
+        let items: Vec<String> = self.items.iter().map(AuthItem::to_string).collect();
+        encode_string_list(&items)
+    }
+}
+
+/// The value of `[ex-ostrya client "NAME"] allow`: a list of allow items.
+///
+/// Each entry is an [`AllowItem`] and the collection id of an item in the
+/// form `[MODES:]@ID:PATTERN`, or no id for an item in the form
+/// `[MODES:]PATTERN`. The list keeps each entry in the order of the value,
+/// also an entry that occurs again. The default is the empty list, which
+/// gives no right on a ref.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{AllowItems, Value};
+///
+/// let items = AllowItems::parse("r:os/**;wd:@org.ex.A:os/x")?;
+/// let entries: Vec<(Option<&str>, String)> = items
+///     .entries()
+///     .map(|(id, item)| (id, item.to_string()))
+///     .collect();
+/// assert_eq!(
+///     entries,
+///     [(None, "r:os/**".to_owned()), (Some("org.ex.A"), "wd:os/x".to_owned())]
+/// );
+/// assert_eq!(items.format(), "r:os/**;wd:@org.ex.A:os/x;");
+/// assert!(AllowItems::parse("R:a").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowItems {
+    entries: Vec<(Option<String>, AllowItem)>,
+}
+
+impl AllowItems {
+    /// Returns each entry, in the order of the value: the collection id of
+    /// the item, or `None` for an item with no `@ID:`, and the item.
+    pub fn entries(&self) -> impl Iterator<Item = (Option<&str>, &AllowItem)> {
+        self.entries.iter().map(|(id, item)| (id.as_deref(), item))
+    }
+
+    /// Returns each entry by value, in the order of the value: the
+    /// collection id of the item, or `None` for an item with no `@ID:`, and
+    /// the item.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{AllowItems, Value};
+    ///
+    /// let items = AllowItems::parse("r:os/**;wd:@org.ex.A:os/x")?;
+    /// let entries: Vec<(Option<String>, String)> = items
+    ///     .into_entries()
+    ///     .map(|(id, item)| (id, item.to_string()))
+    ///     .collect();
+    /// assert_eq!(
+    ///     entries,
+    ///     [
+    ///         (None, "r:os/**".to_owned()),
+    ///         (Some("org.ex.A".to_owned()), "wd:os/x".to_owned()),
+    ///     ]
+    /// );
+    /// # Ok::<(), ostrya::config::ValueError>(())
+    /// ```
+    pub fn into_entries(self) -> impl Iterator<Item = (Option<String>, AllowItem)> {
+        self.entries.into_iter()
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. Each
+/// item is `[MODES:]PATTERN` or `[MODES:]@ID:PATTERN`. The parse refuses an
+/// item with a bad mode, a bad collection id, or a bad pattern with
+/// [`ValueError::malformed_item`].
+impl Value for AllowItems {
+    fn parse(raw: &str) -> Result<AllowItems, ValueError> {
+        let entries = decode_string_list(raw)?
+            .iter()
+            .map(|text| {
+                parse_allow_item(text).map_err(|why| ValueError::malformed_item(text.as_str(), why))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(AllowItems { entries })
+    }
+
+    fn format(&self) -> String {
+        let items: Vec<String> = self
+            .entries
+            .iter()
+            .map(|(id, item)| match id {
+                Some(id) => format!("{}:@{id}:{}", item.modes, item.pattern.as_str()),
+                None => item.to_string(),
+            })
+            .collect();
+        encode_string_list(&items)
+    }
+}
+
+/// The value of `[ex-ostrya client "NAME"] deny`: a list of deny items.
+///
+/// Each entry is a [`RefPattern`] and the collection id of an item in the
+/// form `@ID:PATTERN`, or no id for an item in the form `PATTERN`. The list
+/// keeps each entry in the order of the value, also an entry that occurs
+/// again. The default is the empty list.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{DenyItems, Value};
+///
+/// let items = DenyItems::parse("os/secret/**;@org.ex.A:x")?;
+/// let entries: Vec<(Option<&str>, &str)> = items
+///     .entries()
+///     .map(|(id, pattern)| (id, pattern.as_str()))
+///     .collect();
+/// assert_eq!(entries, [(None, "os/secret/**"), (Some("org.ex.A"), "x")]);
+/// assert!(DenyItems::parse("r:a").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DenyItems {
+    entries: Vec<(Option<String>, RefPattern)>,
+}
+
+impl DenyItems {
+    /// Returns each entry, in the order of the value: the collection id of
+    /// the item, or `None` for an item with no `@ID:`, and the pattern.
+    pub fn entries(&self) -> impl Iterator<Item = (Option<&str>, &RefPattern)> {
+        self.entries
+            .iter()
+            .map(|(id, pattern)| (id.as_deref(), pattern))
+    }
+
+    /// Returns each entry by value, in the order of the value: the
+    /// collection id of the item, or `None` for an item with no `@ID:`, and
+    /// the pattern.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{DenyItems, Value};
+    ///
+    /// let items = DenyItems::parse("os/secret/**;@org.ex.A:x")?;
+    /// let entries: Vec<(Option<String>, String)> = items
+    ///     .into_entries()
+    ///     .map(|(id, pattern)| (id, pattern.as_str().to_owned()))
+    ///     .collect();
+    /// assert_eq!(
+    ///     entries,
+    ///     [
+    ///         (None, "os/secret/**".to_owned()),
+    ///         (Some("org.ex.A".to_owned()), "x".to_owned()),
+    ///     ]
+    /// );
+    /// # Ok::<(), ostrya::config::ValueError>(())
+    /// ```
+    pub fn into_entries(self) -> impl Iterator<Item = (Option<String>, RefPattern)> {
+        self.entries.into_iter()
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. Each
+/// item is `PATTERN` or `@ID:PATTERN`. The parse refuses an item with a bad
+/// collection id or a bad pattern with [`ValueError::malformed_item`].
+impl Value for DenyItems {
+    fn parse(raw: &str) -> Result<DenyItems, ValueError> {
+        let entries = decode_string_list(raw)?
+            .iter()
+            .map(|text| {
+                parse_deny_item(text).map_err(|why| ValueError::malformed_item(text.as_str(), why))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(DenyItems { entries })
+    }
+
+    fn format(&self) -> String {
+        let items: Vec<String> = self
+            .entries
+            .iter()
+            .map(|(id, pattern)| match id {
+                Some(id) => format!("@{id}:{}", pattern.as_str()),
+                None => pattern.as_str().to_owned(),
+            })
+            .collect();
+        encode_string_list(&items)
+    }
+}
+
+/// The value of `[ex-ostrya client "NAME"] verify`: `trust:NAME`, a
+/// reference to the group `[ex-ostrya trust "NAME"]`.
+///
+/// The value type does not check that the group exists.
+/// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+/// checks it, and [`RepoConfig::resolve`](super::RepoConfig::resolve) gives
+/// the section of the group.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{GroupRef, TrustRef, Value, trust};
+///
+/// let verify = TrustRef::parse("trust:ci")?;
+/// assert_eq!(verify.group().name(), "ci");
+/// assert_eq!(verify.format(), "trust:ci");
+/// let group = GroupRef::<trust::Group>::new("ci").unwrap();
+/// assert_eq!(TrustRef::from(group), verify);
+/// assert!(TrustRef::parse("off").is_err());
+/// assert!(TrustRef::parse("remote:origin").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrustRef {
+    group: GroupRef<trust::Group>,
+}
+
+impl TrustRef {
+    /// Returns the reference to the trust group.
+    pub fn group(&self) -> &GroupRef<trust::Group> {
+        &self.group
+    }
+
+    /// Returns the reference to the trust group by value.
+    pub fn into_group(self) -> GroupRef<trust::Group> {
+        self.group
+    }
+}
+
+impl From<GroupRef<trust::Group>> for TrustRef {
+    fn from(group: GroupRef<trust::Group>) -> TrustRef {
+        TrustRef { group }
+    }
+}
+
+/// The text is decoded, and is `trust:NAME` with a `NAME` that is not
+/// empty. The parse refuses each other text with
+/// [`ValueError::malformed_value`]. A text that starts with `remote:` gets a
+/// reason that names the form `trust:NAME`.
+impl Value for TrustRef {
+    fn parse(raw: &str) -> Result<TrustRef, ValueError> {
+        let text = decode_string(raw)?;
+        if let Some(name) = text.strip_prefix("trust:")
+            && let Ok(group) = GroupRef::new(name)
+        {
+            return Ok(TrustRef { group });
+        }
+        let why = if text.starts_with("remote:") {
+            "the remote:NAME form is removed; name a trust group with trust:NAME"
+        } else {
+            "the value is trust:NAME; leave out the key for no verification"
+        };
+        Err(ValueError::malformed_value(text, why))
+    }
+
+    fn format(&self) -> String {
+        encode_string(&format!("trust:{}", self.group.name()))
     }
 }
 
@@ -2039,5 +2362,157 @@ mod tests {
         }
         assert!(CollectionIdList::parse(r"org.ex.A\q").is_err());
         round_trips(CollectionIdList::parse("org.ex.A;org.ex.B").unwrap());
+    }
+
+    #[test]
+    fn auth_items_drop_a_repeated_item() {
+        let items =
+            AuthItems::parse("ssh:a;anonymous;ssh:a;net:2001:db8::/56;net:2001:0db8::/56").unwrap();
+        let texts: Vec<String> = items.items().iter().map(AuthItem::to_string).collect();
+        assert_eq!(texts, ["ssh:a", "anonymous", "net:2001:db8::/56"]);
+        assert_eq!(items.format(), "ssh:a;anonymous;net:2001:db8::/56;");
+        round_trips(items);
+        let items = AuthItems::parse("").unwrap();
+        assert!(items.items().is_empty());
+        round_trips(items);
+        round_trips(AuthItems::parse(r"ssh:a\;b;tls:x\sy").unwrap());
+        let forms = "the item is anonymous, tls:*, tls:NAME, tls-sha256:HEX, \
+                     token-sha256:HEX, basic-sha256:USER:HEX, ssh:NAME, or net:CIDR";
+        for (raw, text) in [("bogus", "bogus"), (";", ""), ("anonymous;;ssh:a", "")] {
+            assert_eq!(
+                AuthItems::parse(raw).unwrap_err().to_string(),
+                format!("malformed item '{text}': {forms}"),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            AuthItems::parse("ssh: b").unwrap_err().to_string(),
+            "malformed item 'ssh: b': the NAME of ssh:NAME is not empty, holds no control \
+             character, and does not start or end with white space"
+        );
+        assert_eq!(
+            AuthItems::parse(r"a\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
+    }
+
+    #[test]
+    fn allow_items_keep_each_entry_and_its_collection() {
+        let items = AllowItems::parse("os/**;rw:os/x;@a.b:y;wd:@a.b:z;os/**").unwrap();
+        let entries: Vec<(Option<&str>, String)> = items
+            .entries()
+            .map(|(id, item)| (id, item.to_string()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (None, "r:os/**".to_owned()),
+                (None, "rw:os/x".to_owned()),
+                (Some("a.b"), "r:y".to_owned()),
+                (Some("a.b"), "wd:z".to_owned()),
+                (None, "r:os/**".to_owned()),
+            ]
+        );
+        assert_eq!(
+            items.format(),
+            "r:os/**;rw:os/x;r:@a.b:y;wd:@a.b:z;r:os/**;"
+        );
+        round_trips(items);
+        round_trips(AllowItems::default());
+        assert_eq!(AllowItems::default().format(), "");
+        assert_eq!(AllowItems::parse("").unwrap(), AllowItems::default());
+        for (raw, why) in [
+            ("R:a", "the modes are one or more of r, w, c, t, and d"),
+            ("rr:a", "each mode occurs at most one time"),
+            ("@a.b", "a collection id is @ID: before the pattern"),
+            ("@fresh:a", "the collection id fails the collection-id rule"),
+        ] {
+            assert_eq!(
+                AllowItems::parse(raw).unwrap_err().to_string(),
+                format!("malformed item '{raw}': {why}"),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            AllowItems::parse(r"a\").unwrap_err().to_string(),
+            "value ends with a lone backslash"
+        );
+    }
+
+    #[test]
+    fn deny_items_keep_each_entry_and_its_collection() {
+        let items = DenyItems::parse("os/secret/**;@a.b:x;y;y").unwrap();
+        let entries: Vec<(Option<&str>, &str)> = items
+            .entries()
+            .map(|(id, pattern)| (id, pattern.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (None, "os/secret/**"),
+                (Some("a.b"), "x"),
+                (None, "y"),
+                (None, "y")
+            ]
+        );
+        assert_eq!(items.format(), "os/secret/**;@a.b:x;y;y;");
+        round_trips(items);
+        round_trips(DenyItems::default());
+        for (raw, why) in [
+            ("@a.b", "a collection id is @ID: before the pattern"),
+            ("@1a.b:a", "the collection id fails the collection-id rule"),
+        ] {
+            assert_eq!(
+                DenyItems::parse(raw).unwrap_err().to_string(),
+                format!("malformed item '{raw}': {why}"),
+                "{raw:?}"
+            );
+        }
+        assert!(
+            DenyItems::parse("r:a")
+                .unwrap_err()
+                .to_string()
+                .starts_with("malformed item 'r:a': ")
+        );
+        assert_eq!(
+            DenyItems::parse(r"a\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
+    }
+
+    #[test]
+    fn a_trust_ref_takes_trust_name_alone() {
+        let verify = TrustRef::parse("trust:ci").unwrap();
+        assert_eq!(verify.group().name(), "ci");
+        round_trips(verify);
+        let verify = TrustRef::parse(r"trust:a\sb").unwrap();
+        assert_eq!(verify.group().name(), "a b");
+        assert_eq!(verify.format(), "trust:a b");
+        round_trips(verify);
+        round_trips(TrustRef::from(GroupRef::new(" a;b").unwrap()));
+        let other = "the value is trust:NAME; leave out the key for no verification";
+        for (raw, text) in [
+            ("off", "off"),
+            ("", ""),
+            ("trust:", "trust:"),
+            ("t", "t"),
+            ("Trust:t", "Trust:t"),
+            (r"of\sf", "of f"),
+        ] {
+            assert_eq!(
+                TrustRef::parse(raw).unwrap_err().to_string(),
+                format!("malformed value '{text}': {other}"),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            TrustRef::parse("remote:origin").unwrap_err().to_string(),
+            "malformed value 'remote:origin': the remote:NAME form is removed; name a trust \
+             group with trust:NAME"
+        );
+        assert_eq!(
+            TrustRef::parse(r"trust:\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
     }
 }

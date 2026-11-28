@@ -43,8 +43,10 @@ pub trait Group: sealed::Sealed + 'static {
     /// [`RepoConfig::check`](crate::config::RepoConfig::check) and the reader
     /// of the group, such as
     /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config),
-    /// refuse a key that the group does not list. No call of the crate checks
-    /// the key list of a group of a library user.
+    /// refuse a key that the group does not list. These calls do not check
+    /// the key list of a group of a library user. A library user checks it
+    /// with [`Section::refuse_unknown_keys`](crate::config::Section::refuse_unknown_keys)
+    /// or [`RepoConfig::refuse_unknown_keys`](crate::config::RepoConfig::refuse_unknown_keys).
     const CLOSED: bool;
     /// The key names of the group, in the order of the definition.
     ///

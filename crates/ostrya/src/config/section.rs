@@ -12,7 +12,7 @@ use super::value::{
 };
 use super::{
     Group, Key, KeyOrigin, KeyPath, Overrides, RemoteFile, RemoteSource, RepoConfig, SingleKey,
-    TextInEffect, remote,
+    TextInEffect, client, remote,
 };
 use crate::error::{Error, Result};
 
@@ -248,6 +248,76 @@ impl<'a, G: Group> Section<'a, G> {
     pub fn lookup<K: Key<G>>(&self) -> Result<Option<Lookup<K::Value>>> {
         lookup::<G, K>(self.keyfile, self.header, None)
     }
+
+    /// Refuses a key of the section that the closed group `G` does not list.
+    ///
+    /// The call checks nothing if [`Group::CLOSED`] of `G` is `false`. It
+    /// checks each key against the key list of `G` alone, and gives the
+    /// unknown-key text for a key outside the list. It names the first such
+    /// key in the order of the file. The crate applies this check to its own
+    /// closed groups. A library user calls it for a closed group of its own.
+    ///
+    /// For the removed key `collection` of a client group, the call gives
+    /// the unknown-key text. [`RepoConfig::check`] gives a text that starts
+    /// with `[HEADER] holds the removed key 'collection'` for this key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
+    /// 'KEY'`, where `HEADER` is the header of the section.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::RepoConfig;
+    ///
+    /// ostrya::config_group! {
+    ///     pub group image = named "ex-image", closed {
+    ///         Arch: Option<String> = "arch";
+    ///     }
+    /// }
+    ///
+    /// let cfg = RepoConfig::parse(
+    ///     "[core]\nrepo_version=1\nmode=bare\n[ex-image \"base\"]\narch=x86\nzzz=1\n",
+    /// )?;
+    /// let base = cfg.section::<image::Group>("base").unwrap();
+    /// assert_eq!(
+    ///     base.refuse_unknown_keys().unwrap_err().to_string(),
+    ///     "invalid format: [ex-image \"base\"] holds the unknown key 'zzz'"
+    /// );
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub fn refuse_unknown_keys(&self) -> Result<()> {
+        refuse_unknown_keys::<G>(self.keyfile, self.header)
+    }
+
+    /// Returns a section of `G` over the group `header` of `keyfile`, with
+    /// the source `config`.
+    pub(crate) fn at(keyfile: &'a KeyFile, header: &'a str) -> Section<'a, G> {
+        Section {
+            keyfile,
+            header,
+            file: None,
+            group: PhantomData,
+        }
+    }
+
+    /// Returns the raw text of the key `K`, or `None` if the key is absent.
+    pub(crate) fn raw_value<K: Key<G>>(&self) -> Option<&'a str> {
+        const {
+            assert!(
+                lists(G::KEYS, K::NAME),
+                "the key is not in the key list of its group"
+            )
+        };
+        let keyfile: &'a KeyFile = self.keyfile;
+        keyfile.get_value(self.header, K::NAME)
+    }
+
+    /// Returns `true` if the section sets the key `K`.
+    pub(crate) fn contains<K: Key<G>>(&self) -> bool {
+        self.raw_value::<K>().is_some()
+    }
 }
 
 /// The reads of a remote section.
@@ -260,12 +330,7 @@ impl<'a> Section<'a, remote::Group> {
     /// `[ex-ostrya trust "NAME"]`, through such a section. A read of a key
     /// gives the default of the remote group for an absent key.
     pub(crate) fn view(keyfile: &'a KeyFile, header: &'a str) -> Section<'a, remote::Group> {
-        Section {
-            keyfile,
-            header,
-            file: None,
-            group: PhantomData,
-        }
+        Section::at(keyfile, header)
     }
 
     /// Returns the file that holds the section: `config`, or a `.conf` file
@@ -311,6 +376,9 @@ impl<'a> Section<'a, remote::Group> {
     /// Checks the value of each key of [`remote::Group`] that the section
     /// sets, in the order of the definition, then the rule of
     /// [`mirrored_collection_ids`](Section::mirrored_collection_ids).
+    ///
+    /// The group is open, so the call does not read a key that the group
+    /// does not list.
     ///
     /// # Errors
     ///
@@ -424,22 +492,77 @@ impl<'a> Section<'a, remote::Group> {
         let keyfile: &'a KeyFile = self.keyfile;
         keyfile.keys(self.header)
     }
+}
 
-    /// Returns the raw text of the key `K`, or `None` if the key is absent.
-    pub(crate) fn raw_value<K: Key<remote::Group>>(&self) -> Option<&'a str> {
-        const {
-            assert!(
-                lists(<remote::Group as Group>::KEYS, K::NAME),
-                "the key is not in the key list of its group"
-            )
-        };
-        let keyfile: &'a KeyFile = self.keyfile;
-        keyfile.get_value(self.header, K::NAME)
+/// The reads of a client section.
+impl Section<'_, client::Group> {
+    /// Returns the value in effect of [`client::AllowUnsigned`].
+    ///
+    /// The value of the file applies when the section sets the key. Else the
+    /// value is `true` if the section does not set [`client::Verify`], and
+    /// `false` if it does. The call reads `verify` only when the section does
+    /// not set `allow-unsigned`. It does not apply the rule of
+    /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+    /// that `allow-unsigned=false` needs `verify`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of [`client::AllowUnsigned`], and of a read of
+    /// [`client::Verify`] when the section does not set `allow-unsigned`.
+    pub fn allow_unsigned(&self) -> Result<bool> {
+        match self.get::<client::AllowUnsigned>()? {
+            Some(value) => Ok(value),
+            None => Ok(self.get::<client::Verify>()?.is_none()),
+        }
     }
 
-    /// Returns `true` if the section sets the key `K`.
-    pub(crate) fn contains<K: Key<remote::Group>>(&self) -> bool {
-        self.raw_value::<K>().is_some()
+    /// Refuses the key `collection`, which the group does not take.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with a text that names the form
+    /// `@ID:PATTERN` of an allow item and a deny item.
+    pub(crate) fn refuse_removed_keys(&self) -> Result<()> {
+        if self.keyfile.get_value(self.header, "collection").is_some() {
+            return Err(Error::InvalidFormat(format!(
+                "[{}] holds the removed key 'collection'; an allow item or a deny item \
+                 names the refs of a collection as @ID:PATTERN",
+                self.header
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks the section: first the key `collection`, as
+    /// [`refuse_removed_keys`](Section::refuse_removed_keys) does, then a key
+    /// that [`client::Group`] does not list, then the value of each key of
+    /// the group that the section sets, in the order of the definition.
+    ///
+    /// # Errors
+    ///
+    /// The first error that the call finds.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.refuse_removed_keys()?;
+        client::check_file(self.keyfile, self.header)
+    }
+
+    /// Returns the value in effect of the key `key` of the section, as
+    /// [`RepoConfig::text_in_effect`] states.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key, and the errors of
+    /// [`allow_unsigned`](Section::allow_unsigned) for `allow-unsigned`.
+    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = if key == <client::AllowUnsigned as Key<client::Group>>::NAME {
+            Some(self.allow_unsigned()?.format())
+        } else {
+            match client::text_in_effect(self.keyfile, self.header, None, key) {
+                Some(text) => text?,
+                None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+            }
+        };
+        Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
 }
 
@@ -600,6 +723,59 @@ impl RepoConfig {
         })
     }
 
+    /// Refuses a key of the group `G` that the closed group does not list.
+    ///
+    /// For a single group, the call checks the group `[NAME]` of `config`.
+    /// For a named group, it checks each section of the group in `config`,
+    /// in the order of the file, as [`Section::refuse_unknown_keys`] does.
+    /// The call checks nothing if
+    /// [`Group::CLOSED`] of `G` is `false`. It checks each key against the key
+    /// list of `G` alone, and gives the unknown-key text for a key outside
+    /// the list. It names the first such key in the order of the file.
+    ///
+    /// For the removed key `collection` of a client group, the call gives
+    /// the unknown-key text. [`check`](RepoConfig::check) gives a text that
+    /// starts with `[HEADER] holds the removed key 'collection'` for this
+    /// key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
+    /// 'KEY'`, where `HEADER` is the header of the group.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::RepoConfig;
+    ///
+    /// ostrya::config_group! {
+    ///     pub group tool = "ex-tool", closed {
+    ///         Jobs: Option<u32> = "jobs";
+    ///     }
+    /// }
+    ///
+    /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\n[ex-tool]\njobs=4\n")?;
+    /// cfg.refuse_unknown_keys::<tool::Group>()?;
+    /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\n[ex-tool]\nzzz=1\n")?;
+    /// assert_eq!(
+    ///     cfg.refuse_unknown_keys::<tool::Group>().unwrap_err().to_string(),
+    ///     "invalid format: [ex-tool] holds the unknown key 'zzz'"
+    /// );
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub fn refuse_unknown_keys<G: Group>(&self) -> Result<()> {
+        if !G::CLOSED {
+            return Ok(());
+        }
+        if !G::NAMED {
+            return refuse_unknown_keys::<G>(&self.keyfile, G::NAME);
+        }
+        self.keyfile
+            .groups()
+            .filter(|header| section_name::<G>(header).is_some())
+            .try_for_each(|header| refuse_unknown_keys::<G>(&self.keyfile, header))
+    }
+
     /// Returns the key files that hold the sections of the group `G`, each
     /// with the name of its `.conf` file, or `None` for `config`.
     fn sources<G: Group>(&self) -> impl Iterator<Item = (&KeyFile, Option<&str>)> {
@@ -621,7 +797,7 @@ pub(crate) fn section_header<G: Group>(name: &str) -> String {
 /// Returns the section name in `header`, a header of the named group `G`, or
 /// `None` for the header of another group and for a section name that
 /// [`is_section_name`] refuses.
-fn section_name<G: Group>(header: &str) -> Option<&str> {
+pub(crate) fn section_name<G: Group>(header: &str) -> Option<&str> {
     let name = header
         .strip_prefix(G::NAME)?
         .strip_prefix(" \"")?

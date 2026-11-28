@@ -36,6 +36,13 @@ If the file does not set the key, the command prints the default of the key, als
 A key with no default is then a missing key.
 The keys of \fB\%[ex\-ostrya server]\fR have no default, so a server key that the file does not set is a missing key.
 .IP \(bu 2
+In a group \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%allow\fR and \fB\%deny\fR default to an empty list and print an empty line.
+\fB\%tls\-accept\-claim\fR, \fB\%allow\-privileged\fR, \fB\%disable\-verify\-bindings\fR, and \fB\%summary\fR default to \fB\%false\fR.
+\fB\%allow\-unsigned\fR prints \fB\%true\fR without \fB\%verify\fR and \fB\%false\fR with \fB\%verify\fR, if the file does not set it.
+\fB\%auth\fR, \fB\%verify\fR, and \fB\%sign\fR have no default.
+A client group that the file does not hold is a missing group, also the implicit group \fB\%anonymous\fR of a config with no client group.
+A client group with a name that is empty or holds \fB\%"\fR is also a missing group.
+.IP \(bu 2
 \fB\%[ex\-integrity] fsverity\fR prints the value that \fB\%composefs\fR gives to an absent key.
 \fB\%[ex\-ostrya] gc\-weak\-references\fR prints the positive entries first, and refuses a list with no positive entry.
 \fB\%mirrored\-collection\-ids\fR of a remote prints each ID one time, and refuses an ID that is the \fB\%collection\-id\fR of the remote.
@@ -57,13 +64,13 @@ It reads each other key when a command needs it, and a malformed value makes tha
 .PP
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR check the edited file before they write it.
 The check applies the checks of the open to \fB\%repo_version\fR and \fB\%mode\fR.
-It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, each \fB\%[remote "NAME"]\fR group of \fB\%config\fR, and \fB\%[ex\-ostrya server]\fR.
-It refuses a key of \fB\%[ex\-ostrya server]\fR that ostrya does not define, with the text of \fB\%ostrya serve\fR.
+It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, each \fB\%[remote "NAME"]\fR group of \fB\%config\fR, \fB\%[ex\-ostrya server]\fR, and each \fB\%[ex\-ostrya client "NAME"]\fR group.
+It refuses a key of \fB\%[ex\-ostrya server]\fR or of a client group that ostrya does not define, and the key \fB\%collection\fR of a client group, with the text of \fB\%ostrya serve\fR.
 It also refuses a \fB\%collection\-id\fR that is not a valid collection ID, a \fB\%gc\-weak\-references\fR list with no positive entry, and a \fB\%mirrored\-collection\-ids\fR that holds the \fB\%collection\-id\fR of the remote.
 The check reads the \fB\%config\fR file alone.
 It does not read the remote groups of the \fB\%.conf\fR files of the remotes directory.
 If the check fails, the command exits 1 and writes nothing.
-So a bad value or an unknown server key in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
+So a bad value, or an unknown key of the server group or of a client group, in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
 \fB\%ostrya config unset\fR refuses to remove \fB\%mode\fR or \fB\%repo_version\fR.
 .PP
 A \fB\%config\fR command cannot repair these keys:
@@ -72,10 +79,11 @@ A \fB\%config\fR command cannot repair these keys:
 Edit \fB\%config\fR by hand to correct such a value.
 A \fB\%config set\fR or \fB\%config unset\fR of \fB\%collection\-id\fR repairs an id that is not a valid collection ID.
 .PP
-Outside \fB\%[ex\-ostrya server]\fR, the check does not read a key that ostrya does not define.
-It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does not define, or the groups \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%[ex\-ostrya trust "NAME"]\fR, and \fB\%[ex\-ostrya key "NAME"]\fR.
+Outside \fB\%[ex\-ostrya server]\fR and the client groups, the check does not read a key that ostrya does not define.
+It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does not define, or the groups \fB\%[ex\-ostrya trust "NAME"]\fR and \fB\%[ex\-ostrya key "NAME"]\fR.
 \fB\%ostrya config set\fR writes such a key as given.
 In \fB\%[ex\-ostrya server]\fR, the check does not check that the key groups that \fB\%sign\-summary\fR names exist, and it does not apply the start checks of the server group.
+In a client group, the check does not check the group name, that the groups of \fB\%verify\fR and \fB\%sign\fR exist, that \fB\%auth\fR holds an item, that no auth item is in two client groups, that \fB\%tls\-accept\-claim\fR has a TLS item, that \fB\%tls\-accept\-claim=true\fR has no \fB\%summary=true\fR, or that \fB\%allow\-unsigned=false\fR has \fB\%verify\fR.
 .PP
 ostrya keeps each group and each key that it does not know when it writes \fB\%config\fR.
 A write removes the comments and the blank lines.
@@ -743,7 +751,7 @@ It refuses \fB\%[ex\-ostrya receive]\fR and \fB\%[ex\-ostrya receive "PATTERN"]\
 It refuses the key \fB\%collection\fR of a client group, with a message that names \fB\%@ID:PATTERN\fR.
 The quoted part of a group name is not empty and holds no \fB\%"\fR and no control character.
 A repeated key takes the last value, so each list key is one line in a group.
-\fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR, and write nothing.
+\fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR and of a client group, and the key \fB\%collection\fR of a client group, and write nothing.
 They do not check a group name, a reference to another group, or the start checks.
 .PP
 \fB\%ostrya receive\fR and \fB\%ostrya send\fR without \fB\%\-\-one\-way\fR, and \fB\%ostrya serve\fR, read and check the client groups and the server group at start.
@@ -889,6 +897,7 @@ The trust group verifies no other commit: no staged parent and no attachment in 
 The checksum of an attachment is in field 2 of a commit.
 A new commit is that commit, or binds it through the parent checksums of its history, and the signatures of the new commit cover these checksums.
 Each other value is refused, \fB\%off\fR and \fB\%remote:NAME\fR included.
+The message of \fB\%remote:NAME\fR names the form \fB\%trust:NAME\fR.
 Without the key, the group verifies no signature.
 .TP
 \fB\%allow\-unsigned\fR (boolean)

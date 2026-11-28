@@ -123,7 +123,7 @@ impl fmt::Display for Hex<'_> {
 }
 
 /// Parses an auth item. The error is the reason.
-pub(super) fn parse_item(text: &str) -> std::result::Result<AuthItem, String> {
+pub(crate) fn parse_item(text: &str) -> std::result::Result<AuthItem, String> {
     if text == "anonymous" {
         return Ok(AuthItem::Anonymous);
     }

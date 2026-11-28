@@ -391,7 +391,10 @@ type. The rules:
   `CollectionIdList`, and the values of the server group: `ListenAddrs`,
   `TrustedNets`, `HeaderName`, `PemPath`, `PositiveInt`, `UploadStreams`,
   and `KeyGroupNames`. `KeyringPaths`, the value of `gpgkeypath`, comes from
-  a parse alone.
+  a parse alone. So do the values of the client group: `AuthItems`,
+  `AllowItems`, and `DenyItems` give their items through accessors and have
+  no constructor other than the parse and `Default`, and `TrustRef` takes a
+  `GroupRef` of the trust group.
 - Groups. `Group` is sealed. The crate implements it for its own groups. A
   library user implements `UserGroup`, and a blanket impl makes it a
   `Group`. The blanket impl checks the group name and the key list in a
@@ -441,8 +444,12 @@ type. The rules:
   text `[GROUP] KEY REASON`, where `GROUP` is the group header.
 - Modules. The groups of the port are the modules `config::repo` for
   `[core]`, `config::archive`, `config::ex_integrity`, `config::ex_ostrya`,
-  `config::remote` for `[remote "NAME"]`, and `config::server` for
-  `[ex-ostrya server]`. A module named `core` hides the `core` crate in the
+  `config::remote` for `[remote "NAME"]`, `config::server` for
+  `[ex-ostrya server]`, and `config::client` for `[ex-ostrya client "NAME"]`.
+  `config::trust` holds the marker type of `[ex-ostrya trust "NAME"]`, an
+  open named group with no key type, which a crate impl writes by hand. An
+  empty `@builtin` group of the macro writes functions that no code calls.
+  A module named `core` hides the `core` crate in the
   scope of a caller: after `use ostrya::config::*;`, `core::mem::swap` fails
   with error E0433. A scratch test on rustc 1.92.0 showed this. The crate
   root also has a module `remote`, the re-export of `ostrya_remote`. A
@@ -496,12 +503,43 @@ type. The rules:
   own order, so the first error of a server start and the first error of
   `RepoConfig::check` can differ. The reader also checks that each name of
   `sign-summary` names a key group. That check needs the other groups of the
-  document, so the value type does not make it. The closed check is a
-  function private to the crate. It refuses the first key in the order of
-  the file that the group does not list, with the text `[GROUP] holds the
-  unknown key 'KEY'`. It applies to the groups of the port alone, and a
-  group of a library user with the word `closed` gets no check from the
-  crate.
+  document, so the value type does not make it. The closed check refuses
+  the first key in the order of the file that the group does not list, with
+  the text `[GROUP] holds the unknown key 'KEY'`.
+- The client group. `[ex-ostrya client "NAME"]` is a closed named group. Its
+  keys are not `Settable` and not `Overridable`, as each key of a named
+  group. The group defines its keys in the order of `ostrya-config(1)`.
+  `auth` is `required`, and its value type `AuthItems` accepts an empty
+  list, so `config set` writes an empty `auth`, and the reader refuses a
+  group with no auth item. `allow` and `deny` default to the empty list, and
+  the four booleans other than `allow-unsigned` default to `false`.
+  `allow-unsigned` has no default: its value in effect depends on `verify`,
+  and `Section::allow_unsigned` gives it. `verify` is a `TrustRef`, a
+  `GroupRef` of `config::trust::Group`, and `sign` is a `KeyGroupNames`, as
+  `sign-summary`. A `verify` value that starts with `remote:` gives the
+  malformed-value text with a reason that names `trust:NAME`.
+  `ClientAccess::from_config` refuses the removed key `collection` first,
+  then an unknown key, and then reads each key through its key type in its
+  own order. `RepoConfig::check` and the reader share the refusal of
+  `collection`. The reader keeps the rules that need the other keys or the
+  other groups: the references of `verify` and `sign`, a group with no auth
+  item, an auth item in two groups, the TLS item of `tls-accept-claim`, the
+  rule of `tls-accept-claim=true` and `summary=true`, and
+  `allow-unsigned=false` without `verify`. An allow item and a deny item
+  keep their collection id as text in the value type. The reader puts an
+  item of the own collection id in the rules of the local refs, because the
+  parse reads the value alone.
+- The closed check. `Section::refuse_unknown_keys` and
+  `RepoConfig::refuse_unknown_keys` are public, and apply to each `Group`:
+  they check nothing for an open group. The first checks one section. The
+  second checks a single group, or each section of a named group in
+  `config`. `RepoConfig::check` and the readers of the port call the check
+  for the closed groups of the port. No call of the crate checks a group of
+  a library user, so a library user with a `closed` group calls one of the
+  two methods. The two methods check against the key list of the group
+  alone, so they give the unknown-key text for the removed key `collection`
+  of a client group. `RepoConfig::check` and `ClientAccess::from_config`
+  give the removed-key text for this key.
 - Mirrored collections. The value of `mirrored-collection-ids` is a
   `CollectionIdList`: the parse refuses an empty list and an id that fails
   the collection-id rule, and keeps one copy of an id that occurs again.
@@ -529,16 +567,21 @@ type. The rules:
   the rule of `Section::mirrored_collection_ids`. The sections include the
   remotes of the `.conf` files that the config holds. Then the check reads
   `[ex-ostrya server]`: the closed check first, and then the value of each
-  key in the order of the definition. It does not check the names of
-  `sign-summary` against the key groups, the group-name rules of the reader,
-  or the rules between the server keys of `ClientAccess::check_server`. The
+  key in the order of the definition. Then it reads each section of
+  `sections::<client::Group>()` in the order of the file: the refusal of
+  the removed key `collection`, the closed check, and the value of each key
+  in the order of the definition. It does not check the names of
+  `sign-summary` and `sign` against the key groups, the trust group of
+  `verify`, the group-name rules of the reader, the rules of a client group
+  that the reader applies, or the rules between the server keys of
+  `ClientAccess::check_server`. The
   check reads the file values alone, so an override does not hide a bad
   value of the file. It gives the first error, with the text of the typed
   read. The `@builtin` arm of `config_group!` writes a function private to
   the crate that parses each key of the group, so the check follows the key
   list of each group. The check does not read an unknown key of an open
-  group, a group that the port does not define, or the groups whose names
-  start with `ex-ostrya` and a space other than `[ex-ostrya server]`.
+  group, a group that the port does not define, or the groups
+  `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]`.
   `ostrya config set` and `ostrya config unset` build a `RepoConfig` of the
   edited document and call the check before the write, also before the
   update lock. This `RepoConfig` holds no `.conf` file, so the commands
@@ -577,7 +620,12 @@ type. The rules:
   the marker `TextInEffect::NoKey` or `TextInEffect::NoGroup`, and the
   command writes the text of `config get` for an absent key or an absent
   group. A key of `[ex-ostrya server]` has no default, so a key that the
-  file does not set gives `TextInEffect::NoKey`. `fsverity` and
+  file does not set gives `TextInEffect::NoKey`. A group
+  `ex-ostrya client "NAME"` reads the section that `RepoConfig::section`
+  gives, and a name with no section gives `TextInEffect::NoGroup`: an empty
+  name, a name that holds `"`, and the implicit client group `anonymous`.
+  `allow-unsigned` reads through
+  `Section::allow_unsigned`. `fsverity` and
   `gc-weak-references` read through their methods, and
   `mirrored-collection-ids` of a remote reads through
   `Section::mirrored_collection_ids`. A key that the group does not list,

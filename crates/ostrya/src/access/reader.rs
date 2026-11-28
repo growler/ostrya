@@ -6,14 +6,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ostrya_core::{Checksum, KeyFile, RefPattern};
+use ostrya_core::{Checksum, RefPattern};
 
-use super::item::{AuthItem, parse_item};
-use super::rights::{
-    AccessModes, AccessRules, AllowItem, NamespaceRules, parse_allow_item, parse_deny_item,
-};
+use super::item::AuthItem;
+use super::rights::{AccessModes, AccessRules, AllowItem, NamespaceRules};
 use super::{ClientAccess, ClientGroup, ServerFile, ServerSettings, SummaryFiles};
-use crate::config::{Key, PemPath, RepoConfig, refuse_unknown_keys, server};
+use crate::config::{Key, PemPath, RepoConfig, Section, client, refuse_unknown_keys, server};
 use crate::error::{Error, Result};
 use crate::summary::summary_stem;
 
@@ -34,20 +32,6 @@ const RECEIVE_PREFIX: &str = "ex-ostrya receive \"";
 /// The name prefix of each group of the extensions. A group name with this
 /// prefix and no known shape is refused.
 const RESERVED_PREFIX: &str = "ex-ostrya ";
-
-/// The keys of a client group.
-const CLIENT_KEYS: &[&str] = &[
-    "auth",
-    "allow",
-    "deny",
-    "tls-accept-claim",
-    "verify",
-    "allow-unsigned",
-    "sign",
-    "allow-privileged",
-    "disable-verify-bindings",
-    "summary",
-];
 
 /// One group of the extensions, by the shape of its name.
 pub(crate) enum Group<'a> {
@@ -98,7 +82,8 @@ pub(super) fn read(config: &RepoConfig) -> Result<ClientAccess> {
     };
     let mut groups = Vec::with_capacity(clients.len());
     for (name, group) in clients {
-        groups.push(parse_client(keyfile, name, group, &names, own_id)?);
+        let section = Section::<client::Group>::at(keyfile, group);
+        groups.push(parse_client(&section, name, group, &names, own_id)?);
     }
     if groups.is_empty() {
         groups = implicit_groups();
@@ -168,89 +153,92 @@ fn quoted<'a>(group: &str, rest: &'a str) -> Result<&'a str> {
     }
 }
 
-/// Refuses a key of `group` outside `known`.
-fn check_keys(keyfile: &KeyFile, group: &str, known: &[&str]) -> Result<()> {
-    match keyfile.keys(group).find(|key| !known.contains(key)) {
-        Some(key) => Err(Error::InvalidFormat(format!(
-            "[{group}] holds the unknown key '{key}'"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Returns the error for a malformed item of the list key `key`.
-fn malformed_item(group: &str, key: &str, text: &str, why: &str) -> Error {
-    Error::InvalidFormat(format!("malformed [{group}] {key} item '{text}': {why}"))
-}
-
-/// Reads the client group `group`, whose quoted name is `name`.
+/// Reads the client group `section`, whose quoted name is `name` and whose
+/// header is `header`.
+///
+/// The call first refuses the key `collection`, then a key that
+/// [`client::Group`] does not list. It then reads each key through its key
+/// type, in this order: `auth`, `allow`, `deny`, `tls-accept-claim`,
+/// `summary`, `verify`, `allow-unsigned`, `sign`, `allow-privileged`, and
+/// `disable-verify-bindings`. Between the reads, it applies the rules of the
+/// group: `auth` holds one or more items, `tls-accept-claim` needs a TLS
+/// item, `tls-accept-claim=true` refuses `summary=true`, `verify` names a
+/// trust group, `allow-unsigned=false` needs `verify`, and each name of
+/// `sign` names a key group. The first error stops the read.
 fn parse_client(
-    keyfile: &KeyFile,
+    section: &Section<'_, client::Group>,
     name: &str,
-    group: &str,
+    header: &str,
     names: &Names<'_>,
     own_id: Option<&str>,
 ) -> Result<ClientGroup> {
-    if keyfile.get_value(group, "collection").is_some() {
-        return Err(Error::InvalidFormat(format!(
-            "[{group}] holds the removed key 'collection'; an allow item or a deny item \
-             names the refs of a collection as @ID:PATTERN"
-        )));
-    }
-    check_keys(keyfile, group, CLIENT_KEYS)?;
+    section.refuse_removed_keys()?;
+    section.refuse_unknown_keys()?;
 
-    let mut auth: Vec<AuthItem> = Vec::new();
-    for text in keyfile.get_string_list(group, "auth")?.unwrap_or_default() {
-        let item = parse_item(&text).map_err(|why| malformed_item(group, "auth", &text, &why))?;
-        if !auth.contains(&item) {
-            auth.push(item);
-        }
-    }
+    let auth = section
+        .file_value::<client::Auth>()?
+        .map(|items| items.into_items())
+        .unwrap_or_default();
     if auth.is_empty() {
         return Err(Error::InvalidFormat(format!(
-            "[{group}] needs auth, a list of one or more items"
+            "[{header}] needs auth, a list of one or more items"
         )));
     }
 
     let mut rules = NamespaceRules::default();
-    for text in keyfile.get_string_list(group, "allow")?.unwrap_or_default() {
-        let (id, item) =
-            parse_allow_item(&text).map_err(|why| malformed_item(group, "allow", &text, &why))?;
+    for (id, item) in section.get::<client::Allow>()?.into_entries() {
         rules_of(&mut rules, id, own_id).allow.push(item);
     }
-    for text in keyfile.get_string_list(group, "deny")?.unwrap_or_default() {
-        let (id, pattern) =
-            parse_deny_item(&text).map_err(|why| malformed_item(group, "deny", &text, &why))?;
+    for (id, pattern) in section.get::<client::Deny>()?.into_entries() {
         rules_of(&mut rules, id, own_id).deny.push(pattern);
     }
 
-    if keyfile.get_value(group, "tls-accept-claim").is_some() && !auth.iter().any(AuthItem::is_tls)
-    {
+    if section.contains::<client::TlsAcceptClaim>() && !auth.iter().any(AuthItem::is_tls) {
         return Err(Error::InvalidFormat(format!(
-            "[{group}] holds tls-accept-claim, and has no tls:*, tls:NAME, or \
+            "[{header}] holds tls-accept-claim, and has no tls:*, tls:NAME, or \
              tls-sha256:HEX item"
         )));
     }
-    let tls_accept_claim = keyfile
-        .get_bool(group, "tls-accept-claim")?
-        .unwrap_or(false);
-    let summary = keyfile.get_bool(group, "summary")?.unwrap_or(false);
+    let tls_accept_claim = section.get::<client::TlsAcceptClaim>()?;
+    let summary = section.get::<client::Summary>()?;
     if tls_accept_claim && summary {
         return Err(Error::InvalidFormat(format!(
-            "[{group}] sets tls-accept-claim=true and summary=true; the claims of a \
+            "[{header}] sets tls-accept-claim=true and summary=true; the claims of a \
              client certificate cannot give the refs of a summary"
         )));
     }
 
-    let verify_trust = parse_verify(keyfile, group, names)?;
-    let allow_unsigned = match keyfile.get_bool(group, "allow-unsigned")? {
+    let verify_trust = match section.get::<client::Verify>()? {
+        None => None,
+        Some(verify) => {
+            let trust = verify.into_group();
+            if !names.trusts.contains(trust.name()) {
+                return Err(Error::InvalidFormat(format!(
+                    "[{header}] verify=trust:{trust} names no [{TRUST_PREFIX}{trust}\"] group",
+                    trust = trust.name()
+                )));
+            }
+            Some(trust.name().to_owned())
+        }
+    };
+    let allow_unsigned = match section.get::<client::AllowUnsigned>()? {
         Some(false) if verify_trust.is_none() => {
             return Err(Error::InvalidFormat(format!(
-                "[{group}] sets allow-unsigned=false, which needs verify"
+                "[{header}] sets allow-unsigned=false, which needs verify"
             )));
         }
         Some(value) => value,
         None => verify_trust.is_none(),
+    };
+
+    let sign = match section.get::<client::Sign>()? {
+        None => Vec::new(),
+        Some(list) => {
+            let list = list.into_names();
+            let key = <client::Sign as Key<client::Group>>::NAME;
+            check_key_groups(header, key, &list, names)?;
+            list
+        }
     };
 
     Ok(ClientGroup {
@@ -260,13 +248,9 @@ fn parse_client(
         tls_accept_claim,
         verify_trust,
         allow_unsigned,
-        sign: key_list(keyfile, group, "sign", names)?.unwrap_or_default(),
-        allow_privileged: keyfile
-            .get_bool(group, "allow-privileged")?
-            .unwrap_or(false),
-        disable_verify_bindings: keyfile
-            .get_bool(group, "disable-verify-bindings")?
-            .unwrap_or(false),
+        sign,
+        allow_privileged: section.get::<client::AllowPrivileged>()?,
+        disable_verify_bindings: section.get::<client::DisableVerifyBindings>()?,
         summary,
         implicit: false,
     })
@@ -284,58 +268,6 @@ fn rules_of<'a>(
         Some(id) if Some(id.as_str()) != own_id => rules.collections.entry(id).or_default(),
         _ => &mut rules.local,
     }
-}
-
-/// Reads the `verify` key of `group`: the name of a trust group, or `None`.
-fn parse_verify(keyfile: &KeyFile, group: &str, names: &Names<'_>) -> Result<Option<String>> {
-    let Some(raw) = keyfile.get_string(group, "verify")? else {
-        return Ok(None);
-    };
-    if let Some(name) = raw.strip_prefix("trust:").filter(|name| !name.is_empty()) {
-        if !names.trusts.contains(name) {
-            return Err(Error::InvalidFormat(format!(
-                "[{group}] verify={raw} names no [{TRUST_PREFIX}{name}\"] group"
-            )));
-        }
-        return Ok(Some(name.to_owned()));
-    }
-    if raw.starts_with("remote:") {
-        return Err(Error::InvalidFormat(format!(
-            "[{group}] verify={raw}: the remote:NAME form is removed; name a trust \
-             group with trust:NAME"
-        )));
-    }
-    Err(Error::InvalidFormat(format!(
-        "malformed [{group}] verify value '{raw}': the value is trust:NAME; leave out \
-         the key for no verification"
-    )))
-}
-
-/// Reads the list of key group names in the key `key` of `group`.
-///
-/// Each entry must name a key group, as [`check_key_groups`] checks. An
-/// entry that occurs twice counts once. An empty value is refused.
-fn key_list(
-    keyfile: &KeyFile,
-    group: &str,
-    key: &str,
-    names: &Names<'_>,
-) -> Result<Option<Vec<String>>> {
-    let Some(entries) = keyfile.get_string_list(group, key)? else {
-        return Ok(None);
-    };
-    if entries.is_empty() {
-        return Err(Error::InvalidFormat(format!(
-            "[{group}] {key} is empty; remove the key or name a key group"
-        )));
-    }
-    let mut seen = HashSet::with_capacity(entries.len());
-    let kept: Vec<String> = entries
-        .into_iter()
-        .filter(|name| seen.insert(name.clone()))
-        .collect();
-    check_key_groups(group, key, &kept, names)?;
-    Ok(Some(kept))
 }
 
 /// Refuses the first name of `list`, the value of the key `key` of `group`,
@@ -396,22 +328,27 @@ pub(super) fn index(groups: &[ClientGroup]) -> HashMap<AuthItem, Vec<usize>> {
 ///
 /// `by_item` is the index of [`index`], and `own_id` is `[core]
 /// collection-id`. The digest is the SHA-256 digest of [`access_text`] of the
-/// group of the item.
+/// group of the item. The call computes the digest one time for each group
+/// with `summary=true`.
 pub(super) fn summary_digests(
     groups: &[ClientGroup],
     by_item: &HashMap<AuthItem, Vec<usize>>,
     own_id: Option<&str>,
 ) -> HashMap<AuthItem, SummaryFiles> {
+    let digests: Vec<Option<Checksum>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .summary
+                .then(|| Checksum::sha256(access_text(own_id, group).as_bytes()))
+        })
+        .collect();
     by_item
         .iter()
         .filter_map(|(item, carriers)| {
-            let group = &groups[*carriers.first()?];
-            if !group.summary {
-                return None;
-            }
-            let text = access_text(own_id, group);
+            let digest = digests[*carriers.first()?]?;
             let files = SummaryFiles {
-                digest: Checksum::sha256(text.as_bytes()),
+                digest,
                 stem: summary_stem(item),
             };
             Some((item.clone(), files))
@@ -1138,6 +1075,61 @@ mod tests {
         );
     }
 
+    /// Each item of a group with `summary=true` gets the digest of the access
+    /// text of its group and the stem of its own text. An item of a group
+    /// with `summary=false` gets no summary files.
+    #[test]
+    fn the_summary_files_of_each_item() {
+        let config = RepoConfig::parse(&format!(
+            "{CORE}collection-id=own.id\n\
+             [ex-ostrya client \"a\"]\nauth=ssh:u;anonymous;tls:t\n\
+             allow=r:a/**;rw:@c.d:**;r:@own.id:b\ndeny=a/secret;@c.d:x\nsummary=true\n\
+             [ex-ostrya client \"b\"]\nauth=ssh:v;net:10.0.0.0/8\nallow=r:**\nsummary=true\n\
+             [ex-ostrya client \"c\"]\nauth=ssh:ci\nallow=r:**\n"
+        ))
+        .unwrap();
+        let access = read(&config).unwrap();
+        let groups = access.groups();
+        let files = summary_digests(groups, &index(groups), Some("own.id"));
+        let got: BTreeMap<String, (String, String)> = files
+            .into_iter()
+            .map(|(item, files)| (item.to_string(), (files.digest.to_hex(), files.stem)))
+            .collect();
+        let a = "a35d1510ade4c75135840ebd7a814d00c2ec6d4b8d7f1e50cf6e3d6861e6a5c7";
+        let b = "832513f1fec8a25366be58392d28dafd2bfad0c4b235ec0f0fe864f22663c8a5";
+        let want: BTreeMap<String, (String, String)> = [
+            (
+                "anonymous",
+                a,
+                "2f183a4e64493af3f377f745eda502363cd3e7ef6e4d266d444758de0a85fcc8",
+            ),
+            (
+                "net:10.0.0.0/8",
+                b,
+                "61136f23cc1b82800a49c84b4b6f044475ec4099fe8ce8f3a8bfd6ed17cdd0cc",
+            ),
+            (
+                "ssh:u",
+                a,
+                "643181c1b251bde6c3e3a3ef768efa50148f9e5b0cd907ad24e27a7c882ce165",
+            ),
+            (
+                "ssh:v",
+                b,
+                "bbbc0225ad766704cf99e1e2ca135fb27babe1d1a5195a9923501b4c91a2cc84",
+            ),
+            (
+                "tls:t",
+                a,
+                "cb6e6086d39f5feb1012154102a7f17f1e77d75d3548b829c6608ccf903dc371",
+            ),
+        ]
+        .into_iter()
+        .map(|(item, digest, stem)| (item.to_owned(), (digest.to_owned(), stem.to_owned())))
+        .collect();
+        assert_eq!(got, want);
+    }
+
     /// An item of the own collection id gives the digest of the same item
     /// with no `@ID:`.
     #[test]
@@ -1486,6 +1478,246 @@ mod tests {
                 "[::1]:81".parse().unwrap()
             ])
         );
+    }
+
+    /// Each refusal of a client value has its exact text and its error
+    /// variant, and the first error in the read order wins.
+    #[test]
+    fn the_client_refusals_keep_their_texts() {
+        const G: &str = "[ex-ostrya client \"c\"]";
+        let forms = "the item is anonymous, tls:*, tls:NAME, tls-sha256:HEX, \
+                     token-sha256:HEX, basic-sha256:USER:HEX, ssh:NAME, or net:CIDR";
+        let needs_auth = format!("{G} needs auth, a list of one or more items");
+        let tls_item = format!(
+            "{G} holds tls-accept-claim, and has no tls:*, tls:NAME, or tls-sha256:HEX item"
+        );
+        let invalid: Vec<(&str, String)> = vec![
+            (
+                "collection=x\n",
+                format!(
+                    "{G} holds the removed key 'collection'; an allow item or a deny item \
+                     names the refs of a collection as @ID:PATTERN"
+                ),
+            ),
+            (
+                "auth=anonymous\nzzz=1\n",
+                format!("{G} holds the unknown key 'zzz'"),
+            ),
+            ("", needs_auth.clone()),
+            ("auth=\n", needs_auth.clone()),
+            (
+                "auth=bogus\n",
+                format!("malformed {G} auth item 'bogus': {forms}"),
+            ),
+            ("auth=;\n", format!("malformed {G} auth item '': {forms}")),
+            (
+                "auth=anonymous\nallow=R:a\n",
+                format!(
+                    "malformed {G} allow item 'R:a': the modes are one or more of r, w, c, \
+                     t, and d"
+                ),
+            ),
+            (
+                "auth=anonymous\nallow=rr:a\n",
+                format!("malformed {G} allow item 'rr:a': each mode occurs at most one time"),
+            ),
+            (
+                "auth=anonymous\ndeny=@a.b\n",
+                format!(
+                    "malformed {G} deny item '@a.b': a collection id is @ID: before the pattern"
+                ),
+            ),
+            (
+                "auth=anonymous\ndeny=@fresh:a\n",
+                format!(
+                    "malformed {G} deny item '@fresh:a': the collection id fails the \
+                     collection-id rule"
+                ),
+            ),
+            ("auth=anonymous\ntls-accept-claim=true\n", tls_item.clone()),
+            (
+                "auth=tls:*\ntls-accept-claim=true\nsummary=true\n",
+                format!(
+                    "{G} sets tls-accept-claim=true and summary=true; the claims of a client \
+                     certificate cannot give the refs of a summary"
+                ),
+            ),
+            (
+                "auth=anonymous\nverify=trust:u\n",
+                format!("{G} verify=trust:u names no [ex-ostrya trust \"u\"] group"),
+            ),
+            (
+                "auth=anonymous\nverify=remote:origin\n",
+                format!(
+                    "malformed {G} verify value 'remote:origin': the remote:NAME form is \
+                     removed; name a trust group with trust:NAME"
+                ),
+            ),
+            (
+                "auth=anonymous\nverify=off\n",
+                format!(
+                    "malformed {G} verify value 'off': the value is trust:NAME; leave out \
+                     the key for no verification"
+                ),
+            ),
+            (
+                "auth=anonymous\nverify=trust:\n",
+                format!(
+                    "malformed {G} verify value 'trust:': the value is trust:NAME; leave out \
+                     the key for no verification"
+                ),
+            ),
+            (
+                "auth=anonymous\nallow-unsigned=false\n",
+                format!("{G} sets allow-unsigned=false, which needs verify"),
+            ),
+            (
+                "auth=anonymous\nsign=\n",
+                format!("{G} sign is empty; remove the key or name a key group"),
+            ),
+            (
+                "auth=anonymous\nsign=k;c\n",
+                format!(
+                    "{G} sign names the key group 'c', and no [ex-ostrya key \"c\"] group \
+                     exists"
+                ),
+            ),
+            (
+                "auth=anonymous\nsign=;\n",
+                format!(
+                    "{G} sign names the key group '', and no [ex-ostrya key \"\"] group exists"
+                ),
+            ),
+            // The first error in the read order wins.
+            (
+                "zzz=1\ncollection=x\n",
+                format!(
+                    "{G} holds the removed key 'collection'; an allow item or a deny item \
+                     names the refs of a collection as @ID:PATTERN"
+                ),
+            ),
+            (
+                "zzz=1\nauth=;\n",
+                format!("{G} holds the unknown key 'zzz'"),
+            ),
+            (
+                "allow=R:a\nauth=bogus\n",
+                format!("malformed {G} auth item 'bogus': {forms}"),
+            ),
+            (
+                "auth=anonymous\ndeny=@a.b\nallow=R:a\n",
+                format!(
+                    "malformed {G} allow item 'R:a': the modes are one or more of r, w, c, \
+                     t, and d"
+                ),
+            ),
+            ("auth=anonymous\ntls-accept-claim=maybe\n", tls_item),
+            (
+                "auth=anonymous\nverify=off\nallow-unsigned=false\nsign=\n",
+                format!(
+                    "malformed {G} verify value 'off': the value is trust:NAME; leave out \
+                     the key for no verification"
+                ),
+            ),
+            (
+                "auth=anonymous\nsign=\nallow-unsigned=false\n",
+                format!("{G} sets allow-unsigned=false, which needs verify"),
+            ),
+        ];
+        for (keys, message) in &invalid {
+            assert_eq!(
+                refused(client(
+                    keys,
+                    "[ex-ostrya trust \"t\"]\n[ex-ostrya key \"k\"]\n"
+                )),
+                *message,
+                "{keys:?}"
+            );
+        }
+        assert_eq!(
+            refused(try_access(
+                "[ex-ostrya client \"a\"]\nauth=ssh:x;anonymous\n\
+                 [ex-ostrya client \"b\"]\nauth=ssh:y;anonymous;ssh:x\n"
+            )),
+            "[ex-ostrya client \"a\"] and [ex-ostrya client \"b\"] both carry the item ssh:x; \
+             one client group carries each item"
+        );
+        let core: &[(&str, &str)] = &[
+            ("auth=a\\q\n", "keyfile: invalid escape '\\q'"),
+            (
+                "auth=anonymous\nallow=a\\\n",
+                "keyfile: value ends with a lone backslash",
+            ),
+            (
+                "auth=anonymous\ndeny=a\\q\n",
+                "keyfile: invalid escape '\\q'",
+            ),
+            (
+                "auth=tls:*\ntls-accept-claim=yes\n",
+                "keyfile: value 'yes' for ex-ostrya client \"c\".tls-accept-claim is not a \
+                 boolean",
+            ),
+            (
+                "auth=anonymous\nsummary=yes\nverify=off\n",
+                "keyfile: value 'yes' for ex-ostrya client \"c\".summary is not a boolean",
+            ),
+            (
+                "auth=anonymous\nverify=trust:\\q\n",
+                "keyfile: invalid escape '\\q'",
+            ),
+            (
+                "auth=anonymous\nverify=trust:t\nallow-unsigned=maybe\nsign=\n",
+                "keyfile: value 'maybe' for ex-ostrya client \"c\".allow-unsigned is not a \
+                 boolean",
+            ),
+            (
+                "auth=anonymous\nsign=k\\q\n",
+                "keyfile: invalid escape '\\q'",
+            ),
+            (
+                "auth=anonymous\nsign=k\nallow-privileged=yes\ndisable-verify-bindings=yes\n",
+                "keyfile: value 'yes' for ex-ostrya client \"c\".allow-privileged is not a \
+                 boolean",
+            ),
+            (
+                "auth=anonymous\ndisable-verify-bindings=on\n",
+                "keyfile: value 'on' for ex-ostrya client \"c\".disable-verify-bindings is \
+                 not a boolean",
+            ),
+        ];
+        for (keys, message) in core {
+            let err = client(keys, "[ex-ostrya trust \"t\"]\n[ex-ostrya key \"k\"]\n").unwrap_err();
+            assert!(matches!(err, Error::Core(_)), "{keys:?}: {err}");
+            assert_eq!(err.to_string(), *message, "{keys:?}");
+        }
+        // An empty `sign` wins over a bad `allow-privileged`.
+        let message = refused(client("auth=anonymous\nsign=\nallow-privileged=yes\n", ""));
+        assert_eq!(
+            message,
+            format!("{G} sign is empty; remove the key or name a key group")
+        );
+    }
+
+    /// A repeated client key and white space around a value read as before.
+    #[test]
+    fn a_repeated_client_key_and_white_space_read_as_before() {
+        let extra = "[ex-ostrya trust \"t\"]\n[ex-ostrya key \"a\"]\n";
+        let group = client(
+            "auth= ssh:a\nsummary=true\nsummary=false\nsign=a;a;\nallow-privileged = 1\n",
+            extra,
+        )
+        .unwrap();
+        assert_eq!(group.auth(), [AuthItem::Ssh("a".into())]);
+        assert!(!group.summary());
+        assert_eq!(group.sign(), ["a"]);
+        assert!(group.allow_privileged());
+        assert_eq!(
+            refused(client("auth=anonymous\nverify=trust:t \n", extra)),
+            "[ex-ostrya client \"c\"] verify=trust:t  names no [ex-ostrya trust \"t \"] group"
+        );
+        let group = client("auth=anonymous\nallow=a;a\ndeny=b;b\n", extra).unwrap();
+        assert_eq!(group.rules().local.allow.len(), 2);
+        assert_eq!(group.rules().local.deny.len(), 2);
     }
 
     /// The trust group of `verify` and the key groups of `sign` and

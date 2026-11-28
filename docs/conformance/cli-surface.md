@@ -877,25 +877,35 @@ file as it stands.
 The port checks the edited document before it writes it, with
 `RepoConfig::from_keyfile` and `RepoConfig::check`. The check parses the value
 of each key of `[core]`, `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, each
-`[remote "NAME"]` group, and `[ex-ostrya server]` that the file sets. It also
-refuses a `gc-weak-references` list with no positive entry, a
-`mirrored-collection-ids` that holds the `collection-id` of the remote, and a
-key of `[ex-ostrya server]` that the port does not define. The check reads
-the `config` document alone. It does not check the remote groups of the
-`.conf` files of the remotes directory. A refusal exits 1 and writes nothing.
-Outside `[ex-ostrya server]`, the check does not read a key that the port
-does not define. It does not read a group whose name starts with `ex-` that
-the port does not define, or the groups `[ex-ostrya client "NAME"]`,
-`[ex-ostrya trust "NAME"]`, and `[ex-ostrya key "NAME"]`. The port writes such
-a key as given.
+`[remote "NAME"]` group, `[ex-ostrya server]`, and each
+`[ex-ostrya client "NAME"]` group that the file sets. It also refuses a
+`gc-weak-references` list with no positive entry, a `mirrored-collection-ids`
+that holds the `collection-id` of the remote, a key of `[ex-ostrya server]` or
+of a client group that the port does not define, and the removed key
+`collection` of a client group. The check reads the `config` document alone.
+It does not check the remote groups of the `.conf` files of the remotes
+directory. A refusal exits 1 and writes nothing. Outside `[ex-ostrya server]`
+and the client groups, the check does not read a key that the port does not
+define. It does not read a group whose name starts with `ex-` that the port
+does not define, or the groups `[ex-ostrya trust "NAME"]` and
+`[ex-ostrya key "NAME"]`. The port writes such a key as given.
 
-In `[ex-ostrya server]`, the check gives the texts of the reader of the group,
-which `ostrya serve`, `ostrya receive`, and `ostrya send` use at start. These
-checks of the reader stay out of `config set` and `config unset`: the refusal
-of a group name that starts with `ex-ostrya ` and has no known form, the check
-that each name of `sign-summary` names an `[ex-ostrya key "NAME"]` group, and
-the rules between the server keys that the start of `ostrya serve` checks, for
-example `tls-key` with no `tls-cert`.
+In `[ex-ostrya server]` and in a client group, the check gives the texts of
+the reader of the groups, which `ostrya serve`, `ostrya receive`, and `ostrya
+send` use at start. These checks of the reader stay out of `config set` and
+`config unset`:
+
+- the refusal of a group name that starts with `ex-ostrya ` and has no known
+  form, and of a quoted name with a control character;
+- the check that each name of `sign-summary` and of `sign` names an
+  `[ex-ostrya key "NAME"]` group, and that `verify` names an
+  `[ex-ostrya trust "NAME"]` group;
+- the rules between the server keys that the start of `ostrya serve` checks,
+  for example `tls-key` with no `tls-cert`;
+- the rules of a client group: `auth` holds one or more items, no auth item
+  is in two client groups, `tls-accept-claim` needs a `tls:*`, `tls:NAME`, or
+  `tls-sha256:HEX` item, `tls-accept-claim=true` refuses `summary=true`, and
+  `allow-unsigned=false` needs `verify`.
 
 The port refuses each value that the tool refuses at `config set`, except
 `core.parent` (`cli-behavior.md`, "`config set` and `config unset`"). The port
@@ -950,6 +960,20 @@ The divergences:
   server.parallel-uploads' 32` gives `error: invalid format: [ex-ostrya
   server] parallel-uploads is 32; the value is 1 to 31` in the port. The tool
   does not read the group.
+- The port refuses an unknown key of a group `[ex-ostrya client "NAME"]` at
+  exit 1, and the tool writes it at exit 0. `config set 'ex-ostrya client
+  "c".zzz' 1` and `config --group='ex-ostrya client "c"' set zzz 1` give
+  `error: invalid format: [ex-ostrya client "c"] holds the unknown key 'zzz'`
+  in the port and write nothing. The tool writes `[ex-ostrya client "c"]` with
+  `zzz=1`. The port also refuses the removed key `collection` of a client
+  group, which the tool writes. Such a key in the file blocks each `config
+  set` and `config unset` in the port, except the `unset` of the key.
+- The port refuses a bad value of a key of a client group at exit 1, and the
+  tool writes it at exit 0. For example, `config set 'ex-ostrya client
+  "c".auth' bogus` gives `error: invalid format: malformed [ex-ostrya client
+  "c"] auth item 'bogus': the item is anonymous, tls:*, tls:NAME,
+  tls-sha256:HEX, token-sha256:HEX, basic-sha256:USER:HEX, ssh:NAME, or
+  net:CIDR` in the port. The tool does not read the group.
 - The open of the tool checks some keys of the file. Over a bad value of
   such a key, the tool refuses each `config` command at the open, at exit 1,
   with `error: opening repo:` and the reason, and it repairs no such key.
@@ -1023,7 +1047,13 @@ rules. In summary:
 - A known key that the file does not set prints its default, also when the
   file does not hold the group. For example, `archive.zlib-level` prints
   `6`. A key with no default exits 1 with `error: Key file does not have key
-  “K” in group “G”`. The keys of `[ex-ostrya server]` have no default.
+  “K” in group “G”`. The keys of `[ex-ostrya server]` have no default. In a
+  client group, `allow` and `deny` print an empty line, the booleans other
+  than `allow-unsigned` print `false`, and `auth`, `verify`, and `sign` have
+  no default. `allow-unsigned` prints `true` without `verify` and `false`
+  with it. A client group that the file does not hold exits 1 with the text
+  of an absent group, also the implicit group `anonymous`, and so does a
+  client group with a name that is empty or holds `"`.
 - The value includes the overrides of the repository handle. For the system
   repository with no `--remotes-config-dir`, `core.add-remotes-config-dir`
   prints `true` when `config` does not set it.

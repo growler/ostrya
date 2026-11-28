@@ -32,6 +32,14 @@ ostrya::config_group! {
     }
 }
 
+ostrya::config_group! {
+    /// `[ex-debles lock]`
+    pub group lock = "ex-debles lock", closed {
+        /// The owner of the lock.
+        Owner: Option<String> = "owner";
+    }
+}
+
 /// A value whose text the type gives as it holds it, with no escape.
 #[derive(Debug, Clone)]
 pub struct RawText {
@@ -170,6 +178,46 @@ fn a_bad_value_names_the_group_and_the_key() {
             .to_string(),
         "invalid format: [ex-debles image \"x\"] has no arch"
     );
+}
+
+/// The closed check of a user group refuses an unknown key with the text
+/// of the closed groups of the port. It does nothing for an open group, and
+/// `RepoConfig::check` does not run it.
+#[test]
+fn the_closed_check_of_a_user_group_refuses_an_unknown_key() {
+    let cfg = RepoConfig::parse(&format!(
+        "{BASE}[ex-debles]\nzzz=1\n\
+         [ex-debles image \"base\"]\narch=amd64\n\
+         [ex-debles image \"extra\"]\narch=arm64\nsize=9\nzzz=1\n\
+         [ex-debles lock]\nowner=me\nyyy=2\n"
+    ))
+    .unwrap();
+    cfg.check().unwrap();
+    cfg.refuse_unknown_keys::<debles::Group>().unwrap();
+    assert_eq!(
+        cfg.refuse_unknown_keys::<image::Group>()
+            .unwrap_err()
+            .to_string(),
+        "invalid format: [ex-debles image \"extra\"] holds the unknown key 'size'"
+    );
+    assert_eq!(
+        cfg.refuse_unknown_keys::<lock::Group>()
+            .unwrap_err()
+            .to_string(),
+        "invalid format: [ex-debles lock] holds the unknown key 'yyy'"
+    );
+    let base = cfg.section::<image::Group>("base").unwrap();
+    base.refuse_unknown_keys().unwrap();
+    let extra = cfg.section::<image::Group>("extra").unwrap();
+    let err = extra.refuse_unknown_keys().unwrap_err();
+    assert!(matches!(err, Error::InvalidFormat(_)), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "invalid format: [ex-debles image \"extra\"] holds the unknown key 'size'"
+    );
+    let cfg = RepoConfig::parse(BASE).unwrap();
+    cfg.refuse_unknown_keys::<image::Group>().unwrap();
+    cfg.refuse_unknown_keys::<lock::Group>().unwrap();
 }
 
 #[test]

@@ -66,7 +66,8 @@
 //! the same as `PATTERN`. [`NamespaceRules`] holds the items of each
 //! namespace.
 //!
-//! [`ServerSettings`] lists the keys of `[ex-ostrya server]`, and
+//! [`config::client`](crate::config::client) holds the key types of a client
+//! group. [`ServerSettings`] lists the keys of `[ex-ostrya server]`, and
 //! [`config::server`](crate::config::server) holds their key types.
 //!
 //! # Checks
@@ -75,7 +76,9 @@
 //! `ex-ostrya ` and has no shape of a known group, and a key that a client
 //! group or the server group does not take. It reads each key of the server
 //! group through its key type of [`config::server`](crate::config::server),
-//! with the errors of the key type. It refuses `[ex-ostrya receive]`
+//! and each key of a client group through its key type of
+//! [`config::client`](crate::config::client), with the errors of the key
+//! type. It refuses `[ex-ostrya receive]`
 //! and `[ex-ostrya receive "PATTERN"]` with a message that names
 //! `[ex-ostrya client "NAME"]`. It refuses the key `collection` of a client
 //! group with a message that names `@ID:PATTERN`. It also refuses the config
@@ -203,13 +206,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 pub use claim::{Claim, ClaimError, ClaimRule, Claims, MAX_CLAIMS};
-pub(crate) use item::parse_net;
 pub use item::{AuthItem, IpNet};
+pub(crate) use item::{parse_item, parse_net};
 pub use read::ReadAccess;
 pub(crate) use read::reads;
 #[cfg(feature = "receive")]
 pub(crate) use reader::{Group, classify};
 pub use rights::{AccessModes, AccessRules, AllowItem, NamespaceRules};
+pub(crate) use rights::{parse_allow_item, parse_deny_item};
 
 use ostrya_core::Checksum;
 
@@ -732,7 +736,10 @@ impl ClientAccess {
     ///
     /// The call reads each key of `[ex-ostrya server]` through its key type
     /// of [`config::server`](crate::config::server), after the check that
-    /// the group holds no other key. It gives a value of `tls-cert`,
+    /// the group holds no other key. It reads each key of a client group
+    /// through its key type of [`config::client`](crate::config::client),
+    /// after the checks that the group holds no key `collection` and no
+    /// other key that the group does not take. It gives a value of `tls-cert`,
     /// `tls-key`, or `tls-client-ca` as a [`ServerFile::Config`] path, and
     /// reads no file. It records the names of the `[ex-ostrya trust "NAME"]`
     /// and `[ex-ostrya key "NAME"]` groups, for the checks of `verify`,

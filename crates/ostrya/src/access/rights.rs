@@ -176,7 +176,7 @@ fn parse_allow(text: &str) -> std::result::Result<AllowItem, String> {
 ///
 /// The text splits at the first `:` when the text before it does not start
 /// with `@`. Then `@ID:` splits at the first `:` after the `@`.
-pub(super) fn parse_allow_item(
+pub(crate) fn parse_allow_item(
     text: &str,
 ) -> std::result::Result<(Option<String>, AllowItem), String> {
     let (modes, rest) = match text.split_once(':') {
@@ -193,7 +193,7 @@ pub(super) fn parse_allow_item(
 /// Parses a deny item of a client group or of a claim, `PATTERN` or
 /// `@ID:PATTERN`. The result holds the collection id of an item with `@ID:`.
 /// The error is the reason.
-pub(super) fn parse_deny_item(
+pub(crate) fn parse_deny_item(
     text: &str,
 ) -> std::result::Result<(Option<String>, RefPattern), String> {
     let (id, pattern) = split_collection(text)?;

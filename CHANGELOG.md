@@ -126,6 +126,37 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   item and of a malformed value. A typed read gives the text `malformed
   [GROUP] KEY item 'TEXT': WHY` or `malformed [GROUP] KEY value 'TEXT':
   WHY`.
+- Breaking: `RepoConfig::check` also checks each `[ex-ostrya client
+  "NAME"]` group, after `[ex-ostrya server]`, in the order of the file. It
+  refuses the removed key `collection`, a key that the group does not
+  define with `[ex-ostrya client "NAME"] holds the unknown key 'KEY'`, and
+  a bad value of a client key, with the texts of
+  `ClientAccess::from_config`. It does not check the group name, the trust
+  group of `verify`, the key groups of `sign`, or the rules of
+  `ClientAccess::from_config` between the keys and between the groups.
+- Breaking: `ClientAccess::from_config` refuses `verify=remote:NAME` of a
+  client group with the text `malformed [ex-ostrya client "NAME"] verify
+  value 'remote:NAME': the remote:NAME form is removed; name a trust group
+  with trust:NAME`.
+- `config::client` holds one key type for each key of `[ex-ostrya client
+  "NAME"]`. `ClientAccess::from_config` reads the client groups through
+  these key types. `Section::<config::client::Group>::allow_unsigned` gives
+  the value in effect of `allow-unsigned`: the value of the file, else
+  `true` without `verify` and `false` with it.
+- The new value types `config::AuthItems`, `config::AllowItems`,
+  `config::DenyItems`, and `config::TrustRef` hold the checked values of
+  `auth`, `allow`, `deny`, and `verify`. `sign` takes
+  `config::KeyGroupNames`, as `sign-summary`.
+- `config::trust::Group` is the marker type of `[ex-ostrya trust "NAME"]`.
+  `config::TrustRef` holds a `GroupRef` of it, and `RepoConfig::resolve`
+  gives the section of the trust group.
+- `Section::refuse_unknown_keys` and `RepoConfig::refuse_unknown_keys`
+  refuse a key that a closed group does not define, with the text `[GROUP]
+  holds the unknown key 'KEY'`. They check nothing for an open group. A
+  library user calls them for a closed group of its own. They check against
+  the key list of the group alone, so they give this text also for the
+  removed key `collection` of a client group, for which `RepoConfig::check`
+  gives the removed-key text.
 
 ### CLI
 
@@ -182,6 +213,23 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   blocks each `config set` and `config unset`, except the one that
   repairs it. `config get --effective` of a server key that `config` does
   not set gives the text of a missing key.
+- Breaking: `config set` and `config unset` refuse an unknown key of an
+  `[ex-ostrya client "NAME"]` group, its removed key `collection`, and a bad
+  value of a client key, exit 1, and write nothing. The `ostree` command
+  writes them. For example, `config set 'ex-ostrya client "c".zzz' 1` gives
+  `error: invalid format: [ex-ostrya client "c"] holds the unknown key
+  'zzz'`. Such a key or value in the file blocks each `config set` and
+  `config unset`, except the one that repairs it.
+- `config get --effective` reads the keys of a client group. `allow` and
+  `deny` print an empty line, the booleans print `false`, and
+  `allow-unsigned` prints `true` without `verify` and `false` with it, when
+  `config` does not set them. `auth`, `verify`, and `sign` have no default.
+  A client group that `config` does not hold gives the text of a missing
+  group.
+- `serve`, `receive`, and `send` refuse `verify=remote:NAME` of a client
+  group with a new text: `malformed [ex-ostrya client "NAME"] verify value
+  'remote:NAME': the remote:NAME form is removed; name a trust group with
+  trust:NAME`.
 
 ## [0.16.0] - 2026-11-26
 

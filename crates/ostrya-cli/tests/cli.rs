@@ -17836,6 +17836,188 @@ fn config_get_effective_reads_the_server_keys() {
     );
 }
 
+/// `config set` refuses an unknown key of `[ex-ostrya client "NAME"]` and a
+/// bad value of a client key, and writes nothing. It writes a valid client
+/// key, also a value that the start checks of the client groups refuse.
+#[test]
+fn config_set_checks_the_client_groups() {
+    let tmp = TmpDir::new("config-set-client");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let unknown = "invalid format: [ex-ostrya client \"c\"] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "ex-ostrya client \"c\".zzz", "1"], unknown);
+    assert_config_refused(
+        &repo,
+        &["--group=ex-ostrya client \"c\"", "set", "zzz", "1"],
+        unknown,
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "auth",
+            "bogus",
+            "invalid format: malformed [ex-ostrya client \"c\"] auth item 'bogus': the item \
+             is anonymous, tls:*, tls:NAME, tls-sha256:HEX, token-sha256:HEX, \
+             basic-sha256:USER:HEX, ssh:NAME, or net:CIDR",
+        ),
+        (
+            "allow",
+            "R:a",
+            "invalid format: malformed [ex-ostrya client \"c\"] allow item 'R:a': the modes \
+             are one or more of r, w, c, t, and d",
+        ),
+        (
+            "deny",
+            "@a.b",
+            "invalid format: malformed [ex-ostrya client \"c\"] deny item '@a.b': a \
+             collection id is @ID: before the pattern",
+        ),
+        (
+            "verify",
+            "off",
+            "invalid format: malformed [ex-ostrya client \"c\"] verify value 'off': the \
+             value is trust:NAME; leave out the key for no verification",
+        ),
+        (
+            "verify",
+            "remote:origin",
+            "invalid format: malformed [ex-ostrya client \"c\"] verify value \
+             'remote:origin': the remote:NAME form is removed; name a trust group with \
+             trust:NAME",
+        ),
+        (
+            "sign",
+            "",
+            "invalid format: [ex-ostrya client \"c\"] sign is empty; remove the key or name \
+             a key group",
+        ),
+        (
+            "summary",
+            "yes",
+            "keyfile: value 'yes' for ex-ostrya client \"c\".summary is not a boolean",
+        ),
+        (
+            "allow-unsigned",
+            "maybe",
+            "keyfile: value 'maybe' for ex-ostrya client \"c\".allow-unsigned is not a \
+             boolean",
+        ),
+    ];
+    for (key, value, message) in cases {
+        let name = format!("ex-ostrya client \"c\".{key}");
+        assert_config_refused(&repo, &["set", &name, value], message);
+    }
+    // The check of `config set` does not apply the start checks of the
+    // client groups: a group with no auth, a reference to a missing group,
+    // and `allow-unsigned=false` with no `verify`.
+    for (key, value) in [
+        ("allow-unsigned", "false"),
+        ("verify", "trust:nosuch"),
+        ("sign", "nosuch"),
+        ("auth", "ssh:ci"),
+        ("allow", "rw:os/**"),
+    ] {
+        let name = format!("ex-ostrya client \"c\".{key}");
+        assert_config_written(&repo, &["set", &name, value]);
+    }
+    let text = config_text(&repo);
+    assert!(
+        text.contains(
+            "[ex-ostrya client \"c\"]\nallow-unsigned=false\nverify=trust:nosuch\nsign=nosuch\n\
+             auth=ssh:ci\nallow=rw:os/**\n"
+        ),
+        "{text}"
+    );
+}
+
+/// `config set` refuses the removed key `collection` of a client group
+/// with the text of the start checks.
+#[test]
+fn config_set_refuses_the_removed_collection_key() {
+    let tmp = TmpDir::new("config-set-client-collection");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    assert_config_refused(
+        &repo,
+        &["set", "ex-ostrya client \"c\".collection", "a.b"],
+        "invalid format: [ex-ostrya client \"c\"] holds the removed key 'collection'; an \
+         allow item or a deny item names the refs of a collection as @ID:PATTERN",
+    );
+}
+
+/// An unknown key of a client group in the file blocks each `config set`
+/// and `config unset`, and the `unset` of the key repairs the file.
+#[test]
+fn config_set_is_blocked_by_an_unknown_client_key() {
+    let tmp = TmpDir::new("config-set-client-blocked");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[ex-ostrya client \"c\"]\nauth=anonymous\nzzz=1\n");
+    let message = "invalid format: [ex-ostrya client \"c\"] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "core.locking", "false"], message);
+    assert_config_refused(&repo, &["unset", "nogroup.k"], message);
+    assert_config_written(&repo, &["unset", "ex-ostrya client \"c\".zzz"]);
+    assert!(!config_text(&repo).contains("zzz"));
+    assert_config_written(&repo, &["set", "core.locking", "false"]);
+}
+
+/// `config get --effective` prints the canonical text of a client key that
+/// the file sets, the default of a client key that the file does not set,
+/// and the value in effect of `allow-unsigned`. A key with no default and a
+/// group that the file does not hold give the texts of `config get`.
+#[test]
+fn config_get_effective_reads_the_client_keys() {
+    let tmp = TmpDir::new("config-effective-client");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya client \"anonymous\".auth"],
+        &no_group_text("ex-ostrya client \"anonymous\""),
+    );
+    append_config(
+        &repo,
+        "\n[ex-ostrya client \"c\"]\nauth=ssh:a;ssh:a\nsummary=1\nverify=trust:t\nzzz=a\\sb\n\
+         [ex-ostrya client \"d\"]\nallow=x\n",
+    );
+    let c = "ex-ostrya client \"c\"";
+    let d = "ex-ostrya client \"d\"";
+    for (key, want) in [
+        ("auth", "ssh:a;\n"),
+        ("summary", "true\n"),
+        ("verify", "trust:t\n"),
+        ("allow", "\n"),
+        ("deny", "\n"),
+        ("tls-accept-claim", "false\n"),
+        ("allow-unsigned", "false\n"),
+        ("allow-privileged", "false\n"),
+        ("disable-verify-bindings", "false\n"),
+        ("zzz", "a b\n"),
+    ] {
+        assert_eq!(
+            get_effective(&repo, &[&format!("{c}.{key}")]),
+            want,
+            "{key}"
+        );
+    }
+    assert_eq!(get_effective(&repo, &[&format!("{d}.allow")]), "r:x;\n");
+    assert_eq!(
+        get_effective(&repo, &[&format!("{d}.allow-unsigned")]),
+        "true\n"
+    );
+    for key in ["auth", "verify", "sign"] {
+        get_effective_refused(&repo, &[&format!("{d}.{key}")], &no_key_text(d, key));
+    }
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya client \"e\".auth"],
+        &no_group_text("ex-ostrya client \"e\""),
+    );
+    append_config(&repo, "[ex-ostrya client \"\"]\nallow=x\n");
+    for key in ["allow", "allow-privileged"] {
+        get_effective_refused(
+            &repo,
+            &[&format!("ex-ostrya client \"\".{key}")],
+            &no_group_text("ex-ostrya client \"\""),
+        );
+    }
+}
+
 /// `remote add` and `remote delete` write the same configuration as the
 /// `ostree` command, and both commands agree on every refusal. The one
 /// divergence is the blank line that `ostree` keeps in its file after it

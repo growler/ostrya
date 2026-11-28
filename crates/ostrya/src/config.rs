@@ -6,12 +6,16 @@
 //!   [`section`](RepoConfig::section), [`sections`](RepoConfig::sections),
 //!   and [`resolve`](RepoConfig::resolve) give the sections of a named group.
 //!   [`check`](RepoConfig::check) checks the value of each key of the port
-//!   that the file sets.
+//!   that the file sets, and refuses an unknown key of a closed group of the
+//!   port. [`refuse_unknown_keys`](RepoConfig::refuse_unknown_keys) refuses
+//!   an unknown key of one closed group.
 //! - The modules [`repo`], [`archive`], [`ex_integrity`], and [`ex_ostrya`]
 //!   hold one key type for each key that the port reads in `[core]`,
 //!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`. The module [`remote`]
-//!   holds the key types of `[remote "NAME"]`, and the module [`server`]
-//!   holds the key types of `[ex-ostrya server]`.
+//!   holds the key types of `[remote "NAME"]`, the module [`server`] holds
+//!   the key types of `[ex-ostrya server]`, and the module [`client`] holds
+//!   the key types of `[ex-ostrya client "NAME"]`. The module [`trust`]
+//!   holds the marker type of `[ex-ostrya trust "NAME"]`.
 //! - [`Key`], [`Group`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait of
 //!   a group of a library user.
@@ -22,7 +26,9 @@
 //!   [`KeyringPaths`], and [`CollectionIdList`] hold a checked value. The
 //!   value types [`ListenAddrs`], [`TrustedNets`], [`HeaderName`],
 //!   [`PemPath`], [`PositiveInt`], [`UploadStreams`], and [`KeyGroupNames`]
-//!   hold a checked value of [`server`].
+//!   hold a checked value of [`server`]. The value types [`AuthItems`],
+//!   [`AllowItems`], [`DenyItems`], and [`TrustRef`] hold a checked value of
+//!   [`client`], and so does [`KeyGroupNames`].
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
@@ -152,15 +158,16 @@ pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 pub use section::{GroupRef, Lookup, Section};
-pub(crate) use section::{lookup_text, read_file, refuse_unknown_keys};
+pub(crate) use section::{lookup_text, read_file, refuse_unknown_keys, section_name};
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
-    CollectionIdList, CollectionIdValue, ConfigPath, FreeSpacePercent, HeaderName, KeyGroupNames,
-    KeyringPaths, ListenAddrs, LockTimeout, PemPath, PositiveInt, RemotesConfigPath, TrustedNets,
-    UploadStreams, Value, ValueError, decode_bool, decode_integer, decode_string,
-    decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
+    AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems,
+    FreeSpacePercent, HeaderName, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
+    PositiveInt, RemotesConfigPath, TrustRef, TrustedNets, UploadStreams, Value, ValueError,
+    decode_bool, decode_integer, decode_string, decode_string_list, encode_bool, encode_integer,
+    encode_string, encode_string_list,
 };
 
 const CORE: &str = "core";
@@ -490,6 +497,139 @@ crate::__config_group! {
         /// [`Error::Core`] if the value holds a malformed escape sequence.
         /// The read does not check that a key group of a name exists.
         SignSummary: Option<KeyGroupNames> = "sign-summary";
+    }
+}
+
+crate::__config_group! {
+    @builtin
+    /// The keys of the `[ex-ostrya client "NAME"]` group. Each key of the
+    /// group is an ostrya extension.
+    ///
+    /// A client group states how a client of a server authenticates, the
+    /// rights of the client on the refs, how the server verifies the commits
+    /// of the client, and the keys that sign them.
+    /// [`ClientGroup`](crate::access::ClientGroup) states the use of each key.
+    ///
+    /// The group is closed: [`RepoConfig::check`] and
+    /// [`ClientAccess::from_config`] refuse a key that the group does not
+    /// list. They also refuse the key `collection` with a message that names
+    /// the form `@ID:PATTERN` of an allow item and a deny item.
+    /// [`ClientAccess::from_config`] also applies the rules that need more
+    /// than the value of one key: the references of
+    /// [`Verify`](client::Verify) and [`Sign`](client::Sign) to other groups,
+    /// a group with no auth item, an auth item that two groups carry, and the
+    /// rules between the keys of a group.
+    ///
+    /// [`ClientAccess::from_config`]: crate::access::ClientAccess::from_config
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{RepoConfig, client};
+    ///
+    /// let cfg = RepoConfig::parse(
+    ///     "[core]\nrepo_version=1\nmode=archive-z2\n\
+    ///      [ex-ostrya client \"ci\"]\nauth=ssh:ci\nallow=rw:os/**\nverify=trust:ci\n\
+    ///      [ex-ostrya trust \"ci\"]\n",
+    /// )?;
+    /// let ci = cfg.section::<client::Group>("ci").unwrap();
+    /// assert_eq!(ci.get::<client::Auth>()?.items().len(), 1);
+    /// let trust = ci.get::<client::Verify>()?.unwrap();
+    /// assert_eq!(cfg.resolve(trust.group())?.name(), "ci");
+    /// assert!(!ci.allow_unsigned()?);
+    /// assert!(!ci.get::<client::Summary>()?);
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub group client = named "ex-ostrya client", closed {
+        /// The authentication items of the group.
+        ///
+        /// The key is required. A read gives [`Error::InvalidFormat`] if an
+        /// item is not an authentication item or if the key is absent, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        /// The value type accepts an empty list, and
+        /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+        /// refuses it.
+        Auth: AuthItems = "auth", required;
+        /// The allow items of the group.
+        ///
+        /// The default is the empty list. A read gives
+        /// [`Error::InvalidFormat`] if an item is malformed, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        Allow: AllowItems = "allow", default AllowItems::default();
+        /// The deny items of the group.
+        ///
+        /// The default is the empty list. A read gives the errors of
+        /// [`Allow`].
+        Deny: DenyItems = "deny", default DenyItems::default();
+        /// `true` if the server reads the claims of the client certificate.
+        ///
+        /// The default is `false`. A read gives [`Error::Core`] if the value
+        /// is not a boolean.
+        TlsAcceptClaim: bool = "tls-accept-claim", default false;
+        /// The trust group that verifies the new commits of a push.
+        ///
+        /// The key has no default. Without the key, the group verifies no
+        /// signature. A read gives [`Error::InvalidFormat`] if the value is
+        /// not `trust:NAME`, and [`Error::Core`] if the value holds a
+        /// malformed escape sequence. The read does not check that the
+        /// trust group exists.
+        Verify: Option<TrustRef> = "verify";
+        /// `true` if the server accepts a new commit with no signature.
+        ///
+        /// The key has no default value of its own.
+        /// [`Section::allow_unsigned`] gives the value in effect: `true`
+        /// without [`Verify`], and `false` with it. A read gives
+        /// [`Error::Core`] if the value is not a boolean.
+        AllowUnsigned: Option<bool> = "allow-unsigned";
+        /// The key groups that sign the new commits of a push and the server
+        /// commits of the group.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the list is empty, and [`Error::Core`] if the value holds a
+        /// malformed escape sequence. The read does not check that a key
+        /// group of a name exists.
+        Sign: Option<KeyGroupNames> = "sign";
+        /// `true` if a session on a `bare` repository accepts the setuid and
+        /// setgid bits and the privileged extended attributes.
+        ///
+        /// The default is `false`. A read gives [`Error::Core`] if the value
+        /// is not a boolean.
+        AllowPrivileged: bool = "allow-privileged", default false;
+        /// `true` if a push of the group skips the check of
+        /// `ostree.ref-binding`.
+        ///
+        /// The default is `false`. A read gives [`Error::Core`] if the value
+        /// is not a boolean.
+        DisableVerifyBindings: bool = "disable-verify-bindings", default false;
+        /// `true` if each authentication item of the group has a summary.
+        ///
+        /// The default is `false`. A read gives [`Error::Core`] if the value
+        /// is not a boolean.
+        Summary: bool = "summary", default false;
+    }
+}
+
+/// The marker of the `[ex-ostrya trust "NAME"]` group.
+///
+/// A trust group holds the trusted keys that verify the commits of a client
+/// group or of a remote. The value of [`client::Verify`] is a
+/// [`GroupRef`] of this group, and [`RepoConfig::resolve`] gives its
+/// section. The group is open, and the module defines no key type, so a
+/// [`Section`] of the group gives no typed read.
+pub mod trust {
+    /// The marker type of the group `[ex-ostrya trust "NAME"]`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Group;
+
+    impl crate::config::sealed::Sealed for Group {}
+
+    impl crate::config::Group for Group {
+        const NAME: &'static str = "ex-ostrya trust";
+        const NAMED: bool = true;
+        const CLOSED: bool = false;
+        const KEYS: &'static [&'static str] = &[];
+        const OVERRIDABLE: &'static [&'static str] = &[];
+        const SETTABLE: &'static [&'static str] = &[];
     }
 }
 
@@ -951,7 +1091,8 @@ crate::__config_group! {
 ///   `[ex-ostrya client "NAME"]`: the access of the clients of a server, and
 ///   the keys that verify and sign the commits that it receives.
 ///   [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
-///   reads `[ex-ostrya server]` and the `[ex-ostrya client "NAME"]` groups.
+///   reads `[ex-ostrya server]` through the keys of [`server`], and the
+///   `[ex-ostrya client "NAME"]` groups through the keys of [`client`].
 ///   Under the `receive` feature, `ReceivePolicies::from_config` also reads
 ///   the `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]` groups.
 ///
@@ -969,7 +1110,8 @@ crate::__config_group! {
 /// [`check`](RepoConfig::check) parses the value of each key of the port
 /// that the file sets, in one call. It also applies the rules of
 /// [`gc_weak_references`](RepoConfig::gc_weak_references) and of
-/// [`Section::mirrored_collection_ids`].
+/// [`Section::mirrored_collection_ids`], and refuses an unknown key of
+/// `[ex-ostrya server]` and of each `[ex-ostrya client "NAME"]` group.
 #[derive(Debug, Clone)]
 pub struct RepoConfig {
     keyfile: KeyFile,
@@ -1396,20 +1538,36 @@ impl RepoConfig {
     /// 4. `[ex-ostrya server]`: first a key that [`server`] does not list,
     ///    then each key of [`server`] that the file sets, in the order of the
     ///    definition of the keys.
+    /// 5. Each section of [`sections`](RepoConfig::sections) of
+    ///    [`client::Group`], in the order of the file: first the removed key
+    ///    `collection`, then a key that [`client`] does not list, then each
+    ///    key of [`client`] that the section sets, in the order of the
+    ///    definition of the keys.
     ///
-    /// The call gives the first error that it finds. An unknown key of
-    /// `[ex-ostrya server]` gives the text `[ex-ostrya server] holds the
-    /// unknown key 'KEY'`, and a bad value gives the text of the typed read
-    /// of the key. The texts of the server group are the texts of
-    /// [`ClientAccess::from_config`]. The call does not check that a name of
-    /// [`server::SignSummary`] names a key group, and it does not check the
-    /// rules between the server keys of [`ClientAccess::check_server`].
+    /// The call gives the first error that it finds. An unknown key gives the
+    /// text `[GROUP] holds the unknown key 'KEY'`, where `GROUP` is the group
+    /// header, and a bad value gives the text of the typed read of the key.
+    /// The texts of the server group and of the client groups are the texts
+    /// of [`ClientAccess::from_config`]. The call does not apply these rules
+    /// of [`ClientAccess::from_config`]:
+    ///
+    /// - The refusal of a group name that starts with `ex-ostrya` and a space
+    ///   and has no known form, and of a quoted name with a control
+    ///   character.
+    /// - The references to other groups: a name of [`server::SignSummary`] or
+    ///   of [`client::Sign`] names a key group, and [`client::Verify`] names
+    ///   a trust group.
+    /// - The rules of a client group: [`client::Auth`] holds one or more
+    ///   items, an auth item is in one group alone,
+    ///   [`client::TlsAcceptClaim`] needs a TLS item, `tls-accept-claim=true`
+    ///   refuses `summary=true`, and `allow-unsigned=false` needs `verify`.
+    /// - The rules between the server keys of [`ClientAccess::check_server`].
     ///
     /// The call does not check a key that an open group does not list, for
     /// example `[core] parent`. It does not check a group that the port does
-    /// not define, such as `[ex-debles]`, or a group whose name starts with
-    /// `ex-ostrya` and a space other than `[ex-ostrya server]`, such as
-    /// `[ex-ostrya client "NAME"]`. It does not check a remote header that
+    /// not define, such as `[ex-debles]`, or the groups
+    /// `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]`. It does not
+    /// check a header of a remote or a client group that
     /// [`sections`](RepoConfig::sections) skips.
     ///
     /// [`Repo::write_config`], [`UpdateGuard::write_config`], and
@@ -1427,7 +1585,8 @@ impl RepoConfig {
     /// # Errors
     ///
     /// - [`Error::InvalidFormat`] if `[ex-ostrya server]` holds a key that
-    ///   [`server`] does not list.
+    ///   [`server`] does not list, or if a client group holds the key
+    ///   `collection` or a key that [`client`] does not list.
     /// - The error of the typed read of the first key whose value does not
     ///   parse: [`Error::Core`] for a value that is not a boolean or not an
     ///   integer, or that holds a malformed escape sequence, and
@@ -1466,6 +1625,9 @@ impl RepoConfig {
             section.check()?;
         }
         server::check_file(keyfile, <server::Group as Group>::NAME)?;
+        for section in self.sections::<client::Group>() {
+            section.check()?;
+        }
         Ok(())
     }
 
@@ -1476,11 +1638,11 @@ impl RepoConfig {
     /// call. The method is not a stable API.
     ///
     /// - A key of [`repo`], [`archive`], [`ex_integrity`], [`ex_ostrya`],
-    ///   [`remote`], or [`server`] gives the value of its typed read as the
-    ///   text of [`Value::format`]: a forced value of the handle, the value
-    ///   of the file, a fallback value of the handle, or the default of the
-    ///   key. A key with no value gives [`TextInEffect::NoKey`], also when
-    ///   the file does not hold the group.
+    ///   [`remote`], [`server`], or [`client`] gives the value of its typed
+    ///   read as the text of [`Value::format`]: a forced value of the handle,
+    ///   the value of the file, a fallback value of the handle, or the default
+    ///   of the key. A key with no value gives [`TextInEffect::NoKey`], also
+    ///   when the file does not hold a single group.
     /// - `[ex-integrity] fsverity` gives the value of
     ///   [`fsverity`](RepoConfig::fsverity), and `[ex-ostrya]
     ///   gc-weak-references` gives the value of
@@ -1493,10 +1655,18 @@ impl RepoConfig {
     ///   section gives [`TextInEffect::NoGroup`]. `mirrored-collection-ids`
     ///   gives the value of [`Section::mirrored_collection_ids`], and
     ///   [`TextInEffect::NoKey`] if the section does not set it.
+    /// - A group `ex-ostrya client "NAME"` reads the section that
+    ///   [`section`](RepoConfig::section) gives. A name with no section gives
+    ///   [`TextInEffect::NoGroup`]: an empty name, a name that holds `"`, and
+    ///   the name of the implicit client group of
+    ///   [`ClientAccess::from_config`]. `allow-unsigned` gives the
+    ///   value of [`Section::allow_unsigned`].
     /// - Each other key gives the raw text of the file:
     ///   [`TextInEffect::NoGroup`] if the file does not hold the group, and
     ///   [`TextInEffect::NoKey`] if the group does not hold the key. The file
     ///   of a remote is the file that holds its section.
+    ///
+    /// [`ClientAccess::from_config`]: crate::access::ClientAccess::from_config
     ///
     /// # Errors
     ///
@@ -1506,6 +1676,18 @@ impl RepoConfig {
     pub fn text_in_effect(&self, group: &str, key: &str) -> Result<TextInEffect> {
         if let Some(name) = remote_group_name(group) {
             return match self.section::<remote::Group>(name) {
+                Some(section) => section.text_in_effect(key),
+                None => Ok(TextInEffect::NoGroup),
+            };
+        }
+        let client_header = group
+            .strip_prefix(<client::Group as Group>::NAME)
+            .and_then(|rest| rest.strip_prefix(" \""))
+            .is_some_and(|rest| rest.ends_with('"'));
+        if client_header {
+            return match section_name::<client::Group>(group)
+                .and_then(|name| self.section::<client::Group>(name))
+            {
                 Some(section) => section.text_in_effect(key),
                 None => Ok(TextInEffect::NoGroup),
             };
@@ -4461,7 +4643,7 @@ mod check_tests {
              [archive]\nzzz=x\n\
              [ex-ostrya]\ngenerate-composefs=maybe\n\
              [ex-debles]\ntarget=anything\nparallel=many\n\
-             [ex-ostrya client \"x\"]\nzzz=1\n\
+             [ex-ostrya trust \"x\"]\nzzz=1\n\
              [remote \"o\"]\nzzz=maybe\n\
              [remote \"\"]\ngpg-verify=maybe\n",
         );
@@ -4538,6 +4720,134 @@ mod check_tests {
     }
 
     #[test]
+    fn an_unknown_key_of_a_client_group_is_refused() {
+        let cfg = config("[ex-ostrya client \"c\"]\nauth=bogus\nzzz=1\nyyy=2\n");
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [ex-ostrya client \"c\"] holds the unknown key 'zzz'"
+        );
+        let cfg = config("[ex-ostrya client \"c\"]\nzzz=1\ncollection=x\n");
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [ex-ostrya client \"c\"] holds the removed key 'collection'; an \
+             allow item or a deny item names the refs of a collection as @ID:PATTERN"
+        );
+        config("[ex-ostrya client \"c\"]\n").check().unwrap();
+    }
+
+    /// The check refuses a bad client value with the text of the reader of
+    /// the client groups.
+    #[test]
+    fn a_bad_client_value_is_refused_with_the_text_of_the_reader() {
+        for keys in [
+            "auth=bogus\n",
+            "auth=;\n",
+            "auth=a\\q\n",
+            "auth=anonymous\nallow=R:a\n",
+            "auth=anonymous\nallow=a\\\n",
+            "auth=anonymous\ndeny=@a.b\n",
+            "auth=tls:*\ntls-accept-claim=yes\n",
+            "auth=anonymous\nverify=off\n",
+            "auth=anonymous\nverify=remote:origin\n",
+            "auth=anonymous\nverify=trust:\n",
+            "auth=anonymous\nallow-unsigned=maybe\n",
+            "auth=anonymous\nsign=\n",
+            "auth=anonymous\nallow-privileged=2\n",
+            "auth=anonymous\ndisable-verify-bindings=on\n",
+            "auth=anonymous\nsummary=yes\n",
+            "auth=anonymous\nzzz=1\n",
+            "auth=anonymous\ncollection=x\n",
+        ] {
+            let cfg = config(&format!("[ex-ostrya client \"c\"]\n{keys}"));
+            let read = crate::access::ClientAccess::from_config(&cfg)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(refusal(&cfg), read, "{keys:?}");
+        }
+    }
+
+    /// The check reads the client groups after the server group, in the
+    /// order of the file, and the keys of a group in the order of their
+    /// definition.
+    #[test]
+    fn the_client_groups_are_checked_after_the_server_in_file_order() {
+        let cfg = config(
+            "[ex-ostrya client \"b\"]\nsummary=yes\n[ex-ostrya server]\nzzz=1\n\
+             [ex-ostrya client \"a\"]\nzzz=1\n",
+        );
+        assert_eq!(
+            refusal(&cfg),
+            "invalid format: [ex-ostrya server] holds the unknown key 'zzz'"
+        );
+        let cfg =
+            config("[ex-ostrya client \"b\"]\nsummary=yes\n[ex-ostrya client \"a\"]\nzzz=1\n");
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'yes' for ex-ostrya client \"b\".summary is not a boolean"
+        );
+        // The definition puts `tls-accept-claim` before `summary`.
+        let cfg = config("[ex-ostrya client \"c\"]\nsummary=yes\ntls-accept-claim=maybe\n");
+        assert_eq!(
+            refusal(&cfg),
+            "keyfile: value 'maybe' for ex-ostrya client \"c\".tls-accept-claim is not a \
+             boolean"
+        );
+    }
+
+    /// The check does not apply the rules of the reader that need more than
+    /// the value of one key.
+    #[test]
+    fn the_check_does_not_apply_the_rules_of_the_client_reader() {
+        for text in [
+            "[ex-ostrya client \"c\"]\n",
+            "[ex-ostrya client \"c\"]\nauth=\n",
+            "[ex-ostrya client \"c\"]\nauth=anonymous\ntls-accept-claim=true\n",
+            "[ex-ostrya client \"c\"]\nauth=tls:*\ntls-accept-claim=true\nsummary=true\n",
+            "[ex-ostrya client \"c\"]\nauth=anonymous\nverify=trust:nosuch\n",
+            "[ex-ostrya client \"c\"]\nauth=anonymous\nsign=nosuch\n",
+            "[ex-ostrya client \"c\"]\nauth=anonymous\nallow-unsigned=false\n",
+            "[ex-ostrya client \"a\"]\nauth=anonymous\n[ex-ostrya client \"b\"]\nauth=anonymous\n",
+            "[ex-ostrya client \"a\tb\"]\nauth=anonymous\n",
+        ] {
+            let cfg = config(text);
+            cfg.check().unwrap();
+            crate::access::ClientAccess::from_config(&cfg).unwrap_err();
+        }
+    }
+
+    /// The closed check of a group refuses an unknown key, and does nothing
+    /// for an open group.
+    #[test]
+    fn the_closed_check_refuses_an_unknown_key() {
+        let cfg = config(
+            "zzz=1\n[ex-ostrya client \"a\"]\nauth=x\n[ex-ostrya client \"b\"]\nzzz=1\n\
+             [ex-ostrya server]\nyyy=1\n",
+        );
+        cfg.refuse_unknown_keys::<repo::Group>().unwrap();
+        cfg.refuse_unknown_keys::<remote::Group>().unwrap();
+        assert_eq!(
+            cfg.refuse_unknown_keys::<client::Group>()
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [ex-ostrya client \"b\"] holds the unknown key 'zzz'"
+        );
+        assert_eq!(
+            cfg.refuse_unknown_keys::<server::Group>()
+                .unwrap_err()
+                .to_string(),
+            "invalid format: [ex-ostrya server] holds the unknown key 'yyy'"
+        );
+        let a = cfg.section::<client::Group>("a").unwrap();
+        a.refuse_unknown_keys().unwrap();
+        let b = cfg.section::<client::Group>("b").unwrap();
+        assert_eq!(
+            b.refuse_unknown_keys().unwrap_err().to_string(),
+            "invalid format: [ex-ostrya client \"b\"] holds the unknown key 'zzz'"
+        );
+        config("").refuse_unknown_keys::<server::Group>().unwrap();
+    }
+
+    #[test]
     fn an_override_does_not_hide_a_bad_value_of_the_file() {
         let mut overrides = Overrides::default();
         overrides.force::<repo::Fsync>(false);
@@ -4588,7 +4898,7 @@ mod text_in_effect_tests {
         let keyfile = KeyFile::parse(BASE).unwrap();
         type Dispatch =
             fn(&KeyFile, &str, Option<&Overrides>, &str) -> Option<Result<Option<String>>>;
-        let groups: [(&[&str], &str, Dispatch); 6] = [
+        let groups: [(&[&str], &str, Dispatch); 7] = [
             (<repo::Group as Group>::KEYS, "core", repo::text_in_effect),
             (
                 <archive::Group as Group>::KEYS,
@@ -4614,6 +4924,11 @@ mod text_in_effect_tests {
                 <server::Group as Group>::KEYS,
                 "ex-ostrya server",
                 server::text_in_effect,
+            ),
+            (
+                <client::Group as Group>::KEYS,
+                "ex-ostrya client \"c\"",
+                client::text_in_effect,
             ),
         ];
         for (keys, header, dispatch) in groups {
@@ -4783,6 +5098,83 @@ mod text_in_effect_tests {
             cfg.text_in_effect(server, "zzz").unwrap(),
             TextInEffect::NoGroup
         );
+    }
+
+    #[test]
+    fn text_in_effect_reads_the_client_keys() {
+        let cfg = config(
+            "[ex-ostrya client \"c\"]\nauth=ssh:a;anonymous;ssh:a\nallow=r:@a.b:x;wr:y\n\
+             deny=@a.b:z\nsummary=1\nsign=b;a;b\nverify=trust:t\nzzz=a\\sb\n\
+             [ex-ostrya client \"d\"]\nauth=anonymous\nallow-unsigned=true\nverify=trust:t\n",
+        );
+        let c = "ex-ostrya client \"c\"";
+        let d = "ex-ostrya client \"d\"";
+        for (group, key, want) in [
+            (c, "auth", value("ssh:a;anonymous;")),
+            (c, "allow", value("r:@a.b:x;rw:y;")),
+            (c, "deny", value("@a.b:z;")),
+            (c, "summary", value("true")),
+            (c, "sign", value("b;a;")),
+            (c, "verify", value("trust:t")),
+            (c, "allow-unsigned", value("false")),
+            (c, "tls-accept-claim", value("false")),
+            (c, "allow-privileged", value("false")),
+            (c, "disable-verify-bindings", value("false")),
+            (c, "zzz", value("a\\sb")),
+            (c, "nope", TextInEffect::NoKey),
+            (d, "allow-unsigned", value("true")),
+            (d, "allow", value("")),
+            (d, "deny", value("")),
+            (d, "sign", TextInEffect::NoKey),
+            ("ex-ostrya client \"e\"", "auth", TextInEffect::NoGroup),
+            (
+                "ex-ostrya client \"anonymous\"",
+                "auth",
+                TextInEffect::NoGroup,
+            ),
+        ] {
+            assert_eq!(
+                cfg.text_in_effect(group, key).unwrap(),
+                want,
+                "[{group}] {key}"
+            );
+        }
+        let cfg = config("[ex-ostrya client \"c\"]\nallow=x\n");
+        let c = "ex-ostrya client \"c\"";
+        assert_eq!(cfg.text_in_effect(c, "auth").unwrap(), TextInEffect::NoKey);
+        assert_eq!(
+            cfg.text_in_effect(c, "verify").unwrap(),
+            TextInEffect::NoKey
+        );
+        assert_eq!(
+            cfg.text_in_effect(c, "allow-unsigned").unwrap(),
+            value("true")
+        );
+        let cfg = config("[ex-ostrya client \"c\"]\nverify=off\n");
+        assert_eq!(
+            cfg.text_in_effect(c, "allow-unsigned")
+                .unwrap_err()
+                .to_string(),
+            "invalid format: malformed [ex-ostrya client \"c\"] verify value 'off': the value \
+             is trust:NAME; leave out the key for no verification"
+        );
+    }
+
+    #[test]
+    fn text_in_effect_gives_no_group_for_a_client_name_that_is_not_a_section_name() {
+        let cfg = config(
+            "[ex-ostrya client \"\"]\nallow=x\nzzz=1\n\
+             [ex-ostrya client \"a\"b\"]\nallow=x\nzzz=1\n",
+        );
+        for group in ["ex-ostrya client \"\"", "ex-ostrya client \"a\"b\""] {
+            for key in ["allow", "allow-privileged", "zzz"] {
+                assert_eq!(
+                    cfg.text_in_effect(group, key).unwrap(),
+                    TextInEffect::NoGroup,
+                    "[{group}] {key}"
+                );
+            }
+        }
     }
 
     #[test]

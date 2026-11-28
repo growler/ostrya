@@ -28,8 +28,11 @@
 /// - `named`: the group is a named group, `[NAME "SECTION"]`. Without the
 ///   word, the group is a single group, `[NAME]`.
 /// - `closed`: [`Group::CLOSED`](crate::config::Group::CLOSED) is `true`.
-///   The crate refuses an unknown key of a closed group of its own. It
-///   does not check the key list of a group of a library user.
+///   The crate refuses an unknown key of a closed group of its own. A
+///   library user checks the key list of its own group with
+///   [`Section::refuse_unknown_keys`](crate::config::Section::refuse_unknown_keys)
+///   or
+///   [`RepoConfig::refuse_unknown_keys`](crate::config::RepoConfig::refuse_unknown_keys).
 /// - `required`: the key has no default, and a read of an absent key fails
 ///   with [`Error::InvalidFormat`](crate::Error::InvalidFormat).
 /// - `default EXPR`: the built-in default of the key. `EXPR` is a value of

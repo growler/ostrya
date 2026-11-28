@@ -1414,7 +1414,10 @@ impl Value for UploadStreams {
 /// empty.
 ///
 /// A name is the quoted part of the header of a group
-/// `[ex-ostrya key "NAME"]`. Each name occurs one time. An item can be
+/// `[ex-ostrya key "NAME"]`, a section of [`key::Group`](super::key::Group).
+/// The names are text, and
+/// [`GroupRef::new`](super::GroupRef::new) makes a reference of a name.
+/// Each name occurs one time. An item can be
 /// empty. The value type does not check that a group of the name exists.
 /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
 /// checks it.
@@ -1797,6 +1800,151 @@ impl Value for TrustRef {
     }
 }
 
+/// The value of `[remote "NAME"] trust`: the name of a trust group.
+///
+/// The name is not empty, and holds no `"` and no control character. A name
+/// that breaks the rule cannot be built. The value does not show that the
+/// trust group exists.
+/// [`RepoConfig::resolve`](super::RepoConfig::resolve) gives the section of
+/// the group.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{TrustGroupName, Value};
+///
+/// let name = TrustGroupName::parse("release")?;
+/// assert_eq!(name.group().name(), "release");
+/// assert_eq!(name.format(), "release");
+/// assert!(TrustGroupName::parse("").is_err());
+/// assert!(TrustGroupName::try_from("a\"b").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrustGroupName {
+    group: GroupRef<trust::Group>,
+}
+
+impl TrustGroupName {
+    /// Returns the reference to the trust group.
+    pub fn group(&self) -> &GroupRef<trust::Group> {
+        &self.group
+    }
+
+    /// Returns the reference to the trust group by value.
+    pub fn into_group(self) -> GroupRef<trust::Group> {
+        self.group
+    }
+}
+
+impl TryFrom<String> for TrustGroupName {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] of [`ValueError::malformed_value`] if `name` is
+    /// empty, or holds a `"` or a control character.
+    fn try_from(name: String) -> Result<TrustGroupName, ValueError> {
+        if name.is_empty() || name.chars().any(|c| c == '"' || c.is_control()) {
+            return Err(ValueError::malformed_value(
+                name,
+                "the value names a trust group, is not empty, and holds no '\"' and no \
+                 control character",
+            ));
+        }
+        Ok(TrustGroupName {
+            group: GroupRef::new(name)?,
+        })
+    }
+}
+
+impl TryFrom<&str> for TrustGroupName {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// The errors of [`TrustGroupName::try_from`] for a `String`.
+    fn try_from(name: &str) -> Result<TrustGroupName, ValueError> {
+        TrustGroupName::try_from(name.to_owned())
+    }
+}
+
+/// The text is decoded, and then checked as [`TrustGroupName::try_from`]
+/// checks it.
+impl Value for TrustGroupName {
+    fn parse(raw: &str) -> Result<TrustGroupName, ValueError> {
+        TrustGroupName::try_from(decode_string(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string(self.group.name())
+    }
+}
+
+/// The value of `[ex-ostrya key "NAME"] type`: the type of a signing key.
+///
+/// Each variant is in each build. A build with no engine for a type refuses
+/// a key group of that type when it builds the signing keys.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{SigningKeyType, Value};
+///
+/// assert_eq!(SigningKeyType::parse("spki")?, SigningKeyType::Spki);
+/// assert_eq!(SigningKeyType::Gpg.format(), "gpg");
+/// assert!(SigningKeyType::parse("ED25519").is_err());
+/// assert!(SigningKeyType::parse("dummy").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SigningKeyType {
+    /// `ed25519`: one ed25519 key in `secret-key-file`.
+    Ed25519,
+    /// `spki`: the PEM `PRIVATE KEY` blocks of `secret-key-file`.
+    Spki,
+    /// `gpg`: the GnuPG secret key that `gpg-key` selects.
+    Gpg,
+}
+
+impl SigningKeyType {
+    /// Returns the text of the type: `ed25519`, `spki`, or `gpg`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SigningKeyType::Ed25519 => "ed25519",
+            SigningKeyType::Spki => "spki",
+            SigningKeyType::Gpg => "gpg",
+        }
+    }
+}
+
+/// The text is decoded, and is `ed25519`, `spki`, or `gpg`, with no other
+/// bytes. The parse refuses each other text with
+/// [`ValueError::malformed_value`]. The text `dummy` gets a reason that
+/// names the dummy engine.
+impl Value for SigningKeyType {
+    fn parse(raw: &str) -> Result<SigningKeyType, ValueError> {
+        let text = decode_string(raw)?;
+        match text.as_str() {
+            "ed25519" => Ok(SigningKeyType::Ed25519),
+            "spki" => Ok(SigningKeyType::Spki),
+            "gpg" => Ok(SigningKeyType::Gpg),
+            "dummy" => Err(ValueError::malformed_value(
+                text,
+                "the dummy engine is not a signing key, its signature is its key",
+            )),
+            _ => Err(ValueError::malformed_value(
+                text,
+                "the type is ed25519, spki, or gpg",
+            )),
+        }
+    }
+
+    fn format(&self) -> String {
+        self.as_str().to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1805,6 +1953,73 @@ mod tests {
     fn round_trips<V: Value + PartialEq + std::fmt::Debug>(value: V) {
         let text = value.format();
         assert_eq!(V::parse(&text), Ok(value), "{text:?}");
+    }
+
+    #[test]
+    fn trust_group_name_values() {
+        let name = TrustGroupName::parse(r"a\sb").unwrap();
+        assert_eq!(name.group().name(), "a b");
+        round_trips(name);
+        round_trips(TrustGroupName::try_from("release").unwrap());
+        let why = "the value names a trust group, is not empty, and holds no '\"' and no \
+                   control character";
+        for (raw, text) in [
+            ("", ""),
+            ("a\"b", "a\"b"),
+            (r"a\tb", "a\tb"),
+            (r"a\nb", "a\nb"),
+        ] {
+            assert_eq!(
+                TrustGroupName::parse(raw).unwrap_err(),
+                ValueError::malformed_value(text, why),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            value_error(
+                "remote \"o\"",
+                "trust",
+                "",
+                TrustGroupName::parse("").unwrap_err()
+            )
+            .to_string(),
+            "invalid format: malformed [remote \"o\"] trust value '': the value names a trust \
+             group, is not empty, and holds no '\"' and no control character"
+        );
+        assert_eq!(
+            TrustGroupName::parse(r"\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
+    }
+
+    #[test]
+    fn signing_key_type_values() {
+        for (text, kind) in [
+            ("ed25519", SigningKeyType::Ed25519),
+            ("spki", SigningKeyType::Spki),
+            ("gpg", SigningKeyType::Gpg),
+        ] {
+            assert_eq!(SigningKeyType::parse(text), Ok(kind));
+            assert_eq!(kind.as_str(), text);
+            round_trips(kind);
+        }
+        assert_eq!(
+            SigningKeyType::parse("dummy").unwrap_err().to_string(),
+            "malformed value 'dummy': the dummy engine is not a signing key, its signature is \
+             its key"
+        );
+        for raw in ["", "rsa", "ED25519", " gpg", r"\sgpg"] {
+            let text = decode_string(raw).unwrap();
+            assert_eq!(
+                SigningKeyType::parse(raw).unwrap_err().to_string(),
+                format!("malformed value '{text}': the type is ed25519, spki, or gpg"),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            SigningKeyType::parse(r"ed\q").unwrap_err().to_string(),
+            r"invalid escape '\q'"
+        );
     }
 
     #[test]

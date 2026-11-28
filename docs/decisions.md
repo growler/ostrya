@@ -394,7 +394,11 @@ type. The rules:
   a parse alone. So do the values of the client group: `AuthItems`,
   `AllowItems`, and `DenyItems` give their items through accessors and have
   no constructor other than the parse and `Default`, and `TrustRef` takes a
-  `GroupRef` of the trust group.
+  `GroupRef` of the trust group. `TrustGroupName`, the value of the `trust`
+  key of a remote, is a `GroupRef` of the trust group with a name that is
+  not empty and holds no `"` and no control character. `SigningKeyType`, the
+  value of `type` of a key group, is an enum of `ed25519`, `spki`, and `gpg`,
+  with each variant in each build.
 - Groups. `Group` is sealed. The crate implements it for its own groups. A
   library user implements `UserGroup`, and a blanket impl makes it a
   `Group`. The blanket impl checks the group name and the key list in a
@@ -433,7 +437,12 @@ type. The rules:
   `Settable`, and `fixed` removes it. A key of a named group takes no
   `overridable` and no `fixed`. A key line takes doc comments alone as
   attributes. The grammar of the macro is part of the semver surface of the
-  crate.
+  crate. The `@builtin` arm of a named group also takes the line `use
+  MODULE::KeyType: TYPE = "key-name", default EXPR;` or `use
+  MODULE::KeyType: Option<TYPE> = "key-name";`. Such a line re-exports a key
+  type of another group of the port and implements `Key` of this group for
+  it, with its own default. The public arm refuses the line, so the public
+  grammar does not change.
 - Errors. A value that does not parse gives the error of its kind. A text
   that is not a boolean or an integer, and a malformed escape sequence,
   give `Error::Core` with the text of the getters of `KeyFile`. A
@@ -445,18 +454,17 @@ type. The rules:
 - Modules. The groups of the port are the modules `config::repo` for
   `[core]`, `config::archive`, `config::ex_integrity`, `config::ex_ostrya`,
   `config::remote` for `[remote "NAME"]`, `config::server` for
-  `[ex-ostrya server]`, and `config::client` for `[ex-ostrya client "NAME"]`.
-  `config::trust` holds the marker type of `[ex-ostrya trust "NAME"]`, an
-  open named group with no key type, which a crate impl writes by hand. An
-  empty `@builtin` group of the macro writes functions that no code calls.
-  A module named `core` hides the `core` crate in the
+  `[ex-ostrya server]`, `config::client` for `[ex-ostrya client "NAME"]`,
+  `config::trust` for `[ex-ostrya trust "NAME"]`, and `config::key` for
+  `[ex-ostrya key "NAME"]`. A module named `core` hides the `core` crate in the
   scope of a caller: after `use ostrya::config::*;`, `core::mem::swap` fails
   with error E0433. A scratch test on rustc 1.92.0 showed this. The crate
   root also has a module `remote`, the re-export of `ostrya_remote`. A
   caller that uses both names one of them by its path. The key types
   `remote::SignVerify` and `remote::Proxy` have the names of the types
   `config::SignVerify` and `fetch::Proxy`, so a glob import of both modules
-  makes the names ambiguous.
+  makes the names ambiguous. `config::trust::SignVerify`, the re-export of
+  `remote::SignVerify`, has the same clash.
 - Remote sections. A remote is a `Section<'_, remote::Group>`.
   `RepoConfig::section`, `sections`, and `resolve` of the remote group read
   `config` and the `.conf` files of the remotes directory that the open
@@ -477,19 +485,50 @@ type. The rules:
   `ConfigPath`, which refuses a relative path with a `..` component.
   `gpgkeypath` reads the raw text, as the `ostree` command does, and each
   other key decodes the escape sequences first. The `collection-id`,
-  `trust`, `s3-addressing`, and `proxy` keys of a remote give the text of
-  the file, and the code that uses a value checks it.
+  `s3-addressing`, and `proxy` keys of a remote give the text of the file,
+  and the code that uses a value checks it. The `trust` key of a remote is a
+  `TrustGroupName`, whose parse gives the text of the name refusal of a pull
+  from the remote. The parse does not check that the trust group exists.
 - Shared keys. A trust group, `[ex-ostrya trust "NAME"]`, takes the key
   names of a remote group. The keys that the two groups share are one key
   type each, in `config::remote`: `GpgVerify`, `GpgKeyPath`, `SignVerify`,
   and the four `Verification*` keys, one for each engine of the port and
-  for each kind. `gpg-verify` has the default `true` in a remote group, and
-  the trust reader reads `file_value` of the key and takes `false` for an
-  absent key. Until the trust group has a group of its own, the trust
-  reader reads a trust group through a remote section that the crate makes
-  over the header of the trust group. The keys `verification-ENGINE-key`
-  and `verification-ENGINE-file` of an engine with no key type give no
-  value.
+  for each kind. `config::trust` re-exports them, and each key type
+  implements `Key` of each group with the default of that group:
+  `gpg-verify` has the default `true` in a remote group and `false` in a
+  trust group. The verify code reads a remote section and a trust section
+  with the same functions, which are generic over a group whose key list
+  holds the shared keys. The keys `verification-ENGINE-key` and
+  `verification-ENGINE-file` of an engine with no key type give no value.
+- The trust group. `[ex-ostrya trust "NAME"]` is a closed named group, and
+  its keys are the shared keys in the order of `ostrya-config(1)`. A key
+  that the group does not list gets the unknown-key text, except
+  `gpg-verify-summary`, `sign-verify-summary`, and the keys
+  `verification-ENGINE-key` and `verification-ENGINE-file` of an engine
+  other than `ed25519` and `spki`, which get a text that states the reason.
+  One function private to the crate gives these texts in the order of the
+  file, and `RepoConfig::check` and the reader of the trust groups share
+  it. The public closed check gives the unknown-key text for these keys,
+  because it checks the key list alone. The reader keeps the rules that
+  need more than the value of one key: an engine of `sign-verify` other
+  than `ed25519` and `spki`, a group that turns on no check, `gpgkeypath`
+  without `gpg-verify=true`, `gpg-verify=true` with no keyring or with an
+  empty entry, a verification key of an engine that `sign-verify` does not
+  select, and the refusals of an engine that the build does not have. The
+  reader keeps its read order, and it reads the value of an inline
+  verification key when it builds the keys, after its checks.
+- The key group. `[ex-ostrya key "NAME"]` is a closed named group with the
+  keys `type`, `secret-key-file`, `gpg-key`, and `gpg-homedir`, in the order
+  of `ostrya-config(1)`. `type` is `required`, and its value type
+  `SigningKeyType` refuses a value other than `ed25519`, `spki`, and `gpg`
+  with the malformed-value text, also `dummy`, with its own reason.
+  `secret-key-file` is a `ConfigPath`, and the two GnuPG keys are text. The
+  reader keeps its read order: the closed check, `type` with its own text
+  for an absent key, a key of another type, a key that the type needs and
+  that is absent or empty, a relative path with a `..` component, and the
+  refusal of a type that the build cannot sign with. `sign` of a client
+  group and `sign-summary` of the server group stay `KeyGroupNames` of text
+  names, and the reader checks that each name names a key group.
 - The server group. `[ex-ostrya server]` is a closed single group. Its keys
   have no default, they are `Settable`, and they are not `Overridable`. The
   group defines its keys in the order of `ostrya-config(1)`. The value types
@@ -570,18 +609,21 @@ type. The rules:
   key in the order of the definition. Then it reads each section of
   `sections::<client::Group>()` in the order of the file: the refusal of
   the removed key `collection`, the closed check, and the value of each key
+  in the order of the definition. Then it reads each section of
+  `sections::<trust::Group>()` and then each section of
+  `sections::<key::Group>()`, each in the order of the file: the closed
+  check with the texts of the reader of the group, and the value of each key
   in the order of the definition. It does not check the names of
   `sign-summary` and `sign` against the key groups, the trust group of
-  `verify`, the group-name rules of the reader, the rules of a client group
-  that the reader applies, or the rules between the server keys of
-  `ClientAccess::check_server`. The
+  `verify`, the group-name rules of the readers, the rules of a client
+  group, a trust group, or a key group that the readers apply, or the rules
+  between the server keys of `ClientAccess::check_server`. The
   check reads the file values alone, so an override does not hide a bad
   value of the file. It gives the first error, with the text of the typed
   read. The `@builtin` arm of `config_group!` writes a function private to
   the crate that parses each key of the group, so the check follows the key
   list of each group. The check does not read an unknown key of an open
-  group, a group that the port does not define, or the groups
-  `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]`.
+  group, or a group that the port does not define.
   `ostrya config set` and `ostrya config unset` build a `RepoConfig` of the
   edited document and call the check before the write, also before the
   update lock. This `RepoConfig` holds no `.conf` file, so the commands
@@ -625,7 +667,12 @@ type. The rules:
   gives, and a name with no section gives `TextInEffect::NoGroup`: an empty
   name, a name that holds `"`, and the implicit client group `anonymous`.
   `allow-unsigned` reads through
-  `Section::allow_unsigned`. `fsverity` and
+  `Section::allow_unsigned`. A group `ex-ostrya trust "NAME"` and a group
+  `ex-ostrya key "NAME"` read the section that `RepoConfig::section` gives in
+  the same way. The command prints `gpgkeypath` of a remote group and of a
+  trust group with no decode, and finds a trust header with the hidden
+  function `config::trust_group_name`, as it finds a remote header with
+  `config::remote_group_name`. `fsverity` and
   `gc-weak-references` read through their methods, and
   `mirrored-collection-ids` of a remote reads through
   `Section::mirrored_collection_ids`. A key that the group does not list,

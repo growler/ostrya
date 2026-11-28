@@ -147,7 +147,15 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `config::DenyItems`, and `config::TrustRef` hold the checked values of
   `auth`, `allow`, `deny`, and `verify`. `sign` takes
   `config::KeyGroupNames`, as `sign-summary`.
-- `config::trust::Group` is the marker type of `[ex-ostrya trust "NAME"]`.
+- `config::trust` holds the key types of `[ex-ostrya trust "NAME"]`: it
+  re-exports the key types `GpgVerify`, `GpgKeyPath`, `SignVerify`,
+  `VerificationEd25519Key`, `VerificationEd25519File`,
+  `VerificationSpkiKey`, and `VerificationSpkiFile` of `config::remote`,
+  each with the default of a trust group. `trust::GpgVerify` gives `false`
+  for an absent key in a trust group, and `true` in a remote group.
+  `TrustedKeys::from_trust_group`, the trust of a pull, and
+  `ReceivePolicies::from_config` read the trust groups through these key
+  types. `config::trust::Group` is the marker type of the group.
   `config::TrustRef` holds a `GroupRef` of it, and `RepoConfig::resolve`
   gives the section of the trust group.
 - `Section::refuse_unknown_keys` and `RepoConfig::refuse_unknown_keys`
@@ -156,7 +164,39 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   library user calls them for a closed group of its own. They check against
   the key list of the group alone, so they give this text also for the
   removed key `collection` of a client group, for which `RepoConfig::check`
-  gives the removed-key text.
+  gives the removed-key text. For a trust group, they also give the
+  unknown-key text for `gpg-verify-summary`, `sign-verify-summary`, and a
+  `verification-ENGINE-key` or `verification-ENGINE-file` of an engine
+  other than `ed25519` and `spki`, for which `RepoConfig::check` gives the
+  text of the reader of the trust groups.
+- Breaking: `RepoConfig::check` also checks each `[ex-ostrya trust
+  "NAME"]` group and then each `[ex-ostrya key "NAME"]` group, after the
+  client groups, each in the order of the file. It refuses a key that the
+  group does not define with the text of the reader of the group, and a
+  bad value of a key of the group with the text of its typed read. It does
+  not apply the rules of the readers between the keys of a group, and not
+  the refusals of a type or an engine that the build does not have.
+- `config::key` holds one key type for each key of `[ex-ostrya key
+  "NAME"]`: `Type`, `SecretKeyFile`, `GpgKey`, and `GpgHomedir`.
+  `SigningKey::from_key_group` and `ReceivePolicies::from_config` read the
+  key groups through these key types. The new value type
+  `config::SigningKeyType` holds the value of `type`: `Ed25519`, `Spki`, or
+  `Gpg`, each in each build.
+- Breaking: `SigningKey::from_key_group` and `ReceivePolicies::from_config`
+  refuse a `type` of a key group that is not `ed25519`, `spki`, or `gpg`
+  with the text `malformed [ex-ostrya key "NAME"] type value 'TYPE': the
+  type is ed25519, spki, or gpg`, and the type `dummy` with `malformed
+  [ex-ostrya key "NAME"] type value 'dummy': the dummy engine is not a
+  signing key, its signature is its key`.
+- The new value type `config::TrustGroupName` holds the value of
+  `[remote "NAME"] trust`. It refuses an empty name and a name with `"` or a
+  control character with the text `malformed [remote "NAME"] trust value
+  'VALUE': the value names a trust group, is not empty, and holds no '"'
+  and no control character`, which a pull also gives.
+- The new method `KeyFile::group_name` of `ostrya-core` gives the name of a
+  group as the key file holds it, or `None` for an absent group. The name
+  borrows from the key file. `RepoConfig::section` finds the header of a
+  section with one lookup through it.
 
 ### CLI
 
@@ -230,6 +270,29 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   group with a new text: `malformed [ex-ostrya client "NAME"] verify value
   'remote:NAME': the remote:NAME form is removed; name a trust group with
   trust:NAME`.
+- Breaking: `config set` and `config unset` refuse an unknown key and a bad
+  value of an `[ex-ostrya trust "NAME"]` group or an `[ex-ostrya key
+  "NAME"]` group, and a `trust` value of a remote that is empty or holds
+  `"` or a control character, exit 1, and write nothing. The `ostree`
+  command writes them. For example, `config set 'ex-ostrya trust "t".zzz'
+  1` gives `error: invalid format: [ex-ostrya trust "t"] holds the unknown
+  key 'zzz'`, and `gpg-verify-summary` of a trust group gives the text of
+  `serve` and `receive`. Such a key or value in the file blocks each
+  `config set` and `config unset`, except the one that repairs it.
+  `config get --effective` of such a `trust` value exits 1 with the same
+  text.
+- `config get --effective` reads the keys of a trust group and of a key
+  group. In a trust group, `gpg-verify` and `sign-verify` print `false` and
+  `gpgkeypath` prints an empty line when `config` does not set them, and
+  `gpgkeypath` prints with no decode of escape sequences. The verification
+  keys and each key of a key group have no default. A trust group or a key
+  group that `config` does not hold gives the text of a missing group.
+- `serve` and `receive` refuse a `type` of a key group that is not
+  `ed25519`, `spki`, or `gpg`, and the type `dummy`, with a new text:
+  `malformed [ex-ostrya key "NAME"] type value 'TYPE': REASON`. Each
+  command that writes the summaries under `[core] auto-update-summary=true`
+  also gives this text when `[ex-ostrya server] sign-summary` names the key
+  group.
 
 ## [0.16.0] - 2026-11-26
 

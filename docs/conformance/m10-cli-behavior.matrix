@@ -6354,6 +6354,51 @@ note: the two reach different exit statuses, so no oracle reads the pair. The
 
 family: M10
 subcommand: config
+cell: config/set-refuses-unknown-trust-key
+setup: repo
+modes: archive
+run: config --repo=$REPO set 'ex-ostrya trust "t".zzz' 1
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [ex-ostrya trust \"t\"] holds the unknown key 'zzz'"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses a key that
+ `[ex-ostrya trust "NAME"]` does not define at exit 1 with no write. The
+ tool (ostree 2026.1) does not read the group, and writes the key at exit 0,
+ also with `--group='ex-ostrya trust "t"'`, and also `gpg-verify-summary`,
+ `verification-dummy-key`, `gpg-verify=maybe`, and `gpgkeypath=../k.gpg` of
+ the group (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
+cell: config/set-refuses-unknown-key-group-key
+setup: repo
+modes: archive
+run: config --repo=$REPO set 'ex-ostrya key "k".zzz' 1
+expect-exit: 1
+expect-stdout: empty
+expect-stderr: contains "error: invalid format: [ex-ostrya key \"k\"] holds the unknown key 'zzz'"
+ref-expect-exit: 0
+ref-expect-stdout: empty
+outcome: lossy
+severity: interop
+loss: the port checks the edited document and refuses a key that
+ `[ex-ostrya key "NAME"]` does not define at exit 1 with no write. The tool
+ (ostree 2026.1) does not read the group, and writes the key at exit 0, also
+ with `--group='ex-ostrya key "k"'`, and also `type=rsa` and
+ `secret-key-file=../s` of the group (cli-surface.md, "P1").
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. The
+ absolute claims state each side.
+
+family: M10
+subcommand: config
 cell: config/get-effective-extension
 setup: repo
 outcome: full
@@ -6373,6 +6418,8 @@ evidence: ostrya_cli::cli::config_get_effective_prints_the_canonical_text_of_a_f
  ostrya_cli::cli::config_get_effective_prints_the_remotes_directory_of_the_handle,
  ostrya_cli::cli::config_get_effective_reads_the_server_keys,
  ostrya_cli::cli::config_get_effective_reads_the_client_keys,
+ ostrya_cli::cli::config_get_effective_reads_the_trust_and_key_keys,
+ ostrya_cli::cli::config_get_effective_prints_trust_gpgkeypath_with_no_decode,
  ostrya_cli::cli::config_set_and_unset_refuse_the_effective_option
 spec: cli-surface.md#p1----reading-and-resolution
 note: `config get --effective` is a port extension the tool has no

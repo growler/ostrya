@@ -9,9 +9,9 @@
 //! `PullOptions::trust_group`. `TrustedKeys::from_trust_group` resolves the
 //! name of a group that its caller gives, and builds the keys of the group.
 
-use ostrya_core::KeyFile;
-
-use crate::config::{Section, SignVerify, remote};
+use crate::config::{
+    RepoConfig, Section, SignVerify, TRUST_ENGINES, remote, trust, verification_engine,
+};
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
 use crate::repo::Repo;
@@ -20,11 +20,7 @@ use super::{
     KeySource, Policy, PullTrust, TrustedKeys, Verifiers, build_policy, no_remote, summary_switches,
 };
 
-/// The sign-api engines that a trust group can name.
-const TRUST_ENGINES: &[&str] = &["ed25519", "spki"];
-
-/// Builds the policy of the trust group `name` from the key-file group
-/// `group`.
+/// Builds the policy of the trust group `name` from its section `section`.
 ///
 /// The policy holds the GPG axis of the group if `gpg_on` is `true`, and the
 /// sign-api axis of the group if `sign_on` is `true`. The build reads no key
@@ -36,46 +32,40 @@ const TRUST_ENGINES: &[&str] = &["ed25519", "spki"];
 /// holds.
 pub(crate) async fn trust_group_policy(
     repo: &Repo,
-    keyfile: &KeyFile,
     name: &str,
-    group: &str,
+    section: &Section<'_, trust::Group>,
     gpg_on: bool,
     sign_on: bool,
 ) -> Result<Policy> {
-    let section = Section::view(keyfile, group);
-    let gpg = gpg_on && section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
+    let gpg = gpg_on && section.get::<trust::GpgVerify>()?;
     let sign = if sign_on {
-        section.get::<remote::SignVerify>()?
+        section.get::<trust::SignVerify>()?
     } else {
         SignVerify::Off
     };
-    trust_group_build(repo, keyfile, name, group, gpg, &sign).await
+    trust_group_build(repo, name, section, gpg, &sign).await
 }
 
-/// Returns the GPG switch and the sign-api switch of the key-file group
-/// `group`. The call reads no key source.
-pub(crate) fn trust_group_switches(keyfile: &KeyFile, group: &str) -> Result<(bool, SignVerify)> {
-    let section = Section::view(keyfile, group);
-    let gpg = section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
-    let sign = section.get::<remote::SignVerify>()?;
+/// Returns the GPG switch and the sign-api switch of the trust group
+/// `section`. The call reads no key source.
+pub(crate) fn trust_group_switches(
+    section: &Section<'_, trust::Group>,
+) -> Result<(bool, SignVerify)> {
+    let gpg = section.get::<trust::GpgVerify>()?;
+    let sign = section.get::<trust::SignVerify>()?;
     Ok((gpg, sign))
 }
 
-/// Builds the policy of the trust group `name` from the key-file group
-/// `group`, with the axes that `gpg` and `sign` turn on.
+/// Builds the policy of the trust group `name` from its section `section`,
+/// with the axes that `gpg` and `sign` turn on.
 pub(crate) async fn trust_group_build(
     repo: &Repo,
-    keyfile: &KeyFile,
     name: &str,
-    group: &str,
+    section: &Section<'_, trust::Group>,
     gpg: bool,
     sign: &SignVerify,
 ) -> Result<Policy> {
-    let section = Section::view(keyfile, group);
-    let source = KeySource::Trust {
-        name,
-        section: &section,
-    };
+    let source = KeySource::Trust { name, section };
     build_policy(repo, &source, &mut Verifiers::default(), gpg, sign).await
 }
 
@@ -83,7 +73,8 @@ impl TrustedKeys {
     /// Reads the trusted keys of the trust group `[ex-ostrya trust "NAME"]`
     /// whose name is `name`.
     ///
-    /// The group uses the key names of a remote section:
+    /// The group uses the key names of a remote section, and the call reads
+    /// them through the key types of [`config::trust`](crate::config::trust):
     ///
     /// - `gpg-verify` turns on the GPG axis. In a trust group, its default is
     ///   `false`.
@@ -164,9 +155,8 @@ impl TrustedKeys {
     /// # Ok(()) }
     /// ```
     pub async fn from_trust_group(repo: &Repo, name: &str) -> Result<TrustedKeys> {
-        let keyfile = repo.config().keyfile();
-        let group = named_group(keyfile, GroupName::Group(name))?;
-        let policy = trust_group_policy(repo, keyfile, name, &group, true, true).await?;
+        let section = named_group(repo.config(), GroupName::Group(name))?;
+        let policy = trust_group_policy(repo, name, &section, true, true).await?;
         Ok(TrustedKeys::from_policy(policy))
     }
 }
@@ -259,8 +249,8 @@ pub(crate) async fn pull_trust(
     commit: &mut Option<Policy>,
 ) -> Result<PullTrust> {
     let value = name.value();
-    let keyfile = repo.config().keyfile();
-    let group = named_group(keyfile, name)?;
+    let trust = named_group(repo.config(), name)?;
+    let group = trust.header();
     for (field, check) in [
         (verify.gpg, "the GPG check"),
         (verify.sign, "the sign-api check"),
@@ -283,7 +273,7 @@ pub(crate) async fn pull_trust(
         return Err(no_remote());
     }
     if let (Some(remote), Some(section)) = (remote, section) {
-        refuse_void_key(remote, section, name, &group)?;
+        refuse_void_key(remote, section, name, group)?;
     }
     let (gpg_summary, sign_summary) = summary_switches(section, verify)?;
 
@@ -293,9 +283,8 @@ pub(crate) async fn pull_trust(
             .insert(
                 trust_group_policy(
                     repo,
-                    keyfile,
                     value,
-                    &group,
+                    &trust,
                     verify.gpg != Some(false),
                     verify.sign != Some(false),
                 )
@@ -328,44 +317,43 @@ pub(crate) async fn pull_trust(
     })
 }
 
-/// Checks the trust group that `name` names, and returns the name of its
-/// key-file group, `ex-ostrya trust "NAME"`.
+/// Checks the trust group that `name` names in `config`, and returns its
+/// section.
 ///
 /// The checks are the first two checks of [`pull_trust`], and the checks of
 /// [`TrustedKeys::from_trust_group`] before it reads a key source: the name
 /// is a valid group name, the group exists, and [`check_trust`] accepts the
 /// group.
-fn named_group(keyfile: &KeyFile, name: GroupName<'_>) -> Result<String> {
+fn named_group<'a>(
+    config: &'a RepoConfig,
+    name: GroupName<'_>,
+) -> Result<Section<'a, trust::Group>> {
     let value = name.value();
-    let group = format!("ex-ostrya trust \"{value}\"");
-    if !valid_group_name(value) {
-        return Err(match name {
-            GroupName::Key { remote, .. } => Error::InvalidFormat(format!(
-                "malformed [remote \"{remote}\"] trust value '{value}': the value names a \
-                 trust group, is not empty, and holds no '\"' and no control character"
-            )),
-            GroupName::Field(_) | GroupName::Group(_) => Error::InvalidInput(format!(
-                "malformed trust group name '{value}': the name is not empty, and holds \
-                 no '\"' and no control character"
-            )),
-        });
+    let group = || format!("ex-ostrya trust \"{value}\"");
+    // The value type of the key `trust` refuses a malformed name of the key.
+    if !matches!(name, GroupName::Key { .. }) && !valid_group_name(value) {
+        return Err(Error::InvalidInput(format!(
+            "malformed trust group name '{value}': the name is not empty, and holds no '\"' \
+             and no control character"
+        )));
     }
-    if !keyfile.has_group(&group) {
+    let Some(section) = config.section::<trust::Group>(value) else {
         return Err(match name {
             GroupName::Key { remote, .. } => Error::InvalidFormat(format!(
-                "[remote \"{remote}\"] trust={value} names no [{group}] group"
+                "[remote \"{remote}\"] trust={value} names no [{}] group",
+                group()
             )),
             GroupName::Field(_) => Error::InvalidInput(format!(
-                "the pull names the trust group '{value}', and the config has no \
-                 [{group}] group"
+                "the pull names the trust group '{value}', and the config has no [{}] group",
+                group()
             )),
             GroupName::Group(_) => {
-                Error::InvalidInput(format!("the config has no [{group}] group"))
+                Error::InvalidInput(format!("the config has no [{}] group", group()))
             }
         });
-    }
-    check_trust(keyfile, &group)?;
-    Ok(group)
+    };
+    check_trust(&section)?;
+    Ok(section)
 }
 
 /// Refuses the section `section` of `remote` if it holds a key that the trust
@@ -396,21 +384,21 @@ fn refuse_void_key(
 }
 
 /// Checks the trust group that the key `trust` of the section `section` of
-/// `remote` names, as a pull of `remote` checks it, and returns the name of
-/// its key-file group.
+/// `remote` names, as a pull of `remote` checks it, and returns the section
+/// of the group.
 ///
 /// `value` is the value of the key. The call refuses the section if it holds
 /// a key that the group makes void. It reads no key source.
-pub(crate) fn check_remote_group(
-    repo: &Repo,
+pub(crate) fn check_remote_group<'a>(
+    repo: &'a Repo,
     remote: &str,
     section: &Section<'_, remote::Group>,
     value: &str,
-) -> Result<String> {
+) -> Result<Section<'a, trust::Group>> {
     let name = GroupName::Key { remote, value };
-    let group = named_group(repo.config().keyfile(), name)?;
-    refuse_void_key(remote, section, name, &group)?;
-    Ok(group)
+    let trust = named_group(repo.config(), name)?;
+    refuse_void_key(remote, section, name, trust.header())?;
+    Ok(trust)
 }
 
 /// Returns `true` if `name` is a valid name of a trust group or of a key
@@ -488,37 +476,22 @@ fn void_commit_key(section: &Section<'_, remote::Group>) -> Result<Option<VoidKe
     Ok(None)
 }
 
-/// Checks the trust group `group`.
+/// Checks the trust group `section`.
 ///
 /// Each key must be one that an axis reads. The group must turn on at least
 /// one axis.
-pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
-    let mut engine_keys: Vec<(&str, &str)> = Vec::new();
-    for key in keyfile.keys(group) {
-        match key {
-            "gpg-verify" | "gpgkeypath" | "sign-verify" => {}
-            "gpg-verify-summary" | "sign-verify-summary" => {
-                return Err(Error::InvalidFormat(format!(
-                    "[{group}] holds '{key}', and a trust group sets a commit policy alone"
-                )));
-            }
-            _ => match verification_engine(key) {
-                Some(engine) if TRUST_ENGINES.contains(&engine) => {
-                    engine_keys.push((key, engine));
-                }
-                Some(engine) => {
-                    return Err(Error::InvalidFormat(format!(
-                        "[{group}] holds '{key}', and '{engine}' is not ed25519 or spki"
-                    )));
-                }
-                None => return Err(unknown_key(group, key)),
-            },
-        }
-    }
+pub(crate) fn check_trust(section: &Section<'_, trust::Group>) -> Result<()> {
+    section.refuse_foreign_keys()?;
+    let group = section.header();
+    // After the check of the key names, each verification key names an
+    // engine of a trust group.
+    let engine_keys: Vec<(&str, &str)> = section
+        .key_names()
+        .filter_map(|key| verification_engine(key).map(|engine| (key, engine)))
+        .collect();
 
-    let section = Section::view(keyfile, group);
-    let gpg = section.file_value::<remote::GpgVerify>()?.unwrap_or(false);
-    let sign = section.get::<remote::SignVerify>()?;
+    let gpg = section.get::<trust::GpgVerify>()?;
+    let sign = section.get::<trust::SignVerify>()?;
     let engines: Vec<&str> = match &sign {
         SignVerify::Off => Vec::new(),
         SignVerify::All => TRUST_ENGINES.to_vec(),
@@ -537,7 +510,7 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
         )));
     }
 
-    let keypath = section.contains::<remote::GpgKeyPath>();
+    let keypath = section.contains::<trust::GpgKeyPath>();
     if keypath && !gpg {
         return Err(Error::InvalidFormat(format!(
             "[{group}] sets gpgkeypath, and gpg-verify is not true, so no check reads it"
@@ -571,7 +544,7 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
                  for; build with the verify-gpg feature"
             )));
         }
-        let keypath = section.get::<remote::GpgKeyPath>()?.into_entries();
+        let keypath = section.get::<trust::GpgKeyPath>()?.into_entries();
         if keypath.is_empty() {
             return Err(Error::InvalidFormat(format!(
                 "[{group}] sets gpg-verify=true, and gpgkeypath names no keyring"
@@ -586,25 +559,12 @@ pub(crate) fn check_trust(keyfile: &KeyFile, group: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the engine that a `verification-ENGINE-key` or
-/// `verification-ENGINE-file` key names, or `None` for another key.
-fn verification_engine(key: &str) -> Option<&str> {
-    let rest = key.strip_prefix("verification-")?;
-    rest.strip_suffix("-key")
-        .or_else(|| rest.strip_suffix("-file"))
-}
-
-/// Returns the error for a key that `group` does not take.
-pub(crate) fn unknown_key(group: &str, key: &str) -> Error {
-    Error::InvalidFormat(format!("[{group}] holds the unknown key '{key}'"))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread::ThreadId;
 
-    use ostrya_core::Value;
+    use ostrya_core::{KeyFile, Value};
 
     use super::*;
     use crate::sign::{Ed25519Signer, Signer, append_signature};
@@ -779,9 +739,14 @@ pub(crate) mod tests {
             "[{group}]\nsign-verify=ed25519\nverification-ed25519-key={PUBLIC_B64}\n"
         ))
         .unwrap();
-        let policy =
-            ostrya_rt::block_on(trust_group_policy(&repo, &keyfile, "t", group, true, true))
-                .unwrap();
+        let policy = ostrya_rt::block_on(trust_group_policy(
+            &repo,
+            "t",
+            &Section::at(&keyfile, group),
+            true,
+            true,
+        ))
+        .unwrap();
         let own = ed25519_signed(SECRET_B64);
         let other = ed25519_signed(OTHER_SECRET_B64);
         let (valid, unsigned, untrusted) = ostrya_rt::block_on(async {
@@ -810,9 +775,13 @@ pub(crate) mod tests {
         let repo = scratch.repo();
         let group = "ex-ostrya trust \"t\"";
         let keyfile = KeyFile::parse(&format!("[{group}]\nsign-verify=ed25519\n")).unwrap();
-        let Err(err) =
-            ostrya_rt::block_on(trust_group_policy(&repo, &keyfile, "t", group, true, true))
-        else {
+        let Err(err) = ostrya_rt::block_on(trust_group_policy(
+            &repo,
+            "t",
+            &Section::at(&keyfile, group),
+            true,
+            true,
+        )) else {
             panic!("an engine with no key is refused");
         };
         assert!(
@@ -838,7 +807,11 @@ pub(crate) mod tests {
         .unwrap();
         let build = |gpg_on: bool, sign_on: bool| {
             ostrya_rt::block_on(trust_group_policy(
-                &repo, &keyfile, "t", group, gpg_on, sign_on,
+                &repo,
+                "t",
+                &Section::at(&keyfile, group),
+                gpg_on,
+                sign_on,
             ))
         };
 
@@ -956,7 +929,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
             ostrya_rt::block_on(async {
-                trust_group_policy(&repo, &keyfile, "t", group, true, true)
+                trust_group_policy(&repo, "t", &Section::at(&keyfile, group), true, true)
                     .await
                     .unwrap()
                     .check("commit", PAYLOAD, Some(&signed))
@@ -1343,6 +1316,116 @@ pub(crate) mod tests {
         assert_eq!(verification_engine("gpgkeypath"), None);
     }
 
+    /// The header of the trust group of the check tests.
+    const GROUP_T: &str = "ex-ostrya trust \"t\"";
+
+    /// Returns the result of the check of the trust group `t` whose keys are
+    /// `keys`.
+    fn check_group(keys: &str) -> Result<()> {
+        let keyfile = KeyFile::parse(&format!("[{GROUP_T}]\n{keys}")).unwrap();
+        check_trust(&Section::at(&keyfile, GROUP_T))
+    }
+
+    /// Returns the switches of the trust group `t` whose keys are `keys`.
+    fn switches_of(keys: &str) -> (bool, SignVerify) {
+        let keyfile = KeyFile::parse(&format!("[{GROUP_T}]\n{keys}")).unwrap();
+        trust_group_switches(&Section::at(&keyfile, GROUP_T)).unwrap()
+    }
+
+    /// The check of a trust group gives each refusal with its text and its
+    /// error variant, and finds the refusals in a fixed order.
+    #[test]
+    fn the_check_keeps_its_texts_and_its_order() {
+        let key = format!("verification-ed25519-key={PUBLIC_B64}\n");
+        let invalid = |keys: &str, text: &str| {
+            let err = check_group(keys).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidFormat(m) if m == text),
+                "{keys:?}: {err:?}"
+            );
+        };
+        let core = |keys: &str, text: &str| {
+            let err = check_group(keys).unwrap_err();
+            assert!(
+                matches!(&err, Error::Core(_)) && err.to_string() == text,
+                "{keys:?}: {err:?}"
+            );
+        };
+        invalid(
+            &format!("sign-verify=ed25519\n{key}zzz=1\n"),
+            "[ex-ostrya trust \"t\"] holds the unknown key 'zzz'",
+        );
+        invalid(
+            &format!("sign-verify=ed25519\n{key}verification-foo-key=AAAA\n"),
+            "[ex-ostrya trust \"t\"] holds 'verification-foo-key', and 'foo' is not ed25519 \
+             or spki",
+        );
+        invalid(
+            &format!("sign-verify=ed25519\n{key}sign-verify-summary=ed25519\n"),
+            "[ex-ostrya trust \"t\"] holds 'sign-verify-summary', and a trust group sets a \
+             commit policy alone",
+        );
+        // The keys are read in the order of the file.
+        invalid(
+            "zzz=1\ngpg-verify-summary=true\n",
+            "[ex-ostrya trust \"t\"] holds the unknown key 'zzz'",
+        );
+        invalid(
+            "gpg-verify-summary=true\nzzz=1\n",
+            "[ex-ostrya trust \"t\"] holds 'gpg-verify-summary', and a trust group sets a \
+             commit policy alone",
+        );
+        core(
+            "gpg-verify=maybe\n",
+            "keyfile: value 'maybe' for ex-ostrya trust \"t\".gpg-verify is not a boolean",
+        );
+        core(
+            &format!("sign-verify=ed\\q\n{key}"),
+            "keyfile: invalid escape '\\q'",
+        );
+        invalid(
+            &format!("sign-verify=dummy\n{key}"),
+            "[ex-ostrya trust \"t\"] sign-verify names 'dummy', which is not ed25519 or spki",
+        );
+        // The check does not read the value of an inline key.
+        check_group("sign-verify=ed25519\nverification-ed25519-key=\\q\n").unwrap();
+        // A key of an engine that the group does not select comes before the
+        // `..` component of its path.
+        invalid(
+            "gpg-verify=true\ngpgkeypath=/k.gpg\nverification-ed25519-file=../k\n",
+            "[ex-ostrya trust \"t\"] holds 'verification-ed25519-file', and sign-verify does \
+             not select ed25519, so no check reads it",
+        );
+        let err = check_group("gpg-verify=true\ngpgkeypath=../k.gpg\n").unwrap_err();
+        #[cfg(feature = "verify-gpg")]
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] gpgkeypath \
+                ../k.gpg has a `..` component, which a relative path in a config cannot have"),
+            "{err:?}"
+        );
+        #[cfg(not(feature = "verify-gpg"))]
+        assert!(
+            matches!(&err, Error::Unsupported(m) if m == "[ex-ostrya trust \"t\"] asks for GPG \
+                verification, which this build has no engine for; build with the verify-gpg \
+                feature"),
+            "{err:?}"
+        );
+    }
+
+    /// The switches of a trust group: an absent `gpg-verify` turns the GPG
+    /// check off, a leading space of a value is not part of the value, and
+    /// the last of two lines of one key wins.
+    #[test]
+    fn the_switches_read_the_values_of_the_file() {
+        let engines = SignVerify::Engines(vec!["ed25519".to_owned()]);
+        assert_eq!(switches_of("sign-verify=ed25519\n"), (false, engines));
+        assert_eq!(switches_of("gpg-verify= true\n"), (true, SignVerify::Off));
+        assert_eq!(
+            switches_of("gpg-verify=true\ngpg-verify=false\n"),
+            (false, SignVerify::Off)
+        );
+    }
+
     /// The check of a trust group refuses a relative key file with a `..`
     /// component before the build reads a key source.
     #[test]
@@ -1352,7 +1435,7 @@ pub(crate) mod tests {
             "[{group}]\nsign-verify=ed25519\nverification-ed25519-file=../k.ed25519\n"
         ))
         .unwrap();
-        let err = check_trust(&keyfile, group).unwrap_err();
+        let err = check_trust(&Section::at(&keyfile, group)).unwrap_err();
         assert!(
             matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] \
                 verification-ed25519-file ../k.ed25519 has a `..` component, which a relative \

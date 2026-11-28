@@ -14,7 +14,7 @@ The command reads and writes the \fB\%config\fR file of the repository. \fB\%get
 \fIOPERATION\fR
 The operation: \fB\%get\fR, \fB\%set\fR, or \fB\%unset\fR\&.
 .IP
-\fB\%get\fR prints the value. \fB\%set\fR writes the value, and creates the group if it does not exist. \fB\%unset\fR removes the key. \fB\%set\fR and \fB\%unset\fR check the edited file before the write, and refuse a bad value of a key that ostrya defines, and an unknown key of \fB\%ex\-ostrya server\fR and of \fB\%ex\-ostrya client "NAME"\fR, with no write. The check reads the \fB\%config\fR file alone. It does not check the remote groups of the \fB\%\&.conf\fR files of the remotes directory. If the key or its group does not exist and the file passes the check, \fB\%unset\fR changes nothing and exits \%0. \fB\%set\fR and \fB\%unset\fR write the whole \fB\%config\fR file of the repository again. This write drops the comment lines and the blank lines of the file. \fB\%set\fR and \fB\%unset\fR refuse a key of the group \fB\%remote "NAME"\fR when NAME is a remote of the remotes directory.
+\fB\%get\fR prints the value. \fB\%set\fR writes the value, and creates the group if it does not exist. \fB\%unset\fR removes the key. \fB\%set\fR and \fB\%unset\fR check the edited file before the write, and refuse a bad value of a key that ostrya defines, and an unknown key of \fB\%ex\-ostrya server\fR, of \fB\%ex\-ostrya client "NAME"\fR, of \fB\%ex\-ostrya trust "NAME"\fR, and of \fB\%ex\-ostrya key "NAME"\fR, with no write. The check reads the \fB\%config\fR file alone. It does not check the remote groups of the \fB\%\&.conf\fR files of the remotes directory. If the key or its group does not exist and the file passes the check, \fB\%unset\fR changes nothing and exits \%0. \fB\%set\fR and \fB\%unset\fR write the whole \fB\%config\fR file of the repository again. This write drops the comment lines and the blank lines of the file. \fB\%set\fR and \fB\%unset\fR refuse a key of the group \fB\%remote "NAME"\fR when NAME is a remote of the remotes directory.
 .TP
 \fIARGS...\fR
 The key to read or write, and for \fB\%set\fR the value.
@@ -30,7 +30,7 @@ The key name can then hold \fB\%\&.\fR characters.
 \fB\-\-effective\fR
 Print the value that ostrya uses, in place of the text of the file.
 .IP
-This option is an ostrya extension, and it applies to \fB\%get\fR alone. For a key that ostrya defines, the command prints the value of the file in its canonical form, or the default of the key if the file does not set it. For example, \fB\%fsync=1\fR prints \fB\%true\fR\&. A value that does not parse is an error. A key with no default that the file does not set is a missing key. \fB\%ex\-integrity.fsverity\fR prints the value that \fB\%ex\-integrity.composefs\fR gives to an absent key. \fB\%ex\-ostrya.remotes\-config\-dir\fR prints the remotes directory of the repository. A key of \fB\%remote "NAME"\fR also reads the \fB\%\&.conf\fR files of the remotes directory. \fB\%ex\-ostrya client "NAME".allow\-unsigned\fR prints \fB\%true\fR without \fB\%verify\fR and \fB\%false\fR with it, if the file does not set it. For each other key, the command prints the text of the file, as \fB\%get\fR does with no option.
+This option is an ostrya extension, and it applies to \fB\%get\fR alone. For a key that ostrya defines, the command prints the value of the file in its canonical form, or the default of the key if the file does not set it. For example, \fB\%fsync=1\fR prints \fB\%true\fR\&. A value that does not parse is an error. A key with no default that the file does not set is a missing key. \fB\%ex\-integrity.fsverity\fR prints the value that \fB\%ex\-integrity.composefs\fR gives to an absent key. \fB\%ex\-ostrya.remotes\-config\-dir\fR prints the remotes directory of the repository. A key of \fB\%remote "NAME"\fR also reads the \fB\%\&.conf\fR files of the remotes directory. \fB\%ex\-ostrya client "NAME".allow\-unsigned\fR prints \fB\%true\fR without \fB\%verify\fR and \fB\%false\fR with it, if the file does not set it. The keys of \fB\%ex\-ostrya trust "NAME"\fR and of \fB\%ex\-ostrya key "NAME"\fR are keys that ostrya defines, and \fB\%gpgkeypath\fR of a remote group or a trust group prints with no decode. For each other key, the command prints the text of the file, as \fB\%get\fR does with no option.
 .PP
 The global options are listed in \fBostrya\fR(1).
 .SH CONFIGURATION FILE
@@ -65,7 +65,7 @@ The option is an ostrya extension.
 For a key that ostrya defines, the command prints the parsed value of the file in its canonical form.
 For example, \fB\%fsync=1\fR prints \fB\%true\fR, and a list ends with \fB\%;\fR.
 An item of a list that holds \fB\%;\fR prints with no escape, as \fB\%ostrya config get\fR prints it.
-\fB\%gpgkeypath\fR of a remote prints with no decode of escape sequences, because ostrya reads the raw value of the key.
+\fB\%gpgkeypath\fR of a remote and of a trust group prints with no decode of escape sequences, because ostrya reads the raw value of the key.
 A value that does not parse is an error.
 If the file does not set the key, the command prints the default of the key, also when the file has no group of the key.
 A key with no default is then a missing key.
@@ -77,6 +77,11 @@ In a group \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%allow\fR and \fB\%deny\fR de
 \fB\%auth\fR, \fB\%verify\fR, and \fB\%sign\fR have no default.
 A client group that the file does not hold is a missing group, also the implicit group \fB\%anonymous\fR of a config with no client group.
 A client group with a name that is empty or holds \fB\%"\fR is also a missing group.
+.IP \(bu 2
+In a group \fB\%[ex\-ostrya trust "NAME"]\fR, \fB\%gpg\-verify\fR and \fB\%sign\-verify\fR default to \fB\%false\fR, and \fB\%gpgkeypath\fR defaults to an empty list and prints an empty line.
+\fB\%verification\-ENGINE\-key\fR and \fB\%verification\-ENGINE\-file\fR have no default.
+The keys of a group \fB\%[ex\-ostrya key "NAME"]\fR have no default.
+A trust group or a key group that the file does not hold is a missing group, and so is a group with a name that is empty or holds \fB\%"\fR.
 .IP \(bu 2
 \fB\%[ex\-integrity] fsverity\fR prints the value that \fB\%composefs\fR gives to an absent key.
 \fB\%[ex\-ostrya] gc\-weak\-references\fR prints the positive entries first, and refuses a list with no positive entry.
@@ -99,13 +104,13 @@ It reads each other key when a command needs it, and a malformed value makes tha
 .PP
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR check the edited file before they write it.
 The check applies the checks of the open to \fB\%repo_version\fR and \fB\%mode\fR.
-It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, each \fB\%[remote "NAME"]\fR group of \fB\%config\fR, \fB\%[ex\-ostrya server]\fR, and each \fB\%[ex\-ostrya client "NAME"]\fR group.
-It refuses a key of \fB\%[ex\-ostrya server]\fR or of a client group that ostrya does not define, and the key \fB\%collection\fR of a client group, with the text of \fB\%ostrya serve\fR.
-It also refuses a \fB\%collection\-id\fR that is not a valid collection ID, a \fB\%gc\-weak\-references\fR list with no positive entry, and a \fB\%mirrored\-collection\-ids\fR that holds the \fB\%collection\-id\fR of the remote.
+It parses the value of each key that ostrya defines in \fB\%[core]\fR, \fB\%[archive]\fR, \fB\%[ex\-integrity]\fR, \fB\%[ex\-ostrya]\fR, each \fB\%[remote "NAME"]\fR group of \fB\%config\fR, \fB\%[ex\-ostrya server]\fR, and each \fB\%[ex\-ostrya client "NAME"]\fR, \fB\%[ex\-ostrya trust "NAME"]\fR, and \fB\%[ex\-ostrya key "NAME"]\fR group.
+It refuses a key of \fB\%[ex\-ostrya server]\fR, of a client group, of a trust group, or of a key group that ostrya does not define, and the key \fB\%collection\fR of a client group, with the text of \fB\%ostrya serve\fR.
+It also refuses a \fB\%collection\-id\fR that is not a valid collection ID, a \fB\%gc\-weak\-references\fR list with no positive entry, a \fB\%mirrored\-collection\-ids\fR that holds the \fB\%collection\-id\fR of the remote, and a \fB\%trust\fR of a remote that is empty or holds \fB\%"\fR or a control character.
 The check reads the \fB\%config\fR file alone.
 It does not read the remote groups of the \fB\%.conf\fR files of the remotes directory.
 If the check fails, the command exits 1 and writes nothing.
-So a bad value, or an unknown key of the server group or of a client group, in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
+So a bad value, or an unknown key of the server group, a client group, a trust group, or a key group, in the file stops each \fB\%config set\fR and \fB\%config unset\fR, also the \fB\%unset\fR of an absent key, except the command that repairs the key.
 \fB\%ostrya config unset\fR refuses to remove \fB\%mode\fR or \fB\%repo_version\fR.
 .PP
 A \fB\%config\fR command cannot repair these keys:
@@ -114,11 +119,15 @@ A \fB\%config\fR command cannot repair these keys:
 Edit \fB\%config\fR by hand to correct such a value.
 A \fB\%config set\fR or \fB\%config unset\fR of \fB\%collection\-id\fR repairs an id that is not a valid collection ID.
 .PP
-Outside \fB\%[ex\-ostrya server]\fR and the client groups, the check does not read a key that ostrya does not define.
-It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does not define, or the groups \fB\%[ex\-ostrya trust "NAME"]\fR and \fB\%[ex\-ostrya key "NAME"]\fR.
+Outside \fB\%[ex\-ostrya server]\fR and the client, trust, and key groups, the check does not read a key that ostrya does not define.
+It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does not define.
 \fB\%ostrya config set\fR writes such a key as given.
 In \fB\%[ex\-ostrya server]\fR, the check does not check that the key groups that \fB\%sign\-summary\fR names exist, and it does not apply the start checks of the server group.
 In a client group, the check does not check the group name, that the groups of \fB\%verify\fR and \fB\%sign\fR exist, that \fB\%auth\fR holds an item, that no auth item is in two client groups, that \fB\%tls\-accept\-claim\fR has a TLS item, that \fB\%tls\-accept\-claim=true\fR has no \fB\%summary=true\fR, or that \fB\%allow\-unsigned=false\fR has \fB\%verify\fR.
+In a trust group, the check does not check the group name, the engines of \fB\%sign\-verify\fR, that the group turns on a check, that \fB\%gpgkeypath\fR has \fB\%gpg\-verify=true\fR and the reverse, the empty entries of \fB\%gpgkeypath\fR, or that \fB\%sign\-verify\fR selects the engine of each verification key.
+In a key group, the check does not check the group name, that the group has a \fB\%type\fR, that the group holds no key of another type, or that the key that the type needs is set and not empty.
+The check does not refuse a trust group or a key group whose engine the build does not have.
+The check does not check that the trust group of the key \fB\%trust\fR of a remote exists.
 .PP
 ostrya keeps each group and each key that it does not know when it writes \fB\%config\fR.
 A write removes the comments and the blank lines.
@@ -378,8 +387,7 @@ A relative path in an option of the command, for example \fB\%\-\-tls\-ca\-path\
 ostrya refuses a relative path with a \fB\%..\fR component when it reads the key, and the command fails.
 It accepts an absolute path with a \fB\%..\fR component.
 It refuses an empty value of \fB\%tls\-cert\fR, \fB\%tls\-key\fR, or \fB\%tls\-client\-ca\fR of the server group, and the command fails.
-\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group and in the server group, and an empty value of a path of the server group.
-It writes the value of a key of a trust group as given.
+\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group, in the server group, in a trust group, and in \fB\%secret\-key\-file\fR of a key group, and an empty value of a path of the server group.
 ostrya does not expand \fB\%~\fR.
 A read follows a symlink at each component of the path, also to a path outside the repository.
 It opens the file with \fB\%O_NONBLOCK\fR, and refuses each file that is not a regular file.
@@ -490,6 +498,8 @@ The keys of the group check the commits of a pull from the remote: \fB\%ostrya p
 The group alone supplies the keys of the commits: no system key store, no \fB\%<repo>/NAME.trustedkeys.gpg\fR, no \fB\%NAME.trustedkeys.gpg\fR of the remotes directory, and no global trusted keyring.
 \fB\%gpg\-verify\-summary\fR, \fB\%sign\-verify\-summary\fR, and the keys that they read still set the check of the summary, and that check still reads these key sources.
 A pull refuses a value that is empty, holds \fB\%"\fR or a control character, or names no group.
+\fB\%ostrya config set\fR refuses a value that is empty or holds \fB\%"\fR or a control character, and writes a value that names no group.
+\fB\%ostrya config get \-\-effective\fR also refuses a value that is empty or holds \fB\%"\fR or a control character, and prints a value that names no group.
 Beside this key, a pull refuses \fB\%gpg\-verify=true\fR and a \fB\%sign\-verify\fR value other than false, because the group sets the checks of the commits.
 \fB\%gpg\-verify=false\fR and an absent \fB\%gpg\-verify\fR give no GPG check of the commits.
 A pull also refuses \fB\%gpgkeypath\fR when \fB\%gpg\-verify\-summary\fR is not true, and a \fB\%verification\-ENGINE\-key\fR or a \fB\%verification\-ENGINE\-file\fR of an engine that \fB\%sign\-verify\-summary\fR does not select.
@@ -786,8 +796,8 @@ It refuses \fB\%[ex\-ostrya receive]\fR and \fB\%[ex\-ostrya receive "PATTERN"]\
 It refuses the key \fB\%collection\fR of a client group, with a message that names \fB\%@ID:PATTERN\fR.
 The quoted part of a group name is not empty and holds no \fB\%"\fR and no control character.
 A repeated key takes the last value, so each list key is one line in a group.
-\fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR and of a client group, and the key \fB\%collection\fR of a client group, and write nothing.
-They do not check a group name, a reference to another group, or the start checks.
+\fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR, of a client group, of a trust group, and of a key group, and the key \fB\%collection\fR of a client group, and write nothing.
+They do not check a group name, a reference to another group, the start checks, or the rules of a trust group and a key group between their keys.
 .PP
 \fB\%ostrya receive\fR and \fB\%ostrya send\fR without \fB\%\-\-one\-way\fR, and \fB\%ostrya serve\fR, read and check the client groups and the server group at start.
 \fB\%ostrya receive\fR without \fB\%\-\-one\-way\fR and \fB\%ostrya serve\fR also build each trust group and each key group one time, also a group that no client group names.
@@ -1206,6 +1216,9 @@ An entry of \fB\%gpgkeypath\fR that names neither a file nor a directory is refu
 A relative path of \fB\%gpgkeypath\fR or of \fB\%verification\-ENGINE\-file\fR with a \fB\%..\fR component is refused when the config is read.
 A \fB\%verification\-ENGINE\-key\fR or \fB\%verification\-ENGINE\-file\fR key of an engine that \fB\%sign\-verify\fR does not select is refused.
 \fB\%gpg\-verify\-summary\fR and \fB\%sign\-verify\-summary\fR are refused, because a trust group sets a commit policy alone.
+A \fB\%verification\-ENGINE\-key\fR or a \fB\%verification\-ENGINE\-file\fR of an engine other than \fB\%ed25519\fR and \fB\%spki\fR is refused.
+\fB\%ostrya config set\fR refuses each key that a trust group does not take, with the same text, and a bad value of a key, for example \fB\%gpg\-verify=maybe\fR or a relative \fB\%gpgkeypath\fR with a \fB\%..\fR component.
+It writes a group that the rules between the keys refuse, for example \fB\%gpgkeypath\fR without \fB\%gpg\-verify=true\fR.
 A trust group checks the new commits of a push that a client group with \fB\%verify=trust:NAME\fR accepts, the commits of a pull from a remote with \fB\%trust=NAME\fR, and the commits of \fB\%ostrya pull\-local \-\-trust=NAME\fR.
 Thus the keys that \fB\%ostrya remote gpg\-import NAME\fR writes to \fB\%<repo>/NAME.trustedkeys.gpg\fR check no commit of a pull with a trust group, from the key \fB\%trust\fR or from \fB\%\-\-trust\fR.
 The GPG check of the summary of the remote \fB\%NAME\fR still reads them.
@@ -1214,11 +1227,14 @@ With \fB\%\-\-remote\fR, the refusals of the remote keys beside \fB\%trust\fR ap
 Without \fB\%\-\-remote\fR, the pull checks no summary.
 .SS "Signing key keys"
 A key group refuses a key of another type, for example \fB\%gpg\-key\fR in an \fB\%ed25519\fR group.
+\fB\%ostrya config set\fR refuses each key that a key group does not take, a bad \fB\%type\fR, and a relative \fB\%secret\-key\-file\fR with a \fB\%..\fR component.
+It writes a group with no \fB\%type\fR, a key of another type, and an empty key that the type needs.
 .TP
 \fB\%type\fR (string)
 \fB\%ed25519\fR, \fB\%spki\fR, or \fB\%gpg\fR.
 The key is necessary.
 \fB\%dummy\fR is refused.
+The message of a refused type starts with \fB\%malformed [ex\-ostrya key "NAME"] type value\fR, and names the type and the reason.
 .TP
 \fB\%secret\-key\-file\fR (string)
 For \fB\%ed25519\fR and \fB\%spki\fR: a regular file of at most 1 MiB.

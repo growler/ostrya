@@ -428,7 +428,7 @@ impl PullTrust {
         {
             let name = trust::GroupName::Key {
                 remote,
-                value: &value,
+                value: value.group().name(),
             };
             return trust::pull_trust(repo, Some(remote), Some(section), name, verify, &mut None)
                 .await;
@@ -628,17 +628,18 @@ impl RemoteKeys {
         let Some(section) = repo.config().section::<remote::Group>(remote) else {
             return Err(Error::RemoteNotFound(remote.to_owned()));
         };
-        let group = match section.get::<remote::Trust>()? {
+        let value = section.get::<remote::Trust>()?;
+        let group = match &value {
             Some(value) => {
-                let group = trust::check_remote_group(repo, remote, &section, &value)?;
-                Some((value, group))
+                let name = value.group().name();
+                let group = trust::check_remote_group(repo, remote, &section, name)?;
+                Some((name, group))
             }
             None => None,
         };
         let target = if commits { "commits" } else { "summary" };
-        let keyfile = repo.config().keyfile();
         let (gpg, sign) = match &group {
-            Some((_, group)) if commits => trust::trust_group_switches(keyfile, group)?,
+            Some((_, group)) if commits => trust::trust_group_switches(group)?,
             _ if commits => (
                 section.get::<remote::GpgVerify>()?,
                 section.get::<remote::SignVerify>()?,
@@ -656,8 +657,8 @@ impl RemoteKeys {
             return Err(no_check(remote, target));
         }
         let policy = match &group {
-            Some((value, group)) if commits => {
-                trust::trust_group_build(repo, keyfile, value, group, gpg, &sign).await?
+            Some((name, group)) if commits => {
+                trust::trust_group_build(repo, name, group, gpg, &sign).await?
             }
             _ => {
                 let source = KeySource::Remote {
@@ -1127,13 +1128,12 @@ pub(crate) enum KeySource<'a> {
         /// certificate is refused.
         system_keys: bool,
     },
-    /// A trust group, `[ex-ostrya trust "NAME"]`. The reads of a remote
-    /// section read it.
+    /// A trust group, `[ex-ostrya trust "NAME"]`.
     Trust {
         /// The name of the group, which a refusal names.
         name: &'a str,
-        /// The group, read as a remote section.
-        section: &'a Section<'a, remote::Group>,
+        /// The section of the group.
+        section: &'a Section<'a, crate::config::trust::Group>,
     },
 }
 
@@ -2091,7 +2091,7 @@ mod tests {
             "[remote \"o\"]\nverification-ed25519-file=keys/o.ed25519\n",
         )
         .unwrap();
-        let section = Section::view(&keyfile, "remote \"o\"");
+        let section = Section::<remote::Group>::at(&keyfile, "remote \"o\"");
         let source = KeySource::Remote {
             name: "o",
             section: Some(&section),
@@ -2455,7 +2455,7 @@ mod tests {
              verification-ed25519-file=/keys.ed25519\n",
         )
         .unwrap();
-        let section = Section::view(&keyfile, "ex-ostrya trust \"t\"");
+        let section = Section::<crate::config::trust::Group>::at(&keyfile, "ex-ostrya trust \"t\"");
         assert_eq!(section.name(), "t");
         let source = KeySource::Trust {
             name: "t",

@@ -18018,6 +18018,316 @@ fn config_get_effective_reads_the_client_keys() {
     }
 }
 
+/// `config set` refuses an unknown key of `[ex-ostrya trust "NAME"]` and a
+/// bad value of a trust key, and writes nothing. It writes a valid trust
+/// key, also a value that the readers of the trust groups refuse.
+#[test]
+fn config_set_checks_the_trust_groups() {
+    let tmp = TmpDir::new("config-set-trust");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let unknown = "invalid format: [ex-ostrya trust \"t\"] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "ex-ostrya trust \"t\".zzz", "1"], unknown);
+    assert_config_refused(
+        &repo,
+        &["--group=ex-ostrya trust \"t\"", "set", "zzz", "1"],
+        unknown,
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "gpg-verify",
+            "maybe",
+            "keyfile: value 'maybe' for ex-ostrya trust \"t\".gpg-verify is not a boolean",
+        ),
+        (
+            "gpgkeypath",
+            "/k.gpg;../k.gpg",
+            "invalid format: [ex-ostrya trust \"t\"] gpgkeypath ../k.gpg has a `..` \
+             component, which a relative path in a config cannot have",
+        ),
+        (
+            "verification-ed25519-file",
+            "../k",
+            "invalid format: [ex-ostrya trust \"t\"] verification-ed25519-file ../k has a \
+             `..` component, which a relative path in a config cannot have",
+        ),
+        (
+            "verification-spki-file",
+            "a/../../k",
+            "invalid format: [ex-ostrya trust \"t\"] verification-spki-file a/../../k has a \
+             `..` component, which a relative path in a config cannot have",
+        ),
+    ];
+    for (key, value, message) in cases {
+        let name = format!("ex-ostrya trust \"t\".{key}");
+        assert_config_refused(&repo, &["set", &name, value], message);
+    }
+    // The check of `config set` does not apply the rules of the readers of
+    // the trust groups: an engine that is not ed25519 or spki, `gpgkeypath`
+    // without `gpg-verify=true`, `gpg-verify=true` with no keyring, an empty
+    // entry of `gpgkeypath`, and a key of an engine that the group does not
+    // select.
+    for (key, value) in [
+        ("sign-verify", "dummy"),
+        ("gpgkeypath", ";;/k.gpg"),
+        ("verification-spki-key", "AAAA"),
+        ("gpg-verify", "true"),
+        ("verification-ed25519-file", "/k"),
+    ] {
+        let name = format!("ex-ostrya trust \"t\".{key}");
+        assert_config_written(&repo, &["set", &name, value]);
+    }
+    assert_config_written(&repo, &["set", "ex-ostrya trust \"u\".gpg-verify", "false"]);
+    let text = config_text(&repo);
+    assert!(
+        text.contains(
+            "[ex-ostrya trust \"t\"]\nsign-verify=dummy\ngpgkeypath=;;/k.gpg\n\
+             verification-spki-key=AAAA\ngpg-verify=true\nverification-ed25519-file=/k\n\n\
+             [ex-ostrya trust \"u\"]\ngpg-verify=false\n"
+        ),
+        "{text}"
+    );
+}
+
+/// `config set` refuses the keys of a summary check and the keys of an
+/// engine other than ed25519 and spki in a trust group, with the texts of
+/// the readers of the trust groups.
+#[test]
+fn config_set_keeps_the_texts_of_the_trust_reader() {
+    let tmp = TmpDir::new("config-set-trust-texts");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    for (key, reason) in [
+        (
+            "gpg-verify-summary",
+            "a trust group sets a commit policy alone",
+        ),
+        (
+            "sign-verify-summary",
+            "a trust group sets a commit policy alone",
+        ),
+        ("verification-dummy-key", "'dummy' is not ed25519 or spki"),
+        ("verification-foo-file", "'foo' is not ed25519 or spki"),
+    ] {
+        assert_config_refused(
+            &repo,
+            &["set", &format!("ex-ostrya trust \"t\".{key}"), "true"],
+            &format!("invalid format: [ex-ostrya trust \"t\"] holds '{key}', and {reason}"),
+        );
+    }
+}
+
+/// An unknown key of a trust group in the file blocks each `config set` and
+/// `config unset`, and the `unset` of the key repairs the file.
+#[test]
+fn config_set_is_blocked_by_an_unknown_trust_key() {
+    let tmp = TmpDir::new("config-set-trust-blocked");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "\n[ex-ostrya trust \"t\"]\nsign-verify=ed25519\ngpg-verify-summary=true\n",
+    );
+    let message = "invalid format: [ex-ostrya trust \"t\"] holds 'gpg-verify-summary', and a \
+                   trust group sets a commit policy alone";
+    assert_config_refused(&repo, &["set", "core.locking", "false"], message);
+    assert_config_refused(&repo, &["unset", "nogroup.k"], message);
+    assert_config_written(
+        &repo,
+        &["unset", "ex-ostrya trust \"t\".gpg-verify-summary"],
+    );
+    assert!(!config_text(&repo).contains("gpg-verify-summary"));
+    assert_config_written(&repo, &["set", "core.locking", "false"]);
+}
+
+/// `config set` refuses an unknown key of `[ex-ostrya key "NAME"]` and a bad
+/// value of a key of a key group, and writes nothing. It writes a valid key,
+/// also a group that the readers of the key groups refuse.
+#[test]
+fn config_set_checks_the_key_groups() {
+    let tmp = TmpDir::new("config-set-key");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let unknown = "invalid format: [ex-ostrya key \"k\"] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "ex-ostrya key \"k\".zzz", "1"], unknown);
+    assert_config_refused(
+        &repo,
+        &["--group=ex-ostrya key \"k\"", "set", "zzz", "1"],
+        unknown,
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "type",
+            "rsa",
+            "invalid format: malformed [ex-ostrya key \"k\"] type value 'rsa': the type is \
+             ed25519, spki, or gpg",
+        ),
+        (
+            "type",
+            "",
+            "invalid format: malformed [ex-ostrya key \"k\"] type value '': the type is \
+             ed25519, spki, or gpg",
+        ),
+        (
+            "type",
+            "dummy",
+            "invalid format: malformed [ex-ostrya key \"k\"] type value 'dummy': the dummy \
+             engine is not a signing key, its signature is its key",
+        ),
+        (
+            "secret-key-file",
+            "../s",
+            "invalid format: [ex-ostrya key \"k\"] secret-key-file ../s has a `..` \
+             component, which a relative path in a config cannot have",
+        ),
+    ];
+    for (key, value, message) in cases {
+        let name = format!("ex-ostrya key \"k\".{key}");
+        assert_config_refused(&repo, &["set", &name, value], message);
+    }
+    // The check of `config set` does not apply the rules of the readers of
+    // the key groups: a group with no type, a key that the type does not
+    // take, and an empty key that the type needs.
+    for (key, value) in [
+        ("secret-key-file", ""),
+        ("gpg-key", "ABCD"),
+        ("gpg-homedir", "/gnupg"),
+        ("type", "ed25519"),
+    ] {
+        let name = format!("ex-ostrya key \"k\".{key}");
+        assert_config_written(&repo, &["set", &name, value]);
+    }
+    let text = config_text(&repo);
+    assert!(
+        text.contains(
+            "[ex-ostrya key \"k\"]\nsecret-key-file=\ngpg-key=ABCD\ngpg-homedir=/gnupg\n\
+             type=ed25519\n"
+        ),
+        "{text}"
+    );
+}
+
+/// An unknown key of a key group in the file blocks each `config set` and
+/// `config unset`, and the `unset` of the key repairs the file.
+#[test]
+fn config_set_is_blocked_by_an_unknown_key_group_key() {
+    let tmp = TmpDir::new("config-set-key-blocked");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[ex-ostrya key \"k\"]\ntype=ed25519\nzzz=1\n");
+    let message = "invalid format: [ex-ostrya key \"k\"] holds the unknown key 'zzz'";
+    assert_config_refused(&repo, &["set", "core.locking", "false"], message);
+    assert_config_refused(&repo, &["unset", "nogroup.k"], message);
+    assert_config_written(&repo, &["unset", "ex-ostrya key \"k\".zzz"]);
+    assert!(!config_text(&repo).contains("zzz"));
+    assert_config_written(&repo, &["set", "core.locking", "false"]);
+}
+
+/// `config set` refuses a value of the key `trust` of a remote that names no
+/// trust group by the rules of a group name, and writes nothing. It writes
+/// the name of a trust group that does not exist.
+#[test]
+fn config_set_refuses_a_malformed_remote_trust_name() {
+    let tmp = TmpDir::new("config-set-remote-trust");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[remote \"o\"]\nurl=https://o\n");
+    for value in ["", "a\"b", "a\tb"] {
+        assert_config_refused(
+            &repo,
+            &["set", "remote \"o\".trust", value],
+            &format!(
+                "invalid format: malformed [remote \"o\"] trust value '{value}': the value \
+                 names a trust group, is not empty, and holds no '\"' and no control character"
+            ),
+        );
+    }
+    assert_config_written(&repo, &["set", "remote \"o\".trust", "nosuch"]);
+    assert!(config_text(&repo).contains("trust=nosuch\n"));
+}
+
+/// `config get --effective` prints the canonical text of a trust key or a
+/// key-group key that the file sets, and the default of a trust key that
+/// the file does not set. A key with no default and a group that the file
+/// does not hold give the texts of `config get`.
+#[test]
+fn config_get_effective_reads_the_trust_and_key_keys() {
+    let tmp = TmpDir::new("config-effective-trust-key");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya trust \"t\".gpg-verify"],
+        &no_group_text("ex-ostrya trust \"t\""),
+    );
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya key \"k\".type"],
+        &no_group_text("ex-ostrya key \"k\""),
+    );
+    append_config(
+        &repo,
+        "\n[ex-ostrya trust \"t\"]\ngpg-verify=1\nsign-verify=ed25519,spki\n\
+         verification-ed25519-key=AAAA\nzzz=a\\sb\n\
+         [ex-ostrya trust \"u\"]\n\
+         [ex-ostrya key \"k\"]\ntype=gpg\ngpg-key=A\\sB\n\
+         [ex-ostrya key \"l\"]\n\
+         [ex-ostrya trust \"\"]\ngpg-verify=true\n\
+         [ex-ostrya key \"a\"b\"]\ntype=gpg\n",
+    );
+    let t = "ex-ostrya trust \"t\"";
+    let u = "ex-ostrya trust \"u\"";
+    let k = "ex-ostrya key \"k\"";
+    let l = "ex-ostrya key \"l\"";
+    for (group, key, want) in [
+        (t, "gpg-verify", "true\n"),
+        (t, "sign-verify", "ed25519;spki;\n"),
+        (t, "verification-ed25519-key", "AAAA\n"),
+        (t, "zzz", "a b\n"),
+        (u, "gpg-verify", "false\n"),
+        (u, "sign-verify", "false\n"),
+        (u, "gpgkeypath", "\n"),
+        (k, "type", "gpg\n"),
+        (k, "gpg-key", "A B\n"),
+    ] {
+        assert_eq!(
+            get_effective(&repo, &[&format!("{group}.{key}")]),
+            want,
+            "{group} {key}"
+        );
+    }
+    for key in [
+        "verification-ed25519-key",
+        "verification-ed25519-file",
+        "verification-spki-key",
+        "verification-spki-file",
+    ] {
+        get_effective_refused(&repo, &[&format!("{u}.{key}")], &no_key_text(u, key));
+    }
+    for key in ["type", "secret-key-file", "gpg-key", "gpg-homedir"] {
+        get_effective_refused(&repo, &[&format!("{l}.{key}")], &no_key_text(l, key));
+    }
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya trust \"\".gpg-verify"],
+        &no_group_text("ex-ostrya trust \"\""),
+    );
+    get_effective_refused(
+        &repo,
+        &["ex-ostrya key \"a\"b\".type"],
+        &no_group_text("ex-ostrya key \"a\"b\""),
+    );
+}
+
+/// `config get --effective` prints `gpgkeypath` of a trust group with no
+/// decode of escape sequences, as it prints the key of a remote.
+#[test]
+fn config_get_effective_prints_trust_gpgkeypath_with_no_decode() {
+    let tmp = TmpDir::new("config-effective-trust-gpgkeypath");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(
+        &repo,
+        "\n[ex-ostrya trust \"t\"]\ngpg-verify=true\ngpgkeypath=k\\sspace.gpg;/a\\b.gpg;\n",
+    );
+    assert_eq!(
+        get_effective(&repo, &["ex-ostrya trust \"t\".gpgkeypath"]),
+        "k\\sspace.gpg;/a\\b.gpg\n"
+    );
+}
+
 /// `remote add` and `remote delete` write the same configuration as the
 /// `ostree` command, and both commands agree on every refusal. The one
 /// divergence is the blank line that `ostree` keeps in its file after it

@@ -4,14 +4,12 @@
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
-use ostrya_core::KeyFile;
-
-use crate::config::relative_with_parent;
+use crate::config::{Key, Section, SigningKeyType, key};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 use crate::sign::key_text;
 use crate::verify::read_key_file_at;
-use crate::verify::trust::{unknown_key, valid_group_name};
+use crate::verify::trust::valid_group_name;
 
 use super::SigningKey;
 
@@ -44,8 +42,9 @@ impl SigningKey {
     /// not name does not stop the call. `ostrya serve` and `ostrya receive`
     /// read the same groups, so one group holds one key for each of them.
     ///
-    /// The group takes `type`, which is `ed25519`, `spki`, or `gpg`. An
-    /// `ed25519` or `spki` group takes `secret-key-file`. A `gpg` group takes
+    /// The group takes the keys of [`config::key`](crate::config::key): `type`,
+    /// which is `ed25519`, `spki`, or `gpg`. An `ed25519` or `spki` group
+    /// takes `secret-key-file`. A `gpg` group takes
     /// `gpg-key`, and `gpg-homedir` as an option.
     ///
     /// An `ed25519` group and a `gpg` group give one key. The
@@ -74,7 +73,8 @@ impl SigningKey {
     ///   take, has no `type`, has an unknown `type` or the type `dummy`, has
     ///   no value or an empty value for a required key, or has a relative
     ///   `secret-key-file` with a `..` component. The message names the
-    ///   group.
+    ///   group. The message of an unknown `type` and of `dummy` is
+    ///   `malformed [ex-ostrya key "<name>"] type value '<type>': <reason>`.
     /// - [`Error::Unsupported`] if the group is an `spki` group in a build
     ///   with no `sign-spki` feature, or a `gpg` group in a build with no
     ///   `sign-gpg` feature.
@@ -120,81 +120,73 @@ impl SigningKey {
                  and no control character"
             )));
         }
-        let group = format!("{KEY_PREFIX}{name}\"");
-        let keyfile = repo.config().keyfile();
-        if !keyfile.has_group(&group) {
+        let Some(section) = repo.config().section::<key::Group>(name) else {
             return Err(Error::InvalidInput(format!(
-                "the config has no [{group}] group"
+                "the config has no [{KEY_PREFIX}{name}\"] group"
             )));
-        }
-        let spec = parse_key(keyfile, &group)?;
+        };
+        let spec = parse_key(&section)?;
         build_signers(repo, name, &spec).await
     }
 }
 
-/// Reads the key group `group`.
-pub(crate) fn parse_key(keyfile: &KeyFile, group: &str) -> Result<KeySpec> {
-    for key in keyfile.keys(group) {
-        if !matches!(key, "type" | "secret-key-file" | "gpg-key" | "gpg-homedir") {
-            return Err(unknown_key(group, key));
-        }
-    }
-    let foreign = |kind: &str, keys: &[&str]| -> Result<()> {
-        match keys
-            .iter()
-            .find(|key| keyfile.get_value(group, key).is_some())
-        {
-            Some(key) => Err(Error::InvalidFormat(format!(
-                "[{group}] holds '{key}', which a key of type {kind} does not take"
-            ))),
-            None => Ok(()),
-        }
-    };
-    let required = |key: &str| -> Result<String> {
-        match keyfile.get_string(group, key)? {
-            Some(value) if !value.is_empty() => Ok(value),
-            _ => Err(Error::InvalidFormat(format!("[{group}] needs {key}"))),
-        }
-    };
-    // A relative path of the secret key file is relative to the repository
-    // root, and cannot leave it through a `..` component.
-    let key_file = || -> Result<String> {
-        let value = required("secret-key-file")?;
-        if relative_with_parent(Path::new(&value)) {
-            return Err(Error::InvalidFormat(format!(
-                "[{group}] secret-key-file {value} has a `..` component, which a relative \
-                 path in a config cannot have"
-            )));
-        }
-        Ok(value)
-    };
-    let Some(kind) = keyfile.get_string(group, "type")? else {
+/// Reads the key group `section`.
+///
+/// The checks come in this order: a key that the group does not list, the
+/// type, a key that the type does not take, a key that the type needs, a
+/// relative `secret-key-file` with a `..` component, and a type that the
+/// build cannot sign with.
+pub(crate) fn parse_key(section: &Section<'_, key::Group>) -> Result<KeySpec> {
+    section.refuse_unknown_keys()?;
+    let group = section.header();
+    let Some(kind) = section.file_value::<key::Type>()? else {
         return Err(Error::InvalidFormat(format!(
             "[{group}] needs type: ed25519, spki, or gpg"
         )));
     };
-    match kind.as_str() {
-        "ed25519" => {
-            foreign(&kind, &["gpg-key", "gpg-homedir"])?;
+    // A key of another type, in the order of the keys of the group.
+    let foreign = |held: Option<&str>| -> Result<()> {
+        match held {
+            Some(name) => Err(Error::InvalidFormat(format!(
+                "[{group}] holds '{name}', which a key of type {} does not take",
+                kind.as_str()
+            ))),
+            None => Ok(()),
+        }
+    };
+    let needs = |name: &str| Error::InvalidFormat(format!("[{group}] needs {name}"));
+    // A relative path of the secret key file is relative to the repository
+    // root, and the value type refuses a `..` component.
+    let key_file = || -> Result<String> {
+        match section.file_value::<key::SecretKeyFile>()? {
+            Some(path) if !path.as_str().is_empty() => Ok(path.into_string()),
+            _ => Err(needs(<key::SecretKeyFile as Key<key::Group>>::NAME)),
+        }
+    };
+    let gpg_keys = || held::<key::GpgKey>(section).or_else(|| held::<key::GpgHomedir>(section));
+    match kind {
+        SigningKeyType::Ed25519 => {
+            foreign(gpg_keys())?;
             Ok(KeySpec::Ed25519 { file: key_file()? })
         }
-        "spki" => {
-            foreign(&kind, &["gpg-key", "gpg-homedir"])?;
+        SigningKeyType::Spki => {
+            foreign(gpg_keys())?;
             spki_key(group, key_file()?)
         }
-        "gpg" => {
-            foreign(&kind, &["secret-key-file"])?;
-            let key = required("gpg-key")?;
-            gpg_key(group, key, keyfile.get_string(group, "gpg-homedir")?)
+        SigningKeyType::Gpg => {
+            foreign(held::<key::SecretKeyFile>(section))?;
+            let selector = match section.file_value::<key::GpgKey>()? {
+                Some(value) if !value.is_empty() => value,
+                _ => return Err(needs(<key::GpgKey as Key<key::Group>>::NAME)),
+            };
+            gpg_key(group, selector, section.file_value::<key::GpgHomedir>()?)
         }
-        "dummy" => Err(Error::InvalidFormat(format!(
-            "malformed [{group}] type 'dummy': the dummy engine is not a signing key, \
-             its signature is its key"
-        ))),
-        other => Err(Error::InvalidFormat(format!(
-            "malformed [{group}] type '{other}': the type is ed25519, spki, or gpg"
-        ))),
     }
+}
+
+/// Returns the name of the key `K` if the section `section` holds it.
+fn held<K: Key<key::Group>>(section: &Section<'_, key::Group>) -> Option<&'static str> {
+    section.contains::<K>().then_some(K::NAME)
 }
 
 /// Returns the spec of an spki key group whose keys passed their checks.

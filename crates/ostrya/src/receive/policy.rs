@@ -127,7 +127,8 @@ pub enum ReceiveVerify {
     /// # Trust groups
     ///
     /// A trust group, `[ex-ostrya trust "NAME"]`, uses the key names of a
-    /// remote section:
+    /// remote section, and the module [`config::trust`](crate::config::trust)
+    /// holds their key types:
     ///
     /// - `gpgkeypath` for the GPG axis
     /// - `verification-<engine>-key` and `verification-<engine>-file` for the
@@ -210,9 +211,11 @@ impl ReceivePolicies {
     ///
     /// A trust group takes `gpg-verify`, `gpgkeypath`, `sign-verify`,
     /// `verification-ENGINE-key`, and `verification-ENGINE-file`, in the value
-    /// forms of a remote section.
+    /// forms of a remote section. The call reads them through the key types
+    /// of [`config::trust`](crate::config::trust).
     ///
-    /// A key group takes `type`, which is `ed25519`, `spki`, or `gpg`. An
+    /// A key group takes the keys of [`config::key`](crate::config::key).
+    /// It takes `type`, which is `ed25519`, `spki`, or `gpg`. An
     /// `ed25519` or `spki` key group takes `secret-key-file`. A `gpg` key group
     /// takes `gpg-key`, and `gpg-homedir` as an option.
     ///
@@ -232,7 +235,9 @@ impl ReceivePolicies {
     ///     sets `gpg-verify=true` and its `gpgkeypath` names no keyring or
     ///     holds an empty entry
     ///   - a key group has no `type`, an unknown `type`, the type `dummy`, or
-    ///     no value for a required key.
+    ///     no value for a required key. The text of an unknown `type` and of
+    ///     `dummy` is `malformed [ex-ostrya key "NAME"] type value 'TYPE':
+    ///     REASON`.
     /// - [`Error::Unsupported`](crate::Error::Unsupported) if a group names a
     ///   signing or verification engine that this build does not have.
     /// - [`Error::Signature`](crate::Error::Signature) if:

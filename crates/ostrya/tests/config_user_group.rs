@@ -220,6 +220,52 @@ fn the_closed_check_of_a_user_group_refuses_an_unknown_key() {
     cfg.refuse_unknown_keys::<lock::Group>().unwrap();
 }
 
+/// The public closed check of a trust group gives the unknown-key text for
+/// each key that the group does not list. `RepoConfig::check` gives the text
+/// of the reader of the trust groups for a key of a summary check.
+#[test]
+fn the_closed_check_of_a_trust_group_gives_the_unknown_key_text() {
+    use ostrya::config::trust;
+
+    for (key, reader) in [
+        (
+            "gpg-verify-summary",
+            "holds 'gpg-verify-summary', and a trust group sets a commit policy alone",
+        ),
+        (
+            "sign-verify-summary",
+            "holds 'sign-verify-summary', and a trust group sets a commit policy alone",
+        ),
+        (
+            "verification-foo-key",
+            "holds 'verification-foo-key', and 'foo' is not ed25519 or spki",
+        ),
+        ("zzz", "holds the unknown key 'zzz'"),
+    ] {
+        let cfg = RepoConfig::parse(&format!(
+            "{BASE}[ex-ostrya trust \"t\"]\nsign-verify=ed25519\n{key}=1\n"
+        ))
+        .unwrap();
+        let unknown =
+            format!("invalid format: [ex-ostrya trust \"t\"] holds the unknown key '{key}'");
+        assert_eq!(
+            cfg.refuse_unknown_keys::<trust::Group>()
+                .unwrap_err()
+                .to_string(),
+            unknown
+        );
+        let section = cfg.section::<trust::Group>("t").unwrap();
+        assert_eq!(
+            section.refuse_unknown_keys().unwrap_err().to_string(),
+            unknown
+        );
+        assert_eq!(
+            cfg.check().unwrap_err().to_string(),
+            format!("invalid format: [ex-ostrya trust \"t\"] {reader}")
+        );
+    }
+}
+
 #[test]
 fn the_group_constants_follow_the_definition() {
     assert_eq!(<debles::Group as Group>::NAME, "ex-debles");

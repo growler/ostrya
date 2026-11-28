@@ -13,12 +13,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::access::{ClientAccess, Group, classify};
-use crate::config::repo;
+use crate::config::{Section, key, repo, trust};
 use crate::error::Result;
 use crate::repo::Repo;
 use crate::sign::SigningKey;
 use crate::sign::key_group::{KeySpec, build_signers, parse_key};
-use crate::verify::trust::check_trust;
+use crate::verify::trust::{check_trust, trust_group_policy};
 
 use super::{ReceivePolicy, ReceiveVerify, TrustedKeys};
 
@@ -40,28 +40,30 @@ pub(crate) async fn read(repo: &Repo) -> Result<(ClientAccess, Vec<Arc<ReceivePo
     let mut keys: HashMap<&str, KeySpec> = HashMap::new();
     for (build, group) in &builds {
         if let Group::Key(name) = build {
-            keys.insert(name, parse_key(keyfile, group)?);
+            let section = Section::<key::Group>::at(keyfile, group);
+            keys.insert(name, parse_key(&section)?);
         }
     }
     for (build, group) in &builds {
         if let Group::Trust(_) = build {
-            check_trust(keyfile, group)?;
+            check_trust(&Section::<trust::Group>::at(keyfile, group))?;
         }
     }
 
     // The second pass builds each key group and each trust group once, in
-    // file order.
+    // file order. The first pass checked each trust group.
     let mut signers: HashMap<&str, Vec<Arc<SigningKey>>> = HashMap::new();
     let mut trusts: HashMap<&str, Arc<TrustedKeys>> = HashMap::new();
-    for (build, _) in builds {
+    for (build, group) in builds {
         match build {
             Group::Key(name) => {
                 let built = build_signers(repo, name, &keys[name]).await?;
                 signers.insert(name, built.into_iter().map(Arc::new).collect());
             }
             Group::Trust(name) => {
-                let built = TrustedKeys::from_trust_group(repo, name).await?;
-                trusts.insert(name, Arc::new(built));
+                let section = Section::<trust::Group>::at(keyfile, group);
+                let policy = trust_group_policy(repo, name, &section, true, true).await?;
+                trusts.insert(name, Arc::new(TrustedKeys::from_policy(policy)));
             }
             _ => {}
         }

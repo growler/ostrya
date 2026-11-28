@@ -945,6 +945,40 @@ fn a_malformed_key_group_is_refused() {
     }
 }
 
+/// `from_config` checks each key group before each trust group, so a bad key
+/// group stops the read also when a bad trust group comes first in the file.
+/// Each refusal keeps its text.
+#[test]
+fn the_key_groups_are_checked_before_the_trust_groups() {
+    let err = refusal(
+        "[ex-ostrya trust \"t\"]\nzzz=1\n\
+         [ex-ostrya key \"k\"]\ntype=rsa\nsecret-key-file=/s\n",
+    );
+    assert!(
+        matches!(&err, Error::InvalidFormat(m) if m == "malformed [ex-ostrya key \"k\"] type \
+            value 'rsa': the type is ed25519, spki, or gpg"),
+        "{err:?}"
+    );
+    let err = refusal("[ex-ostrya trust \"t\"]\nzzz=1\n");
+    assert!(
+        matches!(&err, Error::InvalidFormat(m)
+            if m == "[ex-ostrya trust \"t\"] holds the unknown key 'zzz'"),
+        "{err:?}"
+    );
+    let err = refusal("[ex-ostrya key \"k\"]\ntype=ed25519\nsecret-key-file=/s\nzzz=1\n");
+    assert!(
+        matches!(&err, Error::InvalidFormat(m)
+            if m == "[ex-ostrya key \"k\"] holds the unknown key 'zzz'"),
+        "{err:?}"
+    );
+    let err = refusal(&format!("{}gpg-verify-summary=true\n", trust_t()));
+    assert!(
+        matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] holds \
+            'gpg-verify-summary', and a trust group sets a commit policy alone"),
+        "{err:?}"
+    );
+}
+
 /// The key file of a key group must hold exactly one key. Each refusal names
 /// the group.
 #[test]

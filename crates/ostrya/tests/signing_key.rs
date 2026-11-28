@@ -236,6 +236,122 @@ fn a_malformed_key_group_is_refused_with_its_name() {
     );
 }
 
+/// Asserts that the key group `k` with the keys `keys` is refused with
+/// `Error::InvalidFormat` and the text `text`.
+fn assert_refused_with(keys: &str, text: &str) {
+    let err = refusal(&format!("[ex-ostrya key \"k\"]\n{keys}"));
+    assert!(
+        matches!(&err, Error::InvalidFormat(m) if m == text),
+        "{keys:?}: {err:?}"
+    );
+}
+
+/// Each refusal of the check of a key group has its text and its error
+/// variant, and the check finds the refusals in a fixed order.
+#[test]
+fn a_key_group_refusal_keeps_its_text_and_its_order() {
+    const G: &str = "[ex-ostrya key \"k\"]";
+    assert_refused_with(
+        "type=ed25519\nsecret-key-file=/s\nzzz=1\n",
+        &format!("{G} holds the unknown key 'zzz'"),
+    );
+    // An unknown key comes before a missing type.
+    assert_refused_with("zzz=1\n", &format!("{G} holds the unknown key 'zzz'"));
+    assert_refused_with(
+        "secret-key-file=/s\n",
+        &format!("{G} needs type: ed25519, spki, or gpg"),
+    );
+    assert_refused_with(
+        "type=dummy\nsecret-key-file=/s\n",
+        &format!(
+            "malformed {G} type value 'dummy': the dummy engine is not a signing key, its \
+             signature is its key"
+        ),
+    );
+    for kind in ["rsa", "", "ED25519"] {
+        assert_refused_with(
+            &format!("type={kind}\nsecret-key-file=/s\n"),
+            &format!("malformed {G} type value '{kind}': the type is ed25519, spki, or gpg"),
+        );
+    }
+    // The type comes before a key of another type.
+    assert_refused_with(
+        "type=rsa\ngpg-key=ABCD\n",
+        &format!("malformed {G} type value 'rsa': the type is ed25519, spki, or gpg"),
+    );
+    for (keys, key, kind) in [
+        (
+            "type=ed25519\nsecret-key-file=/s\ngpg-key=A\n",
+            "gpg-key",
+            "ed25519",
+        ),
+        (
+            "type=ed25519\nsecret-key-file=/s\ngpg-homedir=/h\n",
+            "gpg-homedir",
+            "ed25519",
+        ),
+        (
+            "type=ed25519\ngpg-homedir=/h\ngpg-key=A\n",
+            "gpg-key",
+            "ed25519",
+        ),
+        (
+            "type=spki\nsecret-key-file=/s\ngpg-key=A\n",
+            "gpg-key",
+            "spki",
+        ),
+        (
+            "type=gpg\ngpg-key=A\nsecret-key-file=/s\n",
+            "secret-key-file",
+            "gpg",
+        ),
+        // A key of another type comes before a missing key of the type.
+        ("type=ed25519\ngpg-key=A\n", "gpg-key", "ed25519"),
+        ("type=gpg\nsecret-key-file=/s\n", "secret-key-file", "gpg"),
+        // The check reads no value of a key of another type.
+        ("type=ed25519\ngpg-homedir=\\q\n", "gpg-homedir", "ed25519"),
+    ] {
+        assert_refused_with(
+            keys,
+            &format!("{G} holds '{key}', which a key of type {kind} does not take"),
+        );
+    }
+    for keys in [
+        "type=ed25519\n",
+        "type=ed25519\nsecret-key-file=\n",
+        "type=spki\n",
+        "type=spki\nsecret-key-file=\n",
+    ] {
+        assert_refused_with(keys, &format!("{G} needs secret-key-file"));
+    }
+    for keys in ["type=gpg\n", "type=gpg\ngpg-key=\n"] {
+        assert_refused_with(keys, &format!("{G} needs gpg-key"));
+    }
+    // The `..` component comes before the refusal of a type that the build
+    // cannot sign with.
+    for kind in ["ed25519", "spki"] {
+        assert_refused_with(
+            &format!("type={kind}\nsecret-key-file=../s\n"),
+            &format!(
+                "{G} secret-key-file ../s has a `..` component, which a relative path in a \
+                 config cannot have"
+            ),
+        );
+    }
+    for keys in [
+        "type=ed\\q\n",
+        "type=ed25519\nsecret-key-file=\\q\n",
+        "type=gpg\ngpg-key=\\q\n",
+        "type=gpg\ngpg-key=A\ngpg-homedir=\\q\n",
+    ] {
+        let err = refusal(&format!("[ex-ostrya key \"k\"]\n{keys}"));
+        assert!(
+            matches!(&err, Error::Core(_)) && err.to_string() == "keyfile: invalid escape '\\q'",
+            "{keys:?}: {err:?}"
+        );
+    }
+}
+
 /// A key file that does not exist is refused with `Error::Signature`, and the
 /// message names the group.
 #[test]

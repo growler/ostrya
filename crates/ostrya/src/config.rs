@@ -15,7 +15,9 @@
 //!   holds the key types of `[remote "NAME"]`, the module [`server`] holds
 //!   the key types of `[ex-ostrya server]`, and the module [`client`] holds
 //!   the key types of `[ex-ostrya client "NAME"]`. The module [`trust`]
-//!   holds the marker type of `[ex-ostrya trust "NAME"]`.
+//!   holds the key types of `[ex-ostrya trust "NAME"]`, which are key types
+//!   of [`remote`], and the module [`key`] holds the key types of
+//!   `[ex-ostrya key "NAME"]`.
 //! - [`Key`], [`Group`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait of
 //!   a group of a library user.
@@ -28,7 +30,9 @@
 //!   [`PemPath`], [`PositiveInt`], [`UploadStreams`], and [`KeyGroupNames`]
 //!   hold a checked value of [`server`]. The value types [`AuthItems`],
 //!   [`AllowItems`], [`DenyItems`], and [`TrustRef`] hold a checked value of
-//!   [`client`], and so does [`KeyGroupNames`].
+//!   [`client`], and so does [`KeyGroupNames`]. The value type
+//!   [`TrustGroupName`] holds a checked value of [`remote`], and
+//!   [`SigningKeyType`] holds a checked value of [`key`].
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
@@ -158,16 +162,18 @@ pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 pub use section::{GroupRef, Lookup, Section};
-pub(crate) use section::{lookup_text, read_file, refuse_unknown_keys, section_name};
+pub(crate) use section::{
+    TRUST_ENGINES, lookup_text, read_file, refuse_unknown_keys, section_name, verification_engine,
+};
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
     AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems,
     FreeSpacePercent, HeaderName, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
-    PositiveInt, RemotesConfigPath, TrustRef, TrustedNets, UploadStreams, Value, ValueError,
-    decode_bool, decode_integer, decode_string, decode_string_list, encode_bool, encode_integer,
-    encode_string, encode_string_list,
+    PositiveInt, RemotesConfigPath, SigningKeyType, TrustGroupName, TrustRef, TrustedNets,
+    UploadStreams, Value, ValueError, decode_bool, decode_integer, decode_string,
+    decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
 };
 
 const CORE: &str = "core";
@@ -493,9 +499,10 @@ crate::__config_group! {
         /// The key groups that sign a summary that a push or a command
         /// writes again.
         ///
-        /// A read gives [`Error::InvalidFormat`] if the list is empty, and
-        /// [`Error::Core`] if the value holds a malformed escape sequence.
-        /// The read does not check that a key group of a name exists.
+        /// Each name names a section of [`key::Group`]. A read gives
+        /// [`Error::InvalidFormat`] if the list is empty, and [`Error::Core`]
+        /// if the value holds a malformed escape sequence. The read does not
+        /// check that a key group of a name exists.
         SignSummary: Option<KeyGroupNames> = "sign-summary";
     }
 }
@@ -584,10 +591,11 @@ crate::__config_group! {
         /// The key groups that sign the new commits of a push and the server
         /// commits of the group.
         ///
-        /// The key has no default. A read gives [`Error::InvalidFormat`] if
-        /// the list is empty, and [`Error::Core`] if the value holds a
-        /// malformed escape sequence. The read does not check that a key
-        /// group of a name exists.
+        /// Each name names a section of [`key::Group`]. The key has no
+        /// default. A read gives [`Error::InvalidFormat`] if the list is
+        /// empty, and [`Error::Core`] if the value holds a malformed escape
+        /// sequence. The read does not check that a key group of a name
+        /// exists.
         Sign: Option<KeyGroupNames> = "sign";
         /// `true` if a session on a `bare` repository accepts the setuid and
         /// setgid bits and the privileged extended attributes.
@@ -609,27 +617,135 @@ crate::__config_group! {
     }
 }
 
-/// The marker of the `[ex-ostrya trust "NAME"]` group.
-///
-/// A trust group holds the trusted keys that verify the commits of a client
-/// group or of a remote. The value of [`client::Verify`] is a
-/// [`GroupRef`] of this group, and [`RepoConfig::resolve`] gives its
-/// section. The group is open, and the module defines no key type, so a
-/// [`Section`] of the group gives no typed read.
-pub mod trust {
-    /// The marker type of the group `[ex-ostrya trust "NAME"]`.
-    #[derive(Debug, Clone, Copy)]
-    pub struct Group;
+crate::__config_group! {
+    @builtin
+    /// The keys of the `[ex-ostrya trust "NAME"]` group. Each key of the
+    /// group is a key of [`remote`], and the group is an ostrya extension.
+    ///
+    /// A trust group holds the trusted keys that verify the commits of a
+    /// client group, of a pull from a remote with the key
+    /// [`remote::Trust`], and of a caller of
+    /// [`TrustedKeys::from_trust_group`]. The value of [`client::Verify`]
+    /// is a [`GroupRef`] of this group, and [`RepoConfig::resolve`] gives
+    /// its section.
+    ///
+    /// The key types of the module are the key types of [`remote`]. Each key
+    /// type has its own default in each group: [`GpgVerify`](trust::GpgVerify)
+    /// is `false` in a trust group and `true` in a remote group.
+    ///
+    /// The key type [`SignVerify`](trust::SignVerify) has the name of its
+    /// value type [`config::SignVerify`](SignVerify). A glob import of
+    /// `ostrya::config` and of this module makes the name ambiguous, so name
+    /// one of them by its path.
+    ///
+    /// The group is closed: [`RepoConfig::check`] and the readers of the
+    /// group refuse a key that the group does not list. For the keys
+    /// `gpg-verify-summary`, `sign-verify-summary`, and
+    /// `verification-ENGINE-key` and `verification-ENGINE-file` of an engine
+    /// other than `ed25519` and `spki`, they give a text that states the
+    /// reason. The readers also apply the rules that need more than the value
+    /// of one key, as [`TrustedKeys::from_trust_group`] states.
+    ///
+    /// [`TrustedKeys::from_trust_group`]: crate::verify::TrustedKeys::from_trust_group
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{RepoConfig, trust};
+    ///
+    /// let cfg = RepoConfig::parse(
+    ///     "[core]\nrepo_version=1\nmode=archive-z2\n\
+    ///      [ex-ostrya trust \"ci\"]\nsign-verify=ed25519\n\
+    ///      verification-ed25519-file=keys/ci.ed25519\n",
+    /// )?;
+    /// let ci = cfg.section::<trust::Group>("ci").unwrap();
+    /// assert!(!ci.get::<trust::GpgVerify>()?);
+    /// assert_eq!(
+    ///     ci.get::<trust::VerificationEd25519File>()?.unwrap().as_str(),
+    ///     "keys/ci.ed25519"
+    /// );
+    /// assert!(ci.get::<trust::GpgKeyPath>()?.entries().is_empty());
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub group trust = named "ex-ostrya trust", closed {
+        use remote::GpgVerify: bool = "gpg-verify", default false;
+        use remote::GpgKeyPath: KeyringPaths = "gpgkeypath", default KeyringPaths::default();
+        use remote::SignVerify: super::SignVerify = "sign-verify", default super::SignVerify::Off;
+        use remote::VerificationEd25519Key: Option<String> = "verification-ed25519-key";
+        use remote::VerificationEd25519File: Option<ConfigPath> = "verification-ed25519-file";
+        use remote::VerificationSpkiKey: Option<String> = "verification-spki-key";
+        use remote::VerificationSpkiFile: Option<ConfigPath> = "verification-spki-file";
+    }
+}
 
-    impl crate::config::sealed::Sealed for Group {}
-
-    impl crate::config::Group for Group {
-        const NAME: &'static str = "ex-ostrya trust";
-        const NAMED: bool = true;
-        const CLOSED: bool = false;
-        const KEYS: &'static [&'static str] = &[];
-        const OVERRIDABLE: &'static [&'static str] = &[];
-        const SETTABLE: &'static [&'static str] = &[];
+crate::__config_group! {
+    @builtin
+    /// The keys of the `[ex-ostrya key "NAME"]` group. Each key of the group
+    /// is an ostrya extension.
+    ///
+    /// A key group holds one signing key: an `ed25519` key, the `spki` keys
+    /// of a file, or a GnuPG key. [`SigningKey::from_key_group`] builds its
+    /// signing keys. [`server::SignSummary`] and [`client::Sign`] name key
+    /// groups.
+    ///
+    /// The group is closed: [`RepoConfig::check`] and the readers of the
+    /// group refuse a key that the group does not list. The readers also
+    /// apply the rules that need more than the value of one key: the keys
+    /// that a type needs and the keys that it does not take, as
+    /// [`SigningKey::from_key_group`] states.
+    ///
+    /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya::config::{RepoConfig, SigningKeyType, key};
+    ///
+    /// let cfg = RepoConfig::parse(
+    ///     "[core]\nrepo_version=1\nmode=archive-z2\n\
+    ///      [ex-ostrya key \"release\"]\ntype=ed25519\nsecret-key-file=keys/release\n",
+    /// )?;
+    /// let release = cfg.section::<key::Group>("release").unwrap();
+    /// assert_eq!(release.get::<key::Type>()?, SigningKeyType::Ed25519);
+    /// assert_eq!(
+    ///     release.get::<key::SecretKeyFile>()?.unwrap().as_str(),
+    ///     "keys/release"
+    /// );
+    /// assert_eq!(release.get::<key::GpgKey>()?, None);
+    /// # Ok::<(), ostrya::Error>(())
+    /// ```
+    pub group key = named "ex-ostrya key", closed {
+        /// The type of the key: `ed25519`, `spki`, or `gpg`.
+        ///
+        /// The key is required. A read gives [`Error::InvalidFormat`] if the
+        /// value is not a type or if the key is absent, and [`Error::Core`]
+        /// if the value holds a malformed escape sequence.
+        Type: SigningKeyType = "type", required;
+        /// The file of the secret key of an `ed25519` or `spki` key.
+        ///
+        /// A relative path is relative to the repository root. The key has
+        /// no default. A read gives [`Error::InvalidFormat`] if the value is
+        /// a relative path with a `..` component, and [`Error::Core`] if the
+        /// value holds a malformed escape sequence. The read accepts an empty
+        /// value, and [`SigningKey::from_key_group`] refuses it.
+        ///
+        /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
+        SecretKeyFile: Option<ConfigPath> = "secret-key-file";
+        /// The GnuPG selector of the secret key of a `gpg` key.
+        ///
+        /// The key has no default. A read gives [`Error::Core`] if the value
+        /// holds a malformed escape sequence. The read accepts an empty
+        /// value, and [`SigningKey::from_key_group`] refuses it.
+        ///
+        /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
+        GpgKey: Option<String> = "gpg-key";
+        /// The GnuPG home directory of a `gpg` key.
+        ///
+        /// The value goes to GnuPG unchanged, so a relative value is
+        /// relative to the current directory of the process. The key has no
+        /// default. A read gives [`Error::Core`] if the value holds a
+        /// malformed escape sequence.
+        GpgHomedir: Option<String> = "gpg-homedir";
     }
 }
 
@@ -645,7 +761,8 @@ crate::__config_group! {
     /// it.
     ///
     /// A trust group, `[ex-ostrya trust "NAME"]`, takes the key names of a
-    /// remote section. The key types [`GpgVerify`](remote::GpgVerify),
+    /// remote section, and the module [`trust`] re-exports the key types
+    /// that it takes. The key types [`GpgVerify`](remote::GpgVerify),
     /// [`GpgKeyPath`](remote::GpgKeyPath),
     /// [`SignVerify`](remote::SignVerify),
     /// [`VerificationEd25519Key`](remote::VerificationEd25519Key),
@@ -748,9 +865,8 @@ crate::__config_group! {
         MirroredCollectionIds: Option<CollectionIdList> = "mirrored-collection-ids";
         /// `true` if a pull verifies the GPG signatures of commits.
         ///
-        /// The default is `true` in a remote group. In a trust group, the
-        /// value of an absent key is `false`. A read gives [`Error::Core`] if
-        /// the value is not a boolean.
+        /// The default is `true` in a remote group and `false` in a trust
+        /// group. A read gives [`Error::Core`] if the value is not a boolean.
         GpgVerify: bool = "gpg-verify", default true;
         /// `true` if a pull verifies the GPG signature of the summary.
         ///
@@ -840,9 +956,11 @@ crate::__config_group! {
         /// The key is an ostrya extension. The `ostree` command keeps it and
         /// ignores it.
         ///
-        /// The key has no default. A read gives [`Error::Core`] if the value
-        /// holds a malformed escape sequence.
-        Trust: Option<String> = "trust";
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is empty or holds a `"` or a control character, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence. The
+        /// read does not check that the trust group exists.
+        Trust: Option<TrustGroupName> = "trust";
         /// A PEM file of trust anchors for TLS.
         ///
         /// The anchors replace the trust store of the host. A pull and a push
@@ -1093,8 +1211,13 @@ crate::__config_group! {
 ///   [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
 ///   reads `[ex-ostrya server]` through the keys of [`server`], and the
 ///   `[ex-ostrya client "NAME"]` groups through the keys of [`client`].
-///   Under the `receive` feature, `ReceivePolicies::from_config` also reads
-///   the `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]` groups.
+///   [`TrustedKeys::from_trust_group`](crate::verify::TrustedKeys::from_trust_group)
+///   reads an `[ex-ostrya trust "NAME"]` group through the keys of
+///   [`trust`], and
+///   [`SigningKey::from_key_group`](crate::sign::SigningKey::from_key_group)
+///   reads an `[ex-ostrya key "NAME"]` group through the keys of [`key`].
+///   Under the `receive` feature, `ReceivePolicies::from_config` reads each
+///   trust group and each key group.
 ///
 /// # Checks
 ///
@@ -1111,7 +1234,8 @@ crate::__config_group! {
 /// that the file sets, in one call. It also applies the rules of
 /// [`gc_weak_references`](RepoConfig::gc_weak_references) and of
 /// [`Section::mirrored_collection_ids`], and refuses an unknown key of
-/// `[ex-ostrya server]` and of each `[ex-ostrya client "NAME"]` group.
+/// `[ex-ostrya server]` and of each `[ex-ostrya client "NAME"]`,
+/// `[ex-ostrya trust "NAME"]`, and `[ex-ostrya key "NAME"]` group.
 #[derive(Debug, Clone)]
 pub struct RepoConfig {
     keyfile: KeyFile,
@@ -1543,13 +1667,23 @@ impl RepoConfig {
     ///    `collection`, then a key that [`client`] does not list, then each
     ///    key of [`client`] that the section sets, in the order of the
     ///    definition of the keys.
+    /// 6. Each section of [`sections`](RepoConfig::sections) of
+    ///    [`trust::Group`], in the order of the file: first a key that
+    ///    [`trust`] does not list, then each key of [`trust`] that the
+    ///    section sets, in the order of the definition of the keys.
+    /// 7. Each section of [`sections`](RepoConfig::sections) of
+    ///    [`key::Group`], in the order of the file: first a key that [`key`]
+    ///    does not list, then each key of [`key`] that the section sets, in
+    ///    the order of the definition of the keys.
     ///
     /// The call gives the first error that it finds. An unknown key gives the
     /// text `[GROUP] holds the unknown key 'KEY'`, where `GROUP` is the group
     /// header, and a bad value gives the text of the typed read of the key.
     /// The texts of the server group and of the client groups are the texts
-    /// of [`ClientAccess::from_config`]. The call does not apply these rules
-    /// of [`ClientAccess::from_config`]:
+    /// of [`ClientAccess::from_config`]. The texts of an unknown key of a
+    /// trust group and of a key group are the texts of the readers of these
+    /// groups, also the texts of the trust keys that [`trust`] names. The
+    /// call does not apply these rules of [`ClientAccess::from_config`]:
     ///
     /// - The refusal of a group name that starts with `ex-ostrya` and a space
     ///   and has no known form, and of a quoted name with a control
@@ -1563,11 +1697,25 @@ impl RepoConfig {
     ///   refuses `summary=true`, and `allow-unsigned=false` needs `verify`.
     /// - The rules between the server keys of [`ClientAccess::check_server`].
     ///
+    /// The call does not apply these rules of the readers of the trust groups
+    /// and the key groups,
+    /// [`TrustedKeys::from_trust_group`](crate::verify::TrustedKeys::from_trust_group)
+    /// and [`SigningKey::from_key_group`](crate::sign::SigningKey::from_key_group):
+    ///
+    /// - A trust group: an engine of [`trust::SignVerify`] other than
+    ///   `ed25519` and `spki`, a group that turns on no check,
+    ///   [`trust::GpgKeyPath`] without `gpg-verify=true`, `gpg-verify=true`
+    ///   with no keyring or with an empty entry of `gpgkeypath`, and a
+    ///   verification key of an engine that the group does not select.
+    /// - A key group: a group with no [`key::Type`], a key of another type,
+    ///   and an absent or empty [`key::SecretKeyFile`] or [`key::GpgKey`]
+    ///   that the type needs.
+    /// - The refusals of a type or an engine that the build does not have.
+    ///
     /// The call does not check a key that an open group does not list, for
     /// example `[core] parent`. It does not check a group that the port does
-    /// not define, such as `[ex-debles]`, or the groups
-    /// `[ex-ostrya trust "NAME"]` and `[ex-ostrya key "NAME"]`. It does not
-    /// check a header of a remote or a client group that
+    /// not define, such as `[ex-debles]`. It does not check a header of a
+    /// remote, a client, a trust, or a key group that
     /// [`sections`](RepoConfig::sections) skips.
     ///
     /// [`Repo::write_config`], [`UpdateGuard::write_config`], and
@@ -1585,8 +1733,10 @@ impl RepoConfig {
     /// # Errors
     ///
     /// - [`Error::InvalidFormat`] if `[ex-ostrya server]` holds a key that
-    ///   [`server`] does not list, or if a client group holds the key
-    ///   `collection` or a key that [`client`] does not list.
+    ///   [`server`] does not list, if a client group holds the key
+    ///   `collection` or a key that [`client`] does not list, if a trust
+    ///   group holds a key that [`trust`] does not list, or if a key group
+    ///   holds a key that [`key`] does not list.
     /// - The error of the typed read of the first key whose value does not
     ///   parse: [`Error::Core`] for a value that is not a boolean or not an
     ///   integer, or that holds a malformed escape sequence, and
@@ -1628,6 +1778,12 @@ impl RepoConfig {
         for section in self.sections::<client::Group>() {
             section.check()?;
         }
+        for section in self.sections::<trust::Group>() {
+            section.check()?;
+        }
+        for section in self.sections::<key::Group>() {
+            section.check()?;
+        }
         Ok(())
     }
 
@@ -1638,7 +1794,8 @@ impl RepoConfig {
     /// call. The method is not a stable API.
     ///
     /// - A key of [`repo`], [`archive`], [`ex_integrity`], [`ex_ostrya`],
-    ///   [`remote`], [`server`], or [`client`] gives the value of its typed
+    ///   [`remote`], [`server`], [`client`], [`trust`], or [`key`] gives the
+    ///   value of its typed
     ///   read as the text of [`Value::format`]: a forced value of the handle,
     ///   the value of the file, a fallback value of the handle, or the default
     ///   of the key. A key with no value gives [`TextInEffect::NoKey`], also
@@ -1661,6 +1818,10 @@ impl RepoConfig {
     ///   the name of the implicit client group of
     ///   [`ClientAccess::from_config`]. `allow-unsigned` gives the
     ///   value of [`Section::allow_unsigned`].
+    /// - A group `ex-ostrya trust "NAME"` or `ex-ostrya key "NAME"` reads the
+    ///   section that [`section`](RepoConfig::section) gives. A name with no
+    ///   section gives [`TextInEffect::NoGroup`], also an empty name and a
+    ///   name that holds `"`.
     /// - Each other key gives the raw text of the file:
     ///   [`TextInEffect::NoGroup`] if the file does not hold the group, and
     ///   [`TextInEffect::NoKey`] if the group does not hold the key. The file
@@ -1680,14 +1841,20 @@ impl RepoConfig {
                 None => Ok(TextInEffect::NoGroup),
             };
         }
-        let client_header = group
-            .strip_prefix(<client::Group as Group>::NAME)
-            .and_then(|rest| rest.strip_prefix(" \""))
-            .is_some_and(|rest| rest.ends_with('"'));
-        if client_header {
-            return match section_name::<client::Group>(group)
-                .and_then(|name| self.section::<client::Group>(name))
-            {
+        if is_header_of::<client::Group>(group) {
+            return match self.section_of_header::<client::Group>(group) {
+                Some(section) => section.text_in_effect(key),
+                None => Ok(TextInEffect::NoGroup),
+            };
+        }
+        if is_header_of::<trust::Group>(group) {
+            return match self.section_of_header::<trust::Group>(group) {
+                Some(section) => section.text_in_effect(key),
+                None => Ok(TextInEffect::NoGroup),
+            };
+        }
+        if is_header_of::<key::Group>(group) {
+            return match self.section_of_header::<key::Group>(group) {
                 Some(section) => section.text_in_effect(key),
                 None => Ok(TextInEffect::NoGroup),
             };
@@ -1729,6 +1896,13 @@ impl RepoConfig {
             .map_or(TextInEffect::NoKey, |raw| {
                 TextInEffect::Value(raw.to_owned())
             }))
+    }
+
+    /// Returns the section of the named group `G` whose header is `group`,
+    /// or `None` if `group` names no section of `G` that
+    /// [`section`](RepoConfig::section) gives.
+    fn section_of_header<G: Group>(&self, group: &str) -> Option<Section<'_, G>> {
+        section_name::<G>(group).and_then(|name| self.section::<G>(name))
     }
 
     /// Returns the `[ex-integrity] fsverity` setting.
@@ -1990,6 +2164,27 @@ pub fn remote_group_name(group: &str) -> Option<&str> {
     group
         .strip_prefix("remote \"")
         .and_then(|rest| rest.strip_suffix('"'))
+}
+
+/// Returns the group name in an `ex-ostrya trust "<name>"` group header, or
+/// `None` for another group.
+///
+/// The function is not a stable API.
+#[doc(hidden)]
+pub fn trust_group_name(group: &str) -> Option<&str> {
+    group
+        .strip_prefix(<trust::Group as Group>::NAME)
+        .and_then(|rest| rest.strip_prefix(" \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+}
+
+/// Returns `true` if `group` has the form of a header of the named group
+/// `G`: `NAME "..."`, with any text between the quotes.
+fn is_header_of<G: Group>(group: &str) -> bool {
+    group
+        .strip_prefix(G::NAME)
+        .and_then(|rest| rest.strip_prefix(" \""))
+        .is_some_and(|rest| rest.ends_with('"'))
 }
 
 /// The value in effect of one key, as [`RepoConfig::text_in_effect`] gives
@@ -2616,20 +2811,20 @@ pub(crate) mod tests {
         assert!(cfg.section::<remote::Group>("x\" \"y").is_none());
     }
 
-    /// The trust reader reads a trust group through a remote section.
+    /// A trust section reads the keys that the trust group shares with a
+    /// remote group, with the defaults of the trust group.
     #[test]
-    fn a_view_reads_another_group_as_a_remote_section() {
-        let keyfile = KeyFile::parse(
-            "[ex-ostrya trust \"t\"]\nsign-verify=ed25519\ngpgkeypath=/k.gpg\n\
+    fn a_trust_section_reads_the_shared_keys() {
+        let cfg = RepoConfig::parse(&format!(
+            "{ARCHIVE_CONFIG}[ex-ostrya trust \"t\"]\nsign-verify=ed25519\ngpgkeypath=/k.gpg\n\
              verification-ed25519-key=AAAA\n\
-             [ex-ostrya trust \"g\"]\ngpg-verify=true\n",
-        )
+             [ex-ostrya trust \"g\"]\ngpg-verify=true\n"
+        ))
         .unwrap();
-        let t = Section::view(&keyfile, "ex-ostrya trust \"t\"");
+        let t = cfg.section::<trust::Group>("t").unwrap();
         assert_eq!(t.name(), "t");
-        assert_eq!(t.source(), RemoteSource::Config);
         assert_eq!(
-            t.get::<remote::SignVerify>().unwrap(),
+            t.get::<trust::SignVerify>().unwrap(),
             SignVerify::Engines(vec!["ed25519".to_owned()])
         );
         assert_eq!(
@@ -2637,20 +2832,30 @@ pub(crate) mod tests {
             Some("AAAA")
         );
         assert_eq!(t.verification_key("other").unwrap(), None);
-        assert_eq!(t.raw_value::<remote::GpgKeyPath>(), Some("/k.gpg"));
-        assert!(t.contains::<remote::GpgKeyPath>());
-        assert!(!t.contains::<remote::Url>());
+        assert_eq!(t.raw_value::<trust::GpgKeyPath>(), Some("/k.gpg"));
+        assert!(t.contains::<trust::GpgKeyPath>());
+        assert!(!t.contains::<trust::VerificationSpkiKey>());
         assert_eq!(
             t.key_names().collect::<Vec<_>>(),
             ["sign-verify", "gpgkeypath", "verification-ed25519-key"]
         );
-        // An absent `gpg-verify` is absent in the file. The remote default
-        // applies to `get` alone.
-        assert_eq!(t.file_value::<remote::GpgVerify>().unwrap(), None);
-        assert!(t.get::<remote::GpgVerify>().unwrap());
-        let g = Section::view(&keyfile, "ex-ostrya trust \"g\"");
+        // An absent `gpg-verify` is `false` in a trust group, and `true` in
+        // a remote group.
+        assert_eq!(t.file_value::<trust::GpgVerify>().unwrap(), None);
+        assert!(!t.get::<trust::GpgVerify>().unwrap());
+        let remote = RepoConfig::parse(&format!("{ARCHIVE_CONFIG}[remote \"o\"]\n")).unwrap();
+        assert!(
+            remote
+                .section::<remote::Group>("o")
+                .unwrap()
+                .get::<remote::GpgVerify>()
+                .unwrap()
+        );
+        let g = cfg.section::<trust::Group>("g").unwrap();
         assert_eq!(g.name(), "g");
-        assert_eq!(g.file_value::<remote::GpgVerify>().unwrap(), Some(true));
+        assert!(g.get::<trust::GpgVerify>().unwrap());
+        assert!(g.get::<trust::GpgKeyPath>().unwrap().entries().is_empty());
+        assert_eq!(g.get::<trust::SignVerify>().unwrap(), SignVerify::Off);
     }
 
     #[test]
@@ -3625,7 +3830,7 @@ mod typed_key_tests {
         check_remote_key::<remote::VerificationEd25519File>("/k", path("/k"), None);
         check_remote_key::<remote::VerificationSpkiKey>("BBBB", text_of("BBBB"), None);
         check_remote_key::<remote::VerificationSpkiFile>("k.pem", path("k.pem"), None);
-        check_remote_key::<remote::Trust>("t", text_of("t"), None);
+        check_remote_key::<remote::Trust>("t", TrustGroupName::try_from("t").unwrap(), None);
         check_remote_key::<remote::TlsCaPath>("/ca.pem", path("/ca.pem"), None);
         check_remote_key::<remote::TlsClientCertPath>(r"c\s.pem", path("c .pem"), None);
         check_remote_key::<remote::TlsClientKeyPath>("", path(""), None);
@@ -4643,7 +4848,8 @@ mod check_tests {
              [archive]\nzzz=x\n\
              [ex-ostrya]\ngenerate-composefs=maybe\n\
              [ex-debles]\ntarget=anything\nparallel=many\n\
-             [ex-ostrya trust \"x\"]\nzzz=1\n\
+             [ex-ostrya trust \"\"]\nzzz=1\n\
+             [ex-ostrya key \"a\"b\"]\nzzz=1\n\
              [remote \"o\"]\nzzz=maybe\n\
              [remote \"\"]\ngpg-verify=maybe\n",
         );
@@ -4813,6 +5019,246 @@ mod check_tests {
             cfg.check().unwrap();
             crate::access::ClientAccess::from_config(&cfg).unwrap_err();
         }
+    }
+
+    /// The header of the trust group of the check tests.
+    const TRUST_T: &str = "ex-ostrya trust \"t\"";
+
+    /// Returns the text of the error of the reader of the trust group `t` of
+    /// `cfg`.
+    fn trust_reader_refusal(cfg: &RepoConfig) -> String {
+        let section = cfg.section::<trust::Group>("t").unwrap();
+        crate::verify::trust::check_trust(&section)
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// Returns the text of the error of the reader of the key group `k` of
+    /// `cfg`.
+    fn key_reader_refusal(cfg: &RepoConfig) -> String {
+        let section = cfg.section::<key::Group>("k").unwrap();
+        match crate::sign::key_group::parse_key(&section) {
+            Ok(_) => panic!("the key group is accepted"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// The check refuses an unknown key of a trust group with the text of
+    /// the reader of the trust groups. The keys of a summary check and the
+    /// keys of an engine other than ed25519 and spki get the text that
+    /// states the reason. The check names the first such key in the order
+    /// of the file.
+    #[test]
+    fn an_unknown_key_of_a_trust_group_is_refused_with_the_text_of_the_reader() {
+        let base = "sign-verify=ed25519\nverification-ed25519-key=AAAA\n";
+        for (keys, text) in [
+            (
+                "zzz=1\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds the unknown key 'zzz'",
+            ),
+            (
+                "gpg-verify-summary=true\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds 'gpg-verify-summary', and a \
+                 trust group sets a commit policy alone",
+            ),
+            (
+                "sign-verify-summary=maybe\\q\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds 'sign-verify-summary', and a \
+                 trust group sets a commit policy alone",
+            ),
+            (
+                "verification-foo-key=AAAA\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds 'verification-foo-key', and \
+                 'foo' is not ed25519 or spki",
+            ),
+            (
+                "verification-dummy-file=../k\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds 'verification-dummy-file', and \
+                 'dummy' is not ed25519 or spki",
+            ),
+            (
+                "zzz=1\ngpg-verify-summary=true\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds the unknown key 'zzz'",
+            ),
+            (
+                "gpg-verify-summary=true\nzzz=1\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds 'gpg-verify-summary', and a \
+                 trust group sets a commit policy alone",
+            ),
+            (
+                "gpg-verify=maybe\nzzz=1\n",
+                "invalid format: [ex-ostrya trust \"t\"] holds the unknown key 'zzz'",
+            ),
+        ] {
+            let cfg = config(&format!("[{TRUST_T}]\n{base}{keys}"));
+            assert_eq!(refusal(&cfg), text, "{keys:?}");
+            assert_eq!(trust_reader_refusal(&cfg), text, "{keys:?}");
+        }
+        config(&format!("[{TRUST_T}]\n")).check().unwrap();
+    }
+
+    /// The check refuses a bad value of a trust key with the text of the
+    /// typed read of the key, in the order of the definition of the keys.
+    #[test]
+    fn a_bad_trust_value_is_refused() {
+        for (keys, text) in [
+            (
+                "gpg-verify=maybe\n",
+                "keyfile: value 'maybe' for ex-ostrya trust \"t\".gpg-verify is not a boolean",
+            ),
+            (
+                "gpgkeypath=/a.gpg;../k.gpg\n",
+                "invalid format: [ex-ostrya trust \"t\"] gpgkeypath ../k.gpg has a `..` \
+                 component, which a relative path in a config cannot have",
+            ),
+            ("sign-verify=a\\q\n", "keyfile: invalid escape '\\q'"),
+            (
+                "verification-ed25519-key=\\q\n",
+                "keyfile: invalid escape '\\q'",
+            ),
+            (
+                "verification-ed25519-file=../k\n",
+                "invalid format: [ex-ostrya trust \"t\"] verification-ed25519-file ../k has a \
+                 `..` component, which a relative path in a config cannot have",
+            ),
+            (
+                "verification-spki-key=\\q\n",
+                "keyfile: invalid escape '\\q'",
+            ),
+            (
+                "verification-spki-file=k/../../k\n",
+                "invalid format: [ex-ostrya trust \"t\"] verification-spki-file k/../../k has \
+                 a `..` component, which a relative path in a config cannot have",
+            ),
+            // The definition puts `gpg-verify` before `sign-verify`.
+            (
+                "sign-verify=a\\q\ngpg-verify=2\n",
+                "keyfile: value '2' for ex-ostrya trust \"t\".gpg-verify is not a boolean",
+            ),
+        ] {
+            let cfg = config(&format!("[{TRUST_T}]\n{keys}"));
+            assert_eq!(refusal(&cfg), text, "{keys:?}");
+        }
+    }
+
+    /// The check refuses an unknown key and a bad value of a key group. The
+    /// texts of an unknown key and of a bad type are the texts of the reader
+    /// of the key groups.
+    #[test]
+    fn a_key_group_is_checked() {
+        for (keys, text, reader) in [
+            (
+                "type=rsa\nzzz=1\n",
+                "invalid format: [ex-ostrya key \"k\"] holds the unknown key 'zzz'",
+                true,
+            ),
+            (
+                "type=rsa\n",
+                "invalid format: malformed [ex-ostrya key \"k\"] type value 'rsa': the type is \
+                 ed25519, spki, or gpg",
+                true,
+            ),
+            (
+                "type=dummy\n",
+                "invalid format: malformed [ex-ostrya key \"k\"] type value 'dummy': the dummy \
+                 engine is not a signing key, its signature is its key",
+                true,
+            ),
+            ("type=ed\\q\n", "keyfile: invalid escape '\\q'", true),
+            (
+                "type=ed25519\nsecret-key-file=../s\n",
+                "invalid format: [ex-ostrya key \"k\"] secret-key-file ../s has a `..` \
+                 component, which a relative path in a config cannot have",
+                true,
+            ),
+            (
+                "secret-key-file=\\q\n",
+                "keyfile: invalid escape '\\q'",
+                false,
+            ),
+            ("gpg-key=\\q\n", "keyfile: invalid escape '\\q'", false),
+            ("gpg-homedir=\\q\n", "keyfile: invalid escape '\\q'", false),
+            // The definition puts `type` before `gpg-homedir`.
+            (
+                "gpg-homedir=\\q\ntype=rsa\n",
+                "invalid format: malformed [ex-ostrya key \"k\"] type value 'rsa': the type is \
+                 ed25519, spki, or gpg",
+                false,
+            ),
+        ] {
+            let cfg = config(&format!("[ex-ostrya key \"k\"]\n{keys}"));
+            assert_eq!(refusal(&cfg), text, "{keys:?}");
+            if reader {
+                assert_eq!(key_reader_refusal(&cfg), text, "{keys:?}");
+            }
+        }
+    }
+
+    /// The check reads the client groups, then the trust groups, then the
+    /// key groups, each in the order of the file.
+    #[test]
+    fn the_trust_and_key_groups_are_checked_after_the_clients_in_file_order() {
+        let key_b = "[ex-ostrya key \"b\"]\nzzz=1\n";
+        let trust_b = "[ex-ostrya trust \"b\"]\nzzz=1\n";
+        let client_b = "[ex-ostrya client \"b\"]\nzzz=1\n";
+        let key_a = "[ex-ostrya key \"a\"]\nzzz=1\n";
+        let trust_a = "[ex-ostrya trust \"a\"]\nzzz=1\n";
+        for (groups, header) in [
+            (
+                [key_b, trust_b, client_b, key_a, trust_a].concat(),
+                "ex-ostrya client \"b\"",
+            ),
+            (
+                [key_b, trust_b, key_a, trust_a].concat(),
+                "ex-ostrya trust \"b\"",
+            ),
+            ([key_b, key_a, trust_a].concat(), "ex-ostrya trust \"a\""),
+            ([key_b, key_a].concat(), "ex-ostrya key \"b\""),
+        ] {
+            assert_eq!(
+                refusal(&config(&groups)),
+                format!("invalid format: [{header}] holds the unknown key 'zzz'"),
+                "{groups:?}"
+            );
+        }
+    }
+
+    /// The check does not apply the rules of the readers of the trust groups
+    /// and the key groups that need more than the value of one key.
+    #[test]
+    fn the_check_does_not_apply_the_rules_of_the_trust_and_key_readers() {
+        for keys in [
+            "",
+            "gpg-verify=false\nsign-verify=false\n",
+            "sign-verify=dummy\n",
+            "sign-verify=ed25519;foo\nverification-ed25519-key=AAAA\n",
+            "gpgkeypath=/k.gpg\nsign-verify=ed25519\nverification-ed25519-key=AAAA\n",
+            "gpg-verify=true\n",
+            "gpg-verify=true\ngpgkeypath=;;/k.gpg\n",
+            "sign-verify=ed25519\nverification-spki-key=AAAA\n",
+        ] {
+            let cfg = config(&format!("[{TRUST_T}]\n{keys}"));
+            cfg.check().unwrap();
+            trust_reader_refusal(&cfg);
+        }
+        for keys in [
+            "",
+            "secret-key-file=/s\n",
+            "type=ed25519\n",
+            "type=ed25519\nsecret-key-file=\n",
+            "type=gpg\ngpg-key=\n",
+            "type=ed25519\nsecret-key-file=/s\ngpg-key=A\n",
+            "type=gpg\ngpg-key=A\nsecret-key-file=/s\n",
+        ] {
+            let cfg = config(&format!("[ex-ostrya key \"k\"]\n{keys}"));
+            cfg.check().unwrap();
+            key_reader_refusal(&cfg);
+        }
+        // A group name with a control character is a section, and the
+        // reader of the client groups refuses it.
+        config("[ex-ostrya trust \"a\tb\"]\nsign-verify=ed25519\n[ex-ostrya key \"a\tb\"]\n")
+            .check()
+            .unwrap();
     }
 
     /// The closed check of a group refuses an unknown key, and does nothing
@@ -5158,6 +5604,91 @@ mod text_in_effect_tests {
             "invalid format: malformed [ex-ostrya client \"c\"] verify value 'off': the value \
              is trust:NAME; leave out the key for no verification"
         );
+    }
+
+    #[test]
+    fn text_in_effect_reads_the_trust_and_key_keys() {
+        let cfg = config(
+            "[ex-ostrya trust \"t\"]\ngpg-verify=1\ngpgkeypath=k\\s.gpg;\n\
+             sign-verify=ed25519,spki\nverification-spki-file=k\\s.pem\nzzz=a\\sb\n\
+             [ex-ostrya trust \"u\"]\n\
+             [ex-ostrya key \"k\"]\ntype=gpg\ngpg-key=A\\sB\nzzz=1\n\
+             [ex-ostrya key \"l\"]\n",
+        );
+        let t = "ex-ostrya trust \"t\"";
+        let u = "ex-ostrya trust \"u\"";
+        let k = "ex-ostrya key \"k\"";
+        let l = "ex-ostrya key \"l\"";
+        for (group, key, want) in [
+            (t, "gpg-verify", value("true")),
+            (t, "gpgkeypath", value("k\\s.gpg")),
+            (t, "sign-verify", value("ed25519;spki;")),
+            (t, "verification-spki-file", value("k .pem")),
+            (t, "verification-ed25519-key", TextInEffect::NoKey),
+            (t, "zzz", value("a\\sb")),
+            (t, "nope", TextInEffect::NoKey),
+            (u, "gpg-verify", value("false")),
+            (u, "sign-verify", value("false")),
+            (u, "gpgkeypath", value("")),
+            (u, "verification-ed25519-key", TextInEffect::NoKey),
+            (u, "verification-ed25519-file", TextInEffect::NoKey),
+            (u, "verification-spki-key", TextInEffect::NoKey),
+            (u, "verification-spki-file", TextInEffect::NoKey),
+            (k, "type", value("gpg")),
+            (k, "gpg-key", value("A B")),
+            (k, "zzz", value("1")),
+            (k, "secret-key-file", TextInEffect::NoKey),
+            (l, "type", TextInEffect::NoKey),
+            (l, "secret-key-file", TextInEffect::NoKey),
+            (l, "gpg-key", TextInEffect::NoKey),
+            (l, "gpg-homedir", TextInEffect::NoKey),
+            ("ex-ostrya trust \"v\"", "gpg-verify", TextInEffect::NoGroup),
+            ("ex-ostrya key \"m\"", "type", TextInEffect::NoGroup),
+        ] {
+            assert_eq!(
+                cfg.text_in_effect(group, key).unwrap(),
+                want,
+                "[{group}] {key}"
+            );
+        }
+        let cfg =
+            config("[ex-ostrya trust \"t\"]\ngpg-verify=maybe\n[ex-ostrya key \"k\"]\ntype=rsa\n");
+        assert_eq!(
+            cfg.text_in_effect(t, "gpg-verify").unwrap_err().to_string(),
+            "keyfile: value 'maybe' for ex-ostrya trust \"t\".gpg-verify is not a boolean"
+        );
+        assert_eq!(
+            cfg.text_in_effect(k, "type").unwrap_err().to_string(),
+            "invalid format: malformed [ex-ostrya key \"k\"] type value 'rsa': the type is \
+             ed25519, spki, or gpg"
+        );
+    }
+
+    #[test]
+    fn text_in_effect_gives_no_group_for_a_trust_or_key_name_that_is_not_a_section_name() {
+        let cfg = config(
+            "[ex-ostrya trust \"\"]\ngpg-verify=true\nzzz=1\n\
+             [ex-ostrya trust \"a\"b\"]\ngpg-verify=true\nzzz=1\n\
+             [ex-ostrya key \"\"]\ntype=gpg\nzzz=1\n\
+             [ex-ostrya key \"a\"b\"]\ntype=gpg\nzzz=1\n",
+        );
+        for (group, keys) in [
+            ("ex-ostrya trust \"\"", ["gpg-verify", "sign-verify", "zzz"]),
+            (
+                "ex-ostrya trust \"a\"b\"",
+                ["gpg-verify", "gpgkeypath", "zzz"],
+            ),
+            ("ex-ostrya key \"\"", ["type", "gpg-key", "zzz"]),
+            ("ex-ostrya key \"a\"b\"", ["type", "gpg-homedir", "zzz"]),
+        ] {
+            for key in keys {
+                assert_eq!(
+                    cfg.text_in_effect(group, key).unwrap(),
+                    TextInEffect::NoGroup,
+                    "[{group}] {key}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -271,7 +271,8 @@ fn rules_of<'a>(
 }
 
 /// Refuses the first name of `list`, the value of the key `key` of `group`,
-/// that names no key group.
+/// that names no key group, a section of
+/// [`key::Group`](crate::config::key::Group).
 fn check_key_groups(group: &str, key: &str, list: &[String], names: &Names<'_>) -> Result<()> {
     match list.iter().find(|name| !names.keys.contains(name.as_str())) {
         Some(name) => Err(Error::InvalidFormat(format!(

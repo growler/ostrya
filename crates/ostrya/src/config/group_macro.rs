@@ -198,6 +198,37 @@ macro_rules! __config_group {
 
     // ---- the key lines ---------------------------------------------------
     // Each entry of the key list is `(KeyType "key-name" [WORDS])`.
+    //
+    // A built-in named group also takes the lines
+    // `use MODULE::KeyType: Option<TYPE> = "key-name";` and
+    // `use MODULE::KeyType: TYPE = "key-name", default EXPR;`. Such a line
+    // re-exports the key type of the group `MODULE` and implements `Key` of
+    // this group for it, with its own default. The line takes no doc
+    // comment: the key type keeps the doc of its own group.
+    (@lines [builtin named $closed:ident $name:literal] [$($keys:tt)*]
+        use $source:ident :: $key_type:ident : Option<$value:ty> = $key:literal ;
+        $($rest:tt)*) => {
+        pub use super::$source::$key_type;
+        $crate::__config_group! { @key_impl $key_type [$value] $key opt [none] }
+        $crate::__config_group! { @lines [builtin named $closed $name]
+            [$($keys)* ($key_type $key [])] $($rest)* }
+    };
+    (@lines [builtin named $closed:ident $name:literal] [$($keys:tt)*]
+        use $source:ident :: $key_type:ident : $value:ty = $key:literal, default $default:expr ;
+        $($rest:tt)*) => {
+        pub use super::$source::$key_type;
+        $crate::__config_group! { @key_impl $key_type [$value] $key val [default $default] }
+        $crate::__config_group! { @lines [builtin named $closed $name]
+            [$($keys)* ($key_type $key [])] $($rest)* }
+    };
+    (@lines [builtin $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
+        use $($rest:tt)*) => {
+        ::core::compile_error!(concat!(
+            "a use line has the form `use MODULE::KeyType: Option<TYPE> = \"key-name\";` ",
+            "or `use MODULE::KeyType: TYPE = \"key-name\", default EXPR;`, and a named group ",
+            "alone takes it"
+        ));
+    };
     (@lines [$mode:ident $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
         $(#[doc = $kdoc:expr])* $key_type:ident : Option<$value:ty> = $key:literal
         $(, $flag:ident $($flag_expr:expr)?)* ; $($rest:tt)*) => {

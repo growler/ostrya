@@ -218,6 +218,17 @@ impl KeyFile {
         self.index.contains_key(group)
     }
 
+    /// Returns the name of the group `group` as the key file holds it, or
+    /// `None` if the key file has no such group.
+    ///
+    /// The name is equal to `group`. It borrows from the key file, so it
+    /// lives as long as the key file and not as long as `group`.
+    pub fn group_name(&self, group: &str) -> Option<&str> {
+        self.index
+            .get_key_value(group)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Returns an iterator over the group names in file order.
     pub fn groups(&self) -> impl Iterator<Item = &str> {
         self.groups.iter().map(|g| g.name.as_str())
@@ -803,6 +814,15 @@ mod tests {
         assert_eq!(kf.keys("a").collect::<Vec<_>>(), ["z", "y", "w"]);
         assert_eq!(kf.keys("b").collect::<Vec<_>>(), ["x"]);
         assert_eq!(kf.keys("absent").count(), 0);
+    }
+
+    #[test]
+    fn group_name_gives_the_held_name() {
+        let kf = KeyFile::parse("[a]\nk=v\n[remote \"o\"]\n").unwrap();
+        assert_eq!(kf.group_name("a"), Some("a"));
+        assert_eq!(kf.group_name("remote \"o\""), Some("remote \"o\""));
+        assert_eq!(kf.group_name("absent"), None);
+        assert_eq!(kf.group_name("remote \"other\""), None);
     }
 
     #[test]

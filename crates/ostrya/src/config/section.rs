@@ -12,7 +12,7 @@ use super::value::{
 };
 use super::{
     Group, Key, KeyOrigin, KeyPath, Overrides, RemoteFile, RemoteSource, RepoConfig, SingleKey,
-    TextInEffect, client, remote,
+    TextInEffect, client, key, remote, trust,
 };
 use crate::error::{Error, Result};
 
@@ -261,6 +261,12 @@ impl<'a, G: Group> Section<'a, G> {
     /// the unknown-key text. [`RepoConfig::check`] gives a text that starts
     /// with `[HEADER] holds the removed key 'collection'` for this key.
     ///
+    /// For the keys `gpg-verify-summary`, `sign-verify-summary`, and
+    /// `verification-ENGINE-key` and `verification-ENGINE-file` of an engine
+    /// other than `ed25519` and `spki` in a trust group, the call also gives
+    /// the unknown-key text. [`RepoConfig::check`] and the readers of a trust
+    /// group give a text that states the reason, as [`trust`] states.
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
@@ -318,21 +324,107 @@ impl<'a, G: Group> Section<'a, G> {
     pub(crate) fn contains<K: Key<G>>(&self) -> bool {
         self.raw_value::<K>().is_some()
     }
+
+    /// Returns the group header of the section, `NAME "SECTION"`.
+    pub(crate) fn header(&self) -> &'a str {
+        self.header
+    }
+
+    /// Returns the names of the keys of the section, in the order of the
+    /// file.
+    pub(crate) fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a, G> {
+        let keyfile: &'a KeyFile = self.keyfile;
+        keyfile.keys(self.header)
+    }
+
+    /// Returns the path of the key `K`, with the source of the section, or
+    /// `None` if the key is absent.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of `K`.
+    pub(crate) fn key_path<K>(&self) -> Result<Option<KeyPath>>
+    where
+        K: Key<G, Value = ConfigPath>,
+    {
+        Ok(self
+            .file_value::<K>()?
+            .map(|path| self.key_path_of(path.into_string())))
+    }
+
+    /// Returns `value`, a path of a key of this section, with the source of
+    /// the section.
+    fn key_path_of(&self, value: String) -> KeyPath {
+        KeyPath {
+            value: PathBuf::from(value),
+            origin: match self.file {
+                None => KeyOrigin::Config,
+                Some(_) => KeyOrigin::RemotesFile,
+            },
+        }
+    }
+
+    /// Returns the entries of [`remote::GpgKeyPath`] as paths with the source
+    /// of the section.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of [`remote::GpgKeyPath`].
+    #[cfg(feature = "verify-gpg")]
+    pub(crate) fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>>
+    where
+        remote::GpgKeyPath: Key<G, Value = super::KeyringPaths, Output = super::KeyringPaths>,
+    {
+        Ok(self
+            .get::<remote::GpgKeyPath>()?
+            .into_entries()
+            .into_iter()
+            .map(|entry| self.key_path_of(entry))
+            .collect())
+    }
+
+    /// Returns the inline trusted key of the sign-api engine `engine`: the
+    /// key `verification-ENGINE-key`, or `None` if the key is absent or the
+    /// port has no key type for the engine.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn verification_key(&self, engine: &str) -> Result<Option<String>>
+    where
+        remote::VerificationEd25519Key: Key<G, Output = Option<String>>,
+        remote::VerificationSpkiKey: Key<G, Output = Option<String>>,
+    {
+        match engine {
+            "ed25519" => self.get::<remote::VerificationEd25519Key>(),
+            "spki" => self.get::<remote::VerificationSpkiKey>(),
+            _ => Ok(None),
+        }
+    }
+
+    /// Returns the path of the file of trusted keys of the sign-api engine
+    /// `engine`: the key `verification-ENGINE-file`, with the source of the
+    /// section, or `None` if the key is absent or the port has no key type
+    /// for the engine.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>>
+    where
+        remote::VerificationEd25519File: Key<G, Value = ConfigPath>,
+        remote::VerificationSpkiFile: Key<G, Value = ConfigPath>,
+    {
+        match engine {
+            "ed25519" => self.key_path::<remote::VerificationEd25519File>(),
+            "spki" => self.key_path::<remote::VerificationSpkiFile>(),
+            _ => Ok(None),
+        }
+    }
 }
 
 /// The reads of a remote section.
 impl<'a> Section<'a, remote::Group> {
-    /// Returns a section of [`remote::Group`] over the group `header` of
-    /// `keyfile`, with the source `config`.
-    ///
-    /// The group takes the key names and the value forms of a remote
-    /// section. The trust reader reads a trust group,
-    /// `[ex-ostrya trust "NAME"]`, through such a section. A read of a key
-    /// gives the default of the remote group for an absent key.
-    pub(crate) fn view(keyfile: &'a KeyFile, header: &'a str) -> Section<'a, remote::Group> {
-        Section::at(keyfile, header)
-    }
-
     /// Returns the file that holds the section: `config`, or a `.conf` file
     /// of the remotes directory.
     pub fn source(&self) -> RemoteSource<'a> {
@@ -411,87 +503,6 @@ impl<'a> Section<'a, remote::Group> {
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
-
-    /// Returns the path of the key `K`, with the source of the section, or
-    /// `None` if the key is absent.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a read of `K`.
-    pub(crate) fn key_path<K>(&self) -> Result<Option<KeyPath>>
-    where
-        K: Key<remote::Group, Value = ConfigPath>,
-    {
-        Ok(self
-            .file_value::<K>()?
-            .map(|path| self.key_path_of(path.into_string())))
-    }
-
-    /// Returns the entries of [`remote::GpgKeyPath`] as paths with the source
-    /// of the section.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a read of [`remote::GpgKeyPath`].
-    #[cfg(feature = "verify-gpg")]
-    pub(crate) fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>> {
-        Ok(self
-            .get::<remote::GpgKeyPath>()?
-            .into_entries()
-            .into_iter()
-            .map(|entry| self.key_path_of(entry))
-            .collect())
-    }
-
-    /// Returns `value`, a path of a key of this section, with the source of
-    /// the section.
-    fn key_path_of(&self, value: String) -> KeyPath {
-        KeyPath {
-            value: PathBuf::from(value),
-            origin: match self.file {
-                None => KeyOrigin::Config,
-                Some(_) => KeyOrigin::RemotesFile,
-            },
-        }
-    }
-
-    /// Returns the inline trusted key of the sign-api engine `engine`: the
-    /// key `verification-ENGINE-key`, or `None` if the key is absent or the
-    /// port has no key type for the engine.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a read of the key.
-    pub(crate) fn verification_key(&self, engine: &str) -> Result<Option<String>> {
-        match engine {
-            "ed25519" => self.get::<remote::VerificationEd25519Key>(),
-            "spki" => self.get::<remote::VerificationSpkiKey>(),
-            _ => Ok(None),
-        }
-    }
-
-    /// Returns the path of the file of trusted keys of the sign-api engine
-    /// `engine`: the key `verification-ENGINE-file`, with the source of the
-    /// section, or `None` if the key is absent or the port has no key type
-    /// for the engine.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a read of the key.
-    pub(crate) fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>> {
-        match engine {
-            "ed25519" => self.key_path::<remote::VerificationEd25519File>(),
-            "spki" => self.key_path::<remote::VerificationSpkiFile>(),
-            _ => Ok(None),
-        }
-    }
-
-    /// Returns the names of the keys of the section, in the order of the
-    /// file.
-    pub(crate) fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-        let keyfile: &'a KeyFile = self.keyfile;
-        keyfile.keys(self.header)
-    }
 }
 
 /// The reads of a client section.
@@ -561,6 +572,116 @@ impl Section<'_, client::Group> {
                 Some(text) => text?,
                 None => self.keyfile.get_value(self.header, key).map(str::to_owned),
             }
+        };
+        Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
+    }
+}
+
+/// The sign-api engines that a trust group can name.
+pub(crate) const TRUST_ENGINES: &[&str] = &["ed25519", "spki"];
+
+/// Returns the engine that a `verification-ENGINE-key` or
+/// `verification-ENGINE-file` key names, or `None` for another key.
+pub(crate) fn verification_engine(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("verification-")?;
+    rest.strip_suffix("-key")
+        .or_else(|| rest.strip_suffix("-file"))
+}
+
+/// The reads of a trust section.
+impl Section<'_, trust::Group> {
+    /// Refuses a key of the section that [`trust::Group`] does not list. The
+    /// call names the first such key in the order of the file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
+    /// header of the section:
+    ///
+    /// - `[HEADER] holds 'KEY', and a trust group sets a commit policy alone`
+    ///   for `gpg-verify-summary` and `sign-verify-summary`.
+    /// - `[HEADER] holds 'KEY', and 'ENGINE' is not ed25519 or spki` for a key
+    ///   `verification-ENGINE-key` or `verification-ENGINE-file`.
+    /// - `[HEADER] holds the unknown key 'KEY'` for each other key.
+    pub(crate) fn refuse_foreign_keys(&self) -> Result<()> {
+        let header = self.header;
+        for key in self.key_names() {
+            if <trust::Group as Group>::KEYS.contains(&key) {
+                continue;
+            }
+            let reason = match key {
+                "gpg-verify-summary" | "sign-verify-summary" => {
+                    "a trust group sets a commit policy alone".to_owned()
+                }
+                _ => match verification_engine(key) {
+                    Some(engine) if !TRUST_ENGINES.contains(&engine) => {
+                        format!("'{engine}' is not ed25519 or spki")
+                    }
+                    _ => {
+                        return Err(Error::InvalidFormat(format!(
+                            "[{header}] holds the unknown key '{key}'"
+                        )));
+                    }
+                },
+            };
+            return Err(Error::InvalidFormat(format!(
+                "[{header}] holds '{key}', and {reason}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks the section: first a key that [`trust::Group`] does not list,
+    /// as [`refuse_foreign_keys`](Section::refuse_foreign_keys) does, then
+    /// the value of each key of the group that the section sets, in the order
+    /// of the definition.
+    ///
+    /// # Errors
+    ///
+    /// The first error that the call finds.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.refuse_foreign_keys()?;
+        trust::check_file(self.keyfile, self.header)
+    }
+
+    /// Returns the value in effect of the key `key` of the section, as
+    /// [`RepoConfig::text_in_effect`] states.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = match trust::text_in_effect(self.keyfile, self.header, None, key) {
+            Some(text) => text?,
+            None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+        };
+        Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
+    }
+}
+
+/// The reads of a key section.
+impl Section<'_, key::Group> {
+    /// Checks the section: first a key that [`key::Group`] does not list,
+    /// then the value of each key of the group that the section sets, in the
+    /// order of the definition.
+    ///
+    /// # Errors
+    ///
+    /// The first error that the call finds.
+    pub(crate) fn check(&self) -> Result<()> {
+        key::check_file(self.keyfile, self.header)
+    }
+
+    /// Returns the value in effect of the key `key` of the section, as
+    /// [`RepoConfig::text_in_effect`] states.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = match key::text_in_effect(self.keyfile, self.header, None, key) {
+            Some(text) => text?,
+            None => self.keyfile.get_value(self.header, key).map(str::to_owned),
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
@@ -667,10 +788,7 @@ impl RepoConfig {
         }
         let header = section_header::<G>(name);
         self.sources::<G>().find_map(|(keyfile, file)| {
-            if !keyfile.has_group(&header) {
-                return None;
-            }
-            let header = keyfile.groups().find(|group| *group == header)?;
+            let header = keyfile.group_name(&header)?;
             Some(Section {
                 keyfile,
                 header,
@@ -737,6 +855,12 @@ impl RepoConfig {
     /// the unknown-key text. [`check`](RepoConfig::check) gives a text that
     /// starts with `[HEADER] holds the removed key 'collection'` for this
     /// key.
+    ///
+    /// For the keys `gpg-verify-summary`, `sign-verify-summary`, and
+    /// `verification-ENGINE-key` and `verification-ENGINE-file` of an engine
+    /// other than `ed25519` and `spki` in a trust group, the call also gives
+    /// the unknown-key text. [`check`](RepoConfig::check) and the readers of a
+    /// trust group give a text that states the reason, as [`trust`] states.
     ///
     /// # Errors
     ///

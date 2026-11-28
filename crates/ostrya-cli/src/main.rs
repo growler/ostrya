@@ -1950,8 +1950,11 @@ struct ConfigArgs {
     /// repository. A key of `remote "NAME"` also reads the `.conf` files of
     /// the remotes directory. `ex-ostrya client "NAME".allow-unsigned`
     /// prints `true` without `verify` and `false` with it, if the file does
-    /// not set it. For each other key, the command prints the text of the
-    /// file, as `get` does with no option.
+    /// not set it. The keys of `ex-ostrya trust "NAME"` and of
+    /// `ex-ostrya key "NAME"` are keys that ostrya defines, and `gpgkeypath`
+    /// of a remote group or a trust group prints with no decode. For each
+    /// other key, the command prints the text of the file, as `get` does with
+    /// no option.
     #[arg(long)]
     effective: bool,
     /// The operation: `get`, `set`, or `unset`.
@@ -1959,8 +1962,9 @@ struct ConfigArgs {
     /// `get` prints the value. `set` writes the value, and creates the group
     /// if it does not exist. `unset` removes the key. `set` and `unset` check
     /// the edited file before the write, and refuse a bad value of a key that
-    /// ostrya defines, and an unknown key of `ex-ostrya server` and of
-    /// `ex-ostrya client "NAME"`, with no write.
+    /// ostrya defines, and an unknown key of `ex-ostrya server`, of
+    /// `ex-ostrya client "NAME"`, of `ex-ostrya trust "NAME"`, and of
+    /// `ex-ostrya key "NAME"`, with no write.
     /// The check reads the `config` file alone. It does not check the remote
     /// groups of the `.conf` files of the remotes directory. If the key or
     /// its group does not exist and the file passes the check, `unset`
@@ -14570,7 +14574,9 @@ fn config_value_in_effect(repo: &Repo, group: &str, key: &str) -> Result<Shown> 
             Some(RemotesDir::Fd(_)) | None => Shown::NoKey,
         });
     }
-    let verbatim = key == "gpgkeypath" && ostrya::config::remote_group_name(group).is_some();
+    let verbatim = key == "gpgkeypath"
+        && (ostrya::config::remote_group_name(group).is_some()
+            || ostrya::config::trust_group_name(group).is_some());
     Ok(match repo.config().text_in_effect(group, key)? {
         TextInEffect::Value(raw) if verbatim => Shown::Text(raw),
         TextInEffect::Value(raw) => Shown::Text(KeyFile::decode_string(&raw)?),

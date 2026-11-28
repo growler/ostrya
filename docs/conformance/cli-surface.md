@@ -878,22 +878,30 @@ The port checks the edited document before it writes it, with
 `RepoConfig::from_keyfile` and `RepoConfig::check`. The check parses the value
 of each key of `[core]`, `[archive]`, `[ex-integrity]`, `[ex-ostrya]`, each
 `[remote "NAME"]` group, `[ex-ostrya server]`, and each
-`[ex-ostrya client "NAME"]` group that the file sets. It also refuses a
+`[ex-ostrya client "NAME"]`, `[ex-ostrya trust "NAME"]`, and
+`[ex-ostrya key "NAME"]` group that the file sets. It also refuses a
 `gc-weak-references` list with no positive entry, a `mirrored-collection-ids`
-that holds the `collection-id` of the remote, a key of `[ex-ostrya server]` or
-of a client group that the port does not define, and the removed key
-`collection` of a client group. The check reads the `config` document alone.
-It does not check the remote groups of the `.conf` files of the remotes
-directory. A refusal exits 1 and writes nothing. Outside `[ex-ostrya server]`
-and the client groups, the check does not read a key that the port does not
-define. It does not read a group whose name starts with `ex-` that the port
-does not define, or the groups `[ex-ostrya trust "NAME"]` and
-`[ex-ostrya key "NAME"]`. The port writes such a key as given.
+that holds the `collection-id` of the remote, a key of `[ex-ostrya server]`,
+of a client group, of a trust group, or of a key group that the port does not
+define, and the removed key `collection` of a client group. The check reads
+the `config` document alone. It does not check the remote groups of the
+`.conf` files of the remotes directory. A refusal exits 1 and writes nothing.
+Outside `[ex-ostrya server]` and the client, trust, and key groups, the check
+does not read a key that the port does not define. It does not read a group
+whose name starts with `ex-` that the port does not define. The port writes
+such a key as given.
 
 In `[ex-ostrya server]` and in a client group, the check gives the texts of
 the reader of the groups, which `ostrya serve`, `ostrya receive`, and `ostrya
-send` use at start. These checks of the reader stay out of `config set` and
-`config unset`:
+send` use at start. In a trust group and in a key group, the check gives the
+texts of the readers of these groups, which `ostrya serve` and `ostrya
+receive` use at start, for an unknown key. A key of a trust group that is
+`gpg-verify-summary`, `sign-verify-summary`, or a `verification-ENGINE-key` or
+`verification-ENGINE-file` of an engine other than `ed25519` and `spki` gets
+the text of the reader that states the reason, for example `[ex-ostrya trust
+"t"] holds 'gpg-verify-summary', and a trust group sets a commit policy
+alone`. A bad value gives the text of the typed read of the key. These checks
+of the readers stay out of `config set` and `config unset`:
 
 - the refusal of a group name that starts with `ex-ostrya ` and has no known
   form, and of a quoted name with a control character;
@@ -905,7 +913,21 @@ send` use at start. These checks of the reader stay out of `config set` and
 - the rules of a client group: `auth` holds one or more items, no auth item
   is in two client groups, `tls-accept-claim` needs a `tls:*`, `tls:NAME`, or
   `tls-sha256:HEX` item, `tls-accept-claim=true` refuses `summary=true`, and
-  `allow-unsigned=false` needs `verify`.
+  `allow-unsigned=false` needs `verify`;
+- the rules of a trust group: an engine name of `sign-verify` that is not
+  `ed25519` or `spki`, a group that turns on no check, `gpgkeypath` without
+  `gpg-verify=true`, `gpg-verify=true` with no keyring, an empty entry of
+  `gpgkeypath`, and a verification key of an engine that `sign-verify` does
+  not select;
+- the rules of a key group: a group with no `type`, a key that the type does
+  not take, and an absent or empty `secret-key-file` or `gpg-key` that the
+  type needs;
+- the refusals of a trust group or a key group whose engine the build does
+  not have, for example an `spki` key group in a build with no SPKI support.
+
+The check of the key `trust` of a remote refuses a value that is empty or
+holds `"` or a control character, with the text of a pull from the remote. It
+does not check that the trust group exists.
 
 The port refuses each value that the tool refuses at `config set`, except
 `core.parent` (`cli-behavior.md`, "`config set` and `config unset`"). The port
@@ -974,6 +996,35 @@ The divergences:
   "c"] auth item 'bogus': the item is anonymous, tls:*, tls:NAME,
   tls-sha256:HEX, token-sha256:HEX, basic-sha256:USER:HEX, ssh:NAME, or
   net:CIDR` in the port. The tool does not read the group.
+- The port refuses an unknown key of a group `[ex-ostrya trust "NAME"]` or
+  `[ex-ostrya key "NAME"]` at exit 1, and the tool writes it at exit 0.
+  `config set 'ex-ostrya trust "t".zzz' 1` and `config --group='ex-ostrya
+  trust "t"' set zzz 1` give `error: invalid format: [ex-ostrya trust "t"]
+  holds the unknown key 'zzz'` in the port and write nothing, and the same
+  forms of `'ex-ostrya key "k".zzz'` give `error: invalid format: [ex-ostrya
+  key "k"] holds the unknown key 'zzz'`. The tool writes the group with
+  `zzz=1`. The port also refuses `gpg-verify-summary`,
+  `sign-verify-summary`, and `verification-dummy-key` of a trust group,
+  which the tool writes. Such a key in the file blocks each `config set` and
+  `config unset` in the port, except the `unset` of the key.
+- The port refuses a bad value of a key of a trust group or a key group at
+  exit 1, and the tool writes it at exit 0. For example, `config set
+  'ex-ostrya trust "t".gpg-verify' maybe` gives `error: keyfile: value
+  'maybe' for ex-ostrya trust "t".gpg-verify is not a boolean`, `config set
+  'ex-ostrya trust "t".gpgkeypath' ../k.gpg` gives `error: invalid format:
+  [ex-ostrya trust "t"] gpgkeypath ../k.gpg has a `..` component, which a
+  relative path in a config cannot have`, and `config set 'ex-ostrya key
+  "k".type' rsa` gives `error: invalid format: malformed [ex-ostrya key "k"]
+  type value 'rsa': the type is ed25519, spki, or gpg` in the port. The tool
+  does not read the groups. `ostree config get` over such a file prints the
+  value, and `ostree refs` exits 0.
+- The port refuses a value of the key `trust` of a remote that is empty or
+  holds `"` or a control character at exit 1, and the tool writes it at exit
+  0. `config set 'remote "o".trust' ''` gives `error: invalid format:
+  malformed [remote "o"] trust value '': the value names a trust group, is not
+  empty, and holds no '"' and no control character` in the port. The tool
+  keeps the key and ignores it. Over such a value in the file, `config get
+  --effective 'remote "o".trust'` exits 1 with the same text in the port.
 - The open of the tool checks some keys of the file. Over a bad value of
   such a key, the tool refuses each `config` command at the open, at exit 1,
   with `error: opening repo:` and the reason, and it repairs no such key.
@@ -1040,8 +1091,8 @@ rules. In summary:
   example, `fsync=1` prints `true`, a list ends with `;`, and a
   `gc-weak-references` selector prints its positive entries first. A list
   item that holds `;` prints with no escape, as `config get` prints it.
-  `gpgkeypath` of a remote prints with no decode of escape sequences,
-  because the port reads the raw value of the key. A value that does not
+  `gpgkeypath` of a remote and of a trust group prints with no decode of
+  escape sequences, because the port reads the raw value of the key. A value that does not
   parse exits 1 with the text of the typed read, for example `error:
   keyfile: value 'maybe' for core.tombstone-commits is not a boolean`.
 - A known key that the file does not set prints its default, also when the
@@ -1053,7 +1104,12 @@ rules. In summary:
   no default. `allow-unsigned` prints `true` without `verify` and `false`
   with it. A client group that the file does not hold exits 1 with the text
   of an absent group, also the implicit group `anonymous`, and so does a
-  client group with a name that is empty or holds `"`.
+  client group with a name that is empty or holds `"`. In a trust group,
+  `gpg-verify` and `sign-verify` print `false`, `gpgkeypath` prints an empty
+  line, and the verification keys have no default. Each key of a key group
+  has no default. A trust group or a key group that the file does not hold
+  exits 1 with the text of an absent group, and so does a group with a name
+  that is empty or holds `"`.
 - The value includes the overrides of the repository handle. For the system
   repository with no `--remotes-config-dir`, `core.add-remotes-config-dir`
   prints `true` when `config` does not set it.

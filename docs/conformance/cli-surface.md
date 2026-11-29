@@ -4477,19 +4477,26 @@ the same rules. Three differences stand:
 
 The port also pulls over ssh, which the tool does not do. The address of a
 pull is `--url`, then the `pull-url` key of the remote, then its `url` key. A
-value that starts with `ssh://`, or that holds no `://`, is an ssh address.
-A value that starts with `s3://` is the address of a bucket repository
-("Bucket repositories"). Any other value goes to the fetcher as written. For an ssh address, `pull`
-runs the ssh client with the remote command `ostrya send --repo='PATH'`
-(`send`). `pull` has no option for the ssh command or for the remote
-command: the `OSTRYA_SSH_COMMAND` environment variable, and then the
-`ssh-command` key of the remote, give the ssh command, and the
-`send-command` key gives the remote command. `ostrya-config(1)`, "REMOTE
-KEYS", states the keys. A remote with `pull-url` and no `url` pulls in the
-port. The tool fails on such a remote: `pull`, `remote list -u`,
-`remote show-url`, `remote refs`, and `remote summary` each exit 1 with
-`error: No "url" option in remote "NAME"`, and `remote list` exits 0. Over
-ssh:
+value whose first five bytes are `file:`, in ASCII letters of either case, is
+a local repository, and it is `file://` followed by an absolute path. A
+`file:` value that does not start with `file://` is refused at exit 1 in
+each key: `error: pull: remote 'NAME': the file address 'SHOWN' does not
+start with file://; a local repository is file:// followed by an absolute
+path`. `SHOWN` is the value without the text up to its last `@`. A value
+that starts with `s3://` is the address of a bucket repository ("Bucket
+repositories"). A value that starts with `ssh://`, or that holds no `://`
+and does not start with `file:` in ASCII letters of either case, is an ssh
+address. A valid `file://` value and any other value go to the fetcher as
+written. For an ssh address, `pull` runs the ssh client with the remote
+command `ostrya send --repo='PATH'` (`send`). `pull` has no option for the
+ssh command or for the remote command: the `OSTRYA_SSH_COMMAND`
+environment variable, and then the `ssh-command` key of the remote, give the
+ssh command, and the `send-command` key gives the remote command.
+`ostrya-config(1)`, "REMOTE KEYS", states the keys. A remote with `pull-url`
+and no `url` pulls in the port. The tool fails on such a remote: `pull`,
+`remote list -u`, `remote show-url`, `remote refs`, and `remote summary`
+each exit 1 with `error: No "url" option in remote "NAME"`, and
+`remote list` exits 0. Over ssh:
 
 - `--http-header`, `--network-retries` with a value above 0,
   `--low-speed-limit-bytes`, and `--low-speed-time-seconds` are refused at
@@ -4501,13 +4508,15 @@ ssh:
 - The pull reads no `tls-*` key, no `contenturl` key, no `metalink` key,
   and no `proxy` key of the remote. A pull over HTTP reads neither
   `ssh-command` nor `send-command`.
-- An ssh address in the `url` key is refused at exit 1, and no ssh client
-  starts: `error: pull: remote 'NAME': url 'SHOWN' is an ssh address; the
-  port reads an ssh address from pull-url alone`. `SHOWN` is the value
-  without the text up to its last `@`. The tool refuses the same `url` in
-  `pull`, `remote refs`, and `remote summary` with `error: Invalid URI scheme
-  in VALUE`, where `VALUE` is the value, and makes no `connect` call. A
-  scp-form `url` such as `h:/srv/repo` gets the same refusal from `pull`.
+- An ssh address in the `url` key is refused at exit 1, also one that is
+  not a valid ssh address, for example `/srv/repo` or an empty value, and no
+  ssh client starts: `error: pull: remote 'NAME': url 'SHOWN' is an ssh
+  address; the port reads an ssh address from pull-url alone`. `SHOWN` is
+  the value without the text up to its last `@`. The tool refuses the same
+  `url` in `pull`, `remote refs`, and `remote summary` with `error: Invalid
+  URI scheme in VALUE`, where `VALUE` is the value, and makes no `connect`
+  call. A scp-form `url` such as `h:/srv/repo` gets the same refusal from
+  `pull`.
   `remote list -u` prints the `url` at exit 0.
 - A malformed ssh address in `--url` or in `pull-url` is refused at exit 1
   with the text of the address parser, for example `error: invalid input:
@@ -4526,6 +4535,19 @@ both values. A value with no `://` that the parser refuses, such as
 '/srv/repo': not an address`. A scp-form value such as `--url=host:8080` is
 an ssh address of the host `host` and the path `8080`, and the port starts
 the ssh client.
+
+`remote add NAME ADDRESS` with an ssh address is a divergence. The port
+writes the address to `pull-url` and `push-url`, after the branches, and
+writes no `url`, as for an `s3://` address ("Bucket repositories"). A pull
+of the remote reads the address over ssh. `remote show-url NAME` and
+`remote list -u` refuse the remote at exit 1 with `error: No "url" option
+in remote "NAME"`, as for each remote with no `url`. Observed with `ostree`
+2026.1 on 2026-11-29, in an `archive` repository: `ostree remote add
+--no-gpg-verify NAME ADDRESS` with `/srv/repo`, `h:/srv/repo`, and
+`ssh://h/srv/repo` each exits 0 and writes the section `url=ADDRESS` and
+`gpg-verify=false`. `ostree remote show-url NAME` then prints the address
+at exit 0. The port writes `pull-url=ADDRESS`, `push-url=ADDRESS`, and
+`gpg-verify=false` for each of the three.
 
 `--network-retries=N`, `--disable-retry-on-network-errors`,
 `--low-speed-limit-bytes=N`, and `--low-speed-time-seconds=N` make the requests
@@ -6089,8 +6111,8 @@ cleartext `http`, unless the caller sets
 `FetcherOptions::allow_cleartext_credentials`. `pull` takes
 `--allow-cleartext-credentials` for an `s3://` address alone, and refuses it
 for each other address. `pull --collection` refuses it when a candidate
-has an HTTP or an ssh address. So no option of `pull` sets it for an HTTP
-remote.
+has an HTTP, an ssh, or a valid `file://` address. So no option of `pull`
+sets it for an HTTP remote.
 Cookie-jar support needs its own design pass against that refusal.
 
 ## The signature limit of one engine
@@ -7123,20 +7145,21 @@ allow-cleartext-credentials`.
   remote name is its `push-url`, else its `url`.
 - `pull`, `remote refs`, and `remote summary` take the S3 options and
   `--allow-cleartext-credentials`, and refuse each of them when the pull
-  address is an HTTP or an ssh address: `error: OPTION applies to an s3://
-  address, and the pull address of remote 'NAME' is not one`. The pull
-  address is `--url`, else `pull-url`, else `url`. A pull address that the
-  resolver refuses, for example `s3://` in `url` or a remote that the
-  config does not describe, gives the refusal of the resolver, also with
-  these options. `pull --collection` refuses each S3 option: `error: OPTION
-  applies to one remote, and a pull with --collection takes the S3 settings
-  of each candidate from the config`. It refuses
-  `--allow-cleartext-credentials` when the pull address of a candidate is
-  an HTTP or an ssh address: `error: --allow-cleartext-credentials applies
-  to an s3:// address, and the pull address of remote 'NAME' is not one`.
-  `NAME` is the first such candidate in the config. A candidate whose pull
-  address the resolver refuses gives the refusal of the resolver, also with
-  this option, and the pull sends no request.
+  address is an HTTP, an ssh, or a valid `file://` address: `error: OPTION
+  applies to an s3:// address, and the pull address of remote 'NAME' is
+  not one`. The pull address is `--url`, else `pull-url`, else `url`. A
+  pull address that the resolver refuses, for example `s3://` in `url` or a
+  remote that the config does not describe, gives the refusal of the
+  resolver, also with these options. `pull --collection` refuses each S3
+  option: `error: OPTION applies to one remote, and a pull with
+  --collection takes the S3 settings of each candidate from the config`. It
+  refuses `--allow-cleartext-credentials` when the pull address of a
+  candidate is an HTTP, an ssh, or a valid `file://` address: `error:
+  --allow-cleartext-credentials applies to an s3:// address, and the pull
+  address of remote 'NAME' is not one`. `NAME` is the first such candidate
+  in the config. A candidate whose pull address the resolver refuses gives
+  the refusal of the resolver, also with this option, and the pull sends no
+  request.
 - `pull --collection` reads the refs of a candidate at an `s3://` address
   from the summary of its bucket repository alone, and sends it no ref
   listing request. A candidate with no summary is skipped with a warning
@@ -7158,7 +7181,8 @@ allow-cleartext-credentials`.
   S3 keys. A pull or a push refuses a bad address or a bad key when it uses
   the remote. `remote show-url` and `remote list -u` refuse such a remote
   with `error: No "url" option in remote "NAME"`, as for each remote with
-  no `url`.
+  no `url`. `remote add` writes an ssh address to the same keys ("P2",
+  `pull`).
 - A push to a bucket repository shows no progress bar while it lists the
   bucket and walks the commits. The bar starts with the uploads.
 - A build without the feature `s3` has no S3 option, no `--break-lock`, no

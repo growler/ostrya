@@ -19186,6 +19186,78 @@ fn remote_add_writes_mirrored_collection_ids() {
     );
 }
 
+/// `remote add` writes an ssh address to `pull-url` and `push-url` after
+/// the branches, and writes no `url`. An ssh address starts with `ssh://`,
+/// or holds no `://` and does not start with `file:`. Each other address
+/// goes to `url`, and a metalink address goes to `metalink`.
+#[test]
+fn remote_add_writes_an_ssh_address_to_pull_url_and_push_url() {
+    let tmp = TmpDir::new("remote-add-ssh");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    let repo_arg = format!("--repo={}", repo.display());
+    let section = |name: &str| {
+        let config = config_text(&repo);
+        let rest = config
+            .split_once(&format!("[remote \"{name}\"]\n"))
+            .unwrap_or_else(|| panic!("{name}: {config}"))
+            .1;
+        rest.split("\n[").next().unwrap().to_owned()
+    };
+    for (n, address) in ["ssh://h/srv/repo", "h:/srv/repo", "/srv/repo", ""]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("ssh{n}");
+        ostrya(
+            &[&repo_arg, "remote", "add", &name, address, "main"],
+            None,
+            &[],
+        )
+        .ok();
+        assert_eq!(
+            section(&name),
+            format!("branches=main;\npull-url={address}\npush-url={address}\n"),
+            "{address}"
+        );
+    }
+    for (n, address) in [
+        "file:///srv/repo",
+        "FILE:///x",
+        "file:/x",
+        "https://example.invalid/r",
+        "mirrorlist=https://example.invalid/ml",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("url{n}");
+        ostrya(
+            &[&repo_arg, "remote", "add", &name, address, "main"],
+            None,
+            &[],
+        )
+        .ok();
+        assert_eq!(
+            section(&name),
+            format!("url={address}\nbranches=main;\n"),
+            "{address}"
+        );
+    }
+    ostrya(
+        &[
+            &repo_arg,
+            "remote",
+            "add",
+            "meta",
+            "metalink=https://example.invalid/m",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(section("meta"), "metalink=https://example.invalid/m\n");
+}
+
 /// `remote add` refuses a mirrored id that fails the collection-id rule, the
 /// `collection-id` of the remote, and an empty value, from the option and
 /// from `--set`, and writes no remote.

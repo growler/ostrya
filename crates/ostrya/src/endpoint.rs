@@ -13,8 +13,10 @@
 //! credentials and settings from the environment of the process and from the
 //! shared AWS files. A build without the feature refuses an `s3://` address.
 //! [`pull_address_is_s3`] tells if the address of a pull is an `s3://`
-//! address, with no file and no environment. `check_push` makes each refusal
-//! of `resolve_push` that needs no file, the refusals of
+//! address, with no file and no environment. [`address_kind`] gives the
+//! kind of an address from its text alone: a local repository, a bucket
+//! repository, an ssh address, or an HTTP address. `check_push` makes each
+//! refusal of `resolve_push` that needs no file, the refusals of
 //! `PushSession::prepare` that need no file, and the parse of an `s3://`
 //! address. It gives the kind of the
 //! push.
@@ -248,13 +250,17 @@ pub(crate) type S3Environment = ();
 /// # Address
 ///
 /// The address is the first of these that is set: [`EndpointOverrides::url`],
-/// the key `pull-url`, and the key `url`. An address that starts with
-/// `s3://` is the address of a bucket repository. An address that starts with
-/// `ssh://`, or that holds no `://`, is an ssh address, and
-/// [`SshAddress::parse`] reads it. Each other address is an HTTP address, and
-/// goes to the fetcher as written. The key `url` cannot hold an ssh address
+/// the key `pull-url`, and the key `url`. [`address_kind`] gives the kind
+/// of the address. An `s3://` address is the address of a bucket
+/// repository. [`SshAddress::parse`] reads an ssh address. A `file:`
+/// address takes the form rules of a local repository: it is `file://`
+/// followed by an absolute path. A valid `file:` address and an HTTP address
+/// go to the fetcher as written. The key `url` cannot hold an ssh address
 /// or an `s3://` address, because the `ostree` command also reads it. The
-/// function ignores the keys `contenturl` and `metalink`.
+/// key `url` refuses each value that [`address_kind`] reads as
+/// [`AddressKind::Ssh`], also a value that the ssh parser refuses, for
+/// example `/srv/repo`. The function ignores the keys `contenturl` and
+/// `metalink`.
 ///
 /// The fetcher refuses a `file://` address.
 /// [`Repo::pull_collection`](crate::Repo::pull_collection) reads a remote at
@@ -330,16 +336,21 @@ pub(crate) type S3Environment = ();
 ///   `push_user`.
 /// - [`Error::Pull`] if `config` holds no section for `remote` and the caller
 ///   gives no `url`, or if the section has neither `pull-url` nor `url`.
-/// - [`Error::Pull`] if the key `url` holds an ssh address or an `s3://`
-///   address. The message shows the value without the text up to its last
-///   `@`.
+/// - [`Error::Pull`] if the key `url` holds an `s3://` address, or a value
+///   that [`address_kind`] reads as [`AddressKind::Ssh`]. A value that the
+///   ssh parser refuses, for example `/srv/repo`, is also refused. The
+///   message shows the value without the text up to its last `@`.
+/// - [`Error::Pull`] if a `file:` address does not start with `file://`,
+///   names a host (`localhost` too), has no path, or holds `%`, `?`, or `#`.
+///   The message names the remote and shows the address without the text up
+///   to its last `@`.
 /// - [`Error::Pull`] if the section sets an S3 key, and neither `pull-url`
 ///   nor `push-url` holds an `s3://` address. The message names the key.
 /// - [`Error::InvalidInput`] with the text of the parser if an ssh address is
 ///   malformed.
-/// - [`Error::InvalidInput`] for an HTTP address or an ssh address if the
-///   caller sets `s3_region`, `s3_endpoint`, `s3_addressing`, or
-///   `s3_profile`. The message names the first such field by its key.
+/// - [`Error::InvalidInput`] for an HTTP, an ssh, or a valid `file://`
+///   address if the caller sets `s3_region`, `s3_endpoint`, `s3_addressing`,
+///   or `s3_profile`. The message names the first such field by its key.
 /// - [`Error::InvalidInput`] for an HTTP address or an `s3://` address if the
 ///   caller sets `ssh_command` or `remote_command`.
 /// - [`Error::Pull`] for an HTTP address or an `s3://` address if a client
@@ -457,7 +468,8 @@ pub(crate) async fn resolve_pull_in(
 // one address, so a box saves no work, and the variant stays inline.
 #[allow(clippy::large_enum_variant)]
 enum PullAddress {
-    /// An ssh or an HTTP address, as an endpoint with default options.
+    /// An ssh, an HTTP, or a valid `file:` address, as an endpoint with
+    /// default options.
     Endpoint(Endpoint),
     /// An `s3://` address, as written.
     S3(String),
@@ -471,36 +483,36 @@ fn pull_address(
     url: Option<String>,
 ) -> Result<PullAddress> {
     if let Some(url) = url {
-        return parse_pull_address(&url);
+        return parse_pull_address(remote, &url, address_kind(&url));
     }
     let section =
         section.ok_or_else(|| Error::Pull(format!("no remote '{remote}' is configured")))?;
     if let Some(pull_url) = section.get::<config::remote::PullUrl>()? {
-        return parse_pull_address(&pull_url);
+        return parse_pull_address(remote, &pull_url, address_kind(&pull_url));
     }
-    match section.get::<config::remote::Url>()? {
-        Some(url) if is_s3(&url) => Err(Error::Pull(format!(
+    let Some(url) = section.get::<config::remote::Url>()? else {
+        return Err(Error::Pull(format!(
+            "remote '{remote}' has no pull-url and no url"
+        )));
+    };
+    match address_kind(&url) {
+        AddressKind::S3 => Err(Error::Pull(format!(
             "remote '{remote}': url '{}' is an s3:// address; the port reads an s3:// \
              address from pull-url alone",
             remote::without_userinfo(&url)
         ))),
-        Some(url) if is_ssh(&url) && is_ssh_address(&url) => Err(Error::Pull(format!(
+        AddressKind::Ssh => Err(Error::Pull(format!(
             "remote '{remote}': url '{}' is an ssh address; the port reads an ssh \
              address from pull-url alone",
             remote::without_userinfo(&url)
         ))),
-        Some(url) => Ok(PullAddress::Endpoint(Endpoint::Http(FetcherOptions::new(
-            url,
-        )))),
-        None => Err(Error::Pull(format!(
-            "remote '{remote}' has no pull-url and no url"
-        ))),
+        kind => parse_pull_address(remote, &url, kind),
     }
 }
 
 /// Returns `Some(true)` if the address of a pull of `remote` is an `s3://`
-/// address, `Some(false)` if it is an HTTP or an ssh address, and `None` if
-/// [`resolve_pull`] refuses the address.
+/// address, `Some(false)` if it is an HTTP, an ssh, or a valid `file://`
+/// address, and `None` if [`resolve_pull`] refuses the address.
 ///
 /// The address is the one that [`resolve_pull`] reads: `url`, else the key
 /// `pull-url` of the section of `remote` in `config`, else the key `url` of
@@ -511,9 +523,11 @@ fn pull_address(
 ///
 /// The function reads `config` alone, and it reads no file and no
 /// environment. [`resolve_pull`] refuses no section and no `url`, a section
-/// with neither `pull-url` nor `url`, an `s3://` address in the key `url`, an
-/// address that does not parse, and a key that holds a malformed escape
-/// sequence. The result does not depend on the `s3` feature.
+/// with neither `pull-url` nor `url`, an `s3://` address and an ssh address
+/// in the key `url`, an address that does not parse, a `file:` address that
+/// the form rules of a local repository refuse, and a key that holds a
+/// malformed escape sequence. The result does not depend on the `s3`
+/// feature.
 pub fn pull_address_is_s3(
     config: Option<&RepoConfig>,
     remote: &str,
@@ -532,43 +546,101 @@ fn is_s3(value: &str) -> bool {
     value.starts_with("s3://")
 }
 
-/// Returns `true` if a pull reads `value` as an ssh address: it starts with
-/// `ssh://`, or it holds no `://`.
-fn is_ssh(value: &str) -> bool {
-    value.starts_with("ssh://") || !value.contains("://")
+/// The kind of an address of a remote, as [`address_kind`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AddressKind {
+    /// A local repository. The address starts with `file:`, in ASCII
+    /// letters of either case.
+    Local,
+    /// A bucket repository. The address starts with `s3://`.
+    S3,
+    /// An ssh address. The address does not start with `file:`, in ASCII
+    /// letters of either case. It starts with `ssh://`, or it holds no `://`.
+    /// An empty address is an ssh address.
+    Ssh,
+    /// An HTTP address: each other address. The fetcher reads it, and
+    /// refuses a scheme that it does not know.
+    Http,
 }
 
-/// Returns `true` if `value` in the key `url` is an ssh address.
+/// Returns the kind of the address `value` of a remote.
 ///
-/// The caller gives a `value` for which [`is_ssh`] returns `true`. The value is
-/// an ssh address if it starts with `ssh://` or if the parser accepts it.
-fn is_ssh_address(value: &str) -> bool {
-    value.starts_with("ssh://") || SshAddress::parse(value).is_ok()
+/// The function reads the text of `value` alone, and calls no parser. The
+/// first rule that applies gives the kind:
+///
+/// 1. [`AddressKind::Local`] if the first five bytes of `value` are `file:`,
+///    in ASCII letters of either case.
+/// 2. [`AddressKind::S3`] if `value` starts with `s3://`.
+/// 3. [`AddressKind::Ssh`] if `value` starts with `ssh://`, or holds no
+///    `://`.
+/// 4. [`AddressKind::Http`] for each other value.
+///
+/// The kind does not tell if the address is valid. [`resolve_pull`] gives
+/// the refusal of an address that its parser refuses. The `remote add`
+/// command of `ostrya` writes an [`AddressKind::Ssh`] address and an
+/// [`AddressKind::S3`] address to `pull-url` and `push-url`.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::endpoint::{AddressKind, address_kind};
+///
+/// assert_eq!(address_kind("FILE:///srv/repo"), AddressKind::Local);
+/// assert_eq!(address_kind("s3://bucket/repo"), AddressKind::S3);
+/// assert_eq!(address_kind("host:/srv/repo"), AddressKind::Ssh);
+/// assert_eq!(address_kind("/srv/repo"), AddressKind::Ssh);
+/// assert_eq!(address_kind("https://ex.com/repo"), AddressKind::Http);
+/// ```
+pub fn address_kind(value: &str) -> AddressKind {
+    if value
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"file:"))
+    {
+        AddressKind::Local
+    } else if is_s3(value) {
+        AddressKind::S3
+    } else if value.starts_with("ssh://") || !value.contains("://") {
+        AddressKind::Ssh
+    } else {
+        AddressKind::Http
+    }
 }
 
-/// Parses the address `value` of the caller or of `pull-url`.
+/// Parses the address `value` of `remote`, from the caller, from
+/// `pull-url`, or from a `url` that is a `file:` or an HTTP address. `kind`
+/// is the kind that [`address_kind`] gives for `value`.
 ///
 /// # Errors
 ///
+/// - [`Error::Pull`] if `value` is a `file:` address that [`local_path`]
+///   refuses.
 /// - [`Error::InvalidInput`] with the text of the parser if `value` is a
 ///   malformed ssh address.
-fn parse_pull_address(value: &str) -> Result<PullAddress> {
-    if is_s3(value) {
-        return Ok(PullAddress::S3(value.to_owned()));
-    }
-    if !is_ssh(value) {
-        return Ok(PullAddress::Endpoint(Endpoint::Http(FetcherOptions::new(
+fn parse_pull_address(remote: &str, value: &str, kind: AddressKind) -> Result<PullAddress> {
+    match kind {
+        AddressKind::Local => {
+            local_path(remote, value)?;
+            Ok(PullAddress::Endpoint(Endpoint::Http(FetcherOptions::new(
+                value,
+            ))))
+        }
+        AddressKind::S3 => Ok(PullAddress::S3(value.to_owned())),
+        AddressKind::Http => Ok(PullAddress::Endpoint(Endpoint::Http(FetcherOptions::new(
             value,
-        ))));
+        )))),
+        AddressKind::Ssh => {
+            let address = SshAddress::parse(value).map_err(|e| match e {
+                remote::Error::InvalidInput(msg) => Error::InvalidInput(msg),
+                other => Error::Remote(other),
+            })?;
+            Ok(PullAddress::Endpoint(Endpoint::Ssh {
+                address,
+                options: SshOptions::default(),
+            }))
+        }
     }
-    let address = SshAddress::parse(value).map_err(|e| match e {
-        remote::Error::InvalidInput(msg) => Error::InvalidInput(msg),
-        other => Error::Remote(other),
-    })?;
-    Ok(PullAddress::Endpoint(Endpoint::Ssh {
-        address,
-        options: SshOptions::default(),
-    }))
 }
 
 /// Returns the path of the local repository that a pull of collection refs
@@ -625,17 +697,42 @@ pub(crate) fn local_pull_path(
     let Some(address) = address else {
         return Ok(None);
     };
-    if !address
-        .get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
-    {
+    if address_kind(&address) != AddressKind::Local {
         return Ok(None);
     }
+    let rest = local_path(remote, &address)?;
+    check_s3_keys(remote, section.as_ref())?;
+    let field = http_field(o)
+        .map(|name| (name, "a pull over HTTP"))
+        .or_else(|| s3_field(o).map(|name| (name, "a pull from an s3:// address")))
+        .or_else(|| ssh_field(o, "send-command").map(|name| (name, "a pull over ssh")));
+    if let Some((name, transport)) = field {
+        return Err(Error::InvalidInput(format!(
+            "{name} applies to {transport}, and the pull address of remote '{remote}' is a \
+             local repository"
+        )));
+    }
+    Ok(Some(PathBuf::from(rest)))
+}
+
+/// Returns the path of the `file:` address `address` of `remote`.
+///
+/// The caller gives an `address` that [`address_kind`] reads as
+/// [`AddressKind::Local`]. A valid address is `file://` followed by an
+/// absolute path. The function takes the path as written: it decodes no
+/// `%` escape.
+///
+/// # Errors
+///
+/// - [`Error::Pull`] if `address` does not start with `file://`, names a
+///   host (`localhost` too), has no path, or holds `%`, `?`, or `#`. The
+///   message shows the address without the text up to its last `@`.
+fn local_path<'a>(remote: &str, address: &'a str) -> Result<&'a str> {
     let refused = |reason: &str| {
         Error::Pull(format!(
             "remote '{remote}': the file address '{}' {reason}; a local repository is file:// \
              followed by an absolute path",
-            remote::without_userinfo(&address)
+            remote::without_userinfo(address)
         ))
     };
     let Some(rest) = address[5..].strip_prefix("//") else {
@@ -650,18 +747,7 @@ pub(crate) fn local_pull_path(
     if rest.contains(['%', '?', '#']) {
         return Err(refused("holds '%', '?', or '#'"));
     }
-    check_s3_keys(remote, section.as_ref())?;
-    let field = http_field(o)
-        .map(|name| (name, "a pull over HTTP"))
-        .or_else(|| s3_field(o).map(|name| (name, "a pull from an s3:// address")))
-        .or_else(|| ssh_field(o, "send-command").map(|name| (name, "a pull over ssh")));
-    if let Some((name, transport)) = field {
-        return Err(Error::InvalidInput(format!(
-            "{name} applies to {transport}, and the pull address of remote '{remote}' is a \
-             local repository"
-        )));
-    }
-    Ok(Some(PathBuf::from(rest)))
+    Ok(rest)
 }
 
 /// Returns the name of the first field of `o` that applies to a push
@@ -2422,6 +2508,7 @@ mod tests {
                                  [remote \"scp-url\"]\nurl=u@h:/srv/repo\n\n\
                                  [remote \"file-url\"]\nurl=file:///srv/repo\n\n\
                                  [remote \"path-url\"]\nurl=/srv/repo\n\n\
+                                 [remote \"empty-url\"]\nurl=\n\n\
                                  [remote \"none\"]\ngpg-verify=false\n";
 
     fn pull_url(name: &str, url: Option<&str>) -> Result<Endpoint> {
@@ -2495,10 +2582,16 @@ mod tests {
     }
 
     /// The pull refuses an ssh address in `url`, in the `ssh://` form and in
-    /// the scp form. A `url` that is not an ssh address goes to the fetcher.
+    /// the scp form. It also refuses a `url` with no `://` that the ssh
+    /// parser refuses: a path and an empty value.
     #[test]
     fn an_ssh_address_in_url_is_refused() {
-        for (name, value) in [("ssh-url", "ssh://h/srv/repo"), ("scp-url", "h:/srv/repo")] {
+        for (name, value) in [
+            ("ssh-url", "ssh://h/srv/repo"),
+            ("scp-url", "h:/srv/repo"),
+            ("path-url", "/srv/repo"),
+            ("empty-url", ""),
+        ] {
             assert_eq!(
                 pull_error(pull_url(name, None)),
                 format!(
@@ -2507,7 +2600,62 @@ mod tests {
                 )
             );
         }
-        assert_eq!(mirror(pull_url("path-url", None)), "/srv/repo");
+    }
+
+    /// The kind of an address comes from its text alone. A `file:` scheme in
+    /// either case is a local repository, also with no `//`. The `s3://` and
+    /// `ssh://` tests take lowercase letters alone.
+    #[test]
+    fn address_kind_gives_each_kind() {
+        for (value, kind) in [
+            ("file:///x", AddressKind::Local),
+            ("FILE:///x", AddressKind::Local),
+            ("file:/x", AddressKind::Local),
+            ("file:", AddressKind::Local),
+            ("s3://b", AddressKind::S3),
+            ("ssh://h/x", AddressKind::Ssh),
+            ("h:x", AddressKind::Ssh),
+            ("/srv/repo", AddressKind::Ssh),
+            ("", AddressKind::Ssh),
+            ("file", AddressKind::Ssh),
+            ("https://ex.com/repo", AddressKind::Http),
+            ("HTTP://ex.com/repo", AddressKind::Http),
+            ("S3://b", AddressKind::Http),
+            ("SSH://h/x", AddressKind::Http),
+            ("ftp://ex.com/repo", AddressKind::Http),
+        ] {
+            assert_eq!(address_kind(value), kind, "{value}");
+        }
+    }
+
+    /// The pull refuses a malformed `file:` address in `url`, in
+    /// `pull-url`, and in the url of the caller, with the name of the
+    /// remote.
+    #[test]
+    fn a_malformed_file_address_is_refused_in_each_key() {
+        let config = config(
+            "[remote \"url\"]\nurl=file:/x\n\n\
+             [remote \"pull-url\"]\npull-url=FILE:/x\nurl=https://ex.com/repo\n\n\
+             [remote \"other\"]\nurl=https://ex.com/repo\n",
+        );
+        for (name, url, value) in [
+            ("url", None, "file:/x"),
+            ("pull-url", None, "FILE:/x"),
+            ("other", Some("file:/x"), "file:/x"),
+            ("absent", Some("file:/x"), "file:/x"),
+        ] {
+            let o = EndpointOverrides {
+                url: url.map(str::to_owned),
+                ..EndpointOverrides::default()
+            };
+            assert_eq!(
+                pull_error(pull(Some(&config), name, o)),
+                format!(
+                    "remote '{name}': the file address '{value}' does not start with file://; \
+                     a local repository is file:// followed by an absolute path"
+                )
+            );
+        }
     }
 
     /// The refusal of an ssh address in `url` shows no user name and no
@@ -4400,9 +4548,16 @@ mod tests {
 
     /// The address of a pull is `s3://` by the order of the pull: the url of
     /// the caller, then `pull-url`, then `url`. An `s3://` address in `url`
-    /// and an absent remote give `None`, the refusal of the resolver.
+    /// and an absent remote give `None`, the refusal of the resolver. A valid
+    /// `file://` address gives `Some(false)`. A malformed `file:` address and
+    /// a path in `url` give `None`.
     #[test]
     fn the_s3_test_of_a_pull_address_follows_the_order_of_the_pull() {
+        let local = config(
+            "[remote \"file-url\"]\nurl=file:///x\n\n\
+             [remote \"bad-file-url\"]\nurl=file:/x\n\n\
+             [remote \"path-url\"]\nurl=/srv/repo\n",
+        );
         let config = config(S3_SECTIONS);
         let is_s3 = |remote, url| pull_address_is_s3(Some(config.config()), remote, url);
         assert_eq!(is_s3("pull", None), Some(true));
@@ -4412,8 +4567,15 @@ mod tests {
         assert_eq!(is_s3("push", Some("s3://b/x")), Some(true));
         assert_eq!(is_s3("pull", Some("https://ex.com/r")), Some(false));
         assert_eq!(is_s3("pull", Some("h:/srv/r")), Some(false));
+        assert_eq!(is_s3("pull", Some("file:///x")), Some(false));
+        assert_eq!(is_s3("pull", Some("FILE:///x")), Some(false));
+        assert_eq!(is_s3("pull", Some("file:/x")), None);
         assert_eq!(pull_address_is_s3(None, "r", Some("s3://b/x")), Some(true));
         assert_eq!(pull_address_is_s3(None, "r", None), None);
+        let is_s3 = |remote| pull_address_is_s3(Some(local.config()), remote, None);
+        assert_eq!(is_s3("file-url"), Some(false));
+        assert_eq!(is_s3("bad-file-url"), None);
+        assert_eq!(is_s3("path-url"), None);
     }
 
     /// An S3 key in a remote whose `pull-url` and `push-url` hold no `s3://`

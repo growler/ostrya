@@ -2404,11 +2404,14 @@ struct RemoteAddArgs {
     /// writes URL to the `metalink` key and writes no `url` key. The pull of
     /// ostrya does not read the `metalink` key.
     ///
-    /// The command writes an `s3://BUCKET[/PREFIX]` address to the
-    /// `pull-url` and `push-url` keys, after the branches, and writes no
-    /// `url` key. It does not check the address. A pull or a push refuses a
-    /// bad address when it uses the remote. --set writes the S3 keys
-    /// `s3-region`, `s3-endpoint`, `s3-addressing`, and `s3-profile`.
+    /// The command writes an ssh address and an `s3://BUCKET[/PREFIX]`
+    /// address to the `pull-url` and `push-url` keys, after the branches, and
+    /// writes no `url` key. An ssh address starts with `ssh://`, or holds no
+    /// `://` and does not start with `file:`, in ASCII letters of either
+    /// case. The command writes each other address to the `url` key. It does
+    /// not check the address. A pull or a push refuses a bad address when it
+    /// uses the remote. --set writes the S3 keys `s3-region`, `s3-endpoint`,
+    /// `s3-addressing`, and `s3-profile`.
     /// `show-url` and `list -u` refuse a remote with no `url` key.
     url: Option<String>,
     /// The refs that a pull of this remote takes if the pull names no ref.
@@ -4012,10 +4015,10 @@ impl S3AccessArgs {
     /// Returns the endpoint overrides of the options for a pull of `remote`
     /// from the address `url` or from the address of the remote.
     ///
-    /// If an option is set and the address of the pull is an HTTP or an ssh
-    /// address, the process exits with an error that names the option. An
-    /// address that the resolver refuses keeps the options, so that the
-    /// resolver states its refusal.
+    /// If an option is set and the address of the pull is an HTTP, an ssh, or
+    /// a valid `file://` address, the process exits with an error that names
+    /// the option. An address that the resolver refuses keeps the options, so
+    /// that the resolver states its refusal.
     fn pull_overrides(
         self,
         repo: &Repo,
@@ -4040,9 +4043,11 @@ struct PullArgs {
     /// address.
     ///
     /// The address replaces the configured `pull-url` or `url` of the remote.
-    /// An address that starts with `ssh://`, or that holds no `://`, is an
-    /// ssh address. `s3://BUCKET[/PREFIX]` is the address of a bucket
-    /// repository in an S3 bucket, which the pull reads with signed requests.
+    /// An address that starts with `ssh://`, or that holds no `://` and does
+    /// not start with `file:` in ASCII letters of either case, is an ssh
+    /// address. `s3://BUCKET[/PREFIX]` is
+    /// the address of a bucket repository in an S3 bucket, which the pull
+    /// reads with signed requests.
     /// A build without the feature `s3` refuses it. With this option, a pull
     /// can use a remote that the config
     /// does not describe. The config gives no keys for such a remote, and
@@ -4078,7 +4083,8 @@ struct PullArgs {
     /// request. The S3
     /// settings of each candidate come from the config, and the command
     /// refuses the `--s3-*` options. It refuses --allow-cleartext-credentials
-    /// if the pull address of a candidate is an HTTP or an ssh address.
+    /// if the pull address of a candidate is an HTTP, an ssh, or a valid
+    /// `file://` address.
     /// A candidate whose `pull-url`, or else `url`, is `file://PATH` is a
     /// local repository: the pull reads the repository at PATH through the
     /// file system, as `pull-local` does, and the file permissions are the
@@ -14918,12 +14924,18 @@ fn remote_add_keys(args: &RemoteAddArgs, name: &str, url: &str) -> Result<Vec<(S
     let mut keyfile = KeyFile::default();
     let mut set = |key: &str, value: &str| keyfile.set_string(&group, key, value);
 
-    // The `ostree` command also reads `url`, and it reads no `s3://`
-    // address, so an `s3://` address goes to the keys of the port alone.
-    let s3 = url.starts_with("s3://");
-    match url.strip_prefix("metalink=") {
+    // The `ostree` command also reads `url`, and it reads no ssh address and
+    // no `s3://` address, so these addresses go to the keys of the port
+    // alone.
+    let metalink = url.strip_prefix("metalink=");
+    let port_only = metalink.is_none()
+        && matches!(
+            ostrya::endpoint::address_kind(url),
+            ostrya::endpoint::AddressKind::Ssh | ostrya::endpoint::AddressKind::S3
+        );
+    match metalink {
         Some(metalink) => set("metalink", metalink)?,
-        None if s3 => {}
+        None if port_only => {}
         None => set("url", url)?,
     }
     if !args.branches.is_empty() {
@@ -14936,7 +14948,7 @@ fn remote_add_keys(args: &RemoteAddArgs, name: &str, url: &str) -> Result<Vec<(S
         }
         set("branches", &list)?;
     }
-    if s3 {
+    if port_only {
         set("pull-url", url)?;
         set("push-url", url)?;
     }

@@ -3404,13 +3404,14 @@ a push to an `s3://` address: `tls-permissive=true`, `push-token-file`,
 because each writer takes the same address and the same refusals.
 
 `endpoint::pull_address_is_s3` tells if the pull address of a remote,
-`--url`, else `pull-url`, else `url`, is `s3://`, an HTTP or an ssh
-address, or an address that `resolve_pull` refuses, with no file and no
-environment. The command refuses `--allow-cleartext-credentials` and the
-four `--s3-*` options of `pull`, `remote refs`, and `remote summary` when
-the address is an HTTP or an ssh address, with the name of the option. For
-an address that `resolve_pull` refuses, the command passes the options on,
-and `resolve_pull` states its refusal. A refusal of the options for such an
+`--url`, else `pull-url`, else `url`, is `s3://`, an HTTP, an ssh, or a
+valid `file://` address, or an address that `resolve_pull` refuses, with
+no file and no environment. The command refuses
+`--allow-cleartext-credentials` and the four `--s3-*` options of `pull`,
+`remote refs`, and `remote summary` when the address is an HTTP, an ssh, or
+a valid `file://` address, with the name of the option. For an address that
+`resolve_pull` refuses, the command passes the options on, and
+`resolve_pull` states its refusal. A refusal of the options for such an
 address was rejected: its message hides the real refusal, for example an
 `s3://` address in `url` or a remote that the config does not describe.
 `Repo::remote_fetch_summary_with` takes the overrides of the caller, so
@@ -3432,6 +3433,23 @@ branches, and writes no `url`, also in a build without the feature `s3`.
 The command does not parse the address. A pull or a push refuses a bad
 address when it uses the remote. `remote show-url` and `remote list -u`
 then fail for the remote, because it has no `url`.
+
+`endpoint::address_kind` gives the kind of an address from its text alone,
+and calls no parser. The first rule that applies gives the kind: `Local` if
+the first five bytes are `file:` in ASCII letters of either case, `S3` if
+the address starts with `s3://`, `Ssh` if it starts with `ssh://` or holds
+no `://`, and `Http` for each other address. An empty address is `Ssh`. The
+pull readers of `endpoint` and `ostrya remote add` call it. The push readers
+keep their own `s3://` test. The key `url` refuses each `Ssh` value with the
+message of an ssh address, also a value that the ssh parser refuses, for
+example `/srv/repo`. A test of `url` that calls the ssh parser was rejected:
+with it, a value that the parser refuses goes to the fetcher, and the
+fetcher refuses it as an HTTP address. A `file:` address takes the form
+rules of a local repository in each key, so `file:/x` is refused with `does
+not start with file://`. `ostrya remote add NAME ADDRESS` writes an `Ssh`
+address to `pull-url` and `push-url` after the branches, and writes no
+`url`, as for an `s3://` address. The `ostree` command reads `url`, and
+reads no ssh address.
 
 `resolve_push` reads the environment and the shared AWS files before the
 library refuses `--tag` and `--compress` for an S3 destination. When

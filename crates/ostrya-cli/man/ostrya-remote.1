@@ -34,7 +34,7 @@ The base URL of the remote, or \fB\%metalink=URL\fR for a metalink remote.
 .IP
 The command writes a base URL to the \fB\%url\fR key. For \fB\%metalink=URL\fR, it writes URL to the \fB\%metalink\fR key and writes no \fB\%url\fR key. The pull of ostrya does not read the \fB\%metalink\fR key.
 .IP
-The command writes an \fB\%s3://BUCKET[/PREFIX]\fR address to the \fB\%pull\-url\fR and \fB\%push\-url\fR keys, after the branches, and writes no \fB\%url\fR key. It does not check the address. A pull or a push refuses a bad address when it uses the remote. \%\-\-set writes the \%S3 keys \fB\%s3\-region\fR, \fB\%s3\-endpoint\fR, \fB\%s3\-addressing\fR, and \fB\%s3\-profile\fR\&. \fB\%show\-url\fR and \fB\%list \-u\fR refuse a remote with no \fB\%url\fR key.
+The command writes an ssh address and an \fB\%s3://BUCKET[/PREFIX]\fR address to the \fB\%pull\-url\fR and \fB\%push\-url\fR keys, after the branches, and writes no \fB\%url\fR key. An ssh address starts with \fB\%ssh://\fR, or holds no \fB\%://\fR and does not start with \fB\%file:\fR, in ASCII letters of either case. The command writes each other address to the \fB\%url\fR key. It does not check the address. A pull or a push refuses a bad address when it uses the remote. \%\-\-set writes the \%S3 keys \fB\%s3\-region\fR, \fB\%s3\-endpoint\fR, \fB\%s3\-addressing\fR, and \fB\%s3\-profile\fR\&. \fB\%show\-url\fR and \fB\%list \-u\fR refuse a remote with no \fB\%url\fR key.
 .TP
 \fIBRANCHES...\fR
 The refs that a pull of this remote takes if the pull names no ref.

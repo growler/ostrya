@@ -356,14 +356,15 @@ fn a_pull_over_ssh_with_no_ref_reads_pull_branches() {
     assert_eq!(stdout(&out), "");
 }
 
-/// ostrya refuses an ssh address in `url`, in the `ssh://` form and in the scp
-/// form. The ssh client does not start.
+/// ostrya refuses an ssh address in `url`, in the `ssh://` form, in the scp
+/// form, and as an absolute path. The ssh client does not start.
 #[test]
 fn an_ssh_address_in_url_is_refused() {
     let setup = Setup::new("ssh-url", "archive", "archive");
     for url in [
         setup.address(),
         format!("localhost:{}", setup.src.display()),
+        setup.src.display().to_string(),
     ] {
         setup.configure(&format!("url={url}\n{}", setup.standin_keys()));
         let out = setup.client(&["pull", "origin", "main"], &[]);
@@ -376,6 +377,44 @@ fn an_ssh_address_in_url_is_refused() {
         );
         assert!(!setup.ssh_started(), "{url}");
     }
+}
+
+/// `remote add` writes an ssh address to `pull-url` and `push-url`, after
+/// the branches, and writes no `url`, in the `ssh://` form and in the scp
+/// form. `remote show-url` refuses each remote. A pull of the remote with the
+/// `ssh://` form then reads the address over ssh.
+#[test]
+fn remote_add_with_an_ssh_address_writes_pull_url_and_push_url() {
+    let setup = Setup::new("add-ssh", "archive", "archive");
+    let keys = setup.standin_keys();
+    let sets: Vec<String> = keys.lines().map(|line| format!("--set={line}")).collect();
+    for (name, address) in [
+        ("origin", setup.address()),
+        ("scp", format!("localhost:{}", setup.src.display())),
+    ] {
+        let mut args = vec!["remote", "add", "--no-gpg-verify"];
+        args.extend(sets.iter().map(String::as_str));
+        args.extend([name, address.as_str(), "main"]);
+        let out = setup.client(&args, &[]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let config = std::fs::read_to_string(setup.client.join("config")).unwrap();
+        let section = config
+            .split_once(&format!("[remote \"{name}\"]\n"))
+            .unwrap()
+            .1;
+        assert_eq!(
+            section.split("\n[").next().unwrap(),
+            format!(
+                "branches=main;\npull-url={address}\npush-url={address}\n{keys}\
+                 gpg-verify=false\n"
+            )
+        );
+        let out = setup.client(&["remote", "show-url", name], &[]);
+        assert_failed(&out, &format!("No \"url\" option in remote \"{name}\""));
+    }
+    let out = setup.client(&["pull", "origin", "main"], &[]);
+    setup.assert_pulled(&out);
+    assert!(setup.ssh_started());
 }
 
 /// If the address is an ssh address, ostrya refuses each option that applies

@@ -400,6 +400,9 @@ The base URL of a pull over HTTP: \fB\%http://\fR or \fB\%https://\fR.
 When \fB\%pull\-url\fR is set, a pull uses it in place of this key.
 When \fB\%push\-url\fR is absent, a push uses this key if it starts with \fB\%http://\fR or \fB\%https://\fR.
 A pull refuses an ssh address and an \fB\%s3://\fR address in this key, and a push refuses an \fB\%s3://\fR address in it.
+\fB\%pull\-url\fR states the kinds of an address.
+A pull also refuses a value with no \fB\%://\fR that is not a valid ssh address, for example \fB\%/srv/repo\fR or an empty value.
+A pull refuses a \fB\%file:\fR value by the form rules that \fB\%pull\-url\fR states.
 \fB\%ostrya pull \-\-collection\fR reads a \fB\%file://\fR address in this key as a local repository, as \fB\%pull\-url\fR states.
 .TP
 \fB\%branches\fR (list)
@@ -545,11 +548,12 @@ The pull address: \fB\%ssh://[USER@]HOST[:PORT]/PATH\fR, \fB\%[USER@]HOST:PATH\f
 It has precedence over \fB\%url\fR, and \fB\%ostrya pull \-\-url\fR has precedence over it.
 A value that starts with \fB\%s3://\fR is the address of a bucket repository of an S3 server.
 \fB\%ostrya pull\fR, \fB\%ostrya remote refs\fR, and \fB\%ostrya remote summary\fR read the bucket repository at such an address.
-\fB\%ostrya remote add\fR writes an \fB\%s3://\fR address to \fB\%pull\-url\fR and \fB\%push\-url\fR, and writes no \fB\%url\fR.
-A value that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR, is an ssh address.
-\fB\%ostrya pull \-\-collection\fR refuses a \fB\%file:\fR value with no \fB\%//\fR.
-For \fB\%ostrya pull \-\-collection\fR, a value with the scheme \fB\%file\fR, in letters of either case, is \fB\%file://\fR followed by the absolute path of a local repository.
-The command takes the path as written, and refuses a host part (\fB\%localhost\fR too), an empty path, and \fB\%%\fR, \fB\%?\fR, or \fB\%#\fR in the path.
+A value that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR and does not start with \fB\%file:\fR in ASCII letters of either case, is an ssh address.
+\fB\%ostrya remote add\fR writes an ssh address and an \fB\%s3://\fR address to \fB\%pull\-url\fR and \fB\%push\-url\fR, and writes no \fB\%url\fR.
+A value whose first five bytes are \fB\%file:\fR, in ASCII letters of either case, is \fB\%file://\fR followed by the absolute path of a local repository.
+Each pull refuses such a value with no \fB\%//\fR after \fB\%file:\fR, with a host part (\fB\%localhost\fR too), with an empty path, or with \fB\%%\fR, \fB\%?\fR, or \fB\%#\fR in the path.
+The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url\fR.
+\fB\%ostrya pull \-\-collection\fR reads a valid value as a local repository, and takes the path as written.
 The command ignores the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
 Each other pull gives the value to the HTTP client, which refuses a scheme other than \fB\%http\fR and \fB\%https\fR.
 A remote that the \fB\%ostree\fR tool also reads must keep an HTTP \fB\%url\fR.

@@ -17,6 +17,8 @@
 //! A [`StreamSession`] reads files and ref listings of a server repository,
 //! and gives each body as a [`PullBody`]. A [`PullSession`] reads the summary
 //! and the ref listings of a remote over HTTP or over a stream session.
+//! [`is_absent_status`] gives the HTTP statuses that mark an optional file of
+//! a pull absent.
 //!
 //! [`export_stream`] writes a one-way stream: the messages of a push session in
 //! one direction, for a receiver that sends no reply.
@@ -43,7 +45,7 @@ use ostrya_gvariant::Value;
 pub use one_way::export_stream;
 pub use progress::{PushPhase, PushProgress, PushProgressFn, PushProgressSnapshot, PushStats};
 pub use pull::{PullBody, StreamSession, StreamSessionOptions};
-pub use pull_session::PullSession;
+pub use pull_session::{PullSession, is_absent_status};
 
 use self::http::{Endpoint, HttpLink};
 use self::progress::Counters;

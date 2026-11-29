@@ -2570,6 +2570,98 @@ client of S3 does not send it again as an interrupted upload. An
 interrupted upload in place of the status was rejected: the caller loses
 the status, and repeats a request that the server refused.
 
+## The absent-file rule of a pull
+
+One predicate, `ostrya_remote::session::is_absent_status`, states that the
+HTTP statuses 403, 404, and 410 mark an optional file of a pull absent. Two
+functions call it:
+
+- `fetch_optional` of `PullSession`, for `summary.sig`, `summary`, and the
+  ref listing.
+- `fetch_optional` of the HTTP source of `ostrya`, for each optional read of
+  a pull: a ref file, the delta index, a superblock by name, a
+  `.commitmeta`, a parent under `depth`, the root of a run of attachments,
+  and the commit of a commit operand in the probe of a collection pull.
+
+A remote can keep files from a client and answer 403 for a file that it
+does not hold. S3 does so for a caller with no `s3:ListBucket`, and
+`ostrya serve` does so for a client that it refuses. A remote can answer
+410 for a file that it removed. The `ostree` command reads a 403 and a 410
+for each optional file as an absent file, also for the commit of a parent
+under `--depth` (`conformance/cli-behavior.md`, "Other statuses for a file
+of a pull").
+
+These rules apply to the other files and statuses:
+
+- `config` is the exception: 404 alone marks it absent. The `ostree`
+  command stops the pull at a 403 for `config`. The pull reads
+  `[core] collection-id` and `indexed-deltas` from `config`, and a 403 read
+  as no `config` can put an `@ID:NAME` ref at the wrong place.
+  `RemoteSource::read_config` reads `config` by this rule, also from a
+  remote with no summary.
+- A required object gives an error for each status. A 404 gives
+  `Error::ObjectNotFound`. A 403 and a 410 give `Error::HttpStatus`, so the
+  message names the status and the URL. `fetch_found` and
+  `RemoteSource::read_found` read a dirtree, a dirmeta, and the commit of a
+  target with 404 alone.
+- 401 and each other status are errors.
+- A policy that needs a file fails when the file is absent, with the
+  message of an absent file. For example, `gpg-verify-summary=true` and a
+  403 for `summary.sig` give `summary verification is enabled, but no
+  summary.sig is published`.
+- An absent root of a run of attachments that no other source holds gives
+  `Error::InvalidRelations`.
+- The ref file keeps the rule. The `ostree` command stops the pull at a
+  404, a 403, and a 410 for a ref file alike. The port reads each of them as
+  an absent ref file, and the pull then fails with `Error::RefNotFound`.
+
+`ostrya serve` answers 403 to a client that it refuses, also for `config`.
+So `Repo::pull` gives such a client one of two errors:
+
+- `Error::HttpStatus` 403 at `config`, with no summary policy.
+- `Error::Signature` with the text `summary verification is enabled, but no
+  summary is published`, under `gpg-verify-summary=true` or
+  `sign-verify-summary=true`. The pull checks the summary before it reads
+  `config`. A pull whose operands each name a commit reads no summary, and
+  gives `Error::HttpStatus` 403.
+
+The collection probe, `remote refs`, and `remote summary` read the ref
+listing, `summary.sig`, and `summary` of such a remote as absent files. The
+probe reads the remote as a candidate with no ref, and gives no event. A
+commit operand that a remote answers with 403 or 410 goes to the next
+remote with no event.
+
+The rule has a cost. A file that the remote holds, and that the client
+cannot read, reads as absent. The pull then continues without that file if
+no policy needs it. For example, a `.commitmeta` that the remote refuses
+gives a commit with no detached metadata, under a policy that verifies no
+commit. A 403 that comes from a change during a pull has the same effect:
+
+- Over `s3://`, the signed fetcher keeps no body of an error response, so
+  it reads a 403 with each S3 code as an absent optional file. Examples are
+  `InvalidAccessKeyId` when the access key is removed during the pull, and
+  `RequestTimeTooSkewed` when the clock of the host drifts.
+- `ostrya serve` verifies a client certificate that a trusted proxy
+  forwards at each request. If the certificate expires during a pull, each
+  later request gets 403.
+
+A parent under `depth` that gets such an answer ends the chain, and a
+`.commitmeta` that gets such an answer is not stored. The pull then
+succeeds if no policy needs the file.
+
+These alternatives were rejected:
+
+- A 403 that stays an error. A pull from a bucket repository with
+  `s3:GetObject` alone, and an HTTP pull of a bucket repository under an
+  anonymous policy, then stop at the first absent optional file. The
+  `ostree` command reads these answers as absent files.
+- A bucket client that reads each 403 as an absent key, whatever its S3
+  code. A wrong key gets a 403 with the code `SignatureDoesNotMatch` or
+  `InvalidAccessKeyId` for each key. Under a summary policy, the pull then
+  gives the message of a missing summary, and the message does not name the
+  S3 code. `Bucket::get_for_pull` reads a 403 with the code `AccessDenied`
+  alone as an absent key.
+
 ## The S3 bucket client
 
 `ostrya_remote::s3::Bucket` is the client of a bucket repository, in the
@@ -2620,6 +2712,14 @@ runs before the region check: a server that does not check the region of
 the signature, and names another region in the header of a 404, still
 gives an absent key. A region check on 301, 307, 400, and 403 alone was
 rejected, because S3 can name the region of a bucket with another status.
+
+`Bucket::get_for_pull` reads a key by the rule of a pull: an answer that
+`Bucket::get` reads as an absent key, and a 403 whose body arrived whole and
+holds the code `AccessDenied`. The pull reads `summary.sig` and `summary`
+with it ("The absent-file rule of a pull"). The absent-key rule runs before
+the region check here too, so a 403 `AccessDenied` that names another region
+is an absent key. A 403 with another code, for example
+`SignatureDoesNotMatch` or `InvalidAccessKeyId`, is an error.
 
 `Bucket::get_strict` reads a key by a strict rule: a 404 is an absent key
 only if its body arrived whole and holds the code `NoSuchKey`. The
@@ -2913,17 +3013,18 @@ Three alternatives were rejected:
 - The encoding of the delta paths in each HTTP pull. That changes the bytes
   that a plain HTTP pull sends, and such a pull has no signature to match.
 
-`summary.sig`, `summary`, and `config` go through `s3::Bucket::get`, and the
-objects, the deltas, and the ref files go through the signed fetcher of the
-pull. A fetch keeps no body of an error response, so through the fetcher a
-wrong secret key is a bare 403, and a 404 of an absent bucket reads as a
-repository with no summary. The bucket client reads the S3 error document.
-Thus a wrong secret key gives `Error::S3` with the code
-`SignatureDoesNotMatch`, a bucket of another region gives `Error::S3Region`,
-and 404 `NoSuchBucket` is an error. `ostrya::Error::Remote` carries each of
-them. `s3::Bucket::from_fetcher` opens the bucket client over a clone of
-the fetcher of the pull, so the pull builds one fetcher: one read of the
-trust store and one connection pool. A second fetcher from
+`summary.sig` and `summary` go through `s3::Bucket::get_for_pull`, `config`
+goes through `s3::Bucket::get`, and the objects, the deltas, and the ref
+files go through the signed fetcher of the pull. A fetch keeps no body of
+an error response, so through the fetcher a wrong secret key is a bare 403,
+and a 404 of an absent bucket reads as a repository with no summary. The
+bucket client reads the S3 error document. Thus a wrong secret key gives
+`Error::S3` with the code `SignatureDoesNotMatch`, a bucket of another
+region gives `Error::S3Region`, and 404 `NoSuchBucket` is an error.
+`ostrya::Error::Remote` carries each of them. `s3::Bucket::from_fetcher`
+opens the bucket client over a clone of the fetcher of the pull, so the
+pull builds one fetcher: one read of the trust store and one connection
+pool. A second fetcher from
 `s3::Bucket::new` was rejected: it reads the trust store again and opens its
 own connections. The bucket client names each request by its URL under the
 bucket URL, so it reads the keys of the repository through the fetcher
@@ -2951,13 +3052,35 @@ for one round trip for the two files in place of two. A pull over HTTP with
 no bucket client keeps the order of the `ostree` command: `summary.sig`,
 and then `summary`.
 
-A pull from a bucket repository needs the permissions `s3:GetObject` and
-`s3:ListBucket` on the bucket. Without `s3:ListBucket`, AWS answers the read
-of an absent key with 403 `AccessDenied` in place of 404. The pull then fails
-at an absent optional file, for example `summary.sig` or the `.commitmeta`
-of a commit. A 403 stays an error: the same answer comes for a present key
-that the credentials cannot read, and a pull that reads it as absent
-continues without a signature or a file that the bucket holds.
+A pull from a bucket repository needs the permission `s3:GetObject` alone
+on the bucket. Without `s3:ListBucket`, AWS answers the read of an absent key
+with 403 `AccessDenied` in place of 404. The pull reads such an answer as an
+absent file ("The absent-file rule of a pull"):
+
+- `s3::Bucket::get_for_pull` reads a 403 with the code `AccessDenied` for
+  `summary.sig` and `summary` as an absent key. A 403 with another code is
+  an error, so a wrong key fails at the first read with its S3 code.
+- `config` goes through `s3::Bucket::get`, so a 403 for `config` is an
+  error.
+- The signed fetcher reads a 403 for each other optional file as an absent
+  file. A fetch keeps no body there, so the S3 code has no effect.
+
+The same 403 `AccessDenied` comes for a present key that the credentials
+cannot read. The pull reads such a key as absent, and continues without it
+if no policy needs it. Credentials that S3 accepts and that cannot read the
+bucket, for example credentials with no read permission or of another
+account, get 403 `AccessDenied` for each key. `Repo::pull` then fails at
+`config` with `Error::Remote`, or with the `Error::Signature` of an absent
+summary under a summary policy. `remote summary` and `remote refs` report a
+remote with no summary, and a collection pull skips the remote as a bucket
+repository with no summary.
+
+A session that a caller opens with `PullSession::connect` and
+`Endpoint::S3` has no bucket client. It reads a 403 for `summary.sig` and
+`summary` as absent, whatever its S3 code. So a wrong key fails at `config`
+with `Error::HttpStatus` 403. Under a summary policy, it fails before
+`config`, with `Error::Signature` and the text `summary verification is
+enabled, but no summary is published`.
 
 `EndpointOverrides` gets four fields with no feature gate: `s3_region`,
 `s3_endpoint`, `s3_addressing`, and `s3_profile`, each an `Option<String>`.
@@ -3941,12 +4064,11 @@ pull of the `ostree` command. A rule that also gives anonymous
 `s3:ListBucket` was not taken, because no read of the `ostree` command
 needs it.
 
-The port pulls a bucket repository from its `s3://` address alone, with
-signed requests. An anonymous S3 pull of the port is not in this release.
-The S3 pull reads a 403 as an error ("The S3 pull"), and the HTTP pull of
-the port reads a 403 for an optional file as an error too. So the HTTP
-pull of the port stops at the first absent optional file of a bucket
-repository under the anonymous policy (`roadmap.md`, "Gaps in pull").
+The port pulls a bucket repository from its `s3://` address with signed
+requests. An anonymous S3 pull of the port is not in this release. The HTTP
+pull of the port reads a bucket repository under the anonymous policy as the
+`ostree` command does: a 403 for an optional file marks the file absent, and
+a 403 for `config` stops the pull ("The absent-file rule of a pull").
 
 The tests that check a bucket repository with the `ostree` command run
 `ostree fsck` on a dump of the bucket, which the S3 client of the port

@@ -11,12 +11,12 @@
 //!   the identity `anonymous` reads with no signature.
 //! - [`StandIn`] is an S3 server in the process that holds its objects in
 //!   memory. A test sets the conditional headers that it honors, the
-//!   requests that it interrupts, refuses, or delays, the requests that get
-//!   503, the lists that get 403, the keys whose `GET` gets 404 with a body
-//!   of the test, the `GET` of an absent key that gets 403, the key whose
-//!   body it cuts, and the incomplete multipart uploads that it lists and
-//!   aborts. The server answers a request with no signature too, so the
-//!   `ostree` command pulls from it over HTTP.
+//!   requests that it interrupts, refuses, or delays, the S3 code of a
+//!   refusal, the requests that get 503, the lists that get 403, the keys
+//!   whose `GET` gets 404 with a body of the test, the `GET` of an absent key
+//!   that gets 403, the key whose body it cuts, and the incomplete multipart
+//!   uploads that it lists and aborts. The server answers a request with no
+//!   signature too, so the `ostree` command pulls from it over HTTP.
 //!
 //! A test skips when `rclone` or `weed` is not on `PATH`, and writes the
 //! reason to standard error. With `OSTRYA_REQUIRE_S3` set, a missing
@@ -464,13 +464,18 @@ pub struct State {
     /// request of the method to the key, with the prefix of the repository.
     pub before_key: Option<(&'static str, String, Change)>,
     /// A method and a key prefix: each request of the method to a key that
-    /// starts with the prefix gets 403 `AccessDenied` and changes nothing.
+    /// starts with the prefix gets 403 with the code [`State::refusal`] and
+    /// changes nothing.
     pub refuse: Option<(&'static str, String)>,
+    /// The S3 code of the 403 answer to a request that [`State::refuse`],
+    /// [`State::refuse_from`], [`State::refuse_list`], or
+    /// [`State::forbid_absent`] matches. It is `AccessDenied` at the start.
+    pub refusal: &'static str,
     /// A method, a key prefix, and a count `n`: the `n`-th request of the
     /// method to a key that starts with the prefix, and each later one, gets
-    /// 403 `AccessDenied` and changes nothing.
+    /// 403 with the code [`State::refusal`] and changes nothing.
     pub refuse_from: Option<(&'static str, String, usize)>,
-    /// A list that gets 403 `AccessDenied`: the prefix of a
+    /// A list that gets 403 with the code [`State::refusal`]: the prefix of a
     /// `ListObjectsV2`, with the prefix of the repository, or `uploads` for
     /// each `ListMultipartUploads`.
     pub refuse_list: Option<String>,
@@ -488,8 +493,9 @@ pub struct State {
     /// A key and a body: each `GET` of the key, with the prefix of the
     /// repository, gets 404 with that body.
     pub not_found: Option<(String, Vec<u8>)>,
-    /// `true` if a `GET` of an absent key gets 403 `AccessDenied`, as S3
-    /// answers a caller with no `s3:ListBucket` on the bucket.
+    /// `true` if a `GET` of an absent key gets 403 with the code
+    /// [`State::refusal`]. With `AccessDenied`, S3 answers so to a caller with
+    /// no `s3:ListBucket` on the bucket.
     pub forbid_absent: bool,
     /// `true` if the answer to a `GET` of a key has the `ETag` of the
     /// object.
@@ -568,6 +574,7 @@ impl StandIn {
             before: None,
             before_key: None,
             refuse: None,
+            refusal: "AccessDenied",
             refuse_from: None,
             refuse_list: None,
             delay: None,
@@ -747,7 +754,7 @@ fn serve(mut stream: TcpStream, connection: usize, state: &Mutex<State>) {
             let (status, headers, body) = if slow_down {
                 (503, Vec::new(), s3_error("SlowDown"))
             } else if refused {
-                (403, Vec::new(), s3_error("AccessDenied"))
+                (403, Vec::new(), s3_error(state.refusal))
             } else if let Some(body) = not_found {
                 (404, Vec::new(), body)
             } else {
@@ -834,7 +841,7 @@ fn answer(state: &mut State, request: &Request) -> (u16, Vec<(String, String)>, 
                 },
                 stored.bytes.clone(),
             ),
-            None if state.forbid_absent => (403, Vec::new(), s3_error("AccessDenied")),
+            None if state.forbid_absent => (403, Vec::new(), s3_error(state.refusal)),
             None => (404, Vec::new(), s3_error("NoSuchKey")),
         },
         "PUT" => {

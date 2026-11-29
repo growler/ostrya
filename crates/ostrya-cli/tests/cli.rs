@@ -7785,10 +7785,11 @@ fn static_delta_generate_refuses_output_dir_with_reindex() {
 /// detached, and the listener closes with the process.
 ///
 /// It answers `GET /<path>` with the bytes of the file. If the directory holds
-/// no such regular file, it answers 404. A repository fetch needs no other
-/// answer. Each accepted connection runs in its own thread and stays open for
-/// all the requests that the client sends. As a result, the server does not
-/// serialize the parallel fetches of a pull.
+/// no such regular file, it answers 404, or the status of
+/// [`FileServer::start_absent`]. A repository fetch needs no other answer.
+/// Each accepted connection runs in its own thread and stays open for all the
+/// requests that the client sends. As a result, the server does not serialize
+/// the parallel fetches of a pull.
 struct FileServer {
     port: u16,
     log: Arc<Mutex<Vec<ServedRequest>>>,
@@ -7846,7 +7847,14 @@ impl Injected {
 
 impl FileServer {
     fn start(root: &Path) -> FileServer {
-        FileServer::start_with(root, None)
+        FileServer::start_with(root, None, 404)
+    }
+
+    /// A server that answers a path the directory does not hold with
+    /// `status` and an empty body, and every other path as
+    /// [`FileServer::start`] does.
+    fn start_absent(root: &Path, status: u16) -> FileServer {
+        FileServer::start_with(root, None, status)
     }
 
     /// A server that injects `fault` into its answers for `target`, and
@@ -7863,10 +7871,11 @@ impl FileServer {
                 fault,
                 left: std::sync::atomic::AtomicUsize::new(times),
             })),
+            404,
         )
     }
 
-    fn start_with(root: &Path, fault: Option<Arc<Injected>>) -> FileServer {
+    fn start_with(root: &Path, fault: Option<Arc<Injected>>, absent: u16) -> FileServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let port = listener.local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -7879,7 +7888,7 @@ impl FileServer {
                 let log = Arc::clone(&thread_log);
                 let fault = fault.clone();
                 std::thread::spawn(move || {
-                    serve_connection(stream, &root, &log, fault.as_deref());
+                    serve_connection(stream, &root, &log, fault.as_deref(), absent);
                 });
             }
         });
@@ -7920,12 +7929,14 @@ impl FileServer {
 }
 
 /// Answer requests on one connection until the client closes it. If `fault` is
-/// given, inject it.
+/// given, inject it. A path that `root` does not hold gets `absent` as its
+/// status.
 fn serve_connection(
     stream: TcpStream,
     root: &Path,
     log: &Mutex<Vec<ServedRequest>>,
     fault: Option<&Injected>,
+    absent: u16,
 ) {
     // Each answer goes out as a head write and a body write. Without
     // `TCP_NODELAY`, the body waits for the delayed ACK of the head from the
@@ -8001,7 +8012,7 @@ fn serve_connection(
         }
         let head = match &body {
             Some(bytes) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len()),
-            None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            None => format!("HTTP/1.1 {absent} Absent\r\nContent-Length: 0\r\n\r\n"),
         };
         if writer.write_all(head.as_bytes()).is_err() {
             return;
@@ -8133,6 +8144,103 @@ fn pull_over_http_reproduces_the_remote_tree() {
         server.seen().contains(&"config".to_owned()),
         "the remote's config was not read: {:?}",
         server.seen()
+    );
+}
+
+/// A pull over HTTP reads a 403 or a 410 for a file of the remote as an
+/// absent file. The remote serves a summary and no `summary.sig`, and the
+/// server answers each path that it does not hold with the status of the
+/// case. The pull takes the ref.
+#[test]
+fn pull_over_http_reads_a_403_or_410_for_an_absent_file_as_absent() {
+    for status in [403u16, 410] {
+        let tmp = TmpDir::new(&format!("pull-http-absent-{status}"));
+        let base = tmp.path();
+        let remote = build_remote(base, "remote");
+        assert!(remote.join("summary").exists());
+        assert!(!remote.join("summary.sig").exists());
+        let server = FileServer::start_absent(&remote, status);
+        let dest = build_dest(base, "dest");
+        configure_remote(&dest, &server.url(), "gpg-verify=false\n");
+
+        ostrya(
+            &["pull", "--repo", dest.to_str().unwrap(), "origin", BRANCH],
+            None,
+            &[],
+        )
+        .ok();
+        assert_eq!(
+            resolve(&dest, &format!("origin:{BRANCH}")).as_deref(),
+            Some(COMMIT),
+            "{status}"
+        );
+        assert_eq!(server.requests_for("summary.sig"), 1, "{status}");
+    }
+}
+
+/// `remote refs` reads a 403 or a 410 for `summary` as a remote with no
+/// summary. A 401 for `summary.sig` is an error. A pull of a ref from a
+/// remote with no summary reads a 403 for the ref file as an absent ref.
+#[test]
+fn remote_refs_reads_a_403_or_410_summary_as_absent() {
+    for status in [403u16, 410] {
+        let tmp = TmpDir::new(&format!("remote-refs-absent-{status}"));
+        let base = tmp.path();
+        let remote = build_remote(base, "remote");
+        std::fs::remove_file(remote.join("summary")).unwrap();
+        let server = FileServer::start_absent(&remote, status);
+        let dest = build_dest(base, "dest");
+        configure_remote(&dest, &server.url(), "gpg-verify=false\n");
+
+        let run = ostrya(
+            &["remote", "refs", "--repo", dest.to_str().unwrap(), "origin"],
+            None,
+            &[],
+        );
+        assert_eq!(
+            code_and_stderr(&run),
+            (
+                Some(1),
+                "error: Remote refs not available; server has no summary file\n".to_owned()
+            ),
+            "{status}"
+        );
+
+        let run = ostrya(
+            &[
+                "pull",
+                "--repo",
+                dest.to_str().unwrap(),
+                "origin",
+                "test/other",
+            ],
+            None,
+            &[],
+        );
+        assert_eq!(
+            code_and_stderr(&run),
+            (Some(1), "error: ref not found: test/other\n".to_owned()),
+            "{status}"
+        );
+        assert_eq!(resolve(&dest, "origin:test/other"), None, "{status}");
+    }
+
+    let tmp = TmpDir::new("remote-refs-absent-401");
+    let base = tmp.path();
+    let remote = build_remote(base, "remote");
+    let server = FileServer::start_absent(&remote, 401);
+    let dest = build_dest(base, "dest");
+    configure_remote(&dest, &server.url(), "gpg-verify=false\n");
+    let run = ostrya(
+        &["remote", "refs", "--repo", dest.to_str().unwrap(), "origin"],
+        None,
+        &[],
+    );
+    let (code, stderr) = code_and_stderr(&run);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("http status 401 for {}/summary.sig", server.url())),
+        "{stderr}"
     );
 }
 

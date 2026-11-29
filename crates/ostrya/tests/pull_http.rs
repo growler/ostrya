@@ -13961,3 +13961,463 @@ fn a_defective_entry_of_a_held_attachment_fails_the_pull() {
         );
     });
 }
+
+// --- absent files ------------------------------------------------------------
+
+/// The two statuses other than 404 that mark an optional file absent.
+const ABSENT_STATUSES: [u16; 2] = [403, 410];
+
+/// Builds the remote of [`build_remote`] under `dir`, removes its `summary`
+/// if `summary` is `false`, and starts a server over it. Returns the commit,
+/// the server, and a destination with the remote `origin`.
+async fn absent_fixture(dir: &Path, summary: bool) -> (Checksum, RepoServer, Repo) {
+    let (_, commit) = build_remote(dir).await;
+    if !summary {
+        std::fs::remove_file(dir.join("remote/summary")).unwrap();
+    }
+    let server = RepoServer::start(&dir.join("remote"), false).await;
+    let dest = build_dest(dir, RepoMode::Archive, &server.url(), "").await;
+    (commit, server, dest)
+}
+
+/// A 403 or a 410 for each optional file of a pull marks the file absent,
+/// and the pull takes the ref: `summary.sig` of a remote with a summary,
+/// `summary`, the delta index, the `.commitmeta` of the tip, and the
+/// superblock that a pull with no summary asks for by name.
+#[test]
+fn a_403_or_410_for_an_optional_file_marks_it_absent() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            for case in [
+                "summary.sig",
+                "summary",
+                "index",
+                "commitmeta",
+                "superblock",
+            ] {
+                let dir = TmpDir::new("pull-http-absent-optional");
+                let (commit, server, dest) = absent_fixture(dir.path(), case != "superblock").await;
+                let path = match case {
+                    "index" => index_path(&commit),
+                    "commitmeta" => meta_path(&commit, "commitmeta"),
+                    "superblock" => {
+                        format!("{}/superblock", static_delta_relative_dir(None, &commit))
+                    }
+                    file => file.to_owned(),
+                };
+                server.answer_status(&path, status);
+
+                pull_main(&dest, PullOptions::default())
+                    .await
+                    .unwrap_or_else(|e| panic!("{status} {case}: {e}"));
+                assert_eq!(
+                    dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                    Some(commit),
+                    "{status} {case}"
+                );
+                assert_eq!(server.statuses_for(&path), [status], "{status} {case}");
+                if case == "summary" {
+                    assert_eq!(
+                        server.statuses_for("refs/heads/test/main"),
+                        [200],
+                        "{status}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A server that answers 403 or 410 for each file that it does not hold
+/// serves a pull, with a summary and with no summary.
+#[test]
+fn a_server_that_answers_403_or_410_for_each_absent_file_serves_a_pull() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            for summary in [true, false] {
+                let dir = TmpDir::new("pull-http-absent-server");
+                let (commit, server, dest) = absent_fixture(dir.path(), summary).await;
+                server.answer_absent(status);
+
+                pull_main(&dest, PullOptions::default())
+                    .await
+                    .unwrap_or_else(|e| panic!("{status} {summary}: {e}"));
+                assert_eq!(
+                    dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                    Some(commit),
+                    "{status} {summary}"
+                );
+                assert_eq!(server.statuses_for("summary.sig"), [status]);
+                assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+            }
+        }
+    });
+}
+
+/// A 403 or a 410 for the commit of a parent under `depth` ends the chain
+/// there, as a 404 does. The pull leaves no marker for the parent.
+#[test]
+fn a_403_or_410_for_a_parent_ends_the_chain() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            let dir = TmpDir::new("pull-http-absent-parent");
+            let src = dir.path().join("src");
+            build_tree(&src, b"first\n");
+            let remote = Repo::create(
+                &dir.path().join("remote"),
+                CreateOptions::new(RepoMode::Archive),
+            )
+            .await
+            .unwrap();
+            let first = commit_tree(&remote, dir.path(), "src", "test/main", None, FIXED_TS).await;
+            std::fs::write(src.join("hello.txt"), b"second\n").unwrap();
+            let second = commit_tree(
+                &remote,
+                dir.path(),
+                "src",
+                "test/main",
+                Some(first),
+                FIXED_TS + 1,
+            )
+            .await;
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            server.answer_status(&meta_path(&first, "commit"), status);
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+            pull_main(
+                &dest,
+                PullOptions {
+                    depth: -1,
+                    ..PullOptions::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{status}: {e}"));
+            assert_eq!(
+                dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                Some(second)
+            );
+            assert!(!dest.has_object(ObjectType::Commit, &first).await.unwrap());
+            assert_eq!(server.statuses_for(&meta_path(&first, "commit")), [status]);
+            for commit in [first, second] {
+                let marker = dir
+                    .path()
+                    .join("dest/state")
+                    .join(format!("{}.commitpartial", commit.to_hex()));
+                assert!(!marker.exists(), "{status}: {commit}");
+            }
+        }
+    });
+}
+
+/// A pull from a remote with no summary reads a 404, a 403, and a 410 for
+/// the ref file as an absent ref, and fails with `Error::RefNotFound`.
+#[test]
+fn a_403_or_410_for_a_ref_file_is_an_absent_ref() {
+    block_on(async {
+        for status in [404, 403, 410] {
+            let dir = TmpDir::new("pull-http-absent-ref-file");
+            let (_, server, dest) = absent_fixture(dir.path(), false).await;
+            server.answer_status("refs/heads/test/main", status);
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::RefNotFound(name) if name == "test/main"),
+                "{status}: {err}"
+            );
+            assert_nothing_published(&dest).await;
+        }
+    });
+}
+
+/// `PullSession::fetch_refs` reads a 403 or a 410 for the ref listing as a
+/// remote with no listing, and `PullSession::fetch_summary` reads a 403 or a
+/// 410 for `summary.sig` and `summary` as absent files.
+#[test]
+fn a_pull_session_reads_a_403_or_410_as_an_absent_file() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            let dir = TmpDir::new("pull-http-session-absent");
+            build_remote(dir.path()).await;
+            let server = RepoServer::start(&dir.path().join("remote"), true).await;
+            for path in ["_ostrya/refs/v1", "summary.sig", "summary"] {
+                server.answer_status(path, status);
+            }
+            let session = PullSession::connect(
+                Endpoint::Http(https_endpoint(&server)),
+                StreamSessionOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                session
+                    .fetch_refs(&RefSelector::parse(["main"]).unwrap(), None)
+                    .await
+                    .unwrap(),
+                None,
+                "{status}"
+            );
+            assert_eq!(session.fetch_summary().await.unwrap(), (None, None));
+            assert_eq!(server.seen(), ["_ostrya/refs/v1", "summary.sig", "summary"]);
+            session.finish().await.unwrap();
+        }
+    });
+}
+
+/// A 403 or a 410 for `config` stops the pull with `Error::HttpStatus`, with
+/// a summary and with no summary. The pull writes nothing.
+#[test]
+fn a_403_or_410_for_config_stops_the_pull() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            for summary in [true, false] {
+                let dir = TmpDir::new("pull-http-absent-config");
+                let (_, server, dest) = absent_fixture(dir.path(), summary).await;
+                server.answer_status("config", status);
+
+                let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+                assert!(
+                    matches!(&err, Error::HttpStatus { status: s, url }
+                        if *s == status && url.ends_with("/config")),
+                    "{status} {summary}: {err}"
+                );
+                assert_nothing_published(&dest).await;
+            }
+        }
+    });
+}
+
+/// A 403 or a 410 for a required object gives `Error::HttpStatus`, with the
+/// status and the URL: the target commit, the root dirtree, the root
+/// dirmeta, and a content object. A 404 for each gives
+/// `Error::ObjectNotFound`.
+#[test]
+fn a_403_or_410_for_a_required_object_names_the_status() {
+    block_on(async {
+        for status in [404, 403, 410] {
+            for case in ["commit", "dirtree", "dirmeta", "filez"] {
+                let dir = TmpDir::new("pull-http-absent-required");
+                let (remote, commit) = build_remote(dir.path()).await;
+                let (loaded, _) = remote.load_commit(&commit).await.unwrap();
+                let path = match case {
+                    "commit" => meta_path(&commit, "commit"),
+                    "dirtree" => meta_path(&loaded.root_dirtree, "dirtree"),
+                    "dirmeta" => meta_path(&loaded.root_dirmeta, "dirmeta"),
+                    _ => filez_path(&content_checksums(&remote, &commit).await[0].to_hex()),
+                };
+                let server = RepoServer::start(&dir.path().join("remote"), false).await;
+                server.answer_status(&path, status);
+                let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+                let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+                if status == 404 {
+                    assert!(matches!(err, Error::ObjectNotFound { .. }), "{case}: {err}");
+                } else {
+                    assert!(
+                        matches!(&err, Error::HttpStatus { status: s, url }
+                            if *s == status && url.ends_with(&path)),
+                        "{status} {case}: {err}"
+                    );
+                }
+                assert_nothing_published(&dest).await;
+            }
+        }
+    });
+}
+
+/// A 401 for an optional file is an error: `summary.sig`, and the
+/// `.commitmeta` of the tip.
+#[test]
+fn a_401_for_an_optional_file_stops_the_pull() {
+    block_on(async {
+        for case in ["summary.sig", "commitmeta"] {
+            let dir = TmpDir::new("pull-http-absent-401");
+            let (commit, server, dest) = absent_fixture(dir.path(), true).await;
+            let path = match case {
+                "commitmeta" => meta_path(&commit, "commitmeta"),
+                file => file.to_owned(),
+            };
+            server.answer_status(&path, 401);
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::HttpStatus { status: 401, url } if url.ends_with(&path)),
+                "{case}: {err}"
+            );
+            assert_nothing_published(&dest).await;
+        }
+    });
+}
+
+/// A summary policy needs `summary.sig`. A 403 or a 410 for it marks it
+/// absent, and the pull fails with the message of a missing signature.
+#[test]
+fn a_summary_policy_refuses_a_403_or_410_for_summary_sig() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            let dir = TmpDir::new("pull-http-absent-summary-policy");
+            build_signed_remote(dir.path(), Some(SECRET_B64)).await;
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            server.answer_status("summary.sig", status);
+            let extra = format!(
+                "sign-verify=false\nsign-verify-summary=true\n\
+                 verification-ed25519-key={PUBLIC_B64}\n"
+            );
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), &extra).await;
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Signature(m)
+                    if m == "summary verification is enabled, but no summary.sig is published"),
+                "{status}: {err}"
+            );
+            assert_nothing_published(&dest).await;
+        }
+    });
+}
+
+/// A 403 or a 410 for a superblock that the remote holds and the summary
+/// advertises marks the superblock absent. The pull fetches the objects
+/// loose, requests no part, and takes the ref.
+#[test]
+fn a_403_or_410_for_a_present_superblock_falls_back_to_objects() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            let dir = TmpDir::new("pull-http-absent-superblock");
+            let (remote, _first, second) = build_remote_two_commits(dir.path()).await;
+            publish_delta(&remote, None, &second).await;
+            let delta = static_delta_relative_dir(None, &second);
+            let superblock = format!("{delta}/superblock");
+            assert!(dir.path().join("remote").join(&superblock).exists());
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            server.answer_status(&superblock, status);
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+            pull_main(&dest, PullOptions::default())
+                .await
+                .unwrap_or_else(|e| panic!("{status}: {e}"));
+            assert_eq!(
+                dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                Some(second),
+                "{status}"
+            );
+            assert_eq!(
+                dest.commit_state(&second).await.unwrap(),
+                CommitState::Normal
+            );
+            assert_eq!(server.statuses_for(&superblock), [status]);
+            let seen = server.seen();
+            assert!(
+                seen.iter().any(|path| path.ends_with(".filez")),
+                "{status}: {seen:?}"
+            );
+            assert_eq!(server.requests_for(&format!("{delta}/0")), 0, "{status}");
+            assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        }
+    });
+}
+
+/// A delta part is a required file. A 404, a 403, and a 410 for it give
+/// `Error::HttpStatus`, with the status and the URL, and the pull publishes
+/// nothing.
+#[test]
+fn each_status_for_a_delta_part_names_the_status() {
+    block_on(async {
+        for status in [404, 403, 410] {
+            let dir = TmpDir::new("pull-http-absent-delta-part");
+            let (remote, _first, second) = build_remote_two_commits(dir.path()).await;
+            publish_delta(&remote, None, &second).await;
+            let part = format!("{}/0", static_delta_relative_dir(None, &second));
+            assert!(dir.path().join("remote").join(&part).exists());
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            server.answer_status(&part, status);
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::HttpStatus { status: s, url }
+                    if *s == status && url.ends_with(&part)),
+                "{status}: {err}"
+            );
+            assert_nothing_published(&dest).await;
+        }
+    });
+}
+
+/// A 403 or a 410 for the commit of an attachment marks the commit absent,
+/// as a 404 does. No source holds the attachment, so the pull fails with
+/// `Error::InvalidRelations`, which names the commit that names the
+/// attachment, and leaves nothing.
+#[test]
+fn a_403_or_410_for_an_attachment_root_fails_with_invalid_relations() {
+    block_on(async {
+        for status in ABSENT_STATUSES {
+            let dir = TmpDir::new("pull-http-absent-attachment");
+            let (_remote, tip, att) = build_attachment_remote(dir.path()).await;
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            server.answer_status(&meta_path(&att, "commit"), status);
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert_eq!(
+                attachment_error(err),
+                (
+                    Some(tip),
+                    format!(
+                        "attachment boot/uki names commit {att}, which neither a source nor \
+                         this repository holds"
+                    )
+                ),
+                "{status}"
+            );
+            assert_eq!(server.statuses_for(&meta_path(&att, "commit")), [status]);
+            assert_left_nothing(&dest).await;
+        }
+    });
+}
+
+/// A remote that answers 403 for each path, as `ostrya serve` answers a
+/// client that it refuses. With no summary policy, the pull reads
+/// `summary.sig` and `summary` as absent files, and fails at `config` with
+/// `Error::HttpStatus` 403. Under `sign-verify-summary=true`, the pull checks
+/// the summary before it reads `config`, and fails with the message of an
+/// absent summary.
+#[test]
+fn a_remote_that_answers_403_for_each_path_fails_the_pull() {
+    block_on(async {
+        for policy in [false, true] {
+            let dir = TmpDir::new("pull-http-absent-each-path");
+            let empty = dir.path().join("remote");
+            std::fs::create_dir(&empty).unwrap();
+            let server = RepoServer::start(&empty, false).await;
+            server.answer_absent(403);
+            let extra = if policy {
+                format!(
+                    "sign-verify=false\nsign-verify-summary=true\n\
+                     verification-ed25519-key={PUBLIC_B64}\n"
+                )
+            } else {
+                String::new()
+            };
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), &extra).await;
+
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            if policy {
+                assert!(
+                    matches!(&err, Error::Signature(m)
+                        if m == "summary verification is enabled, but no summary is published"),
+                    "{err}"
+                );
+                assert_eq!(server.seen(), ["summary.sig", "summary"]);
+            } else {
+                assert!(
+                    matches!(&err, Error::HttpStatus { status: 403, url }
+                        if url.ends_with("/config")),
+                    "{err}"
+                );
+                assert_eq!(server.seen(), ["summary.sig", "summary", "config"]);
+            }
+            assert_nothing_published(&dest).await;
+        }
+    });
+}

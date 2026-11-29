@@ -529,6 +529,46 @@ fn an_absent_key_and_an_absent_bucket_differ() {
     });
 }
 
+/// The read of a pull takes a 403 with the code `AccessDenied` and a 404
+/// with the code `NoSuchKey` as an absent key. A 403 with the code
+/// `SignatureDoesNotMatch` or `InvalidAccessKeyId` is an error. The plain
+/// read takes a 403 `AccessDenied` as an error.
+#[test]
+fn the_read_of_a_pull_takes_access_denied_as_absent() {
+    block_on(async {
+        let stand_in = StandIn::start(Arc::new(|seen: &Seen, _| {
+            if seen.target.ends_with("/config") {
+                respond(404, &s3_error("NoSuchKey"))
+            } else if seen.target.ends_with("/summary") {
+                respond(403, &s3_error("AccessDenied"))
+            } else if seen.target.ends_with("/summary.sig") {
+                respond(403, &s3_error("SignatureDoesNotMatch"))
+            } else {
+                respond(403, &s3_error("InvalidAccessKeyId"))
+            }
+        }))
+        .await;
+        let bucket = stand_in.bucket("s3://bucket/repo").await;
+        assert_eq!(bucket.get_for_pull("config", 1024).await.unwrap(), None);
+        assert_eq!(bucket.get_for_pull("summary", 1024).await.unwrap(), None);
+        for (key, wanted) in [
+            ("summary.sig", "SignatureDoesNotMatch"),
+            ("refs/heads/main", "InvalidAccessKeyId"),
+        ] {
+            let err = bucket.get_for_pull(key, 1024).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::S3 { status: 403, code: Some(code), .. } if code == wanted),
+                "{key}: {err}"
+            );
+        }
+        let err = bucket.get("summary", 1024).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::S3 { status: 403, code: Some(code), .. } if code == "AccessDenied"),
+            "{err}"
+        );
+    });
+}
+
 /// A strict read takes a 404 with the code `NoSuchKey` alone as an absent
 /// key. A 404 with an empty body or with a page that is not an S3 `Error`
 /// document is an error with no code.

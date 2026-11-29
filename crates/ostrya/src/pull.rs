@@ -16,7 +16,7 @@
 //! ref-binding check, and the `.commitpartial` markers. [`PullVerify`] holds
 //! the signature policy of each pull other than [`Repo::pull_with_session`].
 //!
-//! The sections from "Concurrency" to "Retries" apply to a pull from a
+//! The sections from "Concurrency" to "Absent files" apply to a pull from a
 //! remote: [`Repo::pull`], [`Repo::pull_with_session`], and
 //! [`Repo::pull_collection`].
 //!
@@ -180,6 +180,72 @@
 //! it refused the body for its content. An object that spends the count
 //! fails its step, and the first failed step ends the pull.
 //!
+//! # Absent files
+//!
+//! A pull reads some files of a remote as optional files. If the remote
+//! does not serve an optional file, the file is absent, and the pull
+//! continues without it. Over HTTP, a 403, a 404, and a 410 mark an
+//! optional file absent, by the rule of
+//! [`is_absent_status`](crate::remote::session::is_absent_status). A remote
+//! that keeps files from a client can answer 403 for a file that it does
+//! not hold. The optional files are:
+//!
+//! - `summary.sig` and `summary`
+//! - the ref listing `_ostrya/refs/v1` of an ostrya server
+//! - a ref file of a remote with no summary
+//! - the delta index of a commit, and a superblock that the pull asks for
+//!   by name
+//! - the `.commitmeta` of a commit
+//! - a parent under [`depth`](PullOptions::depth)
+//! - the root of a run of attachments. If no other source holds an absent
+//!   root, the pull fails with [`Error::InvalidRelations`].
+//! - the commit object of a commit operand in the probe of
+//!   [`Repo::pull_collection`]
+//!
+//! These rules apply to the other files:
+//!
+//! - A 404 alone marks `config` absent, and the pull then reads the remote
+//!   as `archive`. A 403 and a 410 for `config` stop the pull with
+//!   [`Error::HttpStatus`]. The pull reads `[core] collection-id` and
+//!   `indexed-deltas` from `config`, so a `config` that the pull cannot read
+//!   can put an `@ID:NAME` ref at the wrong place.
+//! - A commit, a dirtree, a dirmeta, and a content object that the pull
+//!   needs are required objects. A 404 for a required object gives
+//!   [`Error::ObjectNotFound`]. A 403 and a 410 give [`Error::HttpStatus`],
+//!   so the message names the status and the URL. A delta part gives
+//!   [`Error::HttpStatus`] for each status.
+//! - A 401 and each status that is not in the rule give an error, for each
+//!   file.
+//!
+//! An absent ref file gives [`Error::RefNotFound`]. A policy that needs a
+//! file fails when the file is absent, with the message of an absent file.
+//! For example, `sign-verify-summary=true` and a 403 for `summary.sig` give
+//! [`Error::Signature`] with the text `summary verification is enabled, but
+//! no summary.sig is published`.
+//!
+//! `ostrya serve` answers 403 to a client that it refuses, also for
+//! `config`. So [`Repo::pull`] gives one of two errors to such a client:
+//!
+//! - [`Error::HttpStatus`] 403 at `config`, with no summary policy.
+//! - [`Error::Signature`] with the text `summary verification is enabled,
+//!   but no summary is published`, under `gpg-verify-summary=true` or
+//!   `sign-verify-summary=true`. The pull checks the summary before it reads
+//!   `config`. A pull whose operands each name a commit reads no summary,
+//!   and gives [`Error::HttpStatus`] 403.
+//!
+//! [`Repo::pull_collection`], [`Repo::remote_list_collection_refs`], and
+//! [`Repo::remote_fetch_summary`] read the ref listing, `summary.sig`, and
+//! `summary` of such a remote as absent files.
+//!
+//! The rule has a cost: a remote can answer 403 for a file that it holds.
+//! For example, `ostrya serve` verifies a client certificate that a trusted
+//! proxy forwards at each request. If the certificate expires during a
+//! pull, each later request gets 403. A parent under
+//! [`depth`](PullOptions::depth) that gets such an answer ends the chain. A
+//! `.commitmeta` that gets such an answer is absent, and the pull stores no
+//! detached metadata for the commit. The pull then succeeds if no policy
+//! needs the file.
+//!
 //! # Bucket repository
 //!
 //! With the `s3` feature, [`Repo::pull`] reads a bucket repository at an
@@ -193,17 +259,50 @@
 //! which shares the fetcher of the pull. The bucket client asks for
 //! `summary.sig` first. If the fetcher admits two requests at once, the
 //! bucket client keeps the requests of `summary.sig` and `summary` in
-//! flight together. The bucket client reads the S3
-//! error document of a failed request. So a wrong secret key gives
-//! [`Error::Remote`] with the S3 code `SignatureDoesNotMatch`, and an absent
-//! bucket is an error, not a repository with no summary. A session that the caller opens for
-//! [`Repo::pull_with_session`] reads these files through its fetcher.
+//! flight together. The bucket client reads the S3 error document of a
+//! failed request:
 //!
-//! The credentials of the pull need the permissions `s3:GetObject` and
-//! `s3:ListBucket` on the bucket. Without `s3:ListBucket`, AWS answers the
-//! read of an absent key with 403 `AccessDenied` in place of 404. The pull
-//! reads a 403 as an error, so an absent optional file, for example
-//! `summary.sig` or a `.commitmeta` object, then fails the pull.
+//! - It reads `summary.sig` and `summary` with `Bucket::get_for_pull`. A 404
+//!   with the code `NoSuchKey` or with no S3 code, and a 403 with the code
+//!   `AccessDenied`, mark the file absent.
+//! - It reads `config` with `Bucket::get`, where a 403 is an error.
+//! - A 403 with another code is an error. So a wrong secret key gives
+//!   [`Error::Remote`] with the S3 code `SignatureDoesNotMatch` at the first
+//!   read, and an absent bucket gives an error at the first read.
+//!
+//! The fetcher reads each other file by the rules of "Absent files". S3
+//! answers a 403 `AccessDenied` for an absent key to a caller with no
+//! `s3:ListBucket` on the bucket. So the credentials of the pull need the
+//! permission `s3:GetObject` alone. A key that holds an object that the
+//! credentials cannot read is absent to the pull, and the pull continues
+//! without it if no policy needs it.
+//!
+//! The signed fetcher keeps no body of an error response, so it reads a 403
+//! for an optional file as an absent file, whatever its S3 code. A 403 that
+//! comes from a change during the pull then marks a file absent that the
+//! bucket holds. Examples are `InvalidAccessKeyId` when the access key is
+//! removed during the pull, and `RequestTimeTooSkewed` when the clock of the
+//! host drifts. For a parent under [`depth`](PullOptions::depth), the chain
+//! ends there. For a `.commitmeta`, the pull stores no detached metadata for
+//! the commit. The pull then succeeds if no policy needs the file.
+//!
+//! Credentials that S3 accepts and that cannot read the bucket, for example
+//! credentials with no read permission or of another account, get 403
+//! `AccessDenied` for each key. [`Repo::pull`] then fails at `config` with
+//! [`Error::Remote`], or with the [`Error::Signature`] of an absent summary
+//! under a summary policy. [`Repo::remote_fetch_summary`] reads the bucket
+//! as a remote with no summary, so `ostrya remote summary` and `ostrya
+//! remote refs` report a remote with no summary. [`Repo::pull_collection`]
+//! skips the bucket with a
+//! [`RemoteSkipped`](crate::CollectionPullEvent::RemoteSkipped) event.
+//!
+//! A session that the caller opens for [`Repo::pull_with_session`] reads
+//! `summary.sig`, `summary`, and `config` through its fetcher. Over an S3
+//! session, it reads a 403 for an optional file as an absent file, whatever
+//! its S3 code. So a wrong key fails at `config` with [`Error::HttpStatus`]
+//! 403. Under a summary policy, it fails before `config`, with
+//! [`Error::Signature`] and the text `summary verification is enabled, but
+//! no summary is published`.
 //!
 //! The pull never asks a bucket repository for `_ostrya/refs/v1`.
 //! [`Repo::pull_collection`] reads the refs of a remote at an `s3://`
@@ -665,6 +764,10 @@ pub struct PullOptions {
     /// commits. A value below `-1` is [`Error::InvalidInput`], and the pull
     /// writes no object and no ref.
     ///
+    /// A parent that the source does not hold ends the chain, and the pull
+    /// does not fail. Over HTTP, a 403, a 404, and a 410 for the commit of a
+    /// parent mark it absent.
+    ///
     /// A pull takes each attachment at depth 0, whatever this value is. It
     /// follows the attachments of each commit that it takes, the parents
     /// included. [`Repo::pull`] and [`Repo::pull_local`] state the rules in
@@ -792,7 +895,8 @@ pub struct PullOptions {
     /// repository does not hold complete, in two cases:
     ///
     /// - the delta index and the summary name no delta that the pull can take.
-    /// - the superblock of the chosen delta is absent.
+    /// - the superblock of the chosen delta is absent. Over HTTP, a 403, a
+    ///   404, and a 410 mark a delta index and a superblock absent.
     ///
     /// The pull leaves a from-scratch delta alone if the ref names a commit
     /// that this repository holds complete, or names the target commit. Such a

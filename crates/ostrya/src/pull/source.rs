@@ -8,13 +8,19 @@
 //! it again. `Repo::pull`, under `# Pull over ssh`, and
 //! `PullStats::bytes_transferred` state the rules that a caller sees.
 //!
+//! Over HTTP, a 403, a 404, and a 410 mark an optional file absent. A 404
+//! alone marks `config` and an object that the pull needs absent, and a 403
+//! and a 410 for them give an error.
+//!
 //! The HTTP source of a pull from an `s3://` address also holds a bucket
 //! client. It reads `summary.sig`, `summary`, and `config` through the
-//! bucket client, which reads the S3 error document of a failed request. So a
-//! wrong key, a bucket of another region, and an absent bucket give an S3
-//! error, and an absent bucket does not read as a repository with no
-//! summary. The bucket client adds the byte count of each body to the
-//! counters of the source, as the fetcher of the session does.
+//! bucket client, which reads the S3 error document of a failed request. It
+//! reads a 403 with the code `AccessDenied` for `summary.sig` and `summary`
+//! as an absent file, and a 403 with each other code as an error. So a wrong
+//! key, a bucket of another region, and an absent bucket give an S3 error,
+//! and an absent bucket does not read as a repository with no summary. The
+//! bucket client adds the byte count of each body to the counters of the
+//! source, as the fetcher of the session does.
 
 use std::io;
 use std::pin::Pin;
@@ -32,7 +38,9 @@ use crate::remote::s3::Bucket;
 use crate::remote::{self, PullBody, PullSession, StreamSession};
 use crate::summary::{SUMMARY_FILE, SUMMARY_SIG_FILE};
 
-use super::http::{CONFIG_FILE, MAX_ROOT_FILE, fetch_optional, read_whole, ref_request_path};
+use super::http::{
+    CONFIG_FILE, MAX_ROOT_FILE, fetch_found, fetch_optional, read_whole, ref_request_path,
+};
 
 /// The session of a pull, and the bucket client of a pull from an `s3://`
 /// address.
@@ -101,11 +109,11 @@ impl RootFiles {
     /// Returns the remote `config`, or `None` if the remote serves none.
     ///
     /// The HTTP source reads the `config` here, after the pull checks the
-    /// summary.
+    /// summary, with [`RemoteSource::read_config`].
     pub(crate) async fn config(&mut self, source: &RemoteSource) -> Result<Option<Vec<u8>>> {
         match self.config.take() {
             Some(config) => Ok(config),
-            None => source.read_root(CONFIG_FILE).await,
+            None => source.read_config().await,
         }
     }
 }
@@ -150,9 +158,11 @@ impl RemoteSource {
         self.session.max_outstanding()
     }
 
-    /// Reads the file at `path` whole, under `cap`, or returns `None` if the
-    /// remote does not serve it.
+    /// Reads the optional file at `path` whole, under `cap`, or returns `None`
+    /// if the remote does not serve it.
     ///
+    /// Over HTTP, a 403, a 404, and a 410 mark the file absent, by the rule
+    /// of [`is_absent_status`](crate::remote::session::is_absent_status).
     /// `priority` sets the order of an HTTP request at the gate of the
     /// fetcher.
     pub(crate) async fn read_optional(
@@ -167,19 +177,65 @@ impl RemoteSource {
         }
     }
 
-    /// Reads the file at `path` at the root of the remote whole, under
-    /// [`MAX_ROOT_FILE`], or returns `None` if the remote does not serve it.
+    /// Reads the file at `path` whole, under `cap`, or returns `None` if the
+    /// remote does not serve it, as
+    /// [`read_optional`](RemoteSource::read_optional) does with one
+    /// difference: over HTTP, a 404 alone marks the file absent, and a 403
+    /// and a 410 give [`Error::HttpStatus`].
     ///
-    /// The bucket client reads the file if the source has one. Else the call
-    /// is [`read_optional`](RemoteSource::read_optional) at
-    /// [`Priority::High`].
+    /// The pull reads `config` and each object that it needs with this call.
+    pub(crate) async fn read_found(
+        &self,
+        path: &str,
+        priority: Priority,
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        match self.transfer() {
+            Transfer::Http(fetcher) => fetch_found(fetcher, path, priority, cap).await,
+            Transfer::Stream(stream) => stream.read_optional(path, cap).await,
+        }
+    }
+
+    /// Reads the optional file at `path` at the root of the remote whole,
+    /// under [`MAX_ROOT_FILE`], or returns `None` if the remote does not serve
+    /// it.
+    ///
+    /// The bucket client reads the file with `Bucket::get_for_pull` if the
+    /// source has one, so a 403 with the code `AccessDenied` also marks the
+    /// file absent. Else the call is
+    /// [`read_optional`](RemoteSource::read_optional) at [`Priority::High`].
+    /// The pull reads `summary` and `summary.sig` with this call.
     pub(crate) async fn read_root(&self, path: &str) -> Result<Option<Vec<u8>>> {
         #[cfg(feature = "s3")]
         if let Some(bucket) = &self.bucket {
-            let object = bucket.get(path, MAX_ROOT_FILE).await.map_err(http_error)?;
+            let object = bucket
+                .get_for_pull(path, MAX_ROOT_FILE)
+                .await
+                .map_err(http_error)?;
             return Ok(object.map(|object| object.bytes));
         }
         self.read_optional(path, Priority::High, MAX_ROOT_FILE)
+            .await
+    }
+
+    /// Reads the `config` of the remote whole, under [`MAX_ROOT_FILE`], or
+    /// returns `None` if the remote serves none.
+    ///
+    /// A 404 alone marks `config` absent. The bucket client reads it with
+    /// `Bucket::get` if the source has one. Else the call is
+    /// [`read_found`](RemoteSource::read_found) at [`Priority::High`]. So a
+    /// 403 and a 410 give an error: the pull reads the collection id and the
+    /// delta layout of the remote from `config`.
+    pub(crate) async fn read_config(&self) -> Result<Option<Vec<u8>>> {
+        #[cfg(feature = "s3")]
+        if let Some(bucket) = &self.bucket {
+            let object = bucket
+                .get(CONFIG_FILE, MAX_ROOT_FILE)
+                .await
+                .map_err(http_error)?;
+            return Ok(object.map(|object| object.bytes));
+        }
+        self.read_found(CONFIG_FILE, Priority::High, MAX_ROOT_FILE)
             .await
     }
 

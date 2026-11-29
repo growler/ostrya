@@ -1747,6 +1747,202 @@ fn a_pull_of_a_collection_gives_the_refusal_of_the_resolver_with_the_switch() {
     assert!(server.state().requests.is_empty());
 }
 
+/// Copies the repository `name` of `scratch` into `server`, and adds the
+/// remote `r` of the bucket repository to a new repository `dest`. Returns
+/// the `--repo` option of `dest`.
+fn absent_fixture(scratch: &Scratch, server: &StandIn, name: &str) -> String {
+    store_tree(server, &scratch.path().join(name));
+    let dest = scratch.repo("dest");
+    scratch.ok(&[
+        &dest,
+        "remote",
+        "add",
+        "--no-gpg-verify",
+        "r",
+        ADDRESS,
+        &format!("--set=s3-endpoint={}", server.endpoint()),
+    ]);
+    dest
+}
+
+/// Returns `true` if `server` received a `GET` of `key` under the bucket
+/// repository.
+fn got(server: &StandIn, key: &str) -> bool {
+    let target = format!("/bkt/repo/{key}");
+    server
+        .state()
+        .requests
+        .iter()
+        .any(|(method, seen)| method == "GET" && *seen == target)
+}
+
+/// A pull from a bucket repository reads a 403 `AccessDenied` for an absent
+/// `summary.sig` as an absent file. S3 answers so to a caller with no
+/// `s3:ListBucket` on the bucket.
+#[test]
+fn a_pull_from_a_bucket_reads_access_denied_for_an_absent_summary_sig_as_absent() {
+    let scratch = Scratch::new("pull-denied-summary-sig");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    let tip = scratch.commit(&source, "main", "one");
+    scratch.ok(&[&source, "summary", "-u"]);
+    let dest = absent_fixture(&scratch, &server, "source");
+    assert!(!server.state().objects.contains_key("repo/summary.sig"));
+    server.state().forbid_absent = true;
+
+    scratch.ok(&[&dest, "pull", "r", "main", CLEARTEXT]);
+    assert_eq!(scratch.ok(&[&dest, "rev-parse", "r:main"]).trim(), tip);
+    assert!(got(&server, "summary.sig"));
+}
+
+/// A pull from a bucket repository with no summary reads a 403
+/// `AccessDenied` for `summary` as an absent summary, and reads the ref from
+/// `refs/heads`. `remote refs` reads the remote as a remote with no summary.
+#[test]
+fn a_pull_from_a_bucket_with_no_summary_reads_access_denied_as_absent() {
+    let scratch = Scratch::new("pull-denied-no-summary");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    let tip = scratch.commit(&source, "main", "one");
+    let dest = absent_fixture(&scratch, &server, "source");
+    assert!(!server.state().objects.contains_key("repo/summary"));
+    server.state().forbid_absent = true;
+
+    scratch.ok(&[&dest, "pull", "r", "main", CLEARTEXT]);
+    assert_eq!(scratch.ok(&[&dest, "rev-parse", "r:main"]).trim(), tip);
+    assert!(got(&server, "summary"));
+    assert!(got(&server, "refs/heads/main"));
+    assert_eq!(
+        scratch.fails(&[&dest, "remote", "refs", "r", CLEARTEXT]),
+        "error: Remote refs not available; server has no summary file\n"
+    );
+}
+
+/// A 403 with the code `SignatureDoesNotMatch` or `InvalidAccessKeyId` for
+/// `summary.sig` stops the pull: the credentials are wrong. The pull writes
+/// no ref and no object.
+#[test]
+fn a_pull_from_a_bucket_stops_at_a_403_of_wrong_credentials() {
+    for code in ["SignatureDoesNotMatch", "InvalidAccessKeyId"] {
+        let scratch = Scratch::new(&format!("pull-denied-{code}"));
+        let server = StandIn::start();
+        let source = scratch.repo("source");
+        scratch.commit(&source, "main", "one");
+        scratch.ok(&[&source, "summary", "-u"]);
+        let dest = absent_fixture(&scratch, &server, "source");
+        {
+            let mut state = server.state();
+            state.refuse = Some(("GET", "repo/summary.sig".to_owned()));
+            state.refusal = code;
+        }
+
+        let message = scratch.fails(&[&dest, "pull", "r", "main", CLEARTEXT]);
+        assert!(message.contains(code), "{code}: {message}");
+        let dest_dir = scratch.path().join("dest");
+        assert!(
+            scratch
+                .fails(&[&dest, "rev-parse", "r:main"])
+                .contains("main")
+        );
+        assert!(
+            std::fs::read_dir(dest_dir.join("objects"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "{code}"
+        );
+    }
+}
+
+/// A 403 with the code `SignatureDoesNotMatch` for `summary` stops the pull.
+/// The bucket holds `summary.sig` and no `summary`, and the stand-in answers
+/// the `GET` of an absent key with 403 `SignatureDoesNotMatch`. So
+/// `summary.sig` arrives, and the 403 comes for `summary` alone. No policy
+/// reads `summary.sig`. The pull writes no ref and no object.
+#[test]
+fn a_pull_from_a_bucket_stops_at_a_403_of_wrong_credentials_for_summary() {
+    let scratch = Scratch::new("pull-denied-summary");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    scratch.commit(&source, "main", "one");
+    let dest = absent_fixture(&scratch, &server, "source");
+    {
+        let mut state = server.state();
+        assert!(!state.objects.contains_key("repo/summary"));
+        state.store("repo/summary.sig", b"signature");
+        state.forbid_absent = true;
+        state.refusal = "SignatureDoesNotMatch";
+    }
+
+    let message = scratch.fails(&[&dest, "pull", "r", "main", CLEARTEXT]);
+    assert!(
+        message.contains("SignatureDoesNotMatch")
+            && message.contains("repo/summary")
+            && !message.contains("summary.sig"),
+        "{message}"
+    );
+    assert!(got(&server, "summary.sig"));
+    assert!(got(&server, "summary"));
+    assert!(!got(&server, "config"));
+    assert!(
+        scratch
+            .fails(&[&dest, "rev-parse", "r:main"])
+            .contains("main")
+    );
+    assert!(
+        std::fs::read_dir(scratch.path().join("dest/objects"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+/// A 403 `AccessDenied` for `config` stops the pull. The pull reads the
+/// collection id and the delta layout of the remote from `config`.
+#[test]
+fn a_pull_from_a_bucket_stops_at_access_denied_for_config() {
+    let scratch = Scratch::new("pull-denied-config");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    scratch.commit(&source, "main", "one");
+    scratch.ok(&[&source, "summary", "-u"]);
+    let dest = absent_fixture(&scratch, &server, "source");
+    server.state().refuse = Some(("GET", "repo/config".to_owned()));
+
+    let message = scratch.fails(&[&dest, "pull", "r", "main", CLEARTEXT]);
+    assert!(
+        message.contains("AccessDenied") && message.contains("repo/config"),
+        "{message}"
+    );
+    assert!(
+        scratch
+            .fails(&[&dest, "rev-parse", "r:main"])
+            .contains("main")
+    );
+}
+
+/// The signed fetcher of a pull from a bucket repository reads a 403 for the
+/// `.commitmeta` of the commit as an absent file. The pull takes the commit
+/// with no detached metadata.
+#[test]
+fn a_pull_from_a_bucket_reads_access_denied_for_a_commitmeta_as_absent() {
+    let scratch = Scratch::new("pull-denied-commitmeta");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    let tip = scratch.commit(&source, "main", "one");
+    scratch.ok(&[&source, "sign", "--sign-type=ed25519", "main", SECRET_B64]);
+    scratch.ok(&[&source, "summary", "-u"]);
+    let commitmeta = format!("objects/{}/{}.commitmeta", &tip[..2], &tip[2..]);
+    assert!(scratch.path().join("source").join(&commitmeta).exists());
+    let dest = absent_fixture(&scratch, &server, "source");
+    server.state().refuse = Some(("GET", format!("repo/{commitmeta}")));
+
+    scratch.ok(&[&dest, "pull", "r", "main", CLEARTEXT]);
+    assert_eq!(scratch.ok(&[&dest, "rev-parse", "r:main"]).trim(), tip);
+    assert!(got(&server, &commitmeta));
+    assert!(!scratch.path().join("dest").join(&commitmeta).exists());
+}
+
 // ---------------------------------------------------------------------------
 // remote fsck
 // ---------------------------------------------------------------------------

@@ -2802,6 +2802,104 @@ fn a_remote_without_the_commit_gives_way_to_the_next_remote() {
     });
 }
 
+/// A remote that answers 403 or 410 for the commit object of an operand
+/// does not serve it. The operand goes to the next remote, with no event.
+#[test]
+fn a_commit_operand_answered_403_goes_to_the_next_remote() {
+    block_on(async {
+        for status in [403u16, 410] {
+            let dir = TmpDir::new("pull-collection-commit-403");
+            let a = create(dir.path(), "a", Some(ID)).await;
+            let tip = commit(&a, dir.path(), "c", None, REF, FIXED_TS, BOUND).await;
+            copy_repo(dir.path(), "a", "b");
+            let server_a = RepoServer::start(&dir.path().join("a"), false).await;
+            server_a.answer_status(&meta_path(&tip, "commit"), status);
+            let server_b = RepoServer::start(&dir.path().join("b"), false).await;
+            let dest = dest(
+                dir.path(),
+                None,
+                &[("a", &server_a.url(), ""), ("b", &server_b.url(), "")],
+            )
+            .await;
+
+            let (opts, events) = options(&[&at(REF, &tip)]);
+            let pulled = dest.pull_collection(ID, &["a", "b"], opts).await.unwrap();
+            assert!(events.lock().unwrap().is_empty(), "{status}");
+            assert_eq!(pulled.refs[0].remote, "b", "{status}");
+            assert_eq!(mirror(&dest, REF).await, Some(tip), "{status}");
+            assert_eq!(server_a.statuses_for(&meta_path(&tip, "commit")), [status]);
+        }
+    });
+}
+
+/// A remote that answers 403 for the listing and for the summary is a
+/// candidate that lists no ref: the query returns no ref, and a pull takes
+/// the ref from the next remote with no event. A remote that answers 401 is
+/// skipped with an event that names the status.
+#[test]
+fn a_remote_that_answers_403_is_a_candidate_with_no_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-403-candidate");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        commit(&a, dir.path(), "a", None, REF, FIXED_TS + 10, BOUND).await;
+        summarize(&a).await;
+        let b = create(dir.path(), "b", Some(ID)).await;
+        let tip = commit(&b, dir.path(), "b", None, REF, FIXED_TS, BOUND).await;
+        summarize(&b).await;
+        let server_a = RepoServer::start(&dir.path().join("a"), false).await;
+        for path in [LISTING, "summary.sig", "summary"] {
+            server_a.answer_status(path, 403);
+        }
+        let server_b = RepoServer::start(&dir.path().join("b"), false).await;
+        let repo = dest(
+            dir.path(),
+            None,
+            &[("a", &server_a.url(), ""), ("b", &server_b.url(), "")],
+        )
+        .await;
+
+        assert_eq!(query(&repo, "a", &[REF]).await.unwrap(), []);
+        assert_eq!(server_a.statuses_for(LISTING), [403]);
+        assert_eq!(server_a.statuses_for("summary"), [403]);
+
+        let (opts, events) = options(&[REF]);
+        let pulled = repo.pull_collection(ID, &["a", "b"], opts).await.unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(pulled.refs[0].remote, "b");
+        assert_eq!(mirror(&repo, REF).await, Some(tip));
+        assert!(!objects_requested(&server_a));
+
+        let dir = TmpDir::new("pull-collection-401-skipped");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        commit(&a, dir.path(), "a", None, REF, FIXED_TS + 10, BOUND).await;
+        summarize(&a).await;
+        let b = create(dir.path(), "b", Some(ID)).await;
+        let tip = commit(&b, dir.path(), "b", None, REF, FIXED_TS, BOUND).await;
+        summarize(&b).await;
+        let server_a = RepoServer::start(&dir.path().join("a"), false).await;
+        for path in [LISTING, "summary.sig", "summary"] {
+            server_a.answer_status(path, 401);
+        }
+        let server_b = RepoServer::start(&dir.path().join("b"), false).await;
+        let dest = dest(
+            dir.path(),
+            None,
+            &[("a", &server_a.url(), ""), ("b", &server_b.url(), "")],
+        )
+        .await;
+        let (opts, events) = options(&[REF]);
+        let pulled = dest.pull_collection(ID, &["a", "b"], opts).await.unwrap();
+        assert_eq!(pulled.refs[0].remote, "b");
+        assert_eq!(mirror(&dest, REF).await, Some(tip));
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(&events[..], [CollectionPullEvent::RemoteSkipped { remote, message, .. }]
+                if remote == "a" && message.contains("401")),
+            "{events:?}"
+        );
+    });
+}
+
 /// A remote whose answer to the commit request is a failure is skipped with
 /// an event, and the pull takes the commit from the next remote. A commit
 /// that no remote serves fails the pull, and a pull in which each remote

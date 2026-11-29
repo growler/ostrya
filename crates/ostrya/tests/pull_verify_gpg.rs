@@ -2,7 +2,8 @@
 //!
 //! GPG verification is the same for each source of a pull. These tests use a
 //! local pull, which needs no server. They test the sources of the trusted
-//! keyrings and the error that each refusal reports.
+//! keyrings and the error that each refusal reports. The test of an absent
+//! `summary.sig` uses a pull over HTTP from an in-process server.
 //!
 //! Each test generates a temporary signing key in a private GnuPG home
 //! directory under its scratch tree. ostrya signs a commit through the `gpg`
@@ -13,6 +14,8 @@
 #![cfg(feature = "sign-gpg")]
 
 mod common;
+#[path = "common/pull.rs"]
+mod pull;
 
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -1086,5 +1089,70 @@ fn an_oversized_gpgkeypath_entry_is_refused_by_name() {
             "{err}"
         );
         assert!(dst.list_refs(None).await.unwrap().is_empty());
+    });
+}
+
+/// `gpg-verify-summary=true` needs `summary.sig`. A pull over HTTP from a
+/// remote that answers 403 or 410 for it fails with the message of a missing
+/// signature, and writes no ref.
+#[test]
+fn gpg_verify_summary_refuses_a_403_or_410_for_summary_sig() {
+    if !gpg_available() {
+        return;
+    }
+    let tmp = TmpDir::new("pull-verify-gpg-absent-sig");
+    let base = tmp.path();
+    let home = GpgHome::create(base, "gnupg", "Ostrya Pull <pull@example.invalid>");
+    let keyring = base.join("signer.gpg");
+    home.export_to(&keyring);
+
+    block_on(async {
+        let (src, _) = source_repo(base).await;
+        src.regenerate_summary(&ostrya::SummaryOptions {
+            last_modified: Some(FIXED_TS),
+            ..ostrya::SummaryOptions::default()
+        })
+        .await
+        .unwrap();
+        src.sign_summary(&home.signer()).await.unwrap();
+        assert!(base.join("src/summary.sig").exists());
+        let server = pull::RepoServer::start(&base.join("src"), false).await;
+        for status in [403u16, 410] {
+            server.answer_status("summary.sig", status);
+            let path = base.join(format!("dst-{status}"));
+            drop(
+                Repo::create(&path, CreateOptions::new(RepoMode::Archive))
+                    .await
+                    .unwrap(),
+            );
+            let config = path.join("config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str(&format!(
+                "\n[remote \"origin\"]\nurl={}\ngpg-verify=false\ngpg-verify-summary=true\n\
+                 gpgkeypath={}\n",
+                server.url(),
+                keyring.display()
+            ));
+            std::fs::write(&config, text).unwrap();
+            let dst = Repo::open(&path).await.unwrap();
+
+            let err = dst
+                .pull(
+                    "origin",
+                    PullOptions {
+                        refs: vec!["main".to_owned()],
+                        ..PullOptions::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::Signature(m)
+                    if m == "summary verification is enabled, but no summary.sig is published"),
+                "{status}: {err}"
+            );
+            assert!(dst.list_refs(None).await.unwrap().is_empty());
+            assert!(dst.list_remote_refs().await.unwrap().is_empty());
+        }
     });
 }

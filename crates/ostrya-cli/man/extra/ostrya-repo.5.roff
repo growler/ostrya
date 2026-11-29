@@ -477,8 +477,8 @@ So the anonymous policy needs no \fB\%s3:ListBucket\fR.
 After a summary, the \fB\%ostree\fR command reads \fB\%config\fR, and a 403 for it stops the pull.
 The init writes \fB\%config\fR, and the anonymous \fB\%s3:GetObject\fR on \fB\%PREFIX/config\fR gives it.
 .PP
-The \fB\%ostrya\fR command pulls a bucket repository from its \fB\%s3://\fR address alone, with signed requests.
-Its HTTP pull reads a 403 for an optional file as an error, so it stops at the first absent optional file of a bucket repository under this policy.
+The \fB\%ostrya\fR command pulls a bucket repository from its \fB\%s3://\fR address with signed requests.
+Its HTTP pull reads a bucket repository under this policy as the \fB\%ostree\fR command does: a 403 for an optional file marks the file absent, and a 403 for \fB\%config\fR stops the pull.
 .PP
 These are the keys of a bucket repository:
 .TP

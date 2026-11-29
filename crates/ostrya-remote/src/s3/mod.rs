@@ -26,6 +26,8 @@
 //!   longer than one part, and [`part_size`] gives the part size of an
 //!   object. [`Bucket::from_fetcher`] opens it over the signed fetcher of a
 //!   pull, and [`Bucket::counted`] adds byte counters to its fetcher.
+//!   [`Bucket::get_for_pull`] reads a 403 `AccessDenied` as an absent key,
+//!   as a pull does.
 //! - [`is_repository_key`] tells if a key is a key of a bucket repository.
 //!
 //! The module reads static key pairs alone. It does not assume a role, run a

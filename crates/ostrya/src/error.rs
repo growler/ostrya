@@ -444,7 +444,9 @@ pub enum Error {
     /// An unsuccessful HTTP status that ended a fetch.
     ///
     /// A 404 means that the remote does not hold the object. A pull accepts a
-    /// 404 as a normal answer for an optional object.
+    /// 403, a 404, and a 410 as a normal answer for an optional file, and a
+    /// 404 alone for `config`. The module [`pull`](mod@crate::pull) states
+    /// the rule in "Absent files".
     ///
     /// A fetch with mirrors and rounds reports the first definitive failure
     /// that it received. If it received no definitive failure, it reports the

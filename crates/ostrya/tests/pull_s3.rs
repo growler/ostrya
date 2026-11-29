@@ -723,3 +723,90 @@ fn a_session_to_an_s3_endpoint_fetches_an_attachment_below_a_held_attachment() {
         assert_eq!(object_names(&path), object_names(&bucket));
     });
 }
+
+// --- absent files ------------------------------------------------------------
+
+/// A session to an `Endpoint::S3` reads a 403 for an optional file as an
+/// absent file. The stand-in answers 403 `AccessDenied` for each absent key,
+/// as S3 answers a caller with no `s3:ListBucket`, and the pull takes the
+/// ref. A 403 for `config` stops the pull with `Error::HttpStatus`.
+#[test]
+fn a_session_to_a_bucket_reads_a_403_as_absent() {
+    let scratch = TmpDir::new("pull-s3-session-absent");
+    let source = scratch.path().join("remote");
+    let server = StandIn::start();
+    let tip = block_on(async {
+        build_tree(&scratch.path().join("tree"), b"tree\n");
+        let remote = Repo::create(&source, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let tip = commit_tree(&remote, scratch.path(), "tree", REF, None, FIXED_TS).await;
+        remote
+            .regenerate_summary(&SummaryOptions {
+                last_modified: Some(FIXED_TS),
+                ..SummaryOptions::default()
+            })
+            .await
+            .unwrap();
+        tip
+    });
+    let mut pending = vec![source.clone()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let key = path.strip_prefix(&source).unwrap().to_str().unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                server.state().store(&format!("repo/{key}"), &bytes);
+            }
+        }
+    }
+    server.state().forbid_absent = true;
+    let pull = |name: &'static str| {
+        let path = scratch.path().join(name);
+        let url = server.endpoint();
+        async move {
+            let endpoint = common::s3::endpoint(&url, "s3://bkt/repo");
+            let session =
+                PullSession::connect(Endpoint::S3(endpoint), StreamSessionOptions::default())
+                    .await
+                    .unwrap();
+            let repo = Repo::create(&path, CreateOptions::new(RepoMode::Archive))
+                .await
+                .unwrap();
+            let opts = PullOptions {
+                refs: vec![REF.to_owned()],
+                ..PullOptions::default()
+            };
+            let result = repo
+                .pull_with_session(session, PullTrust::unverified(), opts)
+                .await;
+            (repo, result)
+        }
+    };
+    block_on(async {
+        let (repo, result) = pull("dest").await;
+        result.unwrap();
+        assert_eq!(repo.resolve_rev(REF, false).await.unwrap(), Some(tip));
+    });
+    assert!(
+        server
+            .state()
+            .requests
+            .iter()
+            .any(|(method, target)| method == "GET" && target == "/bkt/repo/summary.sig")
+    );
+
+    server.state().refuse = Some(("GET", "repo/config".to_owned()));
+    block_on(async {
+        let (repo, result) = pull("dest-config").await;
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, Error::HttpStatus { status: 403, url } if url.ends_with("/repo/config")),
+            "{err}"
+        );
+        assert!(repo.list_refs(None).await.unwrap().is_empty());
+    });
+}

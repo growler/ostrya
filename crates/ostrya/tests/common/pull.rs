@@ -12,7 +12,7 @@
 //!
 //! A TLS server can demand a client certificate that the fixture authority
 //! signed, and any server can demand a bearer token. Any server can answer a
-//! path with a fixed status.
+//! path with a fixed status, and an absent path with a status other than 404.
 //!
 //! The pull tests declare this module with a `path` attribute, so the other
 //! tests do not build the server.
@@ -191,6 +191,9 @@ pub struct Policy {
     /// Each request path with its query, or an empty query, in the order of
     /// the requests.
     queries: Vec<(String, String)>,
+    /// The status of the answer to a hidden path and to a path that the
+    /// directory does not hold. `None` gives 404.
+    absent: Option<u16>,
 }
 
 /// The server leaf certificate that a TLS [`RepoServer`] presents.
@@ -398,6 +401,12 @@ impl RepoServer {
             .collect()
     }
 
+    /// Answers a hidden path and a path that the directory does not hold with
+    /// `status` and an empty body, in place of 404.
+    pub fn answer_absent(&self, status: u16) {
+        self.policy.lock().unwrap().absent = Some(status);
+    }
+
     pub fn hide(&self, path: &str) {
         self.policy.lock().unwrap().hidden.insert(path.to_owned());
     }
@@ -514,7 +523,7 @@ pub fn answer(
     authorization: Option<&str>,
     policy: &Mutex<Policy>,
 ) -> Response<FileBody> {
-    let (hidden, replacement, truncated) = {
+    let (hidden, replacement, truncated, absent) = {
         let mut policy = policy.lock().unwrap();
         if let Some(token) = &policy.bearer
             && authorization != Some(format!("Bearer {token}").as_str())
@@ -535,16 +544,21 @@ pub fn answer(
             policy.hidden.contains(path),
             policy.tampered.get(path).cloned(),
             cut_once || policy.truncated.contains(path),
+            policy.absent,
         )
     };
+    let not_held = || match absent {
+        Some(status) => status_only(StatusCode::from_u16(status).unwrap()),
+        None => not_found(),
+    };
     if hidden {
-        return not_found();
+        return not_held();
     }
     let bytes = match replacement {
         Some(bytes) => bytes,
         None => match std::fs::read(root.join(path)) {
             Ok(bytes) => bytes,
-            Err(_) => return not_found(),
+            Err(_) => return not_held(),
         },
     };
     if truncated {

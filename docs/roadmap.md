@@ -46,11 +46,6 @@ for it.
 - `ostrya pull REMOTE`, `remote refs`, and `remote summary` refuse a
   `file://` address, which the `ostree` command reads. `ostrya pull
   --collection` reads a `file://` candidate through the local pull.
-- The HTTP pull of the port reads a 403 for an optional file as an error,
-  for example for `summary.sig`, a `.commitmeta` object, or the superblock
-  of a static delta. So the HTTP pull of the port stops at the first absent
-  optional file of a bucket repository whose anonymous policy gives no
-  `s3:ListBucket` (`ostrya-repo(5)`, section BUCKET REPOSITORIES).
 - Under `PullFlags::UNTRUSTED`, a local pull hardlinks a content object
   that the two repositories store in the same form, and hashes the
   linked inode. The destination shares the inode with the source after the

@@ -157,6 +157,7 @@ fn bucket_futures_are_send(
     assert_send(&s3::Bucket::new(endpoint));
     assert_send(&bucket.get("config", 1));
     assert_send(&bucket.get_strict("config", 1));
+    assert_send(&bucket.get_for_pull("config", 1));
     assert_send(&bucket.get_stream("config"));
     assert_send(&bucket.get_stream_strict("config"));
     assert_send(&bucket.exists("config"));

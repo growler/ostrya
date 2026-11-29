@@ -5664,15 +5664,16 @@ same session.
    sends no entry of the local refs, which selects each local ref, and no
    selector of the collection refs.
 4. If the server answers a listing request with a status from 400 to 499, for
-   example 404 from a static server, the pull reads `summary`. A remote with
-   no listing and no summary lists no ref. Over a stream session, the server
-   always serves the listing.
+   example 404 from a static server, the pull reads `summary`. A 403, a 404,
+   and a 410 for `summary` mark it absent. A remote with no listing and no
+   summary lists no ref. Over a stream session, the server always serves the
+   listing.
 
 For each commit operand, the pull requests the commit object
 `objects/XX/REST.commit` from each candidate in turn, after the refs of that
 candidate, until one candidate serves it. That candidate is the candidate of
-the operand. A candidate that does not serve the object, for example with the
-status 404, gets no warning, and the pull asks the next candidate. The pull
+the operand. A candidate that does not serve the object, with the status 403,
+404, or 410, gets no warning, and the pull asks the next candidate. The pull
 hashes the object against its name, reads the timestamp of the commit, and
 drops the bytes. It asks no later candidate for a commit that an earlier
 candidate serves. A local candidate serves a commit that its repository
@@ -5754,15 +5755,16 @@ lists it. Else the pull fails, because no candidate lists the ref.
 
 A server that refuses the client answers the listing request with 401 or 403.
 So the pull reads `summary`, by item 4, and `ostrya serve` refuses that
-request with the same status. The pull then skips the candidate. These are
-the cases:
+request with the same status. These are the cases:
 
 - no credential, where a group needs one (401);
 - a certificate that matches no item (403);
 - a certificate whose claims do not parse, in a group with
   `tls-accept-claim=true` (403).
 
-A 404 on the listing and on the summary stays a candidate with no ref.
+A 401 is an error, and the pull skips the candidate with a warning. A 403, a
+404, or a 410 on the listing and on the summary gives a candidate with no
+ref, and no warning.
 
 A summary policy hides the rights of claims. Under `gpg-verify-summary` or
 `sign-verify-summary`, the probe reads the summary of the item alone ("The
@@ -6015,8 +6017,9 @@ after it gave the events, when the end of the session fails.
 `Repo::remote_list_collection_refs` gives no callback.
 
 Each failure that skips a candidate of the pull is the error of the call. So
-a status from 500 to 599 fails the call, and a refusal of the client gives
-the status 401 or 403. Under a summary policy, a remote with no summary fails
+a status from 500 to 599 fails the call, and a refusal of the client with
+the status 401 gives that status. A refusal with the status 403 gives an
+empty result. Under a summary policy, a remote with no summary fails
 the signature check. A bucket repository with no summary fails the call
 when no summary policy applies, because the summary is the one source of its
 refs. The call returns the

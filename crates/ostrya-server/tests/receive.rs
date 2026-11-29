@@ -2980,11 +2980,12 @@ fn a_claim_of_the_own_collection_applies_to_the_local_refs() {
     });
 }
 
-/// Claims that do not parse refuse the listing and the summary with 403. The
-/// query returns `Error::HttpStatus` with 403, and a collection pull skips
-/// the remote.
+/// Claims that do not parse refuse the listing and the summary with 403. A
+/// 403 marks both files absent, so the query lists no ref. A collection pull
+/// reads the remote as a candidate that lists no ref, gets no event, and
+/// fails because no remote lists the ref.
 #[test]
-fn claims_that_do_not_parse_refuse_a_query_with_403() {
+fn claims_that_do_not_parse_give_a_query_no_ref() {
     let tmp = TmpDir::new("query-bad-claims");
     let ca = test_pki::TestCa::new();
     let groups = format!(
@@ -2994,12 +2995,11 @@ fn claims_that_do_not_parse_refuse_a_query_with_403() {
     let cert = claims_leaf(&ca, &["ostrya:ref:w:main", "ostrya:ref:w:a b"]);
     with_server(repo, opts, |_, addr| async move {
         let client = collection_client(tmp.path(), addr, &[("a", Some(&cert), "")]).await;
-        let err = listed_refs(&client, "a", ID, &["pool/a"])
-            .await
-            .unwrap_err();
         assert!(
-            matches!(err, ostrya::Error::HttpStatus { status: 403, .. }),
-            "{err:?}"
+            listed_refs(&client, "a", ID, &["pool/a"])
+                .await
+                .unwrap()
+                .is_empty()
         );
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -3008,13 +3008,12 @@ fn claims_that_do_not_parse_refuse_a_query_with_403() {
         pull.pull.overrides.max_retries = Some(0);
         pull.on_event = Some(Box::new(move |event| sink.lock().unwrap().push(event)));
         let err = client.pull_collection(ID, &["a"], pull).await.unwrap_err();
-        assert!(matches!(err, ostrya::Error::Pull(_)), "{err:?}");
-        let events = events.lock().unwrap();
         assert!(
-            matches!(&events[..], [ostrya::CollectionPullEvent::RemoteSkipped { remote, message, .. }]
-                if remote == "a" && message.contains("403")),
-            "{events:?}"
+            matches!(&err, ostrya::Error::Pull(m)
+                if m == &format!("no remote of collection '{ID}' lists the ref 'pool/a'")),
+            "{err:?}"
         );
+        assert!(events.lock().unwrap().is_empty());
     });
 }
 

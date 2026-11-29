@@ -501,8 +501,9 @@ impl Repo {
     ///   no second selector.
     /// - If the remote serves no ref listing, the pull reads the `summary`
     ///   of the remote. An HTTP remote serves no listing when it answers the
-    ///   request with a status from 400 to 499. A remote with no listing and
-    ///   no summary lists no ref.
+    ///   request with a status from 400 to 499. A 403, a 404, and a 410 for
+    ///   the `summary` mark it absent. A remote with no listing and no
+    ///   summary lists no ref.
     /// - A remote at an `s3://` address is a bucket repository, which serves
     ///   no ref listing. The pull sends it no listing request, and reads the
     ///   refs from its `summary` alone, with the S3 client of the bucket, as
@@ -561,7 +562,11 @@ impl Repo {
     /// A remote that refuses the client answers the listing request with 401
     /// or 403. The probe then reads the `summary`, by the rule of the status
     /// from 400 to 499, and the remote refuses that request with the same
-    /// status. So the pull skips the remote.
+    /// status. A 401 is an error, so the pull skips the remote with a
+    /// [`RemoteSkipped`](CollectionPullEvent::RemoteSkipped) event. A 403
+    /// marks the summary absent, so the remote is a candidate that lists no
+    /// ref, and `on_event` gets no event. `ostrya serve` answers 403 to a
+    /// client that it refuses.
     ///
     /// Under a summary policy, the probe reads the summary of the item alone.
     /// The item of a group with `summary=false` has no summary, and claims
@@ -598,7 +603,8 @@ impl Repo {
     /// object of each commit operand that no earlier remote serves. The
     /// first remote that serves the commit object is the remote of the
     /// operand. A remote that does not serve the object leaves the operand to
-    /// the next remote, with no event. A request that fails for another cause
+    /// the next remote, with no event. Over HTTP, a 403, a 404, and a 410
+    /// mark the object absent. A request that fails for another cause
     /// skips the remote with a
     /// [`RemoteSkipped`](CollectionPullEvent::RemoteSkipped) event, and the
     /// pull then selects no ref and no commit from it. The probe hashes the
@@ -1321,8 +1327,10 @@ impl Repo {
     /// not hold is.
     ///
     /// A remote that refuses the client answers the listing request and the
-    /// `summary` request with 401 or 403, and the call returns
-    /// [`Error::HttpStatus`].
+    /// `summary` request with 401 or 403. For a 401, the call returns
+    /// [`Error::HttpStatus`]. A 403 marks the listing and the `summary`
+    /// absent, so the result holds no ref. `ostrya serve` answers 403 to a
+    /// client that it refuses.
     ///
     /// Under a summary policy, the call reads the summary of the item alone.
     /// The item of a group with `summary=false` has no summary, and claims
@@ -1365,8 +1373,8 @@ impl Repo {
     ///
     /// These errors come from the probe:
     ///
-    /// - [`Error::HttpStatus`] if the remote refuses the client, or if a
-    ///   request gets a status from 500 to 599 after its retries.
+    /// - [`Error::HttpStatus`] if the remote refuses the client with 401, or
+    ///   if a request gets a status from 500 to 599 after its retries.
     /// - [`Error::Fetch`] and the other errors of an HTTP request that fails.
     /// - [`Error::Remote`] if the ssh session fails, also at its end, or if
     ///   a read from a bucket repository fails.
@@ -1897,9 +1905,10 @@ async fn probe(
 ///
 /// The call requests each commit object, one at a time, under the size cap
 /// of a metadata object. A commit that the remote does not serve is absent
-/// from the result. The call hashes the bytes of each other commit against
-/// its name and reads its timestamp, on the blocking pool, and drops the
-/// bytes before the next request.
+/// from the result. Over HTTP, a 403, a 404, and a 410 mark a commit absent.
+/// The call hashes the bytes of each other commit against its name and reads
+/// its timestamp, on the blocking pool, and drops the bytes before the next
+/// request.
 ///
 /// # Errors
 ///
@@ -2182,9 +2191,10 @@ async fn every_ref(source: &RemoteSource, verification: &Verification, id: &str)
 /// returns `None` if the remote serves no ref listing.
 ///
 /// An HTTP remote serves no listing when it answers with a status from 400
-/// to 499. [`RemoteSource::ref_listing`] gives `None` for 404. A static
-/// server answers 404, and another server can refuse a query that it does
-/// not know with another status of the range.
+/// to 499. [`RemoteSource::ref_listing`] gives `None` for 403, 404, and 410.
+/// A static server answers 404, an ostrya server answers 403 to a client
+/// that it refuses, and another server can refuse a query that it does not
+/// know with another status of the range.
 async fn read_listing(
     source: &RemoteSource,
     refs: &RefSelector,

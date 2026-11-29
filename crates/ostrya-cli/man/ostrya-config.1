@@ -685,9 +685,14 @@ A pull and a push refuse an S3 key in a remote whose \fB\%pull\-url\fR and \fB\%
 So a remote can pull a bucket over its \fB\%https://\fR URL in \fB\%url\fR, and keep an \fB\%s3://\fR address in \fB\%push\-url\fR.
 For each S3 setting, the first source that sets it wins: the option, the key, the environment, the profile in the shared config file, and the default.
 .PP
-The key pair of a pull from an \fB\%s3://\fR address needs the permissions \fB\%s3:GetObject\fR and \fB\%s3:ListBucket\fR on the bucket.
+The key pair of a pull from an \fB\%s3://\fR address needs the permission \fB\%s3:GetObject\fR alone on the bucket.
 Without \fB\%s3:ListBucket\fR, AWS answers the read of an absent key with 403 \fB\%AccessDenied\fR in place of 404.
-The pull reads a 403 as an error, so an absent optional file, for example \fB\%summary.sig\fR or a \fB\%.commitmeta\fR object, then stops the pull.
+The pull reads a 403 for an optional file, for example \fB\%summary.sig\fR or a \fB\%.commitmeta\fR object, as an absent file, and the pull continues.
+A 403 for \fB\%config\fR stops the pull.
+A 403 for \fB\%summary.sig\fR or \fB\%summary\fR with an S3 code other than \fB\%AccessDenied\fR, for example \fB\%SignatureDoesNotMatch\fR, stops the pull too.
+A key that holds an object that the key pair cannot read is absent to the pull.
+A key pair that S3 accepts and that cannot read the bucket gets 403 \fB\%AccessDenied\fR for each key.
+A pull then stops, and \fB\%ostrya remote summary\fR and \fB\%ostrya remote refs\fR report a remote with no summary.
 The \fB\%ostree\fR command pulls a bucket repository with no signature, and reads a 403 for an optional file as an absent file.
 \fB\%ostrya\-repo\fR(5), section BUCKET REPOSITORIES, gives the bucket policy for a pull with the \fB\%ostree\fR command.
 .PP

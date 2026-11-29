@@ -44,6 +44,7 @@ use crate::object::{MAX_FILE_HEADER_SIZE, MAX_METADATA_SIZE};
 use crate::read::CommitState;
 use crate::refs::{HEADS_DIR, MIRRORS_DIR};
 use crate::related::{self, RelatedRule};
+use crate::remote::session::is_absent_status;
 use crate::remote::{Endpoint, PullSession, StreamSessionOptions};
 use crate::repo::Repo;
 use crate::repo_fs::{Publish, RootFile};
@@ -329,14 +330,28 @@ impl Repo {
     /// HTTP source percent-encodes each byte of a ref name outside the
     /// unreserved set of RFC 3986, except `/`.
     ///
+    /// The module [`pull`](mod@crate::pull) states in "Absent files" which
+    /// statuses mark a file of the remote absent. In short, a 403, a 404, and
+    /// a 410 mark an optional file absent: `summary.sig`, `summary`, a ref
+    /// file, the delta index, a superblock, a `.commitmeta`, and a parent
+    /// under [`depth`](PullOptions::depth). A 404 alone marks `config` and a
+    /// required object absent.
+    ///
     /// The remote must be an `archive` repository. The pull requests each
     /// content object as `objects/<..>.filez`, whatever the remote stores on
     /// its disk. That is the one form of a content object that an HTTP client
     /// can read: the framed, deflated payload behind its header.
     ///
     /// The pull reads `config` before the first object request. If `config`
-    /// states a different mode, the pull fails. If the remote serves no
-    /// `config`, the pull reads the remote as `archive`.
+    /// states a different mode, the pull fails. If the remote answers 404 for
+    /// `config`, the pull reads the remote as `archive`. A 403 and a 410 for
+    /// `config` stop the pull with [`Error::HttpStatus`], because the pull
+    /// reads `[core] collection-id` and `indexed-deltas` from it. So a client
+    /// that `ostrya serve` refuses gets [`Error::HttpStatus`] 403 from the
+    /// pull. Under `gpg-verify-summary=true` or `sign-verify-summary=true`,
+    /// the pull checks the summary before it reads `config`. Such a client
+    /// then gets [`Error::Signature`] with the text `summary verification is
+    /// enabled, but no summary is published`.
     ///
     /// # Commits
     ///
@@ -447,7 +462,9 @@ impl Repo {
     /// object. It requests no `.commitmeta` of an attachment that this
     /// repository holds complete, as `# Attachments` states. It stages the
     /// `.commitmeta` in the transaction when the commit object arrives, so no
-    /// `.commitmeta` stays for a parent that the remote answers 404 for.
+    /// `.commitmeta` stays for a parent that the remote does not serve. Over
+    /// HTTP, a 403, a 404, and a 410 mark a `.commitmeta` absent, and the
+    /// pull then stores no detached metadata for the commit.
     /// [`pull_local`](Repo::pull_local) states when the transaction writes it
     /// and what a failure leaves.
     ///
@@ -551,7 +568,8 @@ impl Repo {
     /// of an attachment states. Also before any part request, it verifies each
     /// inline part against the size and the checksum of its meta-entry. A
     /// superblock that the remote does not hold (a stale advertisement) is a
-    /// 404, and the pull fetches the objects loose.
+    /// 404, and the pull fetches the objects loose. A 403 and a 410 for a
+    /// superblock or a delta index have the same effect.
     ///
     /// The superblock holds the target commit, so the pull requests no
     /// `.commit`. A part that the superblock carries inline needs no request.
@@ -797,6 +815,8 @@ impl Repo {
     ///   [`PullVerify`] refuses the summary.
     /// - [`Error::Unsupported`] if the `config` of the remote states a mode
     ///   other than `archive`.
+    /// - [`Error::HttpStatus`] if the remote answers 403 or 410 for its
+    ///   `config`. A bucket repository gives [`Error::Remote`] for a 403.
     /// - [`Error::InvalidFormat`] if the `config` of the remote is not valid
     ///   UTF-8 or has no valid `[core]` group.
     /// - [`Error::InvalidFormat`] if a ref file of the remote is not valid
@@ -819,7 +839,8 @@ impl Repo {
     ///   collection-id rule.
     /// - [`Error::Pull`] if two names of the pull write one ref.
     /// - [`Error::RefNotFound`] if neither the summary nor the ref file of the
-    ///   remote names a requested ref or a name of the key `branches`.
+    ///   remote names a requested ref or a name of the key `branches`. Over
+    ///   HTTP, a 403, a 404, and a 410 for the ref file mark it absent.
     /// - [`Error::Pull`] if [`refs`](PullOptions::refs) is empty and the remote
     ///   serves no summary under `MIRROR` or with the key `pull-branches`, if
     ///   no ref of the summary matches `pull-branches` and the key `branches`
@@ -883,6 +904,8 @@ impl Repo {
     ///   content object fails a mode check.
     /// - [`Error::ObjectNotFound`] if the remote does not hold a requested
     ///   commit or an object of a tree, the tree of an attachment included.
+    ///   Over HTTP, the remote answers 404 for such an object. A 403 and a
+    ///   410 for it give [`Error::HttpStatus`], with the status and the URL.
     /// - [`Error::ChecksumMismatch`] if a fetched object does not hash to its
     ///   name, or a superblock does not hash to its advertised digest.
     /// - [`Error::Core`] if a fetched commit or the header of a content object
@@ -909,7 +932,9 @@ impl Repo {
     ///   request fails after its retries.
     /// - [`Error::Remote`] if the session of a pull over ssh fails, or if a
     ///   read of `summary.sig`, `summary`, or `config` from a bucket
-    ///   repository fails.
+    ///   repository fails. A 403 with the code `AccessDenied` for
+    ///   `summary.sig` or `summary` marks the file absent. Each other 403
+    ///   fails the read, also a 403 for `config`.
     /// - [`Error::LockTimeout`] if the wait for the repository lock or the
     ///   update lock passes `[core] lock-timeout-secs`.
     /// - [`Error::InvalidFormat`] if `state` is a symlink or is not a
@@ -1835,8 +1860,12 @@ impl Repo {
     /// overrides `overrides` of the caller.
     ///
     /// Returns the bytes of `summary` and of `summary.sig`, in this order. A
-    /// file that the remote does not serve is `None`. Each file has a cap of
-    /// 64 MiB.
+    /// file that the remote does not serve is `None`. Over HTTP, a 403, a 404,
+    /// and a 410 mark a file absent. A bucket repository marks a file absent
+    /// for a 404 that `Bucket::get` reads as an absent key, and for a 403 with
+    /// the code `AccessDenied`. So credentials that S3 accepts and that cannot
+    /// read the bucket give `(None, None)`, as a bucket with no summary does.
+    /// Each file has a cap of 64 MiB.
     ///
     /// The call reaches the remote as [`pull`](Repo::pull) does. It resolves
     /// the endpoint of `remote` with [`resolve_pull`] and `overrides`. The
@@ -1867,9 +1896,9 @@ impl Repo {
     ///   environment variable.
     /// - [`Error::FetchTooLarge`] if an HTTP response declares a file larger
     ///   than 64 MiB.
-    /// - [`Error::Fetch`], [`Error::HttpStatus`] other than 404,
-    ///   [`Error::ContentEncoded`], or [`Error::RedirectLimit`] if an HTTP
-    ///   request fails after its retries.
+    /// - [`Error::Fetch`], [`Error::HttpStatus`] other than 403, 404, and
+    ///   410, [`Error::ContentEncoded`], or [`Error::RedirectLimit`] if an
+    ///   HTTP request fails after its retries.
     /// - [`Error::Remote`] if the ssh session fails, or if a read from a
     ///   bucket repository fails.
     pub async fn remote_fetch_summary_with(
@@ -2424,7 +2453,10 @@ impl Repo {
             };
             (detached, commit_bytes)
         } else {
-            match self.fetch_remote_commit(ctx, &checksum).await? {
+            match self
+                .fetch_remote_commit(ctx, &checksum, item.optional)
+                .await?
+            {
                 (detached, Some(bytes)) => {
                     ctx.progress.metadata_fetched();
                     let bytes = Arc::new(bytes);
@@ -2663,6 +2695,12 @@ impl Repo {
     /// holds it, else from the remote. The commit object comes after it.
     /// `None` in either place is a file that the remote does not serve.
     ///
+    /// The `.commitmeta` is an optional file: over HTTP, a 403, a 404, and a
+    /// 410 mark it absent. If `optional` is `true`, the pull can do without
+    /// the commit, and the commit is an optional file too. Else a 404 alone
+    /// marks the commit absent, and a 403 and a 410 give
+    /// [`Error::HttpStatus`].
+    ///
     /// From the stream source, the two remote requests are in flight together,
     /// in the order of an HTTP pull, so the pair costs one round trip. From the
     /// HTTP source, the pull requests the commit after the `.commitmeta`
@@ -2671,11 +2709,19 @@ impl Repo {
         &self,
         ctx: &StepCtx<'_>,
         commit: &Checksum,
+        optional: bool,
     ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>)> {
         let path = object_path(commit, ObjectType::Commit);
-        let fetch = || {
-            ctx.source
-                .read_optional(&path, Priority::High, MAX_METADATA_SIZE)
+        let fetch = || async {
+            if optional {
+                ctx.source
+                    .read_optional(&path, Priority::High, MAX_METADATA_SIZE)
+                    .await
+            } else {
+                ctx.source
+                    .read_found(&path, Priority::High, MAX_METADATA_SIZE)
+                    .await
+            }
         };
         match cached_detached_metadata(ctx.sources, commit).await? {
             Some(detached) => Ok((Some(detached), fetch().await?)),
@@ -2730,7 +2776,7 @@ impl Repo {
         let path = object_path(&name.checksum, name.ty);
         let bytes = ctx
             .source
-            .read_optional(&path, Priority::High, MAX_METADATA_SIZE)
+            .read_found(&path, Priority::High, MAX_METADATA_SIZE)
             .await?
             .ok_or(Error::ObjectNotFound {
                 checksum: name.checksum,
@@ -3783,8 +3829,9 @@ pub(super) fn object_path(checksum: &Checksum, ty: ObjectType) -> String {
 /// Reads the `.commitmeta` of a commit from the first localcache source in
 /// `sources` that holds it, else from `source`, the remote.
 ///
-/// The caller writes the bytes when the commit object is here. A 404 means
-/// that the commit has none, and the copy of this repository stays as it is.
+/// The caller writes the bytes when the commit object is here. A 403, a 404,
+/// or a 410 means that the commit has none, and the copy of this repository
+/// stays as it is.
 pub(super) async fn fetch_detached_metadata(
     source: &RemoteSource,
     sources: &[Repo],
@@ -4050,16 +4097,42 @@ pub(super) fn ref_request_path(dir: &str, name: &str) -> String {
     out
 }
 
-/// Fetches a path whole, or returns `None` if the remote answers 404.
+/// Fetches an optional file whole, or returns `None` if the remote answers
+/// with a status that [`is_absent_status`] accepts: 403, 404, or 410.
 pub(crate) async fn fetch_optional(
     fetcher: &Fetcher,
     path: &str,
     priority: Priority,
     max_size: u64,
 ) -> Result<Option<Vec<u8>>> {
+    fetch_unless(fetcher, path, priority, max_size, is_absent_status).await
+}
+
+/// Fetches a file whole, or returns `None` if the remote answers 404.
+///
+/// A 403 and a 410 give [`Error::HttpStatus`]. The pull reads `config` and
+/// each object that it needs with this call.
+pub(crate) async fn fetch_found(
+    fetcher: &Fetcher,
+    path: &str,
+    priority: Priority,
+    max_size: u64,
+) -> Result<Option<Vec<u8>>> {
+    fetch_unless(fetcher, path, priority, max_size, |status| status == 404).await
+}
+
+/// Fetches a path whole, or returns `None` if the remote answers with a
+/// status for which `absent` returns `true`.
+async fn fetch_unless(
+    fetcher: &Fetcher,
+    path: &str,
+    priority: Priority,
+    max_size: u64,
+    absent: fn(u16) -> bool,
+) -> Result<Option<Vec<u8>>> {
     match fetch_whole(fetcher, path, priority, max_size).await {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(Error::HttpStatus { status: 404, .. }) => Ok(None),
+        Err(Error::HttpStatus { status, .. }) if absent(status) => Ok(None),
         Err(e) => Err(e),
     }
 }

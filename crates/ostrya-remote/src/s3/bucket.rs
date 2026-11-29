@@ -177,7 +177,8 @@ impl std::fmt::Debug for Bucket {
     }
 }
 
-/// An object that [`Bucket::get`] read whole.
+/// An object that [`Bucket::get`], [`Bucket::get_strict`], or
+/// [`Bucket::get_for_pull`] read whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Object {
@@ -454,7 +455,8 @@ impl Bucket {
     /// empty repository. A 404 whose body did not arrive is an error too,
     /// with no code. An absent key is not an error, whatever region its
     /// response names. [`get_strict`](Bucket::get_strict) reads a key by a
-    /// strict rule.
+    /// strict rule, and [`get_for_pull`](Bucket::get_for_pull) by the rule of
+    /// a pull.
     ///
     /// The bytes have the capacity of the object and one byte, if the
     /// response declares the length of the object.
@@ -489,6 +491,29 @@ impl Bucket {
     /// holds no S3 code.
     pub async fn get_strict(&self, key: &str, max_size: u64) -> Result<Option<Object>> {
         self.get_whole(key, max_size, is_no_such_key).await
+    }
+
+    /// Reads the object of `key` whole, or returns `None` if the key holds no
+    /// object, by the rule of an absent key of a pull.
+    ///
+    /// An answer that [`get`](Bucket::get) reads as an absent key is an
+    /// absent key here too. A 403 is also an absent key if its body arrived
+    /// whole and holds the code `AccessDenied`. S3 answers so for an absent
+    /// key to a caller that has no `s3:ListBucket` on the bucket, so a pull
+    /// needs `s3:GetObject` alone. A 403 with another code, for example
+    /// `SignatureDoesNotMatch` or `InvalidAccessKeyId`, is an error, so a
+    /// wrong key fails at the first read. A key that holds an object that the
+    /// credentials cannot read is also an absent key here.
+    ///
+    /// A pull reads `summary` and `summary.sig` with this call. It reads
+    /// `config` with [`get`](Bucket::get).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`get`](Bucket::get). A 403 that is not an absent key
+    /// gives [`Error::S3`] with the status 403, or [`Error::S3Region`].
+    pub async fn get_for_pull(&self, key: &str, max_size: u64) -> Result<Option<Object>> {
+        self.get_whole(key, max_size, is_absent_or_denied).await
     }
 
     /// Reads the object of `key` whole, as [`get`](Bucket::get) does, with
@@ -2227,6 +2252,21 @@ fn is_absent(status: u16, body: Option<&[u8]>) -> bool {
 }
 
 /// Returns `true` if an answer with `status` and the whole body `body`
+/// states an absent key by the rule of a pull: an answer that [`is_absent`]
+/// accepts, or a 403 whose body holds the code `AccessDenied`.
+///
+/// `body` is `None` if the body did not arrive whole. A 403 with another
+/// code, or with no code, is not an absent key.
+fn is_absent_or_denied(status: u16, body: Option<&[u8]>) -> bool {
+    is_absent(status, body)
+        || (status == 403
+            && body
+                .and_then(xml::error)
+                .and_then(|doc| doc.code)
+                .is_some_and(|code| code.trim() == "AccessDenied"))
+}
+
+/// Returns `true` if an answer with `status` and the whole body `body`
 /// states an absent key by the strict rule: a 404 whose body holds the code
 /// `NoSuchKey`.
 ///
@@ -2361,6 +2401,33 @@ mod tests {
         assert!(!is_absent(404, Some(&coded("NoSuchBucket"))));
         assert!(!is_absent(404, None));
         assert!(!is_absent(403, Some(b"")));
+    }
+
+    #[test]
+    fn an_absent_key_of_a_pull_is_also_a_403_whose_body_has_access_denied() {
+        let coded = |code: &str| format!("<Error><Code>{code}</Code></Error>").into_bytes();
+        assert!(is_absent_or_denied(403, Some(&coded("AccessDenied"))));
+        assert!(is_absent_or_denied(403, Some(&coded(" AccessDenied\n"))));
+        assert!(is_absent_or_denied(404, Some(b"")));
+        assert!(is_absent_or_denied(404, Some(b"not found")));
+        assert!(is_absent_or_denied(
+            404,
+            Some(b"<Error><Message>m</Message></Error>")
+        ));
+        assert!(is_absent_or_denied(404, Some(&coded("NoSuchKey"))));
+        assert!(!is_absent_or_denied(
+            403,
+            Some(&coded("SignatureDoesNotMatch"))
+        ));
+        assert!(!is_absent_or_denied(
+            403,
+            Some(&coded("InvalidAccessKeyId"))
+        ));
+        assert!(!is_absent_or_denied(403, Some(b"")));
+        assert!(!is_absent_or_denied(403, None));
+        assert!(!is_absent_or_denied(404, Some(&coded("NoSuchBucket"))));
+        assert!(!is_absent_or_denied(404, None));
+        assert!(!is_absent_or_denied(410, Some(&coded("AccessDenied"))));
     }
 
     #[test]

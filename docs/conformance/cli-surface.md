@@ -4793,6 +4793,41 @@ config"). No test covers the port's refusal; the code is `check_remote_mode` in
 `crates/ostrya/src/pull/http.rs` and `RepoConfig::from_keyfile` in
 `crates/ostrya/src/config.rs`.
 
+A 403 or a 410 for `config` stops the pull of the port at exit 1 with `error:
+http status <status> for <url>/config`, and the pull writes no object and no
+ref. The tool also stops at a 403 or a 410 for `config` after a summary. With
+no summary, the tool requests no `config` and pulls, and the port requests
+`config` and stops (`cli-behavior.md`, "Other statuses for a file of a pull").
+The port reads `[core] collection-id` and `indexed-deltas` from `config` in
+each pull (`../decisions.md`, "The absent-file rule of a pull";
+`ostrya::pull_http::a_403_or_410_for_config_stops_the_pull`).
+
+A pull from a remote with no summary reads a 404, a 403, and a 410 for the ref
+file `refs/heads/NAME` as an absent ref. It exits 1 with `error: ref not found:
+NAME`, and writes no object and no ref. The tool stops the pull at the same
+three statuses, at exit 1, with `error: While fetching
+<url>/refs/heads/NAME: Server returned HTTP <status>`, and writes no object and
+no ref (`cli-behavior.md`, "Other statuses for a file of a pull"). The exit
+status and the repository agree, and the message differs
+(`ostrya::pull_http::a_403_or_410_for_a_ref_file_is_an_absent_ref`,
+`ostrya-cli::cli::remote_refs_reads_a_403_or_410_summary_as_absent`).
+
+An HTTP status that stops a pull gives the message `error: http status
+<status> for <url>` in the port. The tool gives `error: While fetching <url>:
+Server returned HTTP <status>`. The two forms apply to a 403 or a 410 for
+`config`, to a 403 or a 410 for a required object, for example the root
+dirtree of a commit, and to a 401 for each file. The exit status is 1 in
+both (`cli-behavior.md`, "Other statuses for a file of a pull";
+`ostrya::pull_http::a_403_or_410_for_a_required_object_names_the_status`,
+`ostrya::pull_http::a_401_for_an_optional_file_stops_the_pull`).
+
+The port sends a request 1 time when it gets a 401, and the tool sends it 6
+times (`cli-behavior.md`, "Other statuses for a file of a pull"). The
+fetcher of the port repeats a request after a transport failure, a 408, a
+429, and a 5xx, and reads each other status as a final answer. The exit
+status and the repository agree
+(`ostrya-fetch::tests::retryable_statuses_are_classified`).
+
 The statistics line a pull prints to a pipe takes the tool's forms, words, and
 counts (`cli-behavior.md`, "CLI output formats", `pull`), and
 `--update-frequency=FREQUENCY` is read with the reader and the messages of the

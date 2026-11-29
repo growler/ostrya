@@ -50,6 +50,28 @@ const PATTERN_KEY: &str = "pattern=";
 /// the collection refs.
 const COLLECTION_KEY: &str = "collection=";
 
+/// Returns `true` if an HTTP answer with `status` marks an optional file of a
+/// pull absent: 403, 404, and 410.
+///
+/// A pull reads the optional files of a remote by this rule:
+/// `summary.sig`, `summary`, the ref listing, a ref file, the delta index, a
+/// superblock, a `.commitmeta`, and a commit that the pull can do without.
+/// A remote that keeps files from a client can answer 403 for a file that it
+/// does not hold, and a remote can answer 410 for a file that it removed.
+/// Each other status is an error, also 401.
+///
+/// ```
+/// use ostrya_remote::session::is_absent_status;
+///
+/// assert!(is_absent_status(403));
+/// assert!(is_absent_status(404));
+/// assert!(is_absent_status(410));
+/// assert!(!is_absent_status(401));
+/// ```
+pub const fn is_absent_status(status: u16) -> bool {
+    matches!(status, 403 | 404 | 410)
+}
+
 /// The session of a pull: the HTTP fetcher of a remote, or a stream session.
 ///
 /// [`connect`](PullSession::connect) opens a session to an
@@ -175,7 +197,8 @@ impl PullSession {
     ///
     /// Over HTTP, the call asks for `summary.sig` first and for `summary`
     /// second, at [`Priority::High`]. This is the order of the `ostree`
-    /// command. A 404 reply means that the remote does not serve the file.
+    /// command. A reply with a status that [`is_absent_status`] accepts, 403,
+    /// 404, or 410, means that the remote does not serve the file.
     ///
     /// Over a stream session, the two `Get` calls are in flight together, in
     /// the same order.
@@ -183,9 +206,9 @@ impl PullSession {
     /// # Errors
     ///
     /// - [`Error::Fetch`] over HTTP if a request fails after its retries, or
-    ///   if the remote answers with a status other than 200 and 404. For a
-    ///   stated length over the cap, the inner error of the fetcher is
-    ///   [`FetchTooLarge`](ostrya_fetch::Error::FetchTooLarge). For a 304
+    ///   if the remote answers with a status other than 200, 403, 404, and
+    ///   410. For a stated length over the cap, the inner error of the fetcher
+    ///   is [`FetchTooLarge`](ostrya_fetch::Error::FetchTooLarge). For a 304
     ///   reply, the inner error is [`Fetch`](ostrya_fetch::Error::Fetch).
     /// - [`Error::Io`] over HTTP if the read of a body fails and no refetch
     ///   applies. If a body grows past the cap, the kind is
@@ -261,7 +284,9 @@ impl PullSession {
     /// header fields.
     ///
     /// A 404 reply comes from a remote that serves no ref listing, for example
-    /// a static file server. The call then returns `None`.
+    /// a static file server. The call then returns `None`. A 403 and a 410
+    /// reply also give `None`, by the rule of [`is_absent_status`]. An ostrya
+    /// server answers 403 to a client that it refuses.
     ///
     /// # Busy server
     ///
@@ -273,7 +298,8 @@ impl PullSession {
     /// If the mirrors are a static mirror and a busy ostrya server:
     ///
     /// - The fetcher keeps the 404 of the static mirror from the first round,
-    ///   and asks only the busy server again.
+    ///   and asks only the busy server again. It keeps a 403 and a 410 in the
+    ///   same way.
     /// - If the busy server answers 200 in a later round, the call returns
     ///   `Some`.
     /// - The call returns `None` only if the busy server answers 503 to each
@@ -292,9 +318,9 @@ impl PullSession {
     /// - [`Error::InvalidInput`] over HTTP if the request target is longer
     ///   than 16 KiB. The call sends no request.
     /// - [`Error::Fetch`] over HTTP if a request fails after its retries, or
-    ///   if the remote answers with a status other than 200 and 404. For a
-    ///   stated length over the cap, the inner error of the fetcher is
-    ///   [`FetchTooLarge`](ostrya_fetch::Error::FetchTooLarge). For a 304
+    ///   if the remote answers with a status other than 200, 403, 404, and
+    ///   410. For a stated length over the cap, the inner error of the fetcher
+    ///   is [`FetchTooLarge`](ostrya_fetch::Error::FetchTooLarge). For a 304
     ///   reply, the inner error is [`Fetch`](ostrya_fetch::Error::Fetch).
     /// - [`Error::Fetch`] over HTTP if the server refuses the request. The
     ///   inner error is [`HttpStatus`](ostrya_fetch::Error::HttpStatus). For
@@ -461,7 +487,7 @@ fn encode(value: &str, out: &mut String) {
 }
 
 /// Fetches `request` whole under `cap` bytes, or returns `None` if the remote
-/// answers 404.
+/// answers with a status that [`is_absent_status`] accepts.
 async fn fetch_optional(
     fetcher: &Fetcher,
     request: FetchRequest<'_>,
@@ -469,7 +495,11 @@ async fn fetch_optional(
 ) -> Result<Option<Vec<u8>>> {
     match fetch_whole(fetcher, request, cap).await {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(Error::Fetch(ostrya_fetch::Error::HttpStatus { status: 404, .. })) => Ok(None),
+        Err(Error::Fetch(ostrya_fetch::Error::HttpStatus { status, .. }))
+            if is_absent_status(status) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
 }
@@ -560,6 +590,18 @@ async fn read_whole<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 403, 404, and 410 mark an optional file absent. Each other status is
+    /// an error.
+    #[test]
+    fn the_absent_statuses_are_403_404_and_410() {
+        for status in [403, 404, 410] {
+            assert!(is_absent_status(status), "{status}");
+        }
+        for status in [200, 304, 400, 401, 405, 408, 429, 500, 503] {
+            assert!(!is_absent_status(status), "{status}");
+        }
+    }
 
     /// A body with no stated length grows the buffer by doubling, and the
     /// capacity stops at the cap.

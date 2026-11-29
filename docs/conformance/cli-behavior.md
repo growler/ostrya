@@ -1049,6 +1049,49 @@ an `Authorization` header, and the tool requests no key under
 `extensions/`. The request path holds each `+` of a modified base64
 checksum as `+`, with no percent-encoding.
 
+#### Other statuses for a file of a pull
+
+These records come from libostree 2026.1 on the NixOS development host,
+observed on 2026-11-29. The server is a static HTTP server that answers a
+set status for the paths of each case. The remote is an `archive`
+repository that the tool built, with the ref `test/main` at a commit C2
+whose parent is C1, no detached metadata, and no static delta. A case "with
+a summary" also has the summary of `summary -u`. A case "with no summary"
+answers 404 for `summary` and `summary.sig`, unless the case names another
+status for them. The client is a `bare-user` repository that pulls
+`test/main`.
+
+- A 410 for `summary.sig`, for the delta index, or for
+  `objects/<C2>.commitmeta`, with a summary, one at a time and all three
+  together: the pull sends the requests of "Request order with a summary",
+  and exits 0.
+- A 410 for `summary`, for the superblock, or for the `.commitmeta`, with
+  no summary, one at a time and all together with a 410 for `summary.sig`:
+  the pull fetches `refs/heads/test/main` in place of the summary, sends
+  the requests of "Request order with no summary", and exits 0.
+- A 410 for `config`, with a summary: the pull requests `summary.sig`,
+  `summary`, and `config`, and no request follows. It exits 1 with `error:
+  While fetching <url>/config: Server returned HTTP 410`.
+- A 403 for `config`, with no summary: the pull requests no `config` ("The
+  remote config"), and exits 0.
+- A 404, a 403, or a 410 for `refs/heads/test/main`, with no summary: no
+  request follows. The pull exits 1 with `error: While fetching
+  <url>/refs/heads/test/main: Server returned HTTP <status>`, and writes no
+  object and no ref.
+- `--depth=1`, with a summary, and a 404, a 403, or a 410 for
+  `objects/<C1>.commit`: the pull requests `objects/<C1>.commitmeta`, which
+  answers 404, and then `objects/<C1>.commit`. It fetches no object of the
+  tree of C1, writes the ref at C2, writes no `.commitpartial` marker, and
+  exits 0.
+- A 403 or a 410 for the root dirtree of C2: the pull exits 1 with `error:
+  While fetching <url>/objects/<..>.dirtree: Server returned HTTP
+  <status>`. It writes no ref and keeps `state/<C2>.commitpartial`.
+- A 401 for `summary.sig`, for `summary` with a 404 for `summary.sig`, or
+  for the `.commitmeta`: the pull exits 1 with `error: While fetching
+  <url>/<path>: Server returned HTTP 401`.
+- The tool sends a request 6 times when it gets a 401 or a 500, and 1 time
+  when it gets a 403, a 404, or a 410.
+
 #### Content objects in an archive destination
 
 A pull from an archive remote into an archive repository stores each `.filez`
@@ -1227,6 +1270,16 @@ in the same way. Where the remote holds no `summary.sig`, the pull writes
 `<repo>/summary` alone. Then a `<repo>/summary.sig` that an earlier pull wrote
 stays as it is. A mirror pull of named refs writes neither file, and a plain
 pull writes neither file.
+
+A mirror pull with no ref makes no ref-binding check for a ref of the
+summary. The source of this record has the summary of `summary -u`, which
+lists the alias `test/alias` of `test/main` at a commit whose
+`ostree.ref-binding` is `['test/main']`. `pull --mirror origin` writes
+`refs/heads/test/alias` at exit 0, over HTTP into an `archive` client and
+over `file://` into a `bare-user` client. `pull --mirror origin test/alias`
+exits 1 with `error: Commit <c>: Commit has no requested ref ‘test/alias’
+in ref binding metadata (‘test/main’)`. Observed with libostree 2026.1 on
+2026-11-29.
 
 A repeat pull of an unchanged ref fetches `summary.sig`, `summary`, `config`,
 the delta index, and `.commitmeta` again, and then stops. Into an `archive`
@@ -2439,6 +2492,103 @@ exits 0 and reports `1 partial commits not verified`. `show <X>` exits 0.
 `ls <X> /` exits 1 with `error: No such metadata object <checksum>.dirtree`.
 
 `cli-surface.md`, "P2", `pull` and `pull-local`, records the port side.
+
+### Pull from a `file://` remote
+
+These records come from libostree 2026.1 on the NixOS development host,
+observed on 2026-11-29. The source is an `archive` repository that the tool
+built. Its ref `test/main` is at a commit C2 whose parent is C1, and its
+ref `test/other` is at a third commit. The tree of C2 is `/top`, `/a/f1`,
+`/a/g`, `/b/f2`, `/b/n`, `/sub/z`, and `/sub/x/y`. Each directory has its
+own mode, so each directory has its own dirmeta. The client is a
+`bare-user` repository with the remote `origin` at the `file://` address of
+the source, `gpg-verify=false`, and `gpg-verify-summary=false`.
+"Checksum verification", "Rules common to the verification axes", "Ref
+list and mirror pulls", and "The statistics line" hold other records of a
+`file://` remote.
+
+#### The refs of a `file://` pull
+
+- With a summary, the pull takes the commit of each ref from the summary.
+  A source whose summary lists C2 for `test/main`, and whose ref file names
+  a newer commit C3, gives `origin:test/main` at C2. `remote refs -r
+  origin` lists C2.
+- With a summary that does not list the ref, the pull exits 1 with `error:
+  No such branch 'test/new' in repository summary`, and writes no ref. The
+  same source over HTTP gives the same refusal, after the requests
+  `summary.sig`, `summary`, and `config`.
+- With no summary, the pull reads the ref file.
+- `pull origin` with no ref and no `branches` key exits 1 with `error: No
+  configured branches for remote origin`. With `branches=test/main;
+  test/other;`, the pull writes `origin:test/main` and `origin:test/other`.
+- `pull --mirror origin` with no ref, with a summary, writes
+  `refs/heads/test/main` and `refs/heads/test/other`, and copies the
+  summary byte for byte. With no summary, it exits 1 with `error: Fetching
+  all refs was requested in mirror mode, but remote repository does not
+  have a summary`.
+- An alias: `refs/heads/test/alias` of the source is a symlink to
+  `../test/main`. A pull of `test/alias` reads the commit of `test/main`,
+  with a summary and with no summary. If the commit has no
+  `ostree.ref-binding`, the pull writes `refs/remotes/origin/test/alias` as
+  a regular file that names the commit. If the `ostree.ref-binding` of the
+  commit is `['test/main']`, the pull exits 1 with `error: Commit <C2>:
+  Commit has no requested ref ‘test/alias’ in ref binding metadata
+  (‘test/main’)`. It keeps `state/<C2>.commitpartial` and writes no ref. A
+  pull of the same alias over HTTP gives the same refusal.
+- `-T` refuses a commit that is older than the commit of the current ref:
+  `error: Upgrade target revision '<C1>' with timestamp 'Thu 01 Jan 2026
+  00:00:00 UTC' is chronologically older than current revision '<C2>' with
+  timestamp 'Fri 02 Jan 2026 00:00:00 UTC'; use --allow-downgrade to
+  permit`. Without `-T`, the pull moves the ref to the older commit at exit
+  0.
+- A source in `bare` mode and a source in `bare-user-only` mode pull at
+  exit 0, with the line of an `archive` source. Not observed: a source in
+  `bare-split-xattrs` mode, because `commit` into it failed for uid 1000.
+- `remote refs origin` and `remote summary origin` of a source with a
+  summary give the reports of an HTTP remote. With no summary, `remote
+  refs` exits 1 with `error: Remote refs not available; server has no
+  summary file`, and `remote summary` exits 1 with `error: Remote server
+  has no summary file`.
+- `pull-local SRC test/main` reads the summary of the source in the same
+  way. A stale summary gives the commit of the summary, and a ref that the
+  summary does not list gives `error: No such branch 'test/new' in
+  repository summary`. `pull-local SRC` with no ref takes each ref of
+  `refs/heads` of the source and reads each one from the summary, so the
+  same unlisted ref fails the run. `pull-local SRC test/main^` exits 1 with
+  `error: Invalid ref name test/main^`.
+
+#### The subpath over `file://`
+
+`pull --subpath` from a `file://` remote imports the objects that "The
+subpath option" states:
+
+- `/a`: the commit, the root dirtree and dirmeta, the `a` dirtree and
+  dirmeta, `/a/f1`, and `/a/g`.
+- `/a` and `/sub/x`: the objects of `/a`, the `sub` dirtree and dirmeta,
+  the `sub/x` dirtree and dirmeta, and `/sub/x/y`. `/sub/z` stays out.
+- `/sub/x`: the commit, the root, `sub`, `sub/x`, and `/sub/x/y`.
+- `/nonexist`: the commit and the root dirtree and dirmeta.
+
+A pull over HTTP of `/a` and `/sub/x`, and of `/sub/x`, fetches the same
+objects.
+
+The markers and the other objects:
+
+- A subpath pull of a commit that the client does not hold complete writes
+  `state/<C2>.commitpartial`. A second subpath pull keeps it. A later pull
+  with no subpath imports the other objects and removes it.
+- A subpath pull of a commit that the client holds complete imports no
+  object and writes no marker.
+- `--depth=1 --subpath=/a` imports C1 and C2, the root and `a` of each, and
+  the files of each `a`. It writes the markers of C1 and C2.
+- The pull imports the `.commitmeta` of the commit under `--subpath` and
+  under `--commit-metadata-only`.
+- `--commit-metadata-only` imports the commit and its `.commitmeta`, and
+  writes the marker. A later `--subpath=/b` imports the root and `b`. A
+  later pull with no subpath imports the rest and removes the marker.
+- Into an `archive` client, `--subpath=/a` imports the same objects.
+- `--subpath=a` ends the tool on the assertion of "The subpath option"
+  (`SIGABRT`, exit 134). The tool writes nothing.
 
 ## The fsync vocabulary
 
@@ -5381,12 +5531,22 @@ line for each ref that the summary lists, in the order of the summary.
 that publishes no summary reports `error: Remote refs not available; server has
 no summary file` at exit 1.
 
+Over HTTP, observed with libostree 2026.1 on 2026-11-29: a 403 or a 410 for
+`summary` gives the error of a remote with no summary. A 403 for
+`summary.sig` reads as absent, and the command lists the refs at exit 0.
+
 #### `remote summary`
 
 `remote summary NAME` fetches the same summary and reports it. It takes the
 reading options `--raw`, `--list-metadata-keys`, and `--print-metadata-key=KEY`
 of `summary` (`summary`, "The reading options"). A remote that publishes no
 summary reports `error: Remote server has no summary file`.
+
+Over HTTP, observed with libostree 2026.1 on 2026-11-29: a 403 or a 410 for
+`summary` gives the error of a remote with no summary. A 410 for
+`summary.sig` reads as absent, and the command prints the report at exit 0.
+A 401 for `summary.sig` exits 1 with `error: While fetching
+<url>/summary.sig: Server returned HTTP 401`.
 
 The default report prints each ref of field 0, then the refs of each
 collection that `ostree.summary.collection-map` lists, then the global
@@ -7824,6 +7984,23 @@ prints these lines:
   written` into `bare-user`.
 - from `bare-user`: `0 bytes content written` into `bare-user`, and `3.0 kB
   content written` into `bare` and into `archive`.
+
+A pull from a `file://` remote prints the line of `pull-local`. These
+lines come from the source of "Pull from a `file://` remote", observed on
+2026-11-29:
+
+- `M` counts the commit, dirtree, and dirmeta objects that the pull
+  imports, and no `.commitmeta`. A pull of a commit with a `.commitmeta`
+  and a pull of a commit with none both print `11 metadata, 7 content
+  objects imported; 24 bytes content written` for the same tree.
+  `pull-local` prints the same line.
+- A pull that imports no object prints `0 metadata, 0 content objects
+  imported; 0 bytes content written`.
+- `--require-static-deltas` reads the source as a fetch, as `pull-local
+  --require-static-deltas` does. A from-scratch delta of one part prints
+  `1 delta parts, 2 loose fetched; 1 KiB transferred in 0 seconds; 0 bytes
+  content written`. A source with a summary and no delta gives `error:
+  Static deltas required, but none found for test/main to <C2>` at exit 1.
 
 #### The pull progress line
 

@@ -2202,21 +2202,24 @@ enum RemoteCommand {
     ///
     /// The command fetches the summary of the remote over HTTP or ssh, as a
     /// pull does. From an `s3://` address in `pull-url`, it reads the summary
-    /// of the bucket repository with signed requests. It prints one
-    /// `NAME:REF` line for each ref, in the order of the summary. It does not
-    /// verify the signature of the summary. If the remote has no summary
-    /// file, the command fails. A push to a bucket repository writes no
-    /// summary, and `ostrya remote summary -u` writes it.
+    /// of the bucket repository with signed requests. From a `file://`
+    /// address, it reads the summary of the local repository at the path
+    /// through the file system. It prints one `NAME:REF` line for each ref,
+    /// in the order of the summary. It does not verify the signature of the
+    /// summary. If the remote has no summary file, the command fails. A push
+    /// to a bucket repository writes no summary, and
+    /// `ostrya remote summary -u` writes it.
     Refs(RemoteRefsArgs),
     /// Report the summary of a remote, or write the summary of a bucket
     /// repository.
     ///
     /// The command fetches the summary of the remote over HTTP or ssh, as a
     /// pull does. From an `s3://` address in `pull-url`, it reads the summary
-    /// of the bucket repository with signed requests. It does not verify the
-    /// signature of the summary. If the remote has no summary file, the
-    /// command fails. A push to a bucket repository writes no summary, and
-    /// -u writes it.
+    /// of the bucket repository with signed requests. From a `file://`
+    /// address, it reads the summary of the local repository at the path
+    /// through the file system. It does not verify the signature of the
+    /// summary. If the remote has no summary file, the command fails. A push
+    /// to a bucket repository writes no summary, and -u writes it.
     ///
     /// The default report gives each ref with its commit size, its commit
     /// checksum, and its metadata. The global metadata of the summary follows
@@ -4017,8 +4020,8 @@ impl S3AccessArgs {
     ///
     /// If an option is set and the address of the pull is an HTTP, an ssh, or
     /// a valid `file://` address, the process exits with an error that names
-    /// the option. An address that the resolver refuses keeps the options, so
-    /// that the resolver states its refusal.
+    /// the option. An address that the address rules refuse keeps the
+    /// options, so that the resolver states its refusal.
     fn pull_overrides(
         self,
         repo: &Repo,

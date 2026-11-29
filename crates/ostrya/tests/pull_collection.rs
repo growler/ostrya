@@ -1744,6 +1744,31 @@ fn a_file_path_with_no_repository_skips_the_remote() {
     });
 }
 
+/// The probe of a local candidate reads no remotes directory of the source.
+/// A malformed `.conf` file in the remotes directory that the config of the
+/// source names fails nothing, and the pull takes the ref from the source.
+#[test]
+fn a_file_remote_reads_no_remotes_directory_of_the_source() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-remotes-dir");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        let tip = commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+        name_malformed_remotes_dir(dir.path(), "a");
+        let err = Repo::open(&dir.path().join("a")).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m.contains("x.conf")),
+            "{err:?}"
+        );
+        let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
+
+        let (opts, events) = options(&[REF]);
+        let pulled = dest.pull_collection(ID, &["a"], opts).await.unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(pulled.refs[0].remote, "a");
+        assert_eq!(mirror(&dest, REF).await, Some(tip));
+    });
+}
+
 /// The client groups of a local source do not apply: a `file://` pull reads
 /// a ref that no group of the source lets a client read.
 #[test]
@@ -2469,8 +2494,7 @@ fn a_file_remote_with_signature_keys_hashes_each_imported_object() {
     });
 }
 
-/// A pull of one remote and the fetch of its summary still refuse a
-/// `file://` address: the fetcher reads `http` and `https` alone.
+/// A pull of one remote refuses a `file://` address, and writes nothing.
 #[test]
 fn a_pull_from_one_remote_refuses_a_file_address() {
     block_on(async {
@@ -2485,10 +2509,218 @@ fn a_pull_from_one_remote_refuses_a_file_address() {
             ..PullOptions::default()
         };
         let err = dest.pull("a", opts).await.unwrap_err();
-        assert!(err.to_string().contains("fetch url scheme file"), "{err:?}");
-        let err = dest.remote_fetch_summary("a").await.unwrap_err();
-        assert!(err.to_string().contains("fetch url scheme file"), "{err:?}");
+        assert!(
+            matches!(
+                &err,
+                Error::Unsupported(m) if m == "the pull address of remote 'a' is a local \
+                    repository, and a pull of one remote does not read a local repository"
+            ),
+            "{err:?}"
+        );
         assert_nothing_written(&dest).await;
+    });
+}
+
+/// The fetch of the summary of a `file://` remote reads `summary` and
+/// `summary.sig` of the local repository through the file system. An absent
+/// file is `None`. A path with no repository gives the error of the open.
+#[test]
+fn remote_fetch_summary_reads_a_file_remote() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-summary-fetch");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+        summarize(&a).await;
+        create(dir.path(), "b", Some(ID)).await;
+        let dest = dest(
+            dir.path(),
+            None,
+            &[
+                ("a", &file_url(dir.path(), "a"), ""),
+                ("b", &file_url(dir.path(), "b"), ""),
+                ("none", &file_url(dir.path(), "none"), ""),
+            ],
+        )
+        .await;
+
+        let summary = std::fs::read(dir.path().join("a/summary")).unwrap();
+        assert_eq!(
+            dest.remote_fetch_summary("a").await.unwrap(),
+            (Some(summary.clone()), None)
+        );
+        let signer = Ed25519Signer::from_base64(SECRET_B64).unwrap();
+        a.sign_summary(&signer).await.unwrap();
+        let signature = std::fs::read(dir.path().join("a/summary.sig")).unwrap();
+        assert_eq!(
+            dest.remote_fetch_summary("a").await.unwrap(),
+            (Some(summary), Some(signature))
+        );
+        assert_eq!(dest.remote_fetch_summary("b").await.unwrap(), (None, None));
+        let err = dest.remote_fetch_summary("none").await.unwrap_err();
+        let open = Repo::open(&dir.path().join("none")).await.unwrap_err();
+        assert_eq!(err.to_string(), open.to_string());
+        assert_nothing_written(&dest).await;
+    });
+}
+
+/// Makes the config of the repository at `dir/name` name the remotes
+/// directory `dir/name-remotes`, which holds a malformed `.conf` file. An
+/// open that reads the remotes directory then fails.
+fn name_malformed_remotes_dir(dir: &Path, name: &str) {
+    let remotes = dir.join(format!("{name}-remotes"));
+    std::fs::create_dir(&remotes).unwrap();
+    std::fs::write(remotes.join("x.conf"), "[remote \"x\"\n").unwrap();
+    let config = dir.join(name).join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[ex-ostrya]\nremotes-config-dir={}\n",
+        remotes.display()
+    ));
+    std::fs::write(&config, text).unwrap();
+}
+
+/// The fetch of the summary of a `file://` remote reads no remotes
+/// directory of the source. A malformed `.conf` file in the remotes
+/// directory that the config of the source names fails nothing.
+#[test]
+fn remote_fetch_summary_reads_no_remotes_directory_of_the_source() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-summary-remotes-dir");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+        summarize(&a).await;
+        name_malformed_remotes_dir(dir.path(), "a");
+        let err = Repo::open(&dir.path().join("a")).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m.contains("x.conf")),
+            "{err:?}"
+        );
+        let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
+
+        let summary = std::fs::read(dir.path().join("a/summary")).unwrap();
+        assert_eq!(
+            dest.remote_fetch_summary("a").await.unwrap(),
+            (Some(summary), None)
+        );
+    });
+}
+
+/// The fetch of the summary of a `file://` remote refuses a `summary` or a
+/// `summary.sig` that is a symlink, a FIFO, a directory, or a file larger
+/// than 64 MiB. The read of a FIFO does not block.
+#[test]
+fn remote_fetch_summary_of_a_file_remote_refuses_a_file_that_is_not_a_summary() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-summary-refused");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+        summarize(&a).await;
+        let target = dir.path().join("summary-copy");
+        std::fs::copy(dir.path().join("a/summary"), &target).unwrap();
+        let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
+        let cap = 64 * 1024 * 1024;
+
+        for name in ["summary", "summary.sig"] {
+            let path = dir.path().join("a").join(name);
+            for kind in ["symlink", "fifo", "directory", "large"] {
+                let _ = std::fs::remove_file(&path);
+                let reason = match kind {
+                    "symlink" => {
+                        std::os::unix::fs::symlink(&target, &path).unwrap();
+                        "passes through a symlink; ostrya refuses a symlink in the repository"
+                            .to_owned()
+                    }
+                    "fifo" => {
+                        rustix::fs::mknodat(
+                            rustix::fs::CWD,
+                            &path,
+                            rustix::fs::FileType::Fifo,
+                            rustix::fs::Mode::from_raw_mode(0o644),
+                            0,
+                        )
+                        .unwrap();
+                        "is not a regular file".to_owned()
+                    }
+                    "directory" => {
+                        std::fs::create_dir(&path).unwrap();
+                        "is not a regular file".to_owned()
+                    }
+                    _ => {
+                        let file = std::fs::File::create(&path).unwrap();
+                        file.set_len(cap + 1).unwrap();
+                        format!("is larger than its cap of {cap} bytes")
+                    }
+                };
+                let err = dest.remote_fetch_summary("a").await.unwrap_err();
+                assert!(
+                    matches!(&err, Error::InvalidFormat(m) if *m == format!("{name} {reason}")),
+                    "{name} {kind}: {err:?}"
+                );
+                if kind == "directory" {
+                    std::fs::remove_dir(&path).unwrap();
+                }
+            }
+            std::fs::remove_file(&path).unwrap();
+            if name == "summary" {
+                std::fs::copy(&target, &path).unwrap();
+            }
+        }
+        assert_nothing_written(&dest).await;
+    });
+}
+
+/// The fetch of the summary of a `file://` remote refuses each field of the
+/// caller that applies to another transport or to a push, before it opens
+/// the path.
+#[test]
+fn remote_fetch_summary_of_a_file_remote_refuses_the_fields_of_another_transport() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-summary-fields");
+        let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
+        let d = EndpointOverrides::default;
+        for (name, o) in [
+            (
+                "push-token-file",
+                EndpointOverrides {
+                    push_token_file: Some("/nowhere/token".into()),
+                    ..d()
+                },
+            ),
+            (
+                "http-header",
+                EndpointOverrides {
+                    http_headers: vec![("X-A".to_owned(), "b".to_owned())],
+                    ..d()
+                },
+            ),
+            (
+                "tls-ca-path",
+                EndpointOverrides {
+                    tls_ca_path: Some("/nowhere/ca.pem".into()),
+                    ..d()
+                },
+            ),
+            (
+                "s3-region",
+                EndpointOverrides {
+                    s3_region: Some("eu-west-1".to_owned()),
+                    ..d()
+                },
+            ),
+            (
+                "ssh-command",
+                EndpointOverrides {
+                    ssh_command: Some(vec!["ssh".to_owned()]),
+                    ..d()
+                },
+            ),
+        ] {
+            let err = dest.remote_fetch_summary_with("a", o).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidInput(m) if m.starts_with(&format!("{name} applies to "))),
+                "{name}: {err:?}"
+            );
+        }
     });
 }
 

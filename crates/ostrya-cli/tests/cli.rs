@@ -20080,6 +20080,145 @@ fn remote_refs_and_summary_match_the_tool() {
     }
 }
 
+/// `remote refs` and `remote summary` read the summary of a remote at a
+/// `file://` address from the local repository at the path. A repository
+/// with no summary gives the refusal of a remote with no summary.
+#[test]
+fn remote_refs_and_summary_read_a_file_remote() {
+    let tmp = TmpDir::new("remote-file");
+    let base = tmp.path();
+    let remote = build_remote(base, "remote");
+    let bare = build_dest(base, "bare-remote");
+    let (port, tool) = create_repo_pair(base, RepoMode::Archive);
+    for repo in [&port, &tool] {
+        configure_remote(
+            repo,
+            &format!("file://{}", remote.display()),
+            "gpg-verify=false\n",
+        );
+        let config = repo.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "\n[remote \"nosummary\"]\nurl=file://{}\ngpg-verify=false\n",
+            bare.display()
+        ));
+        std::fs::write(&config, text).unwrap();
+    }
+    let env = &[("TZ", "UTC")];
+    let port_run = |args: &[&str]| {
+        let repo_arg = format!("--repo={}", port.display());
+        let mut all = vec![repo_arg.as_str()];
+        all.extend_from_slice(args);
+        ostrya(&all, None, env)
+    };
+    assert_eq!(
+        port_run(&["remote", "refs", "origin"])
+            .ok()
+            .stdout_trimmed(),
+        format!("origin:{BRANCH}")
+    );
+    assert_eq!(
+        port_run(&["remote", "refs", "origin", "-r"])
+            .ok()
+            .stdout_trimmed(),
+        format!("origin:{BRANCH}\t{COMMIT}")
+    );
+    for args in [
+        vec!["remote", "summary", "origin"],
+        vec!["remote", "summary", "origin", "--raw"],
+        vec!["remote", "summary", "origin", "--list-metadata-keys"],
+    ] {
+        port_run(&args).ok();
+    }
+    for (args, message) in [
+        (
+            vec!["remote", "refs", "nosummary"],
+            "error: Remote refs not available; server has no summary file\n",
+        ),
+        (
+            vec!["remote", "summary", "nosummary"],
+            "error: Remote server has no summary file\n",
+        ),
+    ] {
+        assert_eq!(
+            code_and_stderr(&port_run(&args)),
+            (Some(1), message.to_owned()),
+            "{args:?}"
+        );
+    }
+
+    if !ostree_available() {
+        return;
+    }
+    for args in [
+        vec!["remote", "refs", "origin"],
+        vec!["remote", "refs", "origin", "-r"],
+        vec!["remote", "summary", "origin"],
+        vec!["remote", "summary", "origin", "--raw"],
+        vec!["remote", "summary", "origin", "--list-metadata-keys"],
+        vec![
+            "remote",
+            "summary",
+            "origin",
+            "--print-metadata-key=ostree.summary.mode",
+        ],
+        vec!["remote", "refs", "nosummary"],
+        vec!["remote", "summary", "nosummary"],
+    ] {
+        let (port_run, tool_run) = run_remote_both(&port, &tool, &args, env);
+        assert_runs_agree(&port_run, &tool_run, &args.join(" "));
+    }
+}
+
+/// `remote summary` refuses a malformed `file:` address in `url` and in
+/// `pull-url`, and an S3 key in a remote at a `file://` address. The path
+/// holds no repository, so each refusal comes before the open. The unit
+/// tests of the address rules cover each malformed form.
+#[test]
+fn remote_summary_refuses_a_malformed_file_address() {
+    let tmp = TmpDir::new("remote-file-refusals");
+    let base = tmp.path();
+    let repo = build_dest(base, "repo");
+    let path = base.join("absent");
+    let p = path.display();
+    let message = |address: &str, reason: &str| {
+        format!(
+            "remote 'origin': the file address '{address}' {reason}; a local repository is \
+             file:// followed by an absolute path"
+        )
+    };
+    let host = format!("file://localhost{p}");
+    let no_slashes = format!("file:{p}");
+    let cases = [
+        (format!("url={host}\n"), message(&host, "names a host")),
+        (
+            format!("pull-url={no_slashes}\nurl=https://example.invalid/r\n"),
+            message(&no_slashes, "does not start with file://"),
+        ),
+        (
+            format!("url=file://{p}\ns3-region=eu-west-1\n"),
+            "remote 'origin': s3-region applies to an s3:// address, and neither pull-url nor \
+             push-url holds one"
+                .to_owned(),
+        ),
+    ];
+    let repo_arg = format!("--repo={}", repo.display());
+    for (keys, message) in cases {
+        let config = repo.join("config");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let kept = text
+            .split("\n[remote \"origin\"]")
+            .next()
+            .unwrap()
+            .to_owned();
+        std::fs::write(&config, format!("{kept}\n[remote \"origin\"]\n{keys}")).unwrap();
+        let run = ostrya(&[&repo_arg, "remote", "summary", "origin"], None, &[]);
+        let (code, stderr) = code_and_stderr(&run);
+        assert_eq!(code, Some(1), "{keys}: {stderr}");
+        assert!(stderr.contains(&message), "{keys}: {stderr}");
+    }
+}
+
 /// `remote gpg-import` writes a keyring that the `ostree` command reads, and
 /// reads a keyring that `ostree` wrote. It counts the added keys as `ostree`
 /// counts them. The key that it imports verifies a commit signed with that key.

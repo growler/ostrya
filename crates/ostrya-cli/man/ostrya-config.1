@@ -554,8 +554,9 @@ A value whose first five bytes are \fB\%file:\fR, in ASCII letters of either cas
 Each pull refuses such a value with no \fB\%//\fR after \fB\%file:\fR, with a host part (\fB\%localhost\fR too), with an empty path, or with \fB\%%\fR, \fB\%?\fR, or \fB\%#\fR in the path.
 The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url\fR.
 \fB\%ostrya pull \-\-collection\fR reads a valid value as a local repository, and takes the path as written.
-The command ignores the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
-Each other pull gives the value to the HTTP client, which refuses a scheme other than \fB\%http\fR and \fB\%https\fR.
+\fB\%ostrya remote refs\fR and \fB\%ostrya remote summary\fR read the summary of the local repository at the path.
+The commands ignore the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
+\fB\%ostrya pull\fR without \fB\%\-\-collection\fR refuses a valid value.
 A remote that the \fB\%ostree\fR tool also reads must keep an HTTP \fB\%url\fR.
 .TP
 \fB\%push\-url\fR (string)

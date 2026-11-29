@@ -843,7 +843,9 @@ pub struct PullOptions {
     /// directory, and a relative path of a remote key is relative to the
     /// repository root or to the remotes directory, as
     /// [`config::remote`](crate::config::remote#paths) states. `resolve_pull` refuses the push fields `push_token_file`
-    /// and `push_user` with [`Error::InvalidInput`]. The default value
+    /// and `push_user` with [`Error::InvalidInput`]. For a remote at a
+    /// `file://` address, [`Repo::pull`] does not call `resolve_pull`, and
+    /// refuses the local repository. The default value
     /// overrides nothing, and the pull defaults then apply: 5 retries, 8
     /// requests in flight, and a low speed limit of 1000 bytes per second for
     /// 30 seconds.

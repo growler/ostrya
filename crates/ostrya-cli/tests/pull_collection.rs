@@ -787,7 +787,10 @@ fn a_file_candidate_is_a_local_repository() {
     let out = ostrya(&client, &["pull", "a", REF]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("fetch url scheme file"),
+        stderr(&out).contains(
+            "the pull address of remote 'a' is a local repository, and a pull of one remote \
+             does not read a local repository"
+        ),
         "{}",
         stderr(&out)
     );

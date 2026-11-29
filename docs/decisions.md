@@ -3528,13 +3528,13 @@ because each writer takes the same address and the same refusals.
 
 `endpoint::pull_address_is_s3` tells if the pull address of a remote,
 `--url`, else `pull-url`, else `url`, is `s3://`, an HTTP, an ssh, or a
-valid `file://` address, or an address that `resolve_pull` refuses, with
+valid `file://` address, or an address that the address rules refuse, with
 no file and no environment. The command refuses
 `--allow-cleartext-credentials` and the four `--s3-*` options of `pull`,
 `remote refs`, and `remote summary` when the address is an HTTP, an ssh, or
 a valid `file://` address, with the name of the option. For an address that
-`resolve_pull` refuses, the command passes the options on, and
-`resolve_pull` states its refusal. A refusal of the options for such an
+the address rules refuse, the command passes the options on, and the
+resolver states its refusal. A refusal of the options for such an
 address was rejected: its message hides the real refusal, for example an
 `s3://` address in `url` or a remote that the config does not describe.
 `Repo::remote_fetch_summary_with` takes the overrides of the caller, so
@@ -4857,6 +4857,46 @@ These alternatives were rejected:
   binding is a binding. The presence test of the ref binding check refuses a
   value of the same shape.
 
+## The origin of a pull
+
+The origin of a pull is the place that the pull reads: a local repository,
+an HTTP address, an ssh address, or an `s3://` address. One crate-internal
+resolver, `resolve_origin`, gives the origin of a remote. It runs
+`local_pull_path`, and gives the path of a local repository for a `file:`
+address. For each other address, it runs `resolve_pull`, and gives the
+endpoint. `Repo::pull`, `Repo::remote_fetch_summary_with`, and the
+candidates of `Repo::pull_collection` call this resolver. The rules:
+
+- `resolve_pull` refuses a valid `file://` address with `Error::Pull`
+  before it reads a file, because a local repository has no endpoint. The
+  message names the remote, and does not show the address.
+- `endpoint::pull_address_is_s3` gives `Some(false)` for a valid `file://`
+  address.
+- `Repo::remote_fetch_summary_with` opens the local repository in the
+  strict open mode of `Repo::open_at_strict`, and reads `summary.sig` and
+  then `summary` at its root through the file system, with the cap of the
+  summary. The open reads `config` and opens `objects`, and reads no remotes
+  directory of the source. So a malformed `.conf` file in a remotes
+  directory that the config of the source names fails nothing, and the
+  config of the source cannot make the open read another directory. An
+  absent file is `None`. So `ostrya remote refs` and `ostrya remote
+  summary` read a remote at a `file://` address. The call does not check
+  the signature, as over HTTP.
+- The candidates of `Repo::pull_collection` take the same resolver, so a
+  `file://` candidate is a local candidate ("The local candidate of a
+  collection pull").
+- `Repo::pull` refuses a local repository with `Error::Unsupported`.
+
+These alternatives were rejected:
+
+- An `Endpoint::Local` variant in the public `Endpoint`. A local repository
+  has no session, and each consumer of `Endpoint` then needs an arm that
+  refuses it.
+- A test of the address in each caller. The rule then has a copy in each
+  caller.
+- A `file://` scheme in the HTTP client. "The local candidate of a
+  collection pull" states the reason.
+
 ## The local candidate of a collection pull
 
 `Repo::pull_collection` takes a remote whose `pull-url`, or else `url`, is a
@@ -4865,11 +4905,13 @@ These alternatives were rejected:
 - The address is `file://` followed by an absolute path, taken as written.
   A host part (`localhost` too), an empty path, and `%`, `?`, or `#` in the
   path are config errors, which stop the pull before its first request.
-- The probe opens the repository at the path, and reads the refs of the
-  collection with the rule of `Repo::list_collection_refs_in`. The timestamp
-  of each ref is the timestamp of the commit that the probe pins. Under a
-  summary policy, the probe reads the refs and their timestamps from the
-  verified summary of the source, as over HTTP.
+- The probe opens the repository at the path in the strict open mode of
+  `Repo::open_at_strict`, and reads the refs of the collection with the rule
+  of `Repo::list_collection_refs_in`. The open reads no remotes directory of
+  the source, as for the fetch of a summary ("The origin of a pull"). The
+  timestamp of each ref is the timestamp of the commit that the probe pins.
+  Under a summary policy, the probe reads the refs and their timestamps from
+  the verified summary of the source, as over HTTP.
 - `Repo::list_collection_refs_in` reads under one `ReadAccess`: an
   anonymous client under the implicit client groups of the collection id of
   the repository. Each repository handle builds this access one time, at its
@@ -4917,8 +4959,9 @@ These alternatives were rejected:
   `ostrya send`, fails the same way.
 - A caller field of another transport, and a subpath, are refused before the
   first request.
-- Each other pull from a remote, and the fetch of a summary, keep the
-  refusal of a `file://` address by the HTTP client.
+- The fetch of a summary reads a `file://` remote through the file system
+  too, and `Repo::pull` refuses it. "The origin of a pull" states the
+  rules.
 - If the trust of the remote checks the signatures of the commits or of the
   summary, the pull from the candidate runs as under
   `PullFlags::UNTRUSTED`. It hashes each commit that it reads for the checks

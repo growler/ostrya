@@ -4230,15 +4230,16 @@ DIR, `--timestamp`, `--reindex`, `--gpg-homedir`, and `-s` for
 reader `commit --sign` uses.
 
 `pull` accepts a large set already. Missing: `--cache-dir`, `--dry-run`. The
-port adds `--force-copy`, `--sign-verify`, and `--sign-verify-summary`. It also adds the valued forms
-`--gpg-verify[=BOOL]` and `--gpg-verify-summary[=BOOL]`, which the tool refuses
-with `error: Unknown option --gpg-verify` (or the option as written, value
-included) at exit 1. The port's fetcher serves `http` and `https` alone, so a
+port adds `--force-copy`, `--sign-verify`, and `--sign-verify-summary`. It
+also adds the valued forms `--gpg-verify[=BOOL]` and
+`--gpg-verify-summary[=BOOL]`, which the tool refuses with `error: Unknown
+option --gpg-verify` (or the option as written, value included) at exit 1. A
 pull from one `file://` remote, which the tool pulls from, reports `error:
-unsupported: fetch url scheme file: only http and https are fetched` at exit 1
-and writes nothing. `pull --collection` takes a `file://` candidate, and reads
-the repository at its path as `pull-local` does (`format-reference.md`, "The
-pull of collection refs").
+unsupported: the pull address of remote 'NAME' is a local repository, and a
+pull of one remote does not read a local repository` at exit 1 and writes
+nothing. `pull --collection` takes a `file://` candidate, and reads the
+repository at its path as `pull-local` does (`format-reference.md`, "The pull
+of collection refs").
 The port reads the remote key `trust=NAME`, and the trust group
 `[ex-ostrya trust "NAME"]` then checks the commits of the pull
 (`ostrya-config(1)`, "REMOTE KEYS"). The tool keeps the key and ignores it
@@ -4429,11 +4430,10 @@ These points differ from the tool:
   Refs of the summary that give the same text keep the first entry.
 
 The keys `tls-ca-path`, `tls-client-cert-path`, and `tls-client-key-path` of
-a remote name TLS files. For each address other than an ssh address, the port
-reads at most 1 MiB and one byte of each such file. Under
-`tls-permissive=true`, the port does not read `tls-ca-path`. The port reads
-the files before the fetcher refuses a `file://` address. A file larger than
-1 MiB is refused at exit 1
+a remote name TLS files. For each address other than an ssh address and a
+`file://` address, the port reads at most 1 MiB and one byte of each such
+file. Under `tls-permissive=true`, the port does not read `tls-ca-path`. A
+file larger than 1 MiB is refused at exit 1
 before any request, and the message names the key and the path: `error:
 invalid input: tls-ca-path 'PATH' is over 1 MiB`. A file that cannot be read
 is refused with a message that names the key and the path too. A relative
@@ -4486,7 +4486,9 @@ path`. `SHOWN` is the value without the text up to its last `@`. A value
 that starts with `s3://` is the address of a bucket repository ("Bucket
 repositories"). A value that starts with `ssh://`, or that holds no `://`
 and does not start with `file:` in ASCII letters of either case, is an ssh
-address. A valid `file://` value and any other value go to the fetcher as
+address. A valid `file://` value is a local repository: `pull --collection`
+reads it, `remote refs` and `remote summary` read its summary, and `pull`
+without `--collection` refuses it. Each other value goes to the fetcher as
 written. For an ssh address, `pull` runs the ssh client with the remote
 command `ostrya send --repo='PATH'` (`send`). `pull` has no option for the
 ssh command or for the remote command: the `OSTRYA_SSH_COMMAND`
@@ -6125,10 +6127,34 @@ three at exit 1 and write no keyring. For `remote gpg-import` with no
 --keyring or --stdin`.
 
 `--cache-dir`, which the tool's `remote refs` and `remote summary` accept, is not
-carried: the port fetches a summary without a cache directory of its own. The
-port's fetcher serves `http` and `https` alone, where the tool also reads a
-`file://` remote, so a `file://` URL reports `fetch url scheme file: only http
-and https are fetched`.
+carried: the port fetches a summary without a cache directory of its own.
+
+`remote refs` and `remote summary` read a remote at a `file://` address
+through the file system: they read `summary.sig` and `summary` at the root
+of the local repository at the path. The output, and the refusals of a
+source with no summary, agree with the tool (`cli-behavior.md`, "The refs
+of a `file://` pull"). The port refuses a malformed `file:` address before
+it opens a file: a host part (`localhost` too), an empty path, a `file:`
+address with no `//`, and `%`, `?`, or `#` in the path. Each refusal exits
+1 with `error: pull: remote 'NAME': the file address 'ADDRESS' REASON; a
+local repository is file:// followed by an absolute path`.
+
+The port opens the path as a repository in the strict open mode, which
+reads `config`, opens `objects`, and reads no remotes directory of the
+source. The tool opens only `summary.sig` and `summary` below the path,
+with a plain `open` that follows a symlink. Three divergences stand. With
+libostree 2026.1 on 2026-11-29:
+
+- `summary` of the source is a symlink. The tool lists the refs and exits
+  0. The port exits 1 with `error: invalid format: summary passes through
+  a symlink; ostrya refuses a symlink in the repository`.
+- The path is a directory that holds a `summary` file and no `config`. The
+  tool lists the refs and exits 0. The port exits 1 with `error: i/o
+  error: config does not exist`.
+- The path does not exist. Both exit 1. The tool writes `error: Remote
+  refs not available; server has no summary file` for `remote refs` and
+  `error: Remote server has no summary file` for `remote summary`. The
+  port writes `error: i/o error: PATH does not exist` for both.
 
 `remote refs` and `remote summary` find the remote by the address rule of
 `pull`, with no `--url`: the `pull-url` key, then the `url` key. For an ssh

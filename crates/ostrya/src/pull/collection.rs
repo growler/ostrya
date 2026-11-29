@@ -42,7 +42,7 @@ use std::time::Instant;
 use ostrya_core::{Checksum, Commit, ObjectType, Ref, RefSelector, Value, is_valid_collection_id};
 
 use crate::config::repo;
-use crate::endpoint::{EndpointOverrides, local_pull_path, resolve_pull};
+use crate::endpoint::{EndpointOverrides, Origin, resolve_origin};
 use crate::error::{Error, Result};
 use crate::fetch::{Fetcher, Priority};
 use crate::object::MAX_METADATA_SIZE;
@@ -63,7 +63,7 @@ use crate::verify::trust::FieldGroup;
 
 #[cfg(feature = "s3")]
 use super::http::s3_fetcher;
-use super::http::{Wanted, connect, object_path, session_options};
+use super::http::{Wanted, connect, object_path, open_local_blocking, session_options};
 use super::source::{Connection, RemoteSource};
 use super::subpath::Subpaths;
 use super::verify::Verification;
@@ -341,7 +341,12 @@ impl Transport {
                 session: PullSession::Http(fetcher.clone()),
                 bucket: Some(Bucket::from_fetcher(s3, fetcher.clone())),
             })),
-            Transport::Local(path) => Repo::open(path).await.map(Session::Local),
+            Transport::Local(path) => {
+                let path = path.clone();
+                ostrya_rt::unblock(move || open_local_blocking(path))
+                    .await
+                    .map(Session::Local)
+            }
         }
     }
 }
@@ -455,7 +460,7 @@ impl Repo {
     /// # Address and trust
     ///
     /// Before its first request, the pull resolves the endpoint of each
-    /// remote with [`resolve_pull`], with
+    /// remote with [`resolve_pull`](crate::endpoint::resolve_pull), with
     /// [`overrides`](PullOptions::overrides), and the trust of each remote
     /// with [`PullTrust::from_remote`], with [`verify`](PullOptions::verify)
     /// and [`trust_group`](PullOptions::trust_group).
@@ -470,8 +475,9 @@ impl Repo {
     /// the remote, the trust group supplies the commit keys.
     ///
     /// A remote whose `pull-url`, or else `url`, has the scheme `file` is a
-    /// local repository, and the pull does not call [`resolve_pull`] for it.
-    /// "Local repository" below states the rules.
+    /// local repository, and the pull does not call
+    /// [`resolve_pull`](crate::endpoint::resolve_pull) for it. "Local
+    /// repository" below states the rules.
     ///
     /// # Probe
     ///
@@ -723,9 +729,11 @@ impl Repo {
     /// keys of the remote. The trust of the remote applies, as for each
     /// remote.
     ///
-    /// The probe opens the repository at the path with [`Repo::open`], and
-    /// the repository stays open until the pull from it ends. The probe
-    /// takes the refs as follows:
+    /// The probe opens the repository at the path in the strict open mode,
+    /// and the repository stays open until the pull from it ends. The open
+    /// reads `config` and opens `objects` as [`Repo::open`] does, and reads
+    /// no `[ex-ostrya] remotes-config-dir` key and no remotes directory of
+    /// the repository. The probe takes the refs as follows:
     ///
     /// - If the policy of the remote covers the summary, the probe reads the
     ///   `summary` and the `summary.sig` of the repository, verifies the
@@ -846,8 +854,8 @@ impl Repo {
     ///   repository is not a boolean.
     /// - [`Error::Core`] if `[core] fsync` or `[core] per-object-fsync` of
     ///   this repository is not a boolean.
-    /// - The errors of [`resolve_pull`] and of [`PullTrust::from_remote`],
-    ///   for each remote, and the errors of
+    /// - The errors of [`resolve_pull`](crate::endpoint::resolve_pull) and
+    ///   of [`PullTrust::from_remote`], for each remote, and the errors of
     ///   [`trust_group`](PullOptions::trust_group).
     /// - For each remote at a `file:` address, [`Error::Pull`] if the
     ///   address does not start with `file://`, names a host (`localhost`
@@ -1263,11 +1271,12 @@ impl Repo {
     /// remote, before its first request. A remote whose `pull-url`, or else
     /// `url`, has the scheme `file` is a local repository, as "Local
     /// repository" of [`Repo::pull_collection`] states. For each other
-    /// remote, the call resolves the endpoint with [`resolve_pull`] and
-    /// `overrides`. So over HTTP, the TLS keys and the key `proxy` of the
-    /// remote apply. Over ssh, the ssh command and the send command of the
-    /// remote apply. For an `s3://` address, the S3 keys of the remote apply,
-    /// and `allow_cleartext_credentials` permits an `http://` S3 endpoint.
+    /// remote, the call resolves the endpoint with
+    /// [`resolve_pull`](crate::endpoint::resolve_pull) and `overrides`. So
+    /// over HTTP, the TLS keys and the key `proxy` of the remote apply. Over
+    /// ssh, the ssh command and the send command of the remote apply. For an
+    /// `s3://` address, the S3 keys of the remote apply, and
+    /// `allow_cleartext_credentials` permits an `http://` S3 endpoint.
     /// The trust of the remote is its summary policy alone: the keys
     /// `gpg-verify-summary` and `sign-verify-summary` of the remote and the
     /// key sources that they read, as [`PullTrust::from_remote`] reads them.
@@ -1352,7 +1361,7 @@ impl Repo {
     /// - [`Error::InvalidInput`] if a name in `names` does not fit in a ref
     ///   listing request alone, as for [`Repo::pull_collection`].
     /// - [`Error::InvalidInput`] if `overrides` holds a `url`.
-    /// - The errors of [`resolve_pull`].
+    /// - The errors of [`resolve_pull`](crate::endpoint::resolve_pull).
     /// - The errors of [`PullTrust::from_remote`] that come from the summary
     ///   policy:
     ///   - [`Error::Core`] if `gpg-verify-summary` is not a boolean, if a
@@ -1385,8 +1394,8 @@ impl Repo {
     /// - [`Error::Core`] or [`Error::InvalidFormat`] if the listing or the
     ///   summary does not parse, and [`Error::InvalidFormat`] if a listed ref
     ///   has no `ostree.commit.timestamp` of type `t`.
-    /// - For a local repository, the errors of [`Repo::open`],
-    ///   [`Error::Io`] if a directory or a ref file that the names reach
+    /// - For a local repository, the errors of [`Repo::open`] except the
+    ///   errors of the remotes directory, [`Error::Io`] if a directory or a ref file that the names reach
     ///   cannot be read, and, without a summary policy,
     ///   [`Error::ObjectNotFound`] if the repository does not hold the commit
     ///   of a ref.
@@ -1569,35 +1578,25 @@ enum TrustScope<'g, 'f> {
 /// Resolves the remote `name` of `repo` to a candidate of a collection pull,
 /// with the options `opts` and the trust that `trust` gives.
 ///
-/// The call resolves the address, then the trust, then the transport. A
-/// `file://` address gives a local candidate. Each other address goes
-/// through [`resolve_pull`] and [`Transport::new`]. The call sends no
-/// request and opens no repository.
+/// The call resolves the origin with [`resolve_origin`], then the trust,
+/// then the transport. A `file://` address gives a local candidate. Each
+/// other address gives an endpoint, which goes through [`Transport::new`].
+/// The call sends no request and opens no repository.
 async fn resolve_candidate<'a>(
     repo: &Repo,
     name: &'a str,
     opts: &PullOptions,
     trust: TrustScope<'_, '_>,
 ) -> Result<Candidate<'a>> {
-    /// The address of a candidate.
-    enum Address {
-        Local(PathBuf),
-        Endpoint(Box<Endpoint>),
-    }
-    let address = match local_pull_path(repo.config(), name, &opts.overrides)? {
-        Some(path) => Address::Local(path),
-        None => Address::Endpoint(Box::new(
-            resolve_pull(Some(repo), name, opts.overrides.clone()).await?,
-        )),
-    };
+    let origin = resolve_origin(repo, name, opts.overrides.clone()).await?;
     let trust = match trust {
         TrustScope::Pull(group) => PullTrust::for_pull(repo, name, &opts.verify, group).await?,
         TrustScope::Summary => PullTrust::for_summary(repo, name).await?,
     };
-    let transport = match address {
-        Address::Local(path) => Transport::Local(path),
-        Address::Endpoint(endpoint) => {
-            Transport::new(*endpoint, opts.max_outstanding_fetches).await?
+    let transport = match origin {
+        Origin::Local(path) => Transport::Local(path),
+        Origin::Endpoint(endpoint) => {
+            Transport::new(endpoint, opts.max_outstanding_fetches).await?
         }
     };
     Ok(Candidate {

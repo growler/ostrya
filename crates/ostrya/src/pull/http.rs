@@ -35,7 +35,7 @@ use ostrya_core::{
 
 use crate::config::{self, RepoConfig, repo};
 use crate::delta::IO_CHUNK;
-use crate::endpoint::{EndpointOverrides, resolve_pull};
+use crate::endpoint::{EndpointOverrides, Origin, resolve_origin};
 use crate::error::{Error, Result};
 use crate::fetch::gate::Gate;
 use crate::fetch::{FetchRequest, Fetched, Fetcher, Priority};
@@ -47,7 +47,7 @@ use crate::related::{self, RelatedRule};
 use crate::remote::session::is_absent_status;
 use crate::remote::{Endpoint, PullSession, StreamSessionOptions};
 use crate::repo::Repo;
-use crate::repo_fs::{Publish, RootFile};
+use crate::repo_fs::{Publish, RepoDir, RootFile};
 use crate::summary::{COLLECTION_ID_KEY, Summary, collection_map_refs};
 use crate::transaction::Transaction;
 use crate::traverse::reaches_at_least;
@@ -116,11 +116,15 @@ impl Repo {
     ///
     /// # Address
     ///
-    /// The pull calls [`resolve_pull`] with
+    /// The pull calls [`resolve_pull`](crate::endpoint::resolve_pull) with
     /// [`overrides`](PullOptions::overrides), and reads the remote at the
     /// endpoint that it returns. `resolve_pull` reads the address from
     /// [`EndpointOverrides::url`], or else from the remote key `pull-url` or
     /// `url`, and states the rules of the address.
+    ///
+    /// The pull refuses a remote at a valid `file://` address, which is a
+    /// local repository. [`pull_collection`](Repo::pull_collection) reads
+    /// such a remote.
     ///
     /// An [`Endpoint::Http`] gives an HTTP pull through the fetcher, and an
     /// [`Endpoint::Ssh`] gives a pull over ssh. The fetcher gets each mirror
@@ -277,7 +281,7 @@ impl Repo {
     /// # Proxy
     ///
     /// An HTTP pull connects through the proxy of the endpoint.
-    /// [`resolve_pull`] reads it from the
+    /// [`resolve_pull`](crate::endpoint::resolve_pull) reads it from the
     /// remote key `proxy`. With the `http://`, `socks5://`, or `socks5h://`
     /// proxy URL of that key, the pull connects through the proxy for every origin, and
     /// ignores `no_proxy`. If
@@ -790,9 +794,16 @@ impl Repo {
     ///   `pull-branches` or `branches` holds a malformed escape sequence, and
     ///   [`Error::InvalidRefspec`] if a name of the key `branches` is not a
     ///   valid ref name. The pull checks `pull-branches` first.
-    /// - The errors of [`resolve_pull`]. Among them, [`Error::Io`] names the
-    ///   key and the path of a PEM file that cannot be read, and a PEM file
-    ///   over 1 MiB is [`Error::InvalidInput`].
+    /// - The errors of [`resolve_pull`](crate::endpoint::resolve_pull). Among
+    ///   them, [`Error::Io`] names the key and the path of a PEM file that
+    ///   cannot be read, and a PEM file over 1 MiB is [`Error::InvalidInput`].
+    /// - [`Error::InvalidInput`] if the address of the remote is a valid
+    ///   `file://` address and [`overrides`](PullOptions::overrides) sets a
+    ///   field of another transport, as
+    ///   [`pull_collection`](Repo::pull_collection) states for a local
+    ///   repository.
+    /// - [`Error::Unsupported`] if the address of the remote is a valid
+    ///   `file://` address. The message names the remote.
     /// - [`Error::Remote`] with
     ///   [`InvalidInput`](crate::remote::Error::InvalidInput) if the ssh
     ///   command or the send command of an [`Endpoint::Ssh`] is empty or holds
@@ -1066,7 +1077,15 @@ impl Repo {
         // The endpoint is resolved first, so a remote the config does not
         // describe reports that before a policy is resolved for it.
         let overrides = std::mem::take(&mut opts.overrides);
-        let endpoint = resolve_pull(Some(self), remote, overrides).await?;
+        let endpoint = match resolve_origin(self, remote, overrides).await? {
+            Origin::Endpoint(endpoint) => endpoint,
+            Origin::Local(_) => {
+                return Err(Error::Unsupported(format!(
+                    "the pull address of remote '{remote}' is a local repository, and a pull \
+                     of one remote does not read a local repository"
+                )));
+            }
+        };
         // The trust comes before the session, so a refused policy starts no
         // fetcher and no ssh client.
         let mut group = opts.trust_group.as_deref().map(FieldGroup::new);
@@ -1868,7 +1887,8 @@ impl Repo {
     /// Each file has a cap of 64 MiB.
     ///
     /// The call reaches the remote as [`pull`](Repo::pull) does. It resolves
-    /// the endpoint of `remote` with [`resolve_pull`] and `overrides`. The
+    /// the endpoint of `remote` with
+    /// [`resolve_pull`](crate::endpoint::resolve_pull) and `overrides`. The
     /// address is [`EndpointOverrides::url`], else `pull-url`, else `url`.
     /// Over HTTP, the call uses the TLS material and the proxy of the remote.
     /// Over ssh, the remote keys `ssh-command` and `send-command` give the
@@ -1884,9 +1904,36 @@ impl Repo {
     /// first. If the fetcher admits two requests at once, the two requests
     /// are in flight together.
     ///
+    /// # Local repository
+    ///
+    /// A remote at a `file://` address is a local repository, and the call
+    /// does not call `resolve_pull` for it. The call opens the repository at
+    /// the path in the strict open mode: the open reads `config` and opens
+    /// `objects` as [`Repo::open`] does, and reads no
+    /// `[ex-ostrya] remotes-config-dir` key and no remotes directory of the
+    /// repository. Then the call reads `summary.sig` and then `summary` at
+    /// its root through the file system. The read of a file
+    /// follows no symlink, does not block on a FIFO, and has the cap of
+    /// 64 MiB. An absent file is `None`. The call ignores the TLS keys, the
+    /// key `proxy`, and the ssh keys of the remote. It refuses a field of
+    /// `overrides` that applies to another transport, before it opens the
+    /// repository. [`pull_collection`](Repo::pull_collection) states the
+    /// rules of the address.
+    ///
     /// # Errors
     ///
-    /// - The errors of [`resolve_pull`].
+    /// - The errors of [`resolve_pull`](crate::endpoint::resolve_pull).
+    /// - For a remote at a `file:` address, [`Error::InvalidInput`] if
+    ///   `overrides` sets `push_token_file` or `push_user`, or a field of
+    ///   another transport. The message names the field.
+    /// - For a remote at a `file:` address, [`Error::Pull`] if the address
+    ///   does not start with `file://`, names a host (`localhost` too), has no
+    ///   path, or holds `%`, `?`, or `#`, or if the remote sets an S3 key.
+    /// - For a local repository, the errors of [`Repo::open`], except the
+    ///   errors of the remotes directory.
+    /// - For a local repository, [`Error::InvalidFormat`] if `summary` or
+    ///   `summary.sig` is a symlink, is not a regular file, or is larger than
+    ///   64 MiB, and [`Error::Io`] if a file cannot be opened or read.
     /// - [`Error::Remote`] with
     ///   [`InvalidInput`](crate::remote::Error::InvalidInput) if the ssh
     ///   command or the send command of an [`Endpoint::Ssh`] is empty or holds
@@ -1906,7 +1953,10 @@ impl Repo {
         remote: &str,
         overrides: EndpointOverrides,
     ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>)> {
-        let endpoint = resolve_pull(Some(self), remote, overrides).await?;
+        let endpoint = match resolve_origin(self, remote, overrides).await? {
+            Origin::Endpoint(endpoint) => endpoint,
+            Origin::Local(path) => return read_local_summary_files(path).await,
+        };
         let connection = connect(endpoint, StreamSessionOptions::default()).await?;
         let source = RemoteSource::new(connection, Vec::new());
         let read = source.summary_files().await;
@@ -3018,6 +3068,45 @@ pub(super) async fn connect(
         }
         _ => Err(crate::endpoint::neither_ssh_nor_http("a pull")),
     }
+}
+
+/// Opens the local repository at `path`, relative to the current working
+/// directory, in the strict open mode of
+/// [`Repo::open_at_strict`]. The open reads no remotes directory of the
+/// repository. Blocks the calling thread.
+///
+/// # Errors
+///
+/// - The errors of [`Repo::open_at_strict`].
+pub(super) fn open_local_blocking(path: std::path::PathBuf) -> Result<Repo> {
+    let root = RepoDir::open_root(rustix::fs::CWD, &path)?;
+    Repo::open_strict_blocking(root, path)
+}
+
+/// Opens the local repository at `path` with [`open_local_blocking`], and
+/// reads `summary.sig` and then `summary` at its root, in one job on the
+/// blocking pool.
+///
+/// Returns the bytes of `summary` and of `summary.sig`, in this order. An
+/// absent file is `None`. The call does not check the signature.
+///
+/// # Errors
+///
+/// - The errors of [`open_local_blocking`].
+/// - [`Error::InvalidFormat`] if a file is a symlink, is not a regular file,
+///   or is larger than the cap of the summary.
+/// - [`Error::Io`] if a file cannot be opened or read.
+async fn read_local_summary_files(
+    path: std::path::PathBuf,
+) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    ostrya_rt::unblock(move || {
+        let src = open_local_blocking(path)?;
+        let root = src.root_dir();
+        let signature = crate::summary::read_root_file_blocking(root, RootFile::SummarySig.name())?;
+        let summary = crate::summary::read_root_file_blocking(root, RootFile::Summary.name())?;
+        Ok((summary, signature))
+    })
+    .await
 }
 
 /// Builds the signed fetcher of a pull from the bucket repository of `s3`.

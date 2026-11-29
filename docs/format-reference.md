@@ -5700,12 +5700,16 @@ letters of either case, is a local candidate. Its address is `file://`
 followed by an absolute path. The pull takes the path as written, and
 decodes no `%` escape. A `pull-url` with another address wins over a
 `file://` value of `url`. The pull ignores the TLS keys, the key `proxy`, and
-the ssh keys of a local candidate. Each other pull from a remote, and
-`remote summary`, give a `file://` address to the HTTP client, which refuses
-it.
+the ssh keys of a local candidate. The fetch of the summary of a remote at a
+`file://` address, for `remote refs` and `remote summary`, reads `summary`
+and `summary.sig` of the local repository at the path under the size cap of
+a summary. `Repo::pull` refuses a `file://` address.
 
-The probe opens the repository at the path, and the repository stays open
-until the pull from it ends. A path with no repository skips the candidate.
+The probe opens the repository at the path in the strict open mode
+(`Repo::open_at_strict`), and the repository stays open until the pull from
+it ends. The fetch of the summary opens it in the same mode. The open reads
+`config` and opens `objects`, and reads no remotes directory of the source.
+A path with no repository skips the candidate.
 Under a summary policy, the probe reads `summary` and `summary.sig` of the
 repository under the size cap of a summary, verifies the summary, and reads
 the refs from it, as item 1 states. Otherwise the probe reads the ref files

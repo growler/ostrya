@@ -396,14 +396,14 @@ The \fB\%ostree\fR tool resolves a relative path of the keys of a remote against
 .SS "Address"
 .TP
 \fB\%url\fR (string)
-The base URL of a pull over HTTP: \fB\%http://\fR or \fB\%https://\fR.
+The pull address that the \fB\%ostree\fR tool also reads: the base URL of a pull over HTTP, \fB\%http://\fR or \fB\%https://\fR, or the \fB\%file://\fR address of a local repository.
 When \fB\%pull\-url\fR is set, a pull uses it in place of this key.
 When \fB\%push\-url\fR is absent, a push uses this key if it starts with \fB\%http://\fR or \fB\%https://\fR.
 A pull refuses an ssh address and an \fB\%s3://\fR address in this key, and a push refuses an \fB\%s3://\fR address in it.
 \fB\%pull\-url\fR states the kinds of an address.
 A pull also refuses a value with no \fB\%://\fR that is not a valid ssh address, for example \fB\%/srv/repo\fR or an empty value.
 A pull refuses a \fB\%file:\fR value by the form rules that \fB\%pull\-url\fR states.
-\fB\%ostrya pull\fR and \fB\%ostrya pull \-\-collection\fR read a \fB\%file://\fR address in this key as a local repository, as \fB\%pull\-url\fR states.
+\fB\%ostrya pull\fR, \fB\%ostrya pull \-\-collection\fR, \fB\%ostrya remote refs\fR, and \fB\%ostrya remote summary\fR read a \fB\%file://\fR address here as a local repository, as \fB\%pull\-url\fR states.
 .TP
 \fB\%branches\fR (list)
 The refs that \fB\%ostrya pull NAME\fR fetches when the command names no ref.
@@ -548,7 +548,7 @@ These keys are extensions of ostrya.
 The \fB\%ostree\fR tool keeps them and ignores them.
 .TP
 \fB\%pull\-url\fR (string)
-The pull address: \fB\%ssh://[USER@]HOST[:PORT]/PATH\fR, \fB\%[USER@]HOST:PATH\fR, an \fB\%http://\fR or \fB\%https://\fR URL, or \fB\%s3://BUCKET[/PREFIX]\fR.
+The pull address: \fB\%ssh://[USER@]HOST[:PORT]/PATH\fR, \fB\%[USER@]HOST:PATH\fR, an \fB\%http://\fR or \fB\%https://\fR URL, \fB\%s3://BUCKET[/PREFIX]\fR, or \fB\%file://PATH\fR.
 It has precedence over \fB\%url\fR, and \fB\%ostrya pull \-\-url\fR has precedence over it.
 A value that starts with \fB\%s3://\fR is the address of a bucket repository of an S3 server.
 \fB\%ostrya pull\fR, \fB\%ostrya remote refs\fR, and \fB\%ostrya remote summary\fR read the bucket repository at such an address.
@@ -562,10 +562,11 @@ The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url
 It reads the commit of a ref from the summary of the repository, and else, with no summary check, from the ref file.
 \fB\%ostrya remote refs\fR and \fB\%ostrya remote summary\fR read the summary of the local repository at the path.
 The commands ignore the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
-A remote that the \fB\%ostree\fR tool also reads must keep an HTTP \fB\%url\fR.
+A remote that the \fB\%ostree\fR tool also reads keeps an HTTP URL or a \fB\%file://\fR address in \fB\%url\fR.
 .TP
 \fB\%push\-url\fR (string)
-The push address, in the forms of \fB\%pull\-url\fR.
+The push address: an ssh address, an \fB\%http://\fR or \fB\%https://\fR URL, or \fB\%s3://BUCKET[/PREFIX]\fR, in the forms of \fB\%pull\-url\fR.
+A push refuses a \fB\%file://\fR address.
 If this key is absent and \fB\%url\fR does not start with \fB\%http://\fR or \fB\%https://\fR, a push to the remote fails.
 \fB\%ostrya push\fR and \fB\%ostrya push\-tree\fR write the bucket repository at an \fB\%s3://\fR address.
 The bucket repository needs a \fB\%config\fR first, which \fB\%ostrya remote init\fR writes.

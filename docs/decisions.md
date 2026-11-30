@@ -5417,8 +5417,11 @@ rules:
   holds plain names alone.
 - The pull resolves `@ID:NAME` from the summary first: field 0 when the
   summary states the collection id `ID`, and else the entry of `ID` in the
-  collection map. Then it reads one ref file: `refs/heads/NAME` when the
-  collection id of the remote is `ID`, and else `refs/mirrors/ID/NAME`. The
+  collection map. With no summary verification, it then reads one ref file
+  for a ref that the summary does not list: `refs/heads/NAME` when the
+  collection id of the remote is `ID`, and else `refs/mirrors/ID/NAME`.
+  Under the summary verification, the pull reads no ref file, and such a
+  ref fails the pull with `Error::RefNotFound` ("The origin of a pull"). The
   collection id of the remote is the `[core] collection-id` of the `config`
   of the remote. When the remote serves no config, or the config has no
   `collection-id`, it is the `ostree.summary.collection-id` of the summary.

@@ -2396,29 +2396,47 @@ impl Repo {
         // that reads refs reads its refs. A summary can be as large as
         // `SUMMARY_READ_CAP`, so the parse runs on the blocking pool, and the
         // rest of the parse drops there. A pull that reads refs keeps the
-        // parse and the index of its refs, which the same job builds, and the
-        // bytes come back only for the copy of a mirror pull. The check is
-        // done, so the job holds the one `Arc` of the bytes, and the unwrap
-        // makes no copy.
-        let (parsed, mut advert, summary) = match summary.filter(|_| needs_summary || reads_refs) {
-            Some(bytes) if reads_refs => {
-                let (parsed, bytes) = ostrya_rt::unblock(move || {
-                    let parsed =
-                        crate::summary::Summary::parse(&bytes).map(http::IndexedSummary::new);
-                    (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
-                })
-                .await;
-                (Some(parsed?), None, bytes)
-            }
-            Some(bytes) => {
-                let advert = ostrya_rt::unblock(move || {
-                    crate::summary::Summary::parse(&bytes).map(delta::DeltaAdvert::from_summary)
-                })
-                .await?;
-                (None, Some(advert), None)
-            }
-            None => (None, None, None),
-        };
+        // parse and the index of its refs, which the same job builds with the
+        // targets of the pick of the remote, and the bytes come back only for
+        // the copy of a mirror pull. The check is done, so the job holds the
+        // one `Arc` of the bytes, and the unwrap makes no copy.
+        let (parsed, picked, mut advert, summary) =
+            match summary.filter(|_| needs_summary || reads_refs) {
+                Some(bytes) if reads_refs => {
+                    let pick = match wanted {
+                        LocalWanted::Config {
+                            remote,
+                            commit_collection,
+                        } => http::SummaryPick::of(
+                            self,
+                            http::Wanted::Config {
+                                remote,
+                                commit_collection,
+                            },
+                            &opts,
+                        ),
+                        _ => None,
+                    };
+                    let (parsed, bytes) = ostrya_rt::unblock(move || {
+                        let parsed = crate::summary::Summary::parse(&bytes).map(|summary| {
+                            let picked = pick.map(|pick| pick.targets(&summary));
+                            (http::IndexedSummary::new(summary), picked)
+                        });
+                        (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
+                    })
+                    .await;
+                    let (parsed, picked) = parsed?;
+                    (Some(parsed), picked, None, bytes)
+                }
+                Some(bytes) => {
+                    let advert = ostrya_rt::unblock(move || {
+                        crate::summary::Summary::parse(&bytes).map(delta::DeltaAdvert::from_summary)
+                    })
+                    .await?;
+                    (None, None, Some(advert), None)
+                }
+                None => (None, None, None, None),
+            };
         let by_name = fetching && edges.is_none() && commits_alone;
         // A mirror pull writes a plain name as a local ref. Its targets name
         // the ref of a collection as `@ID:NAME`.
@@ -2458,6 +2476,7 @@ impl Repo {
                         &opts,
                         place,
                         parsed.as_ref(),
+                        picked,
                         src.config().collection_id(),
                         ref_files,
                     )
@@ -4282,33 +4301,37 @@ impl PlanState {
     /// dirtree `checksum` reads, each with the scope of its own walk, and adds
     /// it to `out` as [`meet`](PlanState::meet) does.
     fn meet_children(&mut self, checksum: &Checksum, dirtree: &DirTree, out: &mut Vec<Met>) {
-        let Some(subpaths) = &self.subpaths else {
-            for (_, file) in &dirtree.files {
-                self.meet(ObjectName::new(*file, ObjectType::File), Scope::All, out);
+        if let Some(subpaths) = &self.subpaths {
+            let scope = match self.partial.get_mut(checksum) {
+                Some(tree) => {
+                    tree.walked = true;
+                    tree.scope.clone()
+                }
+                None => Scope::All,
+            };
+            // A walk under `Scope::All` meets each child with the loop below,
+            // and builds no list of the children.
+            if let Scope::Along(_) = scope {
+                for (name, scope) in subpaths.children(dirtree, &scope) {
+                    self.meet(name, scope, out);
+                }
+                return;
             }
-            for (_, subtree, submeta) in &dirtree.dirs {
-                self.meet(
-                    ObjectName::new(*submeta, ObjectType::DirMeta),
-                    Scope::All,
-                    out,
-                );
-                self.meet(
-                    ObjectName::new(*subtree, ObjectType::DirTree),
-                    Scope::All,
-                    out,
-                );
-            }
-            return;
-        };
-        let scope = match self.partial.get_mut(checksum) {
-            Some(tree) => {
-                tree.walked = true;
-                tree.scope.clone()
-            }
-            None => Scope::All,
-        };
-        for (name, scope) in subpaths.children(dirtree, &scope) {
-            self.meet(name, scope, out);
+        }
+        for (_, file) in &dirtree.files {
+            self.meet(ObjectName::new(*file, ObjectType::File), Scope::All, out);
+        }
+        for (_, subtree, submeta) in &dirtree.dirs {
+            self.meet(
+                ObjectName::new(*submeta, ObjectType::DirMeta),
+                Scope::All,
+                out,
+            );
+            self.meet(
+                ObjectName::new(*subtree, ObjectType::DirTree),
+                Scope::All,
+                out,
+            );
         }
     }
 }

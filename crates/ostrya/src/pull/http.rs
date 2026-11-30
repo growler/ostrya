@@ -1609,13 +1609,18 @@ impl Repo {
             Wanted::Pinned(pinned) => pinned.commits_alone,
             _ => commit_operands_alone(&opts.refs),
         };
-        let summary = if let Some(bytes) = probed {
-            // The parse and the index run on the blocking pool, as below.
+        // A collection pull takes no ref of a probed summary, so the pull
+        // builds no index of its refs, and keeps the delta advert alone.
+        let (summary, picked, probed_advert) = if let Some(bytes) = probed {
+            // The parse runs on the blocking pool, as below.
             root = RootFiles::default();
-            Some(ostrya_rt::unblock(move || Summary::parse(&bytes).map(IndexedSummary::new)).await?)
+            let advert =
+                ostrya_rt::unblock(move || Summary::parse(&bytes).map(DeltaAdvert::from_summary))
+                    .await?;
+            (None, None, Some(advert))
         } else if by_checksum_only {
             root = RootFiles::default();
-            None
+            (None, None, None)
         } else {
             root = source.root_files().await?;
             // A mirror pull of every ref that writes refs copies the `summary`
@@ -1633,22 +1638,27 @@ impl Repo {
                 .check_summary(summary.as_ref(), root.signature.take())
                 .await?
                 .filter(|_| copies_summary);
-            // A summary can be as large as its read cap, so the parse and the
-            // index of its refs run on the blocking pool. The bytes come back
-            // only for the write of a mirror pull, and else drop there. The
-            // check is done, so the job holds the one `Arc` of the bytes, and
-            // the unwrap makes no copy.
+            // A summary can be as large as its read cap, so the parse, the
+            // index of its refs, and the targets of its pick run on the
+            // blocking pool. The bytes come back only for the write of a
+            // mirror pull, and else drop there. The check is done, so the job
+            // holds the one `Arc` of the bytes, and the unwrap makes no copy.
+            let pick = SummaryPick::of(self, wanted, opts);
             match summary {
                 Some(bytes) => {
                     let (parsed, bytes) = ostrya_rt::unblock(move || {
-                        let parsed = Summary::parse(&bytes).map(IndexedSummary::new);
+                        let parsed = Summary::parse(&bytes).map(|summary| {
+                            let picked = pick.map(|pick| pick.targets(&summary));
+                            (IndexedSummary::new(summary), picked)
+                        });
                         (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
                     })
                     .await;
                     root.summary = bytes;
-                    Some(parsed?)
+                    let (parsed, picked) = parsed?;
+                    (Some(parsed), picked, None)
                 }
-                None => None,
+                None => (None, None, None),
             }
         };
         let remote_config = check_remote_mode(root.config(source).await?)?;
@@ -1660,6 +1670,7 @@ impl Repo {
                 opts,
                 place,
                 summary.as_ref(),
+                picked,
                 remote_config.collection_id.as_deref(),
                 (!verification.checks_summary()).then_some(RefFiles::Remote(source)),
             )
@@ -1675,14 +1686,15 @@ impl Repo {
         // no summary, because each operand names its commit, requests the
         // delta index of a commit if the `config` of the remote states
         // `indexed-deltas=true`. Else it requests a superblock by name.
-        let advert = match summary {
-            Some(summary) => Some(
+        let advert = match (summary, probed_advert) {
+            (Some(summary), _) => Some(
                 ostrya_rt::unblock(move || DeltaAdvert::from_summary(summary.into_summary())).await,
             ),
-            None if by_checksum_only && remote_config.indexed_deltas => {
+            (None, Some(advert)) => Some(advert),
+            (None, None) if by_checksum_only && remote_config.indexed_deltas => {
                 Some(DeltaAdvert::index_alone())
             }
-            None => None,
+            (None, None) => None,
         };
         // The transferred count starts after the summary, the config, and the
         // ref files that a pull reads from a remote with no summary. The
@@ -2085,12 +2097,19 @@ impl Repo {
     /// local repository. `refs` is `None` under the summary verification. The
     /// call then reads no ref file, and a name that `summary` does not list
     /// fails the call. The caller reads `summary` and `remote_id`.
+    ///
+    /// `picked` is the result of [`SummaryPick::targets`] for the pick that
+    /// [`SummaryPick::of`] gives, from the job that parsed `summary`. The
+    /// call reports it in place of a call to [`summary_targets`]. If it is
+    /// `None`, the call gets the targets itself.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn remote_targets(
         &self,
         wanted: Wanted<'_>,
         opts: &PullOptions,
         place: RefPlace<'_>,
         summary: Option<&IndexedSummary>,
+        picked: Option<Result<Vec<(String, Checksum)>>>,
         remote_id: Option<&str>,
         refs: Option<RefFiles<'_>>,
     ) -> Result<(Vec<(String, Checksum)>, ChecksumTargets)> {
@@ -2118,7 +2137,8 @@ impl Repo {
                         .into(),
                 ));
             };
-            let targets = summary_targets(summary, summary_id, |_| true)?;
+            let targets =
+                picked.unwrap_or_else(|| summary_targets(summary, summary_id, |_| true))?;
             check_one_place(
                 place,
                 targets
@@ -2153,8 +2173,10 @@ impl Repo {
                     // A ref of field 0 stays the target `NAME`, and the pull
                     // writes it under the prefix of `place`. The check of
                     // `place` below covers these targets.
-                    Some(summary_targets(summary, None, |r| {
-                        selector.matches(r, summary_collection_id)
+                    Some(picked.unwrap_or_else(|| {
+                        summary_targets(summary, None, |r| {
+                            selector.matches(r, summary_collection_id)
+                        })
                     })?)
                 }
                 None => None,
@@ -4103,6 +4125,65 @@ fn check_remote_mode(config: Option<Vec<u8>>) -> Result<RemoteConfig> {
          form a client can store",
         config.mode().as_mode_str()
     )))
+}
+
+/// The refs of the summary that a pull with no name in
+/// [`refs`](PullOptions::refs) takes by [`summary_targets`]: every ref under
+/// [`MIRROR`](PullFlags::MIRROR), or the refs that the key `pull-branches`
+/// of the remote selects.
+///
+/// A summary can be as large as its read cap. So the job on the blocking
+/// pool that parses the summary also gets the targets of the pick, and
+/// [`Repo::remote_targets`] reports the result.
+pub(super) enum SummaryPick {
+    /// Every ref of the summary.
+    All,
+    /// The refs that this `pull-branches` value selects.
+    Selected(crate::pattern::ReceiveSelector),
+}
+
+impl SummaryPick {
+    /// Returns the pick of a pull of `wanted` with `opts` from a remote of
+    /// `repo`, or `None` if [`Repo::remote_targets`] takes no ref of the
+    /// summary by [`summary_targets`].
+    ///
+    /// A key that fails to parse gives `None`, so that
+    /// [`Repo::remote_targets`] reads the key again and reports its error.
+    pub(super) fn of(repo: &Repo, wanted: Wanted<'_>, opts: &PullOptions) -> Option<SummaryPick> {
+        if !opts.refs.is_empty() || matches!(wanted, Wanted::Pinned(_)) {
+            return None;
+        }
+        if opts.flags.contains(PullFlags::MIRROR) {
+            return Some(SummaryPick::All);
+        }
+        let Wanted::Config { remote, .. } = wanted else {
+            return None;
+        };
+        repo.config()
+            .section::<config::remote::Group>(remote)?
+            .get::<config::remote::PullBranches>()
+            .ok()
+            .flatten()
+            .map(SummaryPick::Selected)
+    }
+
+    /// Returns the targets of the pick in `summary`, as
+    /// [`Repo::remote_targets`] gets them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`summary_targets`].
+    pub(super) fn targets(&self, summary: &Summary) -> Result<Vec<(String, Checksum)>> {
+        let summary_collection_id = summary
+            .metadata_value(COLLECTION_ID_KEY)
+            .and_then(Value::as_str);
+        match self {
+            SummaryPick::All => summary_targets(summary, summary_collection_id, |_| true),
+            SummaryPick::Selected(selector) => summary_targets(summary, None, |r| {
+                selector.matches(r, summary_collection_id)
+            }),
+        }
+    }
 }
 
 /// Returns the targets of each ref that `summary` lists and `keep` keeps: the

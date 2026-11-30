@@ -483,12 +483,13 @@ enum Command {
     /// permissions are the access. The names, the refs that the pull writes,
     /// --mirror, the keys of the remote, and the checks are those of a pull
     /// over HTTP. The pull reads the commit of a ref from the summary of the
-    /// repository, and else from its ref file. If the keys of the remote
-    /// check the signatures of the commits or of the summary, the pull runs
-    /// as with --untrusted. The pull refuses --http-header,
-    /// --network-retries above 0, the low-speed options, and the `--s3-*`
-    /// options. It prints the statistics line of `pull-local`, or the line of
-    /// a fetch with --require-static-deltas, and shows no progress line.
+    /// repository, and else, with no summary check, from its ref file. If the
+    /// keys of the remote or the verify options check the signatures of the
+    /// commits or of the summary, the pull runs as with --untrusted. The pull
+    /// refuses --http-header, --network-retries above 0, the low-speed
+    /// options, the `--s3-*` options, and --allow-cleartext-credentials. It
+    /// prints the statistics line of `pull-local`, or the line of a fetch
+    /// with --require-static-deltas, and shows no progress line.
     ///
     /// The pull stores the objects in one transaction, and then writes each
     /// ref under `refs/remotes/<remote>/`, or under `refs/heads/` with
@@ -4201,8 +4202,8 @@ struct PullArgs {
     /// object, with or without this switch. For a remote at a `file://`
     /// address, with or without --collection, this switch makes the pull
     /// hash each object that it imports. Without this switch, and if the keys
-    /// of the remote check no signature, the pull links, clones, or copies an
-    /// object with no hash. An object that the pull writes again in another
+    /// of the remote and the verify options check no signature, the pull
+    /// links, clones, or copies an object with no hash. An object that the pull writes again in another
     /// form always gets a hash.
     #[arg(long)]
     untrusted: bool,

@@ -197,6 +197,78 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   group as the key file holds it, or `None` for an absent group. The name
   borrows from the key file. `RepoConfig::section` finds the header of a
   section with one lookup through it.
+- Fix: `Repo::pull` reads a remote whose pull address is `file://PATH` as
+  the local repository at PATH. The release before it failed with
+  `Error::Unsupported` from the fetcher. The pull resolves the names, writes
+  the refs, and makes the binding checks and the timestamp check of a pull
+  over HTTP. It imports the objects as `Repo::pull_local` does. It reads the
+  keys of the remote section. If the trust checks the signatures of the
+  commits or of the summary, it adds `PullFlags::UNTRUSTED`. It takes
+  `PullOptions::subpaths`. It refuses each field of `PullOptions::overrides`
+  that applies to another transport with `Error::InvalidInput`.
+  `Repo::remote_fetch_summary` and `Repo::remote_fetch_summary_with` read
+  `summary` and `summary.sig` of such a repository. The local candidate of
+  `Repo::pull_collection` takes `PullOptions::subpaths`. It opens the source
+  in the strict open mode, so it reads no `[ex-ostrya] remotes-config-dir`
+  key and no remotes directory of the source. A source with a bad remotes
+  directory no longer fails the collection pull.
+  `endpoint::resolve_pull` refuses a valid `file://` address with
+  `Error::Pull`, because a local repository has no endpoint.
+- Fix: a pull over HTTP reads a 403 and a 410 for an optional file as an
+  absent file, as it reads a 404. The release before it failed the pull with
+  `Error::HttpStatus`. The optional files are `summary`, `summary.sig`, the
+  ref listing, a ref file, the delta index, a superblock that the pull asks
+  for by name, a `.commitmeta`, a parent under `depth`, the root of a run of
+  attachments, and the commit of a commit operand in the probe of
+  `Repo::pull_collection`. A 404 alone marks `config` absent. A 403 or a 410
+  for `config` or for a required object gives `Error::HttpStatus`, and a 401
+  stays an error. A policy that needs a file fails when the file is absent.
+  A pull from an `s3://` address reads `summary` and `summary.sig` with the
+  new `ostrya_remote::s3::Bucket::get_for_pull`. It reads a 404 with the S3
+  code `NoSuchKey` or with no S3 code as an absent key. It also reads a 403
+  with the S3 code `AccessDenied` as an absent key. The release before it
+  gave `Error::Remote` for such a 403. A 410 for these two files stays an
+  error. The pull reads the other optional files of a bucket repository by
+  the rule of HTTP. A 403 for `config` gives `Error::Remote` with the S3
+  code, for example `AccessDenied`.
+  `Repo::pull_collection`, `Repo::remote_list_collection_refs`, and
+  `Repo::remote_fetch_summary` read a remote that answers 403, for example
+  `ostrya serve` for a client that it refuses, as a remote with no listing
+  and no summary. The probe reads such a remote as a candidate with no ref,
+  and gives no event.
+- Fix: under `gpg-verify-summary` or `sign-verify-summary`, `Repo::pull` and
+  `Repo::pull_local` read no ref file. A ref that the checked summary does
+  not list fails the pull with `Error::RefNotFound`. This also applies to a
+  name of `branches` and to `@ID:NAME`. The release before it read the ref
+  file for such a ref, so the pull took a commit that no summary signature
+  covers. This applies over HTTP, ssh, `s3://`, and `file://`. With the
+  verification off, a ref that the summary does not list comes from the ref
+  file.
+- Breaking: `Repo::pull_local` reads each name of `PullOptions::refs` that
+  is not a commit operand as a ref `NAME` or `@ID:NAME`. The release before
+  it read the name with `Repo::resolve_rev`. It refuses `REMOTE:NAME` and a
+  `^` suffix with `Error::InvalidRefspec` before it reads the source, also
+  under `no_ref_writes`. It reads an abbreviated checksum as a ref name.
+  `REMOTE:NAME@CHECKSUM` stays a commit operand. The pull reads the commit
+  of a ref from the summary of the source first, also when the ref file
+  names a newer commit. It reads the ref file when the source has no
+  summary, or when the summary does not list the ref. It reads and checks
+  `summary` unless each name is a commit operand. A `summary` that is a
+  symlink, a FIFO, larger than 64 MiB, or malformed fails the pull.
+- `endpoint::AddressKind` and `endpoint::address_kind` give the kind of an
+  address from its text alone: `Local`, `S3`, `Ssh`, or `Http`.
+  `endpoint::pull_address_kind` gives the kind of the pull address of a
+  remote, and `endpoint::pull_address_is_s3` reads the address through it. A
+  value of `EndpointOverrides::url`, `pull-url`, or `url` whose first five
+  bytes are `file:` is a local address. So `file:/x` gets the refusal `does
+  not start with file://`. The
+  key `url` refuses each `Ssh` value, also a value that the ssh parser
+  refuses, for example `/srv/repo`.
+- `ostrya_remote::session::is_absent_status` tells if an HTTP status marks
+  an optional file of a pull absent: 403, 404, or 410.
+  `PullSession::fetch_summary` and `PullSession::fetch_refs` read a 403 and
+  a 410 over HTTP as an absent file, and give `None`. The release before it
+  gave `Error::Fetch` with the status.
 
 ### CLI
 
@@ -293,6 +365,48 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   command that writes the summaries under `[core] auto-update-summary=true`
   also gives this text when `[ex-ostrya server] sign-summary` names the key
   group.
+- Fix: `pull REMOTE`, `pull --url file://PATH`, `remote refs`, and `remote
+  summary` read a remote at a `file://PATH` address as the local repository
+  at PATH, as the `ostree` command does. The release before it failed with
+  `unsupported: fetch url scheme file: only http and https are fetched`.
+  `pull` takes the names, the refs, `--mirror`, the keys of the remote, and
+  the checks of a pull over HTTP, and takes `--subpath`. It hashes each
+  imported object under `--untrusted`. It also does so when the keys of the
+  remote or the verify options check the signatures of the commits or of the
+  summary. It refuses `--http-header`, `--network-retries` above 0, the
+  low-speed options, the `--s3-*` options, and
+  `--allow-cleartext-credentials`. It prints the statistics line of
+  `pull-local`, or the line of a fetch with `--require-static-deltas`, and
+  shows no progress line. `pull --collection` takes `--subpath` with a local
+  candidate. It reads no remotes directory of a local candidate, so a bad
+  remotes directory there does not stop the pull.
+- Fix: `pull`, `pull --collection`, `remote refs`, and `remote summary` read
+  a 403 or a 410 for an optional file of an HTTP remote as an absent file,
+  as the `ostree` command does. An example is `summary.sig` of a bucket that
+  gives no `s3:ListBucket`. A 403 or a 410 for `config` stops the pull with
+  `error: http status <status> for <url>/config`. A pull of a ref whose ref
+  file gets a 403 or a 410 exits 1 with `error: ref not found: REF`. A pull
+  from an `s3://` address needs the permission `s3:GetObject` alone.
+- Fix: `remote add NAME ADDRESS` writes an ssh address,
+  `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH`, to `pull-url` and
+  `push-url` after the branches, and writes no `url`, as for an `s3://`
+  address. The release before it wrote the address to `url`, and each pull
+  of the remote then failed with `url '...' is an ssh address; the port
+  reads an ssh address from pull-url alone`. A value with no `://` that does
+  not start with `file:`, for example `/srv/repo`, also goes to `pull-url`
+  and `push-url`. `remote show-url` and `remote list -u` refuse such a
+  remote, because it has no `url`.
+- Fix: under `gpg-verify-summary` or `sign-verify-summary`, from the remote
+  or from the command line, `pull` and `pull-local` read no ref file. A ref
+  that the checked summary does not list fails with `error: ref not found:
+  REF`.
+- Breaking: `pull-local SRC NAME` reads NAME as a ref name. It refuses
+  `REMOTE:NAME` and a `^` suffix with `error: Invalid refspec NAME` at exit
+  1. It refuses them after it opens SRC, before it reads the summary, a ref,
+  or an object of SRC. It reads an abbreviated checksum as a ref name. It reads the commit of the ref from the summary of SRC first, as the
+  `ostree` command does. So from a source with a stale summary, it writes
+  the commit of the summary. A `summary` of SRC that is a symlink, a FIFO,
+  larger than 64 MiB, or malformed fails the pull.
 
 ## [0.16.0] - 2026-11-26
 

@@ -485,7 +485,7 @@ enum Command {
     /// over HTTP. The pull reads the commit of a ref from the summary of the
     /// repository, and else from its ref file. If the keys of the remote
     /// check the signatures of the commits or of the summary, the pull runs
-    /// as with --untrusted. The pull refuses --subpath, --http-header,
+    /// as with --untrusted. The pull refuses --http-header,
     /// --network-retries above 0, the low-speed options, and the `--s3-*`
     /// options. It prints the statistics line of `pull-local`, or the line of
     /// a fetch with --require-static-deltas, and shows no progress line.
@@ -4111,8 +4111,8 @@ struct PullArgs {
     /// access. PATH is an absolute path, as written. A host part, an empty
     /// path, a `file:` address with no `//`, `%`, `?`, and `#` are errors,
     /// and the pull fails before its first request. The
-    /// pull also refuses --subpath, --http-header, --network-retries above 0,
-    /// and the low-speed options with a local candidate. For
+    /// pull also refuses --http-header, --network-retries above 0, and the
+    /// low-speed options with a local candidate. For
     /// each ref, it selects the candidate with the newest commit, and a tie
     /// goes to the first candidate in the config. For a commit operand, the
     /// pull asks the candidates in the order of the config for the commit,
@@ -4189,7 +4189,9 @@ struct PullArgs {
     /// takes the union. The pull marks each commit partial, and a later pull
     /// without this option completes the commit. Into an `archive`
     /// repository, the pull takes no static delta, unless
-    /// --require-static-deltas is given.
+    /// --require-static-deltas is given. From a remote or a candidate at a
+    /// `file://` address, the pull takes a static delta only with
+    /// --require-static-deltas, as `pull-local` does.
     #[arg(long = "subpath", value_name = "PATH")]
     subpath: Vec<String>,
     /// Verify the checksum of every object.

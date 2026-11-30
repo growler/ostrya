@@ -1148,3 +1148,83 @@ pub async fn content_checksums(repo: &Repo, commit: &Checksum) -> Vec<Checksum> 
     out.sort();
     out
 }
+
+// --- subpaths ----------------------------------------------------------------
+
+/// Builds a source tree under `dir` with siblings of distinct content. The tree
+/// holds the files `top`, `a`, `sub/f1`, `sub/deeper/f2`, and `other/g`. It
+/// also holds one directory `x` with the same content under `sub` and `other`.
+pub fn build_subpath_tree(dir: &Path) {
+    for d in ["sub/deeper", "sub/x", "other/x"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    for (path, bytes) in [
+        ("top", &b"top\n"[..]),
+        ("a", b"a\n"),
+        ("sub/f1", b"f1\n"),
+        ("sub/deeper/f2", b"f2\n"),
+        ("other/g", b"g\n"),
+        ("sub/x/s", b"same\n"),
+        ("other/x/s", b"same\n"),
+    ] {
+        std::fs::write(dir.join(path), bytes).unwrap();
+    }
+}
+
+/// Returns the objects of the entry at `path` in `commit`. For a file, this is
+/// the file object. For a directory, it is the dirtree and the dirmeta.
+pub async fn entry_objects(repo: &Repo, commit: &Checksum, path: &str) -> Vec<ostrya::ObjectName> {
+    use ostrya::{ObjectName, ObjectType};
+    let (commit, _) = repo.load_commit(commit).await.unwrap();
+    let mut tree = commit.root_dirtree;
+    let mut meta = commit.root_dirmeta;
+    let components: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+    for (i, name) in components.iter().enumerate() {
+        let dirtree = repo.load_dirtree(&tree).await.unwrap();
+        if let Some((_, file)) = dirtree.files.iter().find(|(n, _)| n == name) {
+            assert_eq!(i + 1, components.len(), "{path}: a file mid-path");
+            return vec![ObjectName::new(*file, ObjectType::File)];
+        }
+        let (_, t, m) = dirtree.dirs.iter().find(|(n, _, _)| n == name).unwrap();
+        tree = *t;
+        meta = *m;
+    }
+    vec![
+        ObjectName::new(tree, ObjectType::DirTree),
+        ObjectName::new(meta, ObjectType::DirMeta),
+    ]
+}
+
+/// Returns each object under the directory at `path` in `commit`. The set
+/// includes the dirtree and the dirmeta of the directory itself.
+pub async fn whole_objects(
+    repo: &Repo,
+    commit: &Checksum,
+    path: &str,
+) -> HashSet<ostrya::ObjectName> {
+    use ostrya::{ObjectName, ObjectType};
+    let own = entry_objects(repo, commit, path).await;
+    let mut out: HashSet<ObjectName> = own.iter().copied().collect();
+    let mut stack = vec![own[0].checksum];
+    while let Some(tree) = stack.pop() {
+        let dirtree = repo.load_dirtree(&tree).await.unwrap();
+        for (_, file) in &dirtree.files {
+            out.insert(ObjectName::new(*file, ObjectType::File));
+        }
+        for (_, t, m) in &dirtree.dirs {
+            out.insert(ObjectName::new(*t, ObjectType::DirTree));
+            out.insert(ObjectName::new(*m, ObjectType::DirMeta));
+            stack.push(*t);
+        }
+    }
+    out
+}
+
+/// Returns the objects that each subpath pull of `commit` fetches. These are
+/// the commit, the root dirtree, and the root dirmeta.
+pub async fn subpath_base(repo: &Repo, commit: &Checksum) -> HashSet<ostrya::ObjectName> {
+    use ostrya::{ObjectName, ObjectType};
+    let mut out: HashSet<ObjectName> = entry_objects(repo, commit, "/").await.into_iter().collect();
+    out.insert(ObjectName::new(*commit, ObjectType::Commit));
+    out
+}

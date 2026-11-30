@@ -11049,6 +11049,138 @@ fn pull_of_a_commit_held_partial_takes_no_delta() {
     }
 }
 
+/// A `--subpath` pull from a remote at a `file://` address leaves what the
+/// `ostree` command leaves: the objects, the ref, and the zero-length partial
+/// marker. The rows are each form, the unions, and `--depth`,
+/// `--commit-metadata-only`, and `--mirror`, into an archive and a bare-user
+/// destination. For a dirtree that two values reach, ostrya imports the
+/// file of `x` in each order of the values. The `ostree` command can leave
+/// the file out, and all else that it leaves agrees with ostrya.
+#[test]
+fn pull_subpath_from_a_file_remote_matches_the_tool() {
+    let tool = ostree_available();
+    let tmp = TmpDir::new("pull-subpath-file");
+    let base = tmp.path();
+    let remote = build_subpath_remote(base, "remote", false);
+    let url = format!("file://{}", remote.display());
+    let rows: &[&[&str]] = &[
+        &["--subpath=/sub"],
+        &["--subpath=/a"],
+        &["--subpath=/nonexist"],
+        &["--subpath=/"],
+        &["--subpath=/sub/"],
+        &["--subpath=/sub/deeper"],
+        &["--subpath=//sub"],
+        &["--subpath=/a/"],
+        &["--subpath=/sub/f1/x"],
+        &["--subpath=/sub/deeper", "--subpath=/a"],
+        &["--subpath=/other/x/", "--subpath=/sub/x/"],
+        &["--subpath=/sub/deeper", "--depth=1"],
+        &["--subpath=/sub", "--commit-metadata-only"],
+        &["--subpath=/sub", "--mirror"],
+    ];
+    for (i, args) in rows.iter().enumerate() {
+        for mode in [RepoMode::Archive, RepoMode::BareUser] {
+            let tag = format!("{i}-{}", mode.as_mode_str());
+            let ((code, ours), theirs) = subpath_pulls(base, &tag, mode, &url, args, tool);
+            assert_eq!(code, Some(0), "{args:?} {mode:?}");
+            assert!(!ours.2.is_empty(), "{args:?} {mode:?}: no marker");
+            assert!(
+                ours.2
+                    .iter()
+                    .all(|(name, len)| name.ends_with(".commitpartial") && *len == 0)
+            );
+            if let Some((status, theirs)) = theirs {
+                assert!(status.success(), "{args:?} {mode:?}: the tool failed");
+                assert_eq!(ours, theirs, "{args:?} {mode:?}");
+            }
+        }
+    }
+    let shared = loose_objects(&remote)
+        .into_iter()
+        .filter(|(_, ext)| ext == "filez")
+        .collect::<std::collections::HashSet<_>>();
+    for (i, args) in [
+        ["--subpath=/sub/x/", "--subpath=/other/x"],
+        ["--subpath=/other/x", "--subpath=/sub/x/"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ((code, ours), theirs) = subpath_pulls(
+            base,
+            &format!("shared-{i}"),
+            RepoMode::Archive,
+            &url,
+            &args,
+            tool,
+        );
+        assert_eq!(code, Some(0), "{args:?}");
+        let imported: Vec<_> = ours.0.iter().filter(|(_, ext)| ext == "filez").collect();
+        assert_eq!(imported.len(), 1, "{args:?}");
+        assert!(shared.contains(imported[0]), "{args:?}");
+        if let Some((status, theirs)) = theirs {
+            assert!(status.success(), "{args:?}");
+            let without_s: Vec<_> = ours
+                .0
+                .iter()
+                .filter(|object| !shared.contains(object))
+                .cloned()
+                .collect();
+            assert!(
+                theirs.0 == ours.0 || theirs.0 == without_s,
+                "{args:?}: {:?}",
+                theirs.0
+            );
+            assert_eq!((&ours.1, &ours.2), (&theirs.1, &theirs.2), "{args:?}");
+        }
+    }
+}
+
+/// After a `--subpath` pull from a remote at a `file://` address, a later
+/// pull without `--subpath` completes the commit and removes the marker. A
+/// `--subpath` pull of a complete commit writes no marker. Both are as in the
+/// `ostree` command.
+#[test]
+fn pull_after_a_subpath_pull_from_a_file_remote_clears_the_marker() {
+    let tool = ostree_available();
+    let tmp = TmpDir::new("pull-subpath-file-full");
+    let base = tmp.path();
+    let remote = build_subpath_remote(base, "remote", false);
+    let url = format!("file://{}", remote.display());
+    let whole = subpath_pulls(base, "whole", RepoMode::BareUser, &url, &[], false)
+        .0
+        .1;
+    for who in ["port", "tool"] {
+        if who == "tool" && !tool {
+            continue;
+        }
+        let dir = base.join(who);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = create_repo(&dir, RepoMode::BareUser);
+        configure_remote(&dest, &url, "gpg-verify=false\n");
+        let repo_arg = format!("--repo={}", dest.display());
+        let pull = |extra: &[&str]| {
+            let mut argv = vec!["pull", repo_arg.as_str(), "origin", BRANCH];
+            argv.extend_from_slice(extra);
+            let out = if who == "port" {
+                ostrya(&argv, None, &[])
+            } else {
+                ostree(&argv)
+            };
+            assert!(out.status.success(), "{who} {extra:?}");
+        };
+        pull(&["--subpath=/sub"]);
+        assert_eq!(pull_result(&dest).2.len(), 1, "{who}");
+        pull(&["--subpath=/sub"]);
+        assert_eq!(pull_result(&dest).2.len(), 1, "{who}");
+        pull(&[]);
+        assert_eq!(pull_result(&dest), whole, "{who}");
+        pull(&["--subpath=/sub"]);
+        assert_eq!(pull_result(&dest), whole, "{who}");
+    }
+}
+
 /// ostrya refuses a relative and an empty `--subpath` at exit 1 and writes
 /// nothing. The `ostree` command ends on an assertion (`SIGABRT`, exit 134 from
 /// a shell) and also writes nothing.
@@ -20520,6 +20652,14 @@ fn pull_from_a_file_remote_matches_the_tool() {
             args: &["--mirror", "loc"],
             ok: true,
         },
+        FilePull {
+            label: "subpath",
+            src: &two,
+            extra: "",
+            before: &[],
+            args: &["--subpath=/hi", "loc", BRANCH],
+            ok: true,
+        },
     ] {
         let dest = compare_file_pull(base, &case);
         if case.label == "mirror" {
@@ -20983,8 +21123,7 @@ fn pull_from_a_file_remote_hashes_under_untrusted_or_a_signature_policy() {
 }
 
 /// The pull of a remote at a `file://` address refuses the options of
-/// another transport and `--subpath` at exit 1 before it opens the
-/// repository. The path holds no repository, so the refusal is the first
+/// another transport at exit 1 before it opens the repository. The path holds no repository, so the refusal is the first
 /// error.
 #[test]
 fn pull_from_a_file_remote_refuses_the_options_of_another_transport() {
@@ -21013,11 +21152,6 @@ fn pull_from_a_file_remote_refuses_the_options_of_another_transport() {
         (
             "--low-speed-time-seconds=10",
             "applies to a pull over HTTP, and the pull address of remote 'loc' is a local repository",
-        ),
-        (
-            "--subpath=/a",
-            "the pull address of remote 'loc' is a local repository, and a pull from a local \
-             repository takes no subpath",
         ),
     ];
     if cfg!(feature = "s3") {

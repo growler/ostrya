@@ -765,6 +765,11 @@ impl Repo {
     /// verified summary, and the pull takes that summary from the probe. It
     /// reads the `summary` and the `summary.sig` of the repository one time.
     /// A listed commit that the repository does not hold fails the pull.
+    /// With [`subpaths`](PullOptions::subpaths), the pull imports the objects
+    /// that a fetch of the subpaths takes, follows no attachment, and keeps
+    /// the `.commitpartial` marker of each commit that it marks, as a pull
+    /// from an HTTP remote does. It reads a static delta only under
+    /// [`require_static_deltas`](PullOptions::require_static_deltas).
     ///
     /// A local repository serves the commit of a commit operand if it holds
     /// the commit object. If each name is a commit operand, the pull reads no
@@ -864,8 +869,6 @@ impl Repo {
     ///   [`Error::InvalidInput`] if [`overrides`](PullOptions::overrides)
     ///   sets a field of another transport, for example a TLS path, a
     ///   header, or a retry count above 0. The message names the field.
-    /// - [`Error::Unsupported`] if [`subpaths`](PullOptions::subpaths) is not
-    ///   empty and a remote is at a `file://` address.
     /// - For each HTTP remote and each remote at an `s3://` address, the
     ///   errors of [`Repo::pull`] that come from the build of its fetcher:
     ///   [`Error::Unsupported`] for a mirror scheme other than `http` and
@@ -978,19 +981,6 @@ impl Repo {
             let trust = TrustScope::Pull(group.as_mut());
             candidates.push(resolve_candidate(self, name, &opts, trust).await?);
         }
-        // A local pull copies whole trees.
-        if !opts.subpaths.is_empty()
-            && let Some(local) = candidates
-                .iter()
-                .find(|candidate| matches!(candidate.transport, Transport::Local(_)))
-        {
-            return Err(Error::Unsupported(format!(
-                "the pull address of remote '{}' is a local repository, and a pull of \
-                 collection refs from a local repository takes no subpath",
-                local.name
-            )));
-        }
-
         // The pull reports each remote and each ref that it skips before it
         // probes the next remote.
         let found = find_refs(
@@ -1157,8 +1147,15 @@ impl Repo {
                 // checks it against the listed timestamp. Under a summary
                 // policy, it takes the summary that the probe checked.
                 Session::Local(src) => {
-                    self.pull_local_candidate(&src, candidate.trust, related, run, &pinned)
-                        .await
+                    self.pull_local_candidate(
+                        &src,
+                        candidate.trust,
+                        related,
+                        run,
+                        subpaths.clone(),
+                        &pinned,
+                    )
+                    .await
                 }
             };
             match pulled {
@@ -1483,7 +1480,8 @@ impl Repo {
     /// Pulls the selected refs `pinned` of a local candidate of
     /// [`Repo::pull_collection`] from the repository `src` that its probe
     /// opened, under the trust `trust` of the candidate, with the rule
-    /// `related` and the options `run`.
+    /// `related`, the options `run`, and the parsed subpaths `subpaths` of
+    /// `run`.
     ///
     /// If `trust` checks the signatures of the commits or of the summary, the
     /// call adds [`UNTRUSTED`](PullFlags::UNTRUSTED) to the flags. A
@@ -1499,6 +1497,7 @@ impl Repo {
         trust: PullTrust,
         related: RelatedRule,
         run: PullOptions,
+        subpaths: Option<Subpaths>,
         pinned: &Pinned<'_>,
     ) -> Result<PullReport> {
         let started = Instant::now();
@@ -1513,6 +1512,7 @@ impl Repo {
             trust,
             related,
             run,
+            subpaths,
             LocalWanted::Pinned(pinned),
             None,
             started,
@@ -3155,7 +3155,7 @@ mod tests {
             ..pinned_of(dst, &listed)
         };
         let related = RelatedRule::of(dst.config()).unwrap();
-        dst.pull_local_candidate(src, trust, related, run, &pinned)
+        dst.pull_local_candidate(src, trust, related, run, None, &pinned)
             .await
             .map(|report| report.stats)
     }
@@ -3324,6 +3324,7 @@ mod tests {
                     trust.clone(),
                     related,
                     run.clone(),
+                    None,
                     &pinned_with(&dst),
                 )
                 .await
@@ -3343,7 +3344,14 @@ mod tests {
                 let dst = scratch.create(name).await;
                 let related = RelatedRule::of(dst.config()).unwrap();
                 let stats = dst
-                    .pull_local_candidate(&src, trust.clone(), related, run, &pinned_with(&dst))
+                    .pull_local_candidate(
+                        &src,
+                        trust.clone(),
+                        related,
+                        run,
+                        None,
+                        &pinned_with(&dst),
+                    )
                     .await
                     .unwrap_or_else(|e| panic!("{name}: {e:?}"))
                     .stats;
@@ -3469,7 +3477,14 @@ mod tests {
                 let pinned = pinned_of(&dst, &listed);
                 let related = RelatedRule::of(dst.config()).unwrap();
                 let pulled = dst
-                    .pull_local_candidate(&src, PullTrust::unverified(), related, run, &pinned)
+                    .pull_local_candidate(
+                        &src,
+                        PullTrust::unverified(),
+                        related,
+                        run,
+                        None,
+                        &pinned,
+                    )
                     .await;
                 match pulled {
                     Err(Error::Pull(message)) if flags == PullFlags::NONE => {
@@ -3522,6 +3537,7 @@ mod tests {
                         PullTrust::unverified(),
                         related,
                         run.clone(),
+                        None,
                         &pinned,
                     )
                     .await;
@@ -3537,7 +3553,7 @@ mod tests {
             let dst = scratch.create("dst").await;
             let pinned = pinned_of(&dst, &listed);
             let related = RelatedRule::of(dst.config()).unwrap();
-            dst.pull_local_candidate(&src, PullTrust::unverified(), related, run, &pinned)
+            dst.pull_local_candidate(&src, PullTrust::unverified(), related, run, None, &pinned)
                 .await
                 .unwrap();
             for name in names {

@@ -5639,8 +5639,8 @@ command and the send command of each ssh candidate. An error in the config of
 any candidate stops the pull. For a local candidate (below), these errors are
 a `file:` address with a host part (`localhost` too), with no path, with no
 `//`, or with `%`, `?`, or `#`. With a local candidate, the pull also refuses
-a subpath, and an option of another transport: a TLS path, a header, a retry
-count above 0, a low-speed limit, an S3 setting, and an ssh command.
+an option of another transport: a TLS path, a header, a retry count above 0,
+a low-speed limit, an S3 setting, and an ssh command.
 
 The pull asks each candidate in turn for the commit of each ref. It opens one
 session to each candidate: an ssh client over ssh, or the HTTP client over
@@ -5850,6 +5850,10 @@ If each operand is a commit operand, the pull reads no `summary` and no
 `summary.sig` of the source. Under `require_static_deltas`, it reads the
 static deltas of the commits as a local pull of commit operands alone
 reads them (`Repo::pull_local` below).
+With `--subpath`, the pull imports the objects that a fetch of the subpaths
+takes, and reads a static delta only under `require_static_deltas`. It
+follows no attachment, and keeps the `.commitpartial` marker of each commit
+that it marks, as a pull from a remote does ("Commit-state markers").
 With `--untrusted`, the pull hashes each commit that it reads for the checks
 and for the walk of the chain, and each dirtree that the walk of the tree
 reads. It compares each result with the name of the object before it uses

@@ -4896,8 +4896,7 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
 `Repo::pull` of a remote at a `file://` address:
 
 - The pull refuses a push field and each field of another transport in
-  `PullOptions::overrides` before it opens the source, and refuses a subpath
-  with `Error::Unsupported` before it reads the trust. Then it reads the
+  `PullOptions::overrides` before it opens the source. Then it reads the
   trust of the remote with `PullTrust::for_pull`, as for an endpoint, and
   opens the source in the strict open mode. The source can have each
   repository mode.
@@ -4935,6 +4934,27 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
   prints the statistics line of `pull-local` with each count, zero
   included, and the line of a fetch under `--require-static-deltas`, as the
   tool does.
+- With `PullOptions::subpaths`, the local import walks each tree with the
+  `Subpaths` and the `Scope` of the HTTP walk. It imports the commit, its
+  `.commitmeta`, the root dirtree and dirmeta, the dirtree and the dirmeta
+  of each directory on the path to each subpath, and each object below each
+  subpath. It imports no other object. It walks a dirtree that two subpath
+  positions reach under the union of their scopes, as the HTTP walk does.
+  It follows no attachment, counts each object as an imported object, and
+  writes and removes the `.commitpartial` markers with the rule of the
+  remote pull. For each case of `conformance/cli-behavior.md`, "The subpath
+  over `file://`", the `ostree` command imports the same objects and writes
+  the same markers. A dirtree that two subpath positions reach under
+  different scopes, in one commit or in two commits of the chain, is a
+  difference. The `ostree` command walks such a dirtree one time: for
+  `--subpath=/x/ --subpath=/y/x`, where `/x` and `/y/x` have the same
+  content, it imports no file of `x`, and the port imports the file
+  (`conformance/cli-surface.md`, "P2", `pull`).
+- A subpath pull reads a static delta only under `require_static_deltas`,
+  as `Repo::pull_local` does. The `ostree` command also reads no delta for
+  `--subpath` over `file://` without `--require-static-deltas`.
+- `Repo::pull_local` refuses a subpath, because the `pull-local` command of
+  the `ostree` tool has no `--subpath`.
 
 Each pull reads the commit of a named ref with one rule. The rule applies
 to `Repo::pull` over HTTP, ssh, `s3://`, and `file://`, and to
@@ -5072,8 +5092,10 @@ These alternatives were rejected:
   for its timestamp. A tip commit that the source does not hold then fails
   the listing. `Repo::build_ref_listing`, the listing of `ostrya serve` and
   `ostrya send`, fails the same way.
-- A caller field of another transport, and a subpath, are refused before the
-  first request.
+- A caller field of another transport is refused before the first request.
+- With `PullOptions::subpaths`, the pull from the candidate imports the
+  objects of the subpaths, follows no attachment, and keeps the markers, as
+  `Repo::pull` from a `file://` address does ("The origin of a pull").
 - The fetch of a summary reads a `file://` remote through the file system
   too, and `Repo::pull` reads it through the same local import. "The origin
   of a pull" states the rules.

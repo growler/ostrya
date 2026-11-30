@@ -37,8 +37,8 @@
 //!
 //! - a [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) pull, which did not fetch
 //!   the content of the commit.
-//! - a pull from a remote with [`subpaths`](PullOptions::subpaths), which
-//!   fetched part of the content.
+//! - a pull with [`subpaths`](PullOptions::subpaths), which took part of
+//!   the content.
 //!
 //! The pull does not write over an entry that is present at the name of a
 //! marker. So the one-byte state that fsck writes stays after a pull over
@@ -356,6 +356,7 @@ pub(crate) use collection::collection_refs;
 pub use collection::{
     CollectionPullEvent, CollectionPullOptions, CollectionPullRef, CollectionPullStats,
 };
+use subpath::{Scope, Subpaths};
 
 /// The chunk size of a streamed read of the payload of a content object.
 const READ_CHUNK: usize = 128 * 1024;
@@ -686,9 +687,10 @@ pub struct PullVerify {
 ///   [`overrides`](PullOptions::overrides),
 ///   [`max_outstanding_fetches`](PullOptions::max_outstanding_fetches),
 ///   [`timestamp_check`](PullOptions::timestamp_check), and
-///   [`progress`](PullOptions::progress). A local pull refuses `subpaths`.
-/// - [`Repo::pull`] of a remote at a `file://` address reads `overrides`
-///   and `timestamp_check`, and refuses `subpaths`. It does not read
+///   [`progress`](PullOptions::progress). [`Repo::pull_local`] refuses
+///   `subpaths`.
+/// - [`Repo::pull`] of a remote at a `file://` address reads `subpaths`,
+///   `overrides`, and `timestamp_check`. It does not read
 ///   `max_outstanding_fetches` and `progress`.
 /// - [`Repo::pull_with_session`] refuses an empty `refs`, a `verify` other
 ///   than the default, a set `trust_group`, `overrides` other than the
@@ -849,9 +851,7 @@ pub struct PullOptions {
     /// no attachment. A value that does not start
     /// with `/`, the empty value included, fails the pull with
     /// [`Error::Pull`]. [`Repo::pull_local`] refuses the option with
-    /// [`Error::Unsupported`]. [`Repo::pull`] refuses it for a remote at a
-    /// `file://` address with [`Error::Unsupported`], after the check of the
-    /// form of each value.
+    /// [`Error::Unsupported`].
     ///
     /// The pull splits each value on `/` after its leading `/`, and keeps each
     /// component, also an empty one. A component `.` or `..`, or an empty
@@ -864,6 +864,13 @@ pub struct PullOptions {
     /// the subpaths loose, unless it requires static deltas. Into another
     /// mode, the pull applies a delta that it finds whole, and the walk after
     /// its last part finds the subpaths present.
+    ///
+    /// [`Repo::pull`] of a remote at a `file://` address and the local
+    /// candidate of [`Repo::pull_collection`] import the objects that a fetch
+    /// takes, and count them as imported objects. They read a static delta
+    /// only under [`require_static_deltas`](PullOptions::require_static_deltas),
+    /// as [`Repo::pull_local`] does. Such a pull applies the delta whole, and
+    /// the commit keeps its marker.
     pub subpaths: Vec<String>,
     /// The overrides of the endpoint resolution of [`Repo::pull`]: the values
     /// of [`EndpointOverrides`](crate::endpoint::EndpointOverrides).
@@ -2226,8 +2233,8 @@ impl Repo {
         record: bool,
     ) -> Result<PullReport> {
         let started = Instant::now();
-        // A local pull copies whole trees. The `ostree pull-local` command
-        // takes no subpath either.
+        // The `ostree pull-local` command takes no subpath, so a local pull
+        // takes none either.
         if !opts.subpaths.is_empty() {
             return Err(Error::Unsupported("a local pull takes no subpath".into()));
         }
@@ -2269,6 +2276,7 @@ impl Repo {
             trust,
             related,
             opts,
+            None,
             LocalWanted::Named(&operands),
             edges,
             started,
@@ -2289,9 +2297,12 @@ impl Repo {
     /// this repository. Under [`MIRROR`](PullFlags::MIRROR),
     /// [`LocalWanted::Config`] reads no [`remote`](PullOptions::remote), and
     /// a pull of every ref that writes refs copies the `summary` and the
-    /// `summary.sig` of the source. `started` is the start of
-    /// [`PullStats::elapsed`]. If `record` is `true`, the report holds each
-    /// ref that the commit of the transaction changed, else no ref.
+    /// `summary.sig` of the source. `subpaths` holds the parsed
+    /// [`subpaths`](PullOptions::subpaths) of `opts`. With subpaths, the walk
+    /// of each tree keeps to them and follows no attachment. `started` is the
+    /// start of [`PullStats::elapsed`]. If `record` is `true`, the report
+    /// holds each ref that the commit of the transaction changed, else no
+    /// ref.
     #[allow(clippy::too_many_arguments)]
     async fn pull_local_from(
         &self,
@@ -2299,6 +2310,7 @@ impl Repo {
         trust: crate::verify::PullTrust,
         related: RelatedRule,
         opts: PullOptions,
+        subpaths: Option<Subpaths>,
         wanted: LocalWanted<'_>,
         edges: Option<chain::Edges>,
         started: Instant,
@@ -2603,11 +2615,12 @@ impl Repo {
             failed: None,
         });
 
-        // A commit-only pull follows no attachment. It also checks the format
-        // of field 2 of each commit that it walks.
+        // A commit-only pull and a pull with subpaths follow no attachment.
+        // They also check the format of field 2 of each commit that they walk.
         // A pull that reads no static delta pairs no attachment with a target,
         // so it keeps no entry of field 2 and no parent.
-        let mut atts = (!flags.contains(PullFlags::COMMIT_ONLY)).then(|| ChainAttachments {
+        let follows = !flags.contains(PullFlags::COMMIT_ONLY) && subpaths.is_none();
+        let mut atts = follows.then(|| ChainAttachments {
             inner: attachment::Attachments::new(!reads_deltas),
             parents: HashMap::new(),
         });
@@ -2790,7 +2803,7 @@ impl Repo {
             let delta_source = delta::DeltaSource::Local(src);
             // A fetch counts each object that the pull reads from the source.
             let count = reads_deltas.then_some(&counters);
-            let mut plan = PlanState::default();
+            let mut plan = PlanState::new(subpaths);
             // The read buffer of an untrusted verification. The pull uses it
             // again for each object and sizes it on its first use, so a pull
             // that verifies nothing allocates nothing.
@@ -4176,23 +4189,126 @@ async fn parse_detached(bytes: Vec<u8>) -> (Result<Option<Value>>, Vec<u8>) {
 }
 
 /// The object names that the plans of a pull met so far, planned or found
-/// present.
+/// present, and the subpaths of the walk.
 ///
 /// The commit loop keeps it, so the walk reads the trees of the chain as one
 /// tree.
-#[derive(Default)]
 struct PlanState {
     seen: HashSet<ObjectName>,
+    /// The subpaths of the walk. `None` walks every tree whole.
+    subpaths: Option<Subpaths>,
+    /// The scope of the walk of the root dirtree of each commit.
+    root: Scope,
+    /// The dirtrees met under a scope smaller than the whole tree. Each entry
+    /// holds the scope of the walk, and a flag that tells if the walk read the
+    /// dirtree under that scope.
+    partial: HashMap<Checksum, PartialTree>,
+}
+
+/// A dirtree that the walk met under a scope smaller than the whole tree.
+struct PartialTree {
+    scope: Scope,
+    walked: bool,
+}
+
+/// A name that a walk met: the name, its held state, and for a dirtree, a
+/// flag that tells if the walk reads the dirtree again under a wider scope
+/// and plans no import of it.
+struct Met {
+    name: ObjectName,
+    held: bool,
+    again: bool,
 }
 
 impl PlanState {
-    /// Adds a name to `out` unless a walk met it before.
+    /// Creates the state of a walk that keeps to `subpaths`.
+    fn new(subpaths: Option<Subpaths>) -> PlanState {
+        PlanState {
+            seen: HashSet::new(),
+            root: subpaths.as_ref().map(Subpaths::root).unwrap_or_default(),
+            subpaths,
+            partial: HashMap::new(),
+        }
+    }
+
+    /// Adds a name to `out` unless a walk met it before. The walk of a
+    /// dirtree uses `scope`.
     ///
-    /// The held state of the name starts as `false`, and [`plan_absent`] sets
-    /// it.
-    fn meet(&mut self, name: ObjectName, out: &mut Vec<(ObjectName, bool)>) {
+    /// If a walk met the dirtree before under a scope that does not cover
+    /// `scope`, the call widens the scope of the dirtree. If the walk read
+    /// the dirtree already, the call adds it to `out` again, to be read under
+    /// the wider scope. The held state of the name starts as `false`, and
+    /// [`plan_absent`] sets it.
+    fn meet(&mut self, name: ObjectName, scope: Scope, out: &mut Vec<Met>) {
         if self.seen.insert(name) {
-            out.push((name, false));
+            if name.ty == ObjectType::DirTree && scope != Scope::All {
+                self.partial.insert(
+                    name.checksum,
+                    PartialTree {
+                        scope,
+                        walked: false,
+                    },
+                );
+            }
+            out.push(Met {
+                name,
+                held: false,
+                again: false,
+            });
+            return;
+        }
+        if name.ty != ObjectType::DirTree {
+            return;
+        }
+        // A dirtree with no entry here was met whole.
+        let Some(tree) = self.partial.get_mut(&name.checksum) else {
+            return;
+        };
+        if tree.scope.covers(&scope) {
+            return;
+        }
+        tree.scope.widen(&scope);
+        if tree.walked {
+            tree.walked = false;
+            out.push(Met {
+                name,
+                held: false,
+                again: true,
+            });
+        }
+    }
+
+    /// Meets each object that `dirtree` references and that the walk of the
+    /// dirtree `checksum` reads, each with the scope of its own walk, and adds
+    /// it to `out` as [`meet`](PlanState::meet) does.
+    fn meet_children(&mut self, checksum: &Checksum, dirtree: &DirTree, out: &mut Vec<Met>) {
+        let Some(subpaths) = &self.subpaths else {
+            for (_, file) in &dirtree.files {
+                self.meet(ObjectName::new(*file, ObjectType::File), Scope::All, out);
+            }
+            for (_, subtree, submeta) in &dirtree.dirs {
+                self.meet(
+                    ObjectName::new(*submeta, ObjectType::DirMeta),
+                    Scope::All,
+                    out,
+                );
+                self.meet(
+                    ObjectName::new(*subtree, ObjectType::DirTree),
+                    Scope::All,
+                    out,
+                );
+            }
+            return;
+        };
+        let scope = match self.partial.get_mut(checksum) {
+            Some(tree) => {
+                tree.walked = true;
+                tree.scope.clone()
+            }
+            None => Scope::All,
+        };
+        for (name, scope) in subpaths.children(dirtree, &scope) {
+            self.meet(name, scope, out);
         }
     }
 }
@@ -4218,6 +4334,9 @@ impl PlanState {
 ///
 /// `state` holds what the commits before this one met. So the walk descends
 /// into a dirtree that the chain shares once, and checks each object once.
+/// With subpaths, `state` also gives the scope of each dirtree, and the walk
+/// reads the children that [`Subpaths::children`] gives for that scope. The
+/// walk reads a dirtree again when a later position widens its scope.
 async fn plan_commit(
     txn: &Transaction,
     sources: &[&Repo],
@@ -4236,13 +4355,16 @@ async fn plan_commit(
     let mut names: Vec<ObjectName> = Vec::new();
     // The dirtrees left to read, each with its held state in this repository.
     let mut stack: Vec<(Checksum, bool)> = Vec::new();
-    let mut met: Vec<(ObjectName, bool)> = Vec::new();
+    let mut met: Vec<Met> = Vec::new();
     state.meet(
         ObjectName::new(commit.root_dirmeta, ObjectType::DirMeta),
+        Scope::All,
         &mut met,
     );
+    let root = state.root.clone();
     state.meet(
         ObjectName::new(commit.root_dirtree, ObjectType::DirTree),
+        root,
         &mut met,
     );
     plan_absent(txn, met, &mut names, &mut stack).await?;
@@ -4257,14 +4379,8 @@ async fn plan_commit(
                 None => continue,
             }
         };
-        let mut met: Vec<(ObjectName, bool)> = Vec::new();
-        for (_, file) in dirtree.files {
-            state.meet(ObjectName::new(file, ObjectType::File), &mut met);
-        }
-        for (_, subtree, submeta) in dirtree.dirs {
-            state.meet(ObjectName::new(submeta, ObjectType::DirMeta), &mut met);
-            state.meet(ObjectName::new(subtree, ObjectType::DirTree), &mut met);
-        }
+        let mut met: Vec<Met> = Vec::new();
+        state.meet_children(&checksum, &dirtree, &mut met);
         plan_absent(txn, met, &mut names, &mut stack).await?;
     }
     // `Checksum` sorts by its raw bytes, which gives the ASCII order of the hex
@@ -4280,35 +4396,37 @@ async fn plan_commit(
 /// A name that `txn` staged is held. Each other name is held if
 /// [`Repo::has_object`] finds it: a `stat` that does not follow a symlink, the
 /// same check as the import. One blocking call checks the names that `txn`
-/// did not stage. If `met` holds no such name, the function makes no call.
+/// did not stage. If `met` holds no such name, the function makes no call. A
+/// dirtree that the walk reads again goes on `stack` alone: an earlier walk
+/// planned it.
 async fn plan_absent(
     txn: &Transaction,
-    mut met: Vec<(ObjectName, bool)>,
+    mut met: Vec<Met>,
     names: &mut Vec<ObjectName>,
     stack: &mut Vec<(Checksum, bool)>,
 ) -> Result<()> {
     let mut unstaged = false;
-    for (name, here) in &mut met {
-        *here = txn.is_staged(&name.checksum, name.ty);
-        unstaged |= !*here;
+    for entry in &mut met {
+        entry.held = txn.is_staged(&entry.name.checksum, entry.name.ty);
+        unstaged |= !entry.held;
     }
     if unstaged {
         let repo = txn.repo().clone();
-        met = ostrya_rt::unblock(move || -> Result<Vec<(ObjectName, bool)>> {
-            for (name, here) in &mut met {
-                if !*here {
-                    *here = repo.has_object_blocking(name.ty, &name.checksum)?;
+        met = ostrya_rt::unblock(move || -> Result<Vec<Met>> {
+            for entry in &mut met {
+                if !entry.held {
+                    entry.held = repo.has_object_blocking(entry.name.ty, &entry.name.checksum)?;
                 }
             }
             Ok(met)
         })
         .await?;
     }
-    for (name, here) in met {
+    for Met { name, held, again } in met {
         if name.ty == ObjectType::DirTree {
-            stack.push((name.checksum, here));
+            stack.push((name.checksum, held));
         }
-        if !here {
+        if !held && !again {
             names.push(name);
         }
     }
@@ -4784,6 +4902,7 @@ impl Repo {
             trust,
             RelatedRule::of(self.config())?,
             opts,
+            None,
             LocalWanted::Pinned(&pinned),
             None,
             Instant::now(),

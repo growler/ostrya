@@ -814,6 +814,44 @@ fn a_file_candidate_is_a_local_repository() {
     assert!(!other.join("refs/mirrors").join(ID).exists());
 }
 
+/// A candidate at a `file://` address takes `--subpath`. The pull imports
+/// the objects of the subpath, prints the statistics line of `pull-local`,
+/// writes the collection ref, and leaves the commit partial with a
+/// zero-length marker.
+#[test]
+fn a_file_candidate_takes_a_subpath() {
+    let dir = TmpDir::new("file-subpath");
+    let a = dir.path().join("a");
+    let client = dir.path().join("client");
+    init(&a, Some(ID));
+    init(&client, None);
+    let stable = commit(&a, "a1", REF, TS);
+    configure(
+        &client,
+        &http_remote("a", &format!("file://{}", a.display()), ID),
+    );
+
+    let out = ostrya(
+        &client,
+        &["pull", "--collection", ID, "--subpath=/dir", REF],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let line = stdout(&out);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(
+        line.contains(" metadata, 1 content objects imported; "),
+        "{line}"
+    );
+    assert!(line.ends_with(" content written\n"), "{line}");
+    assert_eq!(
+        ref_file(&client, &format!("refs/mirrors/{ID}/{REF}")),
+        Some(stable.clone())
+    );
+    let marker = client.join("state").join(format!("{stable}.commitpartial"));
+    assert_eq!(std::fs::metadata(&marker).unwrap().len(), 0);
+}
+
 /// With `[core] auto-update-summary=true`, a collection pull from an HTTP
 /// candidate and from a `file://` candidate writes `refs/mirrors/ID/REF`, and
 /// then the summary, which lists the ref in its collection map. The write

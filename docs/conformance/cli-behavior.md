@@ -2615,6 +2615,37 @@ The markers and the other objects:
 - `--subpath=a` ends the tool on the assertion of "The subpath option"
   (`SIGABRT`, exit 134). The tool writes nothing.
 
+Static deltas, observed on 2026-11-30 with another `archive` source. It
+holds one commit with `/top`, `/a/f1`, and `/b/f2`, a from-scratch delta of
+the commit, and a summary:
+
+- `--subpath=/a` into a `bare-user` client reads no delta. It imports the
+  commit, the root dirtree and dirmeta, the `a` dirtree, and `/a/f1`, and
+  prints `4 metadata, 1 content objects imported; 3 bytes content written`.
+  It writes the marker. Into an `archive` client, it imports the same
+  objects.
+- `--require-static-deltas --subpath=/a` into a `bare-user` client applies
+  the delta whole. The client then holds each object of the commit, and
+  the tool keeps the marker. It prints `1 delta parts, 2 loose fetched; 1010 B
+  transferred in 0 seconds; 0 bytes content written`.
+- `--require-static-deltas --subpath=/a` into an `archive` client exits 1
+  with `error: Can't use static deltas in an archive repo`.
+
+One dirtree at two subpath positions, observed on 2026-11-30 with other
+`archive` sources and a `bare-user` client:
+
+- The tree holds `/x/s` and `/y/x/s` with the same content, so `/x` and
+  `/y/x` are one dirtree. `--subpath=/x/ --subpath=/y/x`, in each order,
+  imports the commit, the root, the `y` dirtree, and the `x` dirtree, and
+  no file of `x`. The result is the same when each directory has its own
+  mode.
+- The chain is C1, C2. The tree of C1 holds `/a/t` and `/b/s`, and the tree
+  of C2 holds `/a/s` and `/b/u`, with the same `s`, so `/a` of C2 and `/b`
+  of C1 are one dirtree. `--depth=1 --subpath=/a/ --subpath=/b`, in each
+  order, imports the two commits, the two roots, the `a` dirtree of each
+  commit, the `b` dirtree of C2 and `/b/u`, and no `s`. It writes the
+  markers of C1 and C2.
+
 ## The fsync vocabulary
 
 One durability option has two spellings. Each command that takes one of the

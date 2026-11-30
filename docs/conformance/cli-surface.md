@@ -4250,11 +4250,22 @@ mode, and `--require-static-deltas` with and without a delta. The port
 prints the line of `pull-local` with each count, zero included, and under
 `--require-static-deltas` the line of a fetch, as the tool does. On a
 terminal, it writes `ESC 7`, `ESC 8`, and the padded line, as the tool does,
-and draws no progress line. The port refuses `--subpath`, `--http-header`,
+and draws no progress line. The port refuses `--http-header`,
 `--network-retries` above 0, the low-speed options, and the `--s3-*`
 options at exit 1 before it opens the repository, and writes no object and
-no ref. The tool reads `--subpath` over `file://`. These differences stand,
-with libostree 2026.1 on 2026-11-29:
+no ref. `--subpath` imports the objects, and writes the ref and the
+markers, that the tool writes for each case of `cli-behavior.md`, "The
+subpath over `file://`", into `archive` and `bare-user`
+(`ostrya_cli::cli::pull_subpath_from_a_file_remote_matches_the_tool`).
+One dirtree that two subpath positions reach is a difference, which the
+`--subpath` paragraph of this entry records.
+From a source with a from-scratch delta, neither reads the delta for
+`--subpath` without `--require-static-deltas`: into `bare-user`, both import
+the objects of the subpath, print the same `imported` line, and keep the
+marker. With `--require-static-deltas`, both apply the delta whole into
+`bare-user`, print the same line of a fetch, and keep the marker (libostree
+2026.1, 2026-11-30). These differences stand, with libostree 2026.1 on
+2026-11-29:
 
 - The binding checks. The port makes the checks of a pull over HTTP. The
   collection-binding check of a `CHECKSUM` operand reads the remote key
@@ -4422,8 +4433,8 @@ lists a ref of ID fails at exit 1 and writes nothing. A candidate at a
 `file://` address is a local repository. A `file://` address with a host
 part, `localhost` included, with no path, or with `%`, `?`, or `#` fails the
 command at exit 1 before the first request. The command then also refuses
-`--subpath`, `--http-header`, `--network-retries` above 0, and the low-speed
-options at exit 1. The command selects the form of each statistics line from
+`--http-header`, `--network-retries` above 0, and the low-speed options at
+exit 1. The command selects the form of each statistics line from
 the counts of all its pulls. When the pull fetched nothing and imported
 objects, the statistics line has the form of `pull-local`. This is also true
 when no local candidate imported an object. An example is a pull from an HTTP
@@ -4757,8 +4768,11 @@ object fails the pull with and without it. Four differences stand:
   content. The tool walks it once, under the first walk to reach it, so what
   it fetches under the dirtree follows the order its fetches complete in: with
   `/other/x/` beside `/sub/x` it fetched the file of `x` over one server and not
-  over another. The port walks it under every position that reaches it, so it
-  fetches what each value names whatever the order;
+  over another. Over `file://`, the tool imports no file of such a dirtree in
+  the cases of `cli-behavior.md`, "The subpath over `file://`", in each order
+  of the values. The port walks it under every position that reaches it, also
+  over `file://`, so it fetches or imports what each value names whatever the
+  order;
 - `--http-trusted`. The tool skips the checksum check under `--mirror` into an
   `archive` destination: it stores a corrupt `.filez`, writes the ref, and
   exits 0, and a later `fsck` fails. The port accepts the switch and checks

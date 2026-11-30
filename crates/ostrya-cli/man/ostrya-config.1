@@ -560,7 +560,6 @@ The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url
 \fB\%ostrya pull\fR and \fB\%ostrya pull \-\-collection\fR read a valid value as a local repository, and take the path as written.
 \fB\%ostrya pull NAME\fR reads the names, writes the refs, and makes the checks of a pull over HTTP, and imports the objects as \fB\%ostrya pull\-local\fR does.
 It reads the commit of a ref from the summary of the repository, and else, with no summary check, from the ref file.
-It refuses \fB\%\-\-subpath\fR for such a remote.
 \fB\%ostrya remote refs\fR and \fB\%ostrya remote summary\fR read the summary of the local repository at the path.
 The commands ignore the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
 A remote that the \fB\%ostree\fR tool also reads must keep an HTTP \fB\%url\fR.

@@ -1,5 +1,5 @@
 //! The subpaths that select the parts of a commit tree that a pull from a
-//! remote fetches.
+//! remote fetches or imports.
 //!
 //! [`PullOptions::subpaths`](crate::PullOptions::subpaths) states the rules of
 //! a value. The walk descends from the root dirtree along each path, one

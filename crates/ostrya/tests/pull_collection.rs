@@ -2140,11 +2140,11 @@ fn a_file_remote_into_the_own_collection_writes_the_local_ref() {
     });
 }
 
-/// With a `file://` remote, the pull refuses a subpath with `Unsupported`,
-/// and a field of another transport with `InvalidInput` that names it,
-/// before the request to the first remote. The pull writes nothing.
+/// With a `file://` remote, the pull refuses a field of another transport
+/// with `InvalidInput` that names it, before the request to the first
+/// remote. The pull writes nothing.
 #[test]
-fn a_file_remote_refuses_subpaths_and_the_fields_of_other_transports() {
+fn a_file_remote_refuses_the_fields_of_other_transports() {
     block_on(async {
         let dir = TmpDir::new("pull-collection-file-refusals");
         let a = create(dir.path(), "a", Some(ID)).await;
@@ -2162,17 +2162,6 @@ fn a_file_remote_refuses_subpaths_and_the_fields_of_other_transports() {
         .await;
 
         let (mut opts, _) = options(&[REF]);
-        opts.pull.subpaths = vec!["/dir".to_owned()];
-        let err = dest
-            .pull_collection(ID, &["a", "b"], opts)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::Unsupported(m) if m.contains("remote 'b'")),
-            "{err:?}"
-        );
-
-        let (mut opts, _) = options(&[REF]);
         opts.pull.overrides.http_headers = vec![("X-A".to_owned(), "b".to_owned())];
         let err = dest
             .pull_collection(ID, &["a", "b"], opts)
@@ -2184,6 +2173,88 @@ fn a_file_remote_refuses_subpaths_and_the_fields_of_other_transports() {
         );
         assert!(server_a.seen().is_empty(), "{:?}", server_a.seen());
         assert_nothing_written(&dest).await;
+    });
+}
+
+/// A local candidate imports the objects of the subpaths alone: the
+/// commit, the root dirtree and dirmeta, and each object under the entry
+/// that a subpath names. The pull writes the collection ref and leaves the
+/// commit partial with a zero-length marker. A later pull with no subpath
+/// completes the commit. When an HTTP remote and a `file://` remote serve
+/// the ref, and the `file://` remote lists the newer commit, the pull takes
+/// the subpath from the `file://` remote.
+#[test]
+fn a_local_candidate_takes_subpaths() {
+    block_on(async {
+        let dir = TmpDir::new("pull-collection-file-subpath");
+        let a = create(dir.path(), "a", Some(ID)).await;
+        let tip = commit(&a, dir.path(), "a1", None, REF, FIXED_TS, BOUND).await;
+        summarize(&a).await;
+        let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
+        let (mut opts, events) = options(&[REF]);
+        opts.pull.subpaths = vec!["/subdir".to_owned()];
+        let pulled = dest.pull_collection(ID, &["a"], opts).await.unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        let mut expected = subpath_base(&a, &tip).await;
+        expected.extend(whole_objects(&a, &tip, "/subdir").await);
+        assert_eq!(dest.list_objects().await.unwrap(), expected);
+        assert_eq!(mirror(&dest, REF).await, Some(tip));
+        assert_eq!(
+            dest.commit_state(&tip).await.unwrap(),
+            ostrya::CommitState::Partial
+        );
+        let marker = dir
+            .path()
+            .join("dest/state")
+            .join(format!("{}.commitpartial", tip.to_hex()));
+        assert_eq!(std::fs::metadata(&marker).unwrap().len(), 0);
+        assert_eq!(pulled.local.content_fetched, 0);
+        assert_eq!(pulled.local.content_imported, 1, "{:?}", pulled.local);
+
+        let (opts, _) = options(&[REF]);
+        dest.pull_collection(ID, &["a"], opts).await.unwrap();
+        assert_eq!(
+            dest.commit_state(&tip).await.unwrap(),
+            ostrya::CommitState::Normal
+        );
+        assert!(!marker.exists());
+        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+
+        // An HTTP remote with an older commit, and a `file://` remote with
+        // the newer one.
+        let older = create(dir.path(), "older", Some(ID)).await;
+        commit(&older, dir.path(), "o1", None, REF, FIXED_TS - 10, BOUND).await;
+        summarize(&older).await;
+        let server = RepoServer::start(&dir.path().join("older"), false).await;
+        std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
+        let dest = self::dest(
+            dir.path(),
+            None,
+            &[
+                ("older", &server.url(), ""),
+                ("a", &file_url(dir.path(), "a"), ""),
+            ],
+        )
+        .await;
+        let (mut opts, _) = options(&[REF]);
+        opts.pull.subpaths = vec!["/subdir".to_owned()];
+        let pulled = dest
+            .pull_collection(ID, &["older", "a"], opts)
+            .await
+            .unwrap();
+        let got: Vec<(&str, &str)> = pulled
+            .refs
+            .iter()
+            .map(|r| (r.name.as_str(), r.remote.as_str()))
+            .collect();
+        assert_eq!(got, [(REF, "a")]);
+        assert!(!objects_requested(&server));
+        assert_eq!(dest.list_objects().await.unwrap(), expected);
+        assert_eq!(mirror(&dest, REF).await, Some(tip));
+        assert_eq!(
+            dest.commit_state(&tip).await.unwrap(),
+            ostrya::CommitState::Partial
+        );
     });
 }
 

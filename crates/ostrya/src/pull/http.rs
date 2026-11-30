@@ -304,9 +304,7 @@ impl Repo {
     /// `file:` address. The pull ignores the TLS keys, the key `proxy`, and
     /// the ssh keys of the remote. Before it opens the repository, it refuses
     /// each push field and each field of another transport in
-    /// [`overrides`](PullOptions::overrides). It refuses
-    /// [`subpaths`](PullOptions::subpaths) after the check of the form of each
-    /// subpath, and before it reads the trust.
+    /// [`overrides`](PullOptions::overrides).
     ///
     /// The pull opens the repository in the strict open mode: the open reads
     /// `config` and opens `objects` as [`Repo::open`] does, and reads no
@@ -340,7 +338,11 @@ impl Repo {
     ///
     /// The pull imports the objects as [`pull_local`](Repo::pull_local) does:
     /// it links, clones, or copies each object, and follows
-    /// [`depth`](PullOptions::depth) and the attachments. The static delta
+    /// [`depth`](PullOptions::depth) and the attachments. With
+    /// [`subpaths`](PullOptions::subpaths), it imports the objects that a
+    /// fetch of the subpaths takes, follows no attachment, and keeps the
+    /// `.commitpartial` marker of each commit that it marks, as a pull over
+    /// HTTP does. The static delta
     /// rules and the rules of
     /// [`localcache_repos`](PullOptions::localcache_repos) are the rules of
     /// [`pull_local`](Repo::pull_local). The objects count in the imported
@@ -880,9 +882,6 @@ impl Repo {
     ///   `file://` address and [`overrides`](PullOptions::overrides) sets a
     ///   push field or a field of another transport. The message names the
     ///   field.
-    /// - [`Error::Unsupported`] if the address of the remote is a valid
-    ///   `file://` address and [`subpaths`](PullOptions::subpaths) is not
-    ///   empty. The message names the remote.
     /// - For a local repository, the errors of [`Repo::open`], except the
     ///   errors of the remotes directory.
     /// - [`Error::Remote`] with
@@ -1175,12 +1174,6 @@ impl Repo {
         // describe reports that before a policy is resolved for it.
         let overrides = std::mem::take(&mut opts.overrides);
         let origin = resolve_origin(self, remote, overrides).await?;
-        if matches!(origin, Origin::Local(_)) && subpaths.is_some() {
-            return Err(Error::Unsupported(format!(
-                "the pull address of remote '{remote}' is a local repository, and a pull from \
-                 a local repository takes no subpath"
-            )));
-        }
         // The trust comes before the session, so a refused policy starts no
         // fetcher and no ssh client, and opens no local repository.
         let mut group = opts.trust_group.as_deref().map(FieldGroup::new);
@@ -1203,6 +1196,7 @@ impl Repo {
                     trust,
                     related,
                     opts,
+                    subpaths,
                     super::LocalWanted::Config {
                         remote,
                         commit_collection: commit_collection.as_deref(),

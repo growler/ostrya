@@ -43,9 +43,6 @@ for it.
 - The pull does not read the remote keys `contenturl` and `metalink`, and
   refuses a `metalink=` or `mirrorlist=` URL.
 - `Repo::pull_local` refuses a subpath.
-- `ostrya pull --subpath` refuses a remote at a `file://` address, and
-  `ostrya pull --collection --subpath` refuses a local candidate. The
-  `ostree` command reads a subpath over `file://`.
 - Under `PullFlags::UNTRUSTED`, a local pull hardlinks a content object
   that the two repositories store in the same form, and hashes the
   linked inode. The destination shares the inode with the source after the

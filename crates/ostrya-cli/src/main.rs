@@ -465,14 +465,30 @@ enum Command {
     /// the command reports `No command specified` and exits 1.
     #[command(name = "static-delta")]
     StaticDelta(StaticDeltaArgs),
-    /// Fetch refs and their objects from a remote over HTTP or ssh.
+    /// Fetch refs and their objects from a remote over HTTP, over ssh, or from
+    /// a local repository.
     ///
     /// The address is --url, else the `pull-url` key of the remote, else its
-    /// `url` key. An address that starts with `ssh://`, or that holds no
-    /// `://`, is an ssh address, and the pull runs the ssh client. The remote
-    /// command is `ostrya send`, or the `send-command` key of the remote. Each
-    /// other address goes to the HTTP fetcher, which takes `http` and `https`
-    /// alone. The `url` key cannot hold an ssh address.
+    /// `url` key. An address that starts with `file:`, in ASCII letters of
+    /// either case, is the address of a local repository. Else an address
+    /// that starts with `ssh://`, or that holds no `://`, is an ssh address,
+    /// and the pull runs the ssh client. The remote command is `ostrya send`,
+    /// or the `send-command` key of the remote. Each other address goes to
+    /// the HTTP fetcher, which takes `http` and `https` alone. The `url` key
+    /// cannot hold an ssh address.
+    ///
+    /// An address `file://PATH` names a local repository. PATH is an
+    /// absolute path, as written. The pull reads the repository at PATH
+    /// through the file system, as `pull-local` reads SRC_REPO, and the file
+    /// permissions are the access. The names, the refs that the pull writes,
+    /// --mirror, the keys of the remote, and the checks are those of a pull
+    /// over HTTP. The pull reads the commit of a ref from the summary of the
+    /// repository, and else from its ref file. If the keys of the remote
+    /// check the signatures of the commits or of the summary, the pull runs
+    /// as with --untrusted. The pull refuses --subpath, --http-header,
+    /// --network-retries above 0, the low-speed options, and the `--s3-*`
+    /// options. It prints the statistics line of `pull-local`, or the line of
+    /// a fetch with --require-static-deltas, and shows no progress line.
     ///
     /// The pull stores the objects in one transaction, and then writes each
     /// ref under `refs/remotes/<remote>/`, or under `refs/heads/` with
@@ -4016,20 +4032,20 @@ impl S3AccessArgs {
     }
 
     /// Returns the endpoint overrides of the options for a pull of `remote`
-    /// from the address `url` or from the address of the remote.
+    /// from an address of the kind `kind`, as
+    /// [`pull_address_kind`](ostrya::endpoint::pull_address_kind) reads it.
     ///
     /// If an option is set and the address of the pull is an HTTP, an ssh, or
     /// a valid `file://` address, the process exits with an error that names
-    /// the option. An address that the address rules refuse keeps the
-    /// options, so that the resolver states its refusal.
+    /// the option. An address that the address rules refuse, `kind` `None`,
+    /// keeps the options, so that the resolver states its refusal.
     fn pull_overrides(
         self,
-        repo: &Repo,
         remote: &str,
-        url: Option<&str>,
+        kind: Option<ostrya::endpoint::AddressKind>,
     ) -> ostrya::endpoint::EndpointOverrides {
         if let Some(name) = self.first_set()
-            && ostrya::endpoint::pull_address_is_s3(Some(repo.config()), remote, url) == Some(false)
+            && kind.is_some_and(|kind| kind != ostrya::endpoint::AddressKind::S3)
         {
             exit_error(&format!(
                 "{name} applies to an s3:// address, and the pull address of remote \
@@ -4042,13 +4058,14 @@ impl S3AccessArgs {
 
 #[derive(Args)]
 struct PullArgs {
-    /// Fetch from this address, an HTTP URL, an ssh address, or an `s3://`
-    /// address.
+    /// Fetch from this address, an HTTP URL, an ssh address, an `s3://`
+    /// address, or the `file://` address of a local repository.
     ///
     /// The address replaces the configured `pull-url` or `url` of the remote.
     /// An address that starts with `ssh://`, or that holds no `://` and does
     /// not start with `file:` in ASCII letters of either case, is an ssh
-    /// address. `s3://BUCKET[/PREFIX]` is
+    /// address. `file://PATH` is the address of the local repository at the
+    /// absolute path PATH. `s3://BUCKET[/PREFIX]` is
     /// the address of a bucket repository in an S3 bucket, which the pull
     /// reads with signed requests.
     /// A build without the feature `s3` refuses it. With this option, a pull
@@ -4179,12 +4196,12 @@ struct PullArgs {
     ///
     /// A pull over HTTP, over ssh, or from an `s3://` address hashes each
     /// object that it stores, and compares the result with the name of the
-    /// object, with or without this switch. For a `file://` candidate of
-    /// --collection, this switch makes the pull hash each object that it
-    /// imports. Without this switch, and if the keys of the candidate check
-    /// no signature, the pull links, clones, or copies an object with no
-    /// hash. An object that the pull writes again in another form always gets
-    /// a hash.
+    /// object, with or without this switch. For a remote at a `file://`
+    /// address, with or without --collection, this switch makes the pull
+    /// hash each object that it imports. Without this switch, and if the keys
+    /// of the remote check no signature, the pull links, clones, or copies an
+    /// object with no hash. An object that the pull writes again in another
+    /// form always gets a hash.
     #[arg(long)]
     untrusted: bool,
     /// A switch of the `ostree` command that this pull accepts and ignores.
@@ -7677,12 +7694,14 @@ fn update_interval(frequency: Option<u32>) -> std::time::Duration {
     }
 }
 
-/// Fetches refs and their objects from an HTTP remote, over ssh, or from a
-/// bucket repository at an `s3://` address.
+/// Fetches refs and their objects from an HTTP remote, over ssh, from a
+/// bucket repository at an `s3://` address, or from a local repository at a
+/// `file://` address.
 ///
 /// If standard output is a terminal, it carries a progress line that is
 /// redrawn every `redraw`. The statistics line is then drawn over the progress
-/// line. Other standard output carries the statistics line alone.
+/// line. A pull from a local repository draws no progress line. Other
+/// standard output carries the statistics line alone.
 async fn pull(
     repo: Repo,
     name: &str,
@@ -7701,6 +7720,13 @@ async fn pull(
             Some(remote) => (PullFrom::Remote(remote), args.refs),
             None => exit_with_error(name, "REMOTE must be specified"),
         },
+    };
+    // A pull of one remote reads the kind of its address one time.
+    let kind = match &from {
+        PullFrom::Remote(remote) => {
+            ostrya::endpoint::pull_address_kind(Some(repo.config()), remote, args.url.as_deref())
+        }
+        PullFrom::Collection { .. } => None,
     };
     // The S3 options apply to a pull from an `s3://` address alone.
     #[cfg(feature = "s3")]
@@ -7731,7 +7757,7 @@ async fn pull(
                 ..Default::default()
             }
         }
-        PullFrom::Remote(remote) => args.s3.pull_overrides(&repo, remote, args.url.as_deref()),
+        PullFrom::Remote(remote) => args.s3.pull_overrides(remote, kind),
     };
     #[cfg(not(feature = "s3"))]
     let base = ostrya::endpoint::EndpointOverrides::default();
@@ -7770,8 +7796,12 @@ async fn pull(
         None => TimestampCheck::Off,
     };
 
+    // A remote at a `file://` address is a local repository. The pull
+    // imports its objects, prints the line of `pull-local`, and counts no
+    // progress.
+    let local = kind == Some(ostrya::endpoint::AddressKind::Local);
     let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let progress = terminal.then(PullProgress::new);
+    let progress = (terminal && !local).then(PullProgress::new);
     let overrides = ostrya::endpoint::EndpointOverrides {
         url: args.url,
         http_headers: args.http_header,
@@ -7825,15 +7855,22 @@ async fn pull(
         progress,
         ..PullOptions::default()
     };
+    // A pull from a local repository that requires static deltas reads the
+    // source as a fetch, as `pull-local` does.
+    let source = if local && !args.require_static_deltas {
+        PullSource::Local
+    } else {
+        PullSource::Http
+    };
     let pulled = match from {
         PullFrom::Remote(remote) if summary_wanted => repo
             .pull_with_report(&remote, opts)
             .await
-            .map(|report| (vec![(report.stats, PullSource::Http)], report.changed_refs)),
+            .map(|report| (vec![(report.stats, source)], report.changed_refs)),
         PullFrom::Remote(remote) => repo
             .pull(&remote, opts)
             .await
-            .map(|stats| (vec![(stats, PullSource::Http)], Vec::new())),
+            .map(|stats| (vec![(stats, source)], Vec::new())),
         PullFrom::Collection { id, remotes } => {
             let remotes: Vec<&str> = remotes.iter().map(String::as_str).collect();
             let mut collection = CollectionPullOptions::default();
@@ -7849,7 +7886,9 @@ async fn pull(
                 })
         }
     };
-    let prefix = line.map_or("", ProgressLine::finish);
+    // With no redraw, the prefix saves the cursor position, as the `ostree`
+    // command does when the pull starts.
+    let prefix = line.map_or(if terminal { "\x1b7" } else { "" }, ProgressLine::finish);
     let (lines, changed) = match pulled {
         Ok(pulled) => pulled,
         Err(e) => {
@@ -15407,7 +15446,10 @@ async fn remote_refs(repo: &Repo, nested: &str, args: RemoteRefsArgs) -> Result<
     let name = remote_operand(nested, args.name.as_deref());
     require_remote(repo, name);
     #[cfg(feature = "s3")]
-    let overrides = args.s3.pull_overrides(repo, name, None);
+    let overrides = args.s3.pull_overrides(
+        name,
+        ostrya::endpoint::pull_address_kind(Some(repo.config()), name, None),
+    );
     #[cfg(not(feature = "s3"))]
     let overrides = ostrya::endpoint::EndpointOverrides::default();
     let summary = fetch_remote_summary(
@@ -15486,7 +15528,10 @@ async fn remote_summary(repo: &Repo, nested: &str, args: RemoteSummaryArgs) -> R
     let name = remote_operand(nested, args.name.as_deref());
     require_remote(repo, name);
     #[cfg(feature = "s3")]
-    let overrides = args.s3.pull_overrides(repo, name, None);
+    let overrides = args.s3.pull_overrides(
+        name,
+        ostrya::endpoint::pull_address_kind(Some(repo.config()), name, None),
+    );
     #[cfg(not(feature = "s3"))]
     let overrides = ostrya::endpoint::EndpointOverrides::default();
     let (bytes, _) = repo.remote_fetch_summary_with(name, overrides).await?;

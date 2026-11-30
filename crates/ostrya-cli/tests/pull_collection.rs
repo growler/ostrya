@@ -756,8 +756,9 @@ fn a_mirror_pull_writes_the_collection_of_the_summary() {
 /// A candidate at a `file://` address is a local repository. The pull reads
 /// its refs and objects through the file system, and prints the statistics
 /// line of `pull-local`. A pull of the same remote with no `--collection`
-/// refuses the `file://` address. A `file://` address with a host part
-/// fails the collection pull with exit 1 and writes no ref.
+/// reads the same local repository, prints the same line, and writes the
+/// remote ref `a:REF`. A `file://` address with a host part fails the
+/// collection pull with exit 1 and writes no ref.
 #[test]
 fn a_file_candidate_is_a_local_repository() {
     let dir = TmpDir::new("file");
@@ -780,19 +781,20 @@ fn a_file_candidate_is_a_local_repository() {
     assert_eq!(stderr(&out), "");
     assert_eq!(
         ref_file(&client, &format!("refs/mirrors/{ID}/{REF}")),
-        Some(stable)
+        Some(stable.clone())
     );
     ok(&client, &["fsck"]);
 
     let out = ostrya(&client, &["pull", "a", REF]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains(
-            "the pull address of remote 'a' is a local repository, and a pull of one remote \
-             does not read a local repository"
-        ),
-        "{}",
-        stderr(&out)
+    assert!(out.status.success(), "{}", stderr(&out));
+    let line = stdout(&out);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(line.contains(" content objects imported; "), "{line}");
+    assert!(line.ends_with(" content written\n"), "{line}");
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        ref_file(&client, &format!("refs/remotes/a/{REF}")),
+        Some(stable)
     );
 
     let other = dir.path().join("other");

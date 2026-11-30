@@ -5703,7 +5703,12 @@ decodes no `%` escape. A `pull-url` with another address wins over a
 the ssh keys of a local candidate. The fetch of the summary of a remote at a
 `file://` address, for `remote refs` and `remote summary`, reads `summary`
 and `summary.sig` of the local repository at the path under the size cap of
-a summary. `Repo::pull` refuses a `file://` address.
+a summary. `Repo::pull` of a remote at a `file://` address reads the
+repository at the path through the same strict open. It reads `summary`
+first, and then `refs/heads/NAME`, or `refs/mirrors/ID/NAME` for a ref of
+another collection, of a ref that the summary does not list. The
+collection id of the source is its `[core] collection-id`. The pull then
+imports the objects as a local pull does.
 
 The probe opens the repository at the path in the strict open mode
 (`Repo::open_at_strict`), and the repository stays open until the pull from

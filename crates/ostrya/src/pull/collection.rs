@@ -2084,7 +2084,8 @@ async fn probe_local(
     names: &[&str],
 ) -> Result<ListedRefs> {
     if verification.checks_summary() {
-        let Some(bytes) = read_checked_local_summary(src, verification, false).await? else {
+        let (Some(bytes), _) = read_checked_local_summary(src, verification, false, false).await?
+        else {
             unreachable!("the summary check needs a summary");
         };
         let (_, refs) = parse_refs(bytes, id, names).await?;

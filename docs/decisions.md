@@ -4869,9 +4869,12 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
 
 - `resolve_pull` refuses a valid `file://` address with `Error::Pull`
   before it reads a file, because a local repository has no endpoint. The
-  message names the remote, and does not show the address.
-- `endpoint::pull_address_is_s3` gives `Some(false)` for a valid `file://`
-  address.
+  message names the remote, does not show the address, and states that
+  `Repo::pull` reads it.
+- `endpoint::pull_address_kind` gives `AddressKind::Local` for a valid
+  `file://` address, and `endpoint::pull_address_is_s3` gives
+  `Some(false)`. `ostrya pull` reads the kind before the pull, and selects
+  the statistics line and the progress line with it.
 - `Repo::remote_fetch_summary_with` opens the local repository in the
   strict open mode of `Repo::open_at_strict`, and reads `summary.sig` and
   then `summary` at its root through the file system, with the cap of the
@@ -4885,7 +4888,55 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
 - The candidates of `Repo::pull_collection` take the same resolver, so a
   `file://` candidate is a local candidate ("The local candidate of a
   collection pull").
-- `Repo::pull` refuses a local repository with `Error::Unsupported`.
+- `Repo::pull` reads a local repository with the local import of
+  `Repo::pull_local`, as the next list states.
+
+`Repo::pull` of a remote at a `file://` address:
+
+- The pull refuses a push field and each field of another transport in
+  `PullOptions::overrides` before it opens the source, and refuses a subpath
+  with `Error::Unsupported` before it reads the trust. Then it reads the
+  trust of the remote with `PullTrust::for_pull`, as for an endpoint, and
+  opens the source in the strict open mode. The source can have each
+  repository mode.
+- The names take the rules of a pull over HTTP: ref names, `@ID:NAME`,
+  `NAME@CHECKSUM`, and `CHECKSUM`. With no name, the pull reads `branches`
+  and `pull-branches`, or each ref of the summary under `MIRROR`. So
+  `ostrya pull REMOTE NAME` takes the same names over `file://` and over
+  HTTP.
+- The name resolution is the logic of the HTTP pull. It reads a ref file
+  through a reader with two forms: the ref files that a remote serves, and
+  the ref store of the source, which the ref read of `Repo` reads. That read
+  follows an alias. The local import reads `summary` of the source at most
+  one time, and parses it at most one time. It reads `summary` unless each
+  name is a commit operand. It reads `summary.sig` only if the source has a
+  `summary`, and then only if the trust checks the summary or a `MIRROR`
+  pull of every ref that writes refs copies the files. It checks the files
+  under the trust before the parse. The collection id and `indexed-deltas`
+  of the source come from its config.
+- The ref read is summary first. With a summary, the commit of a named ref
+  comes from the summary, also when the ref file names a newer commit, as
+  the `ostree` command reads it. A ref that the summary does not list, and
+  each ref of a source with no summary, comes from the ref file, as over
+  HTTP.
+- The pull writes the refs of a pull over HTTP of the same remote:
+  `refs/remotes/REMOTE/REF`, or the collection ref of `@ID:NAME`. Under
+  `MIRROR`, the place has no remote name. A `MIRROR` pull of every ref that
+  writes refs copies `summary` and `summary.sig` of the source, with the
+  method that the HTTP pull calls.
+- The binding checks are the checks of a pull over HTTP. The
+  collection-binding check of a `CHECKSUM` operand reads the key
+  `collection-id` of the remote section, and not the `[core]
+  collection-id` of the source. The timestamp check of the options applies.
+- If the trust checks the signatures of the commits or of the summary, the
+  pull adds `PullFlags::UNTRUSTED`, as a local candidate of a collection
+  pull does. A summary policy alone turns the flag on.
+- The import, the static delta rules, the `localcache_repos` rules, and the
+  counts are those of `Repo::pull_local`. The pull reads no
+  `PullOptions::progress` and no `max_outstanding_fetches`. `ostrya pull`
+  prints the statistics line of `pull-local` with each count, zero
+  included, and the line of a fetch under `--require-static-deltas`, as the
+  tool does.
 
 These alternatives were rejected:
 
@@ -4896,6 +4947,16 @@ These alternatives were rejected:
   caller.
 - A `file://` scheme in the HTTP client. "The local candidate of a
   collection pull" states the reason.
+- A resolution of the names of a `file://` pull before the local import,
+  with the targets as its input. The summary of the source is then read
+  and checked in one function and parsed in another, and the copy of a
+  mirror pull needs the bytes in a third.
+- The `[core] collection-id` of the source for the collection-binding check
+  of a `CHECKSUM` operand, as the `ostree` command reads it. The check then
+  differs from the check over HTTP for the same remote section.
+- The open of the source with `Repo::open`. The open reads the remotes
+  directory of the source, which the fetch of the summary and the local
+  candidate do not read.
 
 ## The local candidate of a collection pull
 
@@ -4960,8 +5021,8 @@ These alternatives were rejected:
 - A caller field of another transport, and a subpath, are refused before the
   first request.
 - The fetch of a summary reads a `file://` remote through the file system
-  too, and `Repo::pull` refuses it. "The origin of a pull" states the
-  rules.
+  too, and `Repo::pull` reads it through the same local import. "The origin
+  of a pull" states the rules.
 - If the trust of the remote checks the signatures of the commits or of the
   summary, the pull from the candidate runs as under
   `PullFlags::UNTRUSTED`. It hashes each commit that it reads for the checks
@@ -5296,9 +5357,10 @@ rules:
   `ostree.collection-binding` `ID`, as in `Repo::pull_local`.
   `DISABLE_VERIFY_BINDINGS` skips the ref-binding check alone, which reads
   `NAME`.
-- `Repo::pull` keeps its refusal of a `file://` address. A pull of
-  collection refs from a local repository is `Repo::pull_local`, or
-  `pull --collection` with a local candidate.
+- `Repo::pull` reads a remote at a `file://` address with these rules, as
+  "The origin of a pull" states. A pull of collection refs from a local
+  repository is also `Repo::pull_local`, or `pull --collection` with a
+  local candidate.
 
 These alternatives were rejected:
 

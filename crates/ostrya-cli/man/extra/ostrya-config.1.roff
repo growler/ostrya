@@ -368,7 +368,7 @@ A pull refuses an ssh address and an \fB\%s3://\fR address in this key, and a pu
 \fB\%pull\-url\fR states the kinds of an address.
 A pull also refuses a value with no \fB\%://\fR that is not a valid ssh address, for example \fB\%/srv/repo\fR or an empty value.
 A pull refuses a \fB\%file:\fR value by the form rules that \fB\%pull\-url\fR states.
-\fB\%ostrya pull \-\-collection\fR reads a \fB\%file://\fR address in this key as a local repository, as \fB\%pull\-url\fR states.
+\fB\%ostrya pull\fR and \fB\%ostrya pull \-\-collection\fR read a \fB\%file://\fR address in this key as a local repository, as \fB\%pull\-url\fR states.
 .TP
 \fB\%branches\fR (list)
 The refs that \fB\%ostrya pull NAME\fR fetches when the command names no ref.
@@ -380,6 +380,8 @@ The collection that the remote serves.
 \fB\%ostrya pull \-\-collection ID\fR takes each remote whose \fB\%collection\-id\fR is \fB\%ID\fR, or whose \fB\%mirrored\-collection\-ids\fR holds \fB\%ID\fR, as a candidate, in the order of the config.
 A pull that names the remote reads this key only for an operand that names a commit by its checksum with no ref.
 The \fB\%ostree.collection\-binding\fR of that commit must then be this id, and a value with a malformed escape sequence stops the pull before it connects.
+This is true for a remote at a \fB\%file://\fR address too: the check reads this key, and does not read the \fB\%collection\-id\fR of \fB\%[core]\fR of the local repository.
+The pull reads that \fB\%collection\-id\fR of \fB\%[core]\fR to find the ref file of an \fB\%@ID:NAME\fR operand that the summary does not list.
 \fB\%ostrya pull \-\-collection\fR reads the key of each remote, so a value with a malformed escape sequence in any remote fails that command.
 A candidate whose \fB\%pull\-url\fR is an \fB\%s3://\fR address serves the refs that the summary of its bucket repository lists, and the pull skips such a candidate if its bucket repository has no summary.
 A candidate whose pull address is a \fB\%file://\fR address is a local repository, which the pull reads through the file system.
@@ -391,7 +393,7 @@ A remote whose value holds a malformed escape sequence gives no row in \fB\%ostr
 These keys apply to \fB\%ostrya pull NAME\fR and to \fB\%ostrya pull\-local \-\-remote=NAME\fR.
 The checks of the commits apply to each target, each parent that the depth takes, and each commit of a chain of static deltas.
 A pull checks no signature of an attachment in field 2 of a commit, unless the attachment also has one of these roles.
-When the keys of a \fB\%file://\fR candidate of \fB\%ostrya pull \-\-collection\fR check the signatures of the commits or of the summary, the pull hashes each object that it imports from that candidate.
+When the keys of a remote at a \fB\%file://\fR address check the signatures of the commits or of the summary, \fB\%ostrya pull NAME\fR hashes each object that it imports from that remote, and so does \fB\%ostrya pull \-\-collection\fR for such a candidate.
 These keys do not make \fB\%ostrya pull\-local \-\-remote=NAME\fR hash an object.
 For a source that is not trusted, give \fB\%\-\-untrusted\fR to \fB\%ostrya pull\-local\fR.
 \fB\%ostrya remote fsck NAME\fR reads \fB\%gpg\-verify\-summary\fR, \fB\%sign\-verify\-summary\fR, and the trusted keys of these two checks.
@@ -518,10 +520,12 @@ A value that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR and does n
 A value whose first five bytes are \fB\%file:\fR, in ASCII letters of either case, is \fB\%file://\fR followed by the absolute path of a local repository.
 Each pull refuses such a value with no \fB\%//\fR after \fB\%file:\fR, with a host part (\fB\%localhost\fR too), with an empty path, or with \fB\%%\fR, \fB\%?\fR, or \fB\%#\fR in the path.
 The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url\fR.
-\fB\%ostrya pull \-\-collection\fR reads a valid value as a local repository, and takes the path as written.
+\fB\%ostrya pull\fR and \fB\%ostrya pull \-\-collection\fR read a valid value as a local repository, and take the path as written.
+\fB\%ostrya pull NAME\fR reads the names, writes the refs, and makes the checks of a pull over HTTP, and imports the objects as \fB\%ostrya pull\-local\fR does.
+It reads the commit of a ref from the summary of the repository, and else from the ref file.
+It refuses \fB\%\-\-subpath\fR for such a remote.
 \fB\%ostrya remote refs\fR and \fB\%ostrya remote summary\fR read the summary of the local repository at the path.
 The commands ignore the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.
-\fB\%ostrya pull\fR without \fB\%\-\-collection\fR refuses a valid value.
 A remote that the \fB\%ostree\fR tool also reads must keep an HTTP \fB\%url\fR.
 .TP
 \fB\%push\-url\fR (string)

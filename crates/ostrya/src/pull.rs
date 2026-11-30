@@ -3,7 +3,10 @@
 //! - [`Repo::pull_local`] reads a local repository directly.
 //! - [`Repo::pull`] fetches from an HTTP remote, or over ssh from a remote
 //!   with an ssh address. With the `s3` feature, it also fetches from a
-//!   bucket repository at an `s3://` address.
+//!   bucket repository at an `s3://` address. It reads a remote at a
+//!   `file://` address as a local repository: it resolves the names as a
+//!   pull from a remote does, and imports the objects as
+//!   [`Repo::pull_local`] does.
 //! - [`Repo::pull_with_session`] reads through a
 //!   [`PullSession`](crate::remote::PullSession) that the caller opened,
 //!   under a [`PullTrust`](crate::verify::PullTrust) that the caller gives.
@@ -18,7 +21,8 @@
 //!
 //! The sections from "Concurrency" to "Absent files" apply to a pull from a
 //! remote: [`Repo::pull`], [`Repo::pull_with_session`], and
-//! [`Repo::pull_collection`].
+//! [`Repo::pull_collection`]. They do not apply to a remote at a `file://`
+//! address, which has the import rules of [`Repo::pull_local`].
 //!
 //! # Commit state
 //!
@@ -64,9 +68,10 @@
 //! `objects/` in that rename, so no staged object is reachable before the
 //! marker that guards it is durable.
 //!
-//! A local pull writes all its markers before the first import. A pull
-//! from a remote writes the marker of each commit in the step that fetched
-//! that commit.
+//! A local pull writes all its markers before the first import, and so does
+//! [`Repo::pull`] of a remote at a `file://` address. Each other pull from a
+//! remote writes the marker of each commit in the step that fetched that
+//! commit.
 //!
 //! The removal of the markers is the last operation of the pull. The pull
 //! removes all its markers in one pass, also when the removal of one marker
@@ -328,7 +333,7 @@ use crate::file::FileKind;
 use crate::refs::{ref_relpath, refspec_ref};
 use crate::related::{self, RelatedRule};
 use crate::repo::Repo;
-use crate::repo_fs::{FsError, FsResultExt, RepoDir, RepoLayout, RootFile};
+use crate::repo_fs::{FsError, FsResultExt, Publish, RepoDir, RepoLayout, RootFile};
 use crate::summary::AdvertisedDelta;
 use crate::transaction::Transaction;
 use crate::traverse::reaches_at_least;
@@ -371,8 +376,11 @@ impl PullFlags {
     /// is off by default, as in the `ostree` command: a local source is
     /// trusted, and the pull links its objects without a read.
     /// [`Repo::pull_local`] states the reads that the flag adds.
-    /// [`Repo::pull_collection`] turns the flag on for a local repository
-    /// whose remote checks signatures.
+    /// [`Repo::pull`] and [`Repo::pull_collection`] read the flag for a
+    /// remote at a `file://` address, and turn it on if the trust of the
+    /// remote checks the signatures of the commits or of the summary. Each
+    /// other pull from a remote hashes each object that it stores, and
+    /// ignores the flag.
     pub const UNTRUSTED: PullFlags = PullFlags(1 << 0);
     /// The import of the commit objects alone.
     ///
@@ -420,7 +428,8 @@ impl PullFlags {
     /// pull takes each ref that the summary of the remote lists, in field 0
     /// and in its collection map. If the pull takes each such ref, it copies
     /// the `summary` and `summary.sig` bytes of the remote to this
-    /// repository. [`Repo::pull`] states the rules in "Refs".
+    /// repository. [`Repo::pull`] states the rules in "Refs". The rules
+    /// apply to a remote at a `file://` address too.
     ///
     /// [`Repo::pull_local`] ignores this flag. It writes the pulled refs under
     /// the prefix that [`remote`](PullOptions::remote) names, or as local refs
@@ -485,7 +494,8 @@ pub enum TimestampCheck {
     /// A given commit.
     ///
     /// A pull from a remote that has at least one target reads the commit one
-    /// time, so this repository must hold it. The pull reads it after the
+    /// time, so this repository must hold it. This includes [`Repo::pull`] of
+    /// a remote at a `file://` address. The pull reads it after the
     /// `summary`, the `config`, and the ref files of the remote, and before it
     /// fetches a delta index, a static delta superblock, a `.commitmeta`, or
     /// an object. If this repository does not hold the commit, the pull fails
@@ -670,6 +680,9 @@ pub struct PullVerify {
 ///   [`max_outstanding_fetches`](PullOptions::max_outstanding_fetches),
 ///   [`timestamp_check`](PullOptions::timestamp_check), and
 ///   [`progress`](PullOptions::progress). A local pull refuses `subpaths`.
+/// - [`Repo::pull`] of a remote at a `file://` address reads `overrides`
+///   and `timestamp_check`, and refuses `subpaths`. It does not read
+///   `max_outstanding_fetches` and `progress`.
 /// - [`Repo::pull_with_session`] refuses an empty `refs`, a `verify` other
 ///   than the default, a set `trust_group`, `overrides` other than the
 ///   default, and a set `max_outstanding_fetches`.
@@ -693,7 +706,9 @@ pub struct PullOptions {
     /// `NAME@CHECKSUM`, `REMOTE:NAME@CHECKSUM`, and `@ID:NAME@CHECKSUM`.
     /// [`Repo::pull`] and [`Repo::pull_with_session`] read each name as a ref
     /// `NAME`, a collection ref `@ID:NAME`, or a commit operand, and refuse
-    /// each other form, as [`Repo::pull`] states in "Refs". A commit operand
+    /// each other form, as [`Repo::pull`] states in "Refs". [`Repo::pull`]
+    /// reads the names of a remote at a `file://` address by the same rules,
+    /// as it states in "Local repository". A commit operand
     /// names the commit that the pull fetches: `CHECKSUM`, `NAME@CHECKSUM`,
     /// or `@ID:NAME@CHECKSUM`. [`commit_operand`] makes the text of the
     /// second and the third form. They take a name that occurs two times one
@@ -779,6 +794,12 @@ pub struct PullOptions {
     /// A pull from a remote reads each object from these repositories before
     /// the network, through the import path of a local pull. It verifies the
     /// checksum of each such object.
+    ///
+    /// A local pull, and [`Repo::pull`] of a remote at a `file://` address,
+    /// read an object from these repositories after the source. They hash
+    /// such an object as they hash an object of the source: under
+    /// [`UNTRUSTED`](PullFlags::UNTRUSTED), or if they write it in another
+    /// form.
     pub localcache_repos: Vec<Repo>,
     /// The option to turn off each sync of this pull.
     ///
@@ -819,7 +840,9 @@ pub struct PullOptions {
     /// no attachment. A value that does not start
     /// with `/`, the empty value included, fails the pull with
     /// [`Error::Pull`]. [`Repo::pull_local`] refuses the option with
-    /// [`Error::Unsupported`].
+    /// [`Error::Unsupported`]. [`Repo::pull`] refuses it for a remote at a
+    /// `file://` address with [`Error::Unsupported`], after the check of the
+    /// form of each value.
     ///
     /// The pull splits each value on `/` after its leading `/`, and keeps each
     /// component, also an empty one. A component `.` or `..`, or an empty
@@ -844,8 +867,10 @@ pub struct PullOptions {
     /// repository root or to the remotes directory, as
     /// [`config::remote`](crate::config::remote#paths) states. `resolve_pull` refuses the push fields `push_token_file`
     /// and `push_user` with [`Error::InvalidInput`]. For a remote at a
-    /// `file://` address, [`Repo::pull`] does not call `resolve_pull`, and
-    /// refuses the local repository. The default value
+    /// `file://` address, [`Repo::pull`] does not call `resolve_pull`. It
+    /// reads the local repository, and refuses each field that applies to
+    /// another transport and each push field with [`Error::InvalidInput`], as
+    /// it states in "Local repository". The default value
     /// overrides nothing, and the pull defaults then apply: 5 retries, 8
     /// requests in flight, and a low speed limit of 1000 bytes per second for
     /// 30 seconds.
@@ -865,8 +890,13 @@ pub struct PullOptions {
     ///
     /// [`Repo::pull_with_session`] refuses a value that is set with
     /// [`Error::InvalidInput`]. The limit of its session applies.
+    /// [`Repo::pull`] of a remote at a `file://` address does not read the
+    /// value.
     pub max_outstanding_fetches: Option<usize>,
     /// The commit that the timestamp of a fetched tip is compared against.
+    ///
+    /// [`Repo::pull_local`] makes no timestamp check. Each other pull makes
+    /// it, also [`Repo::pull`] of a remote at a `file://` address.
     pub timestamp_check: TimestampCheck,
     /// The option to fetch each object loose and ignore static deltas.
     ///
@@ -929,8 +959,9 @@ pub struct PullOptions {
     ///
     /// A local pull reads a delta from the source directory only under this
     /// option or with a list. [`Repo::pull_local`] states the static delta
-    /// rules of a local pull. The fetch counters of [`PullStats`] count the
-    /// files that the local pull reads.
+    /// rules of a local pull, and [`Repo::pull`] of a remote at a `file://`
+    /// address has the same rules. The fetch counters of [`PullStats`] count
+    /// the files that the local pull reads.
     ///
     /// A local pull reads the summary of the source and its signature under
     /// the size cap of a summary, 64 MiB. It refuses a file of the source that
@@ -1020,8 +1051,9 @@ pub struct PullOptions {
     /// The handle to which a pull from a remote adds its live counters.
     ///
     /// A caller can show the progress of the pull while it runs. `None` keeps
-    /// the counts in the counters of the pull alone. A local pull does not use
-    /// the handle.
+    /// the counts in the counters of the pull alone. A local pull, and
+    /// [`Repo::pull`] of a remote at a `file://` address, do not use the
+    /// handle.
     pub progress: Option<PullProgress>,
 }
 
@@ -1073,7 +1105,8 @@ pub struct PullStats {
     /// [requires static deltas](PullOptions::require_static_deltas), or that
     /// applies a list of [`static_deltas`](PullOptions::static_deltas), counts
     /// the same files when it reads them from the source. Each other local
-    /// pull counts zero.
+    /// pull counts zero. [`Repo::pull`] of a remote at a `file://` address
+    /// counts as a local pull.
     pub metadata_fetched: u32,
     /// The number of content objects that a pull fetched loose from the
     /// remote.
@@ -1146,7 +1179,8 @@ pub struct PullReport {
 /// the handle in [`PullOptions::progress`], and reads
 /// [`snapshot`](PullProgress::snapshot) from another task or thread. A pull
 /// adds to the counters of the handle and never sets them to zero. A local
-/// pull does not use the handle.
+/// pull, and [`Repo::pull`] of a remote at a `file://` address, do not use
+/// the handle.
 ///
 /// If several pulls share a handle, or one pull after another uses it, the
 /// handle shows the sum of their counters. Its `scanning` state is on while
@@ -2203,9 +2237,13 @@ impl Repo {
     /// The caller made each check of `opts` that applies to its entry, and
     /// took the list of static deltas out of `opts` as the index `edges`.
     /// With [`LocalWanted::Pinned`], the refs of the pull are at the place of
-    /// the [`Pinned`]. With [`LocalWanted::Named`], they are at
-    /// [`RefPlace::Operands`] of [`remote`](PullOptions::remote) and of the
-    /// `[core] collection-id` of this repository. `started` is the start of
+    /// the [`Pinned`]. With [`LocalWanted::Named`] and
+    /// [`LocalWanted::Config`], they are at [`RefPlace::Operands`] of
+    /// [`remote`](PullOptions::remote) and of the `[core] collection-id` of
+    /// this repository. Under [`MIRROR`](PullFlags::MIRROR),
+    /// [`LocalWanted::Config`] reads no [`remote`](PullOptions::remote), and
+    /// a pull of every ref that writes refs copies the `summary` and the
+    /// `summary.sig` of the source. `started` is the start of
     /// [`PullStats::elapsed`]. If `record` is `true`, the report holds each
     /// ref that the commit of the transaction changed, else no ref.
     #[allow(clippy::too_many_arguments)]
@@ -2250,13 +2288,27 @@ impl Repo {
                         .iter()
                         .any(|(_, operand)| matches!(operand, Operand::Name(_)))
             }
+            LocalWanted::Config { .. } => commit_operands_alone(&opts.refs),
             LocalWanted::Pinned(pinned) => pinned.commits_alone,
         };
+        // A pull of the names of a remote reads the summary of the source
+        // for the commits of the refs, as a pull from a remote reads the
+        // summary of the remote. A mirror pull of every ref that writes refs
+        // copies the `summary` and the `summary.sig` of the source.
+        let by_config = matches!(wanted, LocalWanted::Config { .. });
+        let mirror = by_config && opts.flags.contains(PullFlags::MIRROR);
+        let copies_summary = mirror && opts.refs.is_empty() && !opts.no_ref_writes;
         let needs_summary = fetching && edges.is_none() && !commits_alone;
-        let summary = if commits_alone {
-            None
+        let (summary, signature) = if commits_alone {
+            (None, None)
         } else {
-            read_checked_local_summary(src, &verification, needs_summary).await?
+            read_checked_local_summary(
+                src,
+                &verification,
+                needs_summary || by_config,
+                copies_summary,
+            )
+            .await?
         };
         if needs_summary && summary.is_none() {
             return Err(delta::no_summary_error());
@@ -2268,27 +2320,40 @@ impl Repo {
                 src.mode().as_mode_str()
             )));
         }
-        // The pull drops the bytes here: discovery reads two values of the
-        // parsed summary alone. A summary can be as large as
-        // `SUMMARY_READ_CAP`, so the parse runs on the blocking pool, and the
-        // bytes and the rest of the parse drop there.
-        let by_name = fetching && edges.is_none() && commits_alone;
-        let advert = match summary.filter(|_| needs_summary) {
-            Some(bytes) => Some(
-                ostrya_rt::unblock(move || {
+        // Discovery reads two values of the parsed summary alone, and the
+        // pull of the names of a remote reads its refs. A summary can be as
+        // large as `SUMMARY_READ_CAP`, so the parse runs on the blocking
+        // pool, and the rest of the parse drops there. A pull of the names of
+        // a remote keeps the parse for the refs, and the bytes come back only
+        // for the copy of a mirror pull. The check is done, so the job holds
+        // the one `Arc` of the bytes, and the unwrap makes no copy.
+        let (parsed, mut advert, summary) = match summary.filter(|_| needs_summary || by_config) {
+            Some(bytes) if by_config => {
+                let (parsed, bytes) = ostrya_rt::unblock(move || {
+                    let parsed = crate::summary::Summary::parse(&bytes);
+                    (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
+                })
+                .await;
+                (Some(parsed?), None, bytes)
+            }
+            Some(bytes) => {
+                let advert = ostrya_rt::unblock(move || {
                     crate::summary::Summary::parse(&bytes).map(delta::DeltaAdvert::from_summary)
                 })
-                .await?,
-            ),
-            None if by_name
-                && matches!(
-                    src.config().file_value::<repo::IndexedDeltas>(),
-                    Ok(Some(true))
-                ) =>
-            {
-                Some(delta::DeltaAdvert::index_alone())
+                .await?;
+                (None, Some(advert), None)
             }
-            None => None,
+            None => (None, None, None),
+        };
+        let by_name = fetching && edges.is_none() && commits_alone;
+        // A mirror pull writes a plain name as a local ref. Its targets name
+        // the ref of a collection as `@ID:NAME`.
+        let place = match wanted {
+            LocalWanted::Pinned(pinned) => pinned.place,
+            _ => RefPlace::Operands {
+                remote: opts.remote.as_deref().filter(|_| !mirror),
+                own: self.config().collection_id(),
+            },
         };
 
         let resolved;
@@ -2297,6 +2362,25 @@ impl Repo {
         let (targets, pinned) = match wanted {
             LocalWanted::Named(operands) => {
                 (resolved, by_checksum) = resolve_targets(src, operands).await?;
+                (resolved.as_slice(), None)
+            }
+            LocalWanted::Config {
+                remote,
+                commit_collection,
+            } => {
+                (resolved, by_checksum) = self
+                    .remote_targets(
+                        http::Wanted::Config {
+                            remote,
+                            commit_collection,
+                        },
+                        &opts,
+                        place,
+                        parsed.as_ref(),
+                        src.config().collection_id(),
+                        http::RefFiles::Local(src),
+                    )
+                    .await?;
                 (resolved.as_slice(), None)
             }
             LocalWanted::Pinned(pinned) => {
@@ -2308,24 +2392,41 @@ impl Repo {
             }
         };
         by_checksum.all = commits_alone;
+        // After the read of the refs, the pull keeps two values of the parsed
+        // summary for the deltas alone, and drops the rest on the blocking
+        // pool.
+        if let Some(parsed) = parsed {
+            advert = ostrya_rt::unblock(move || {
+                needs_summary.then(|| delta::DeltaAdvert::from_summary(parsed))
+            })
+            .await;
+        }
+        let advert = match advert {
+            Some(advert) => Some(advert),
+            None if by_name
+                && matches!(
+                    src.config().file_value::<repo::IndexedDeltas>(),
+                    Ok(Some(true))
+                ) =>
+            {
+                Some(delta::DeltaAdvert::index_alone())
+            }
+            None => None,
+        };
         let flags = opts.flags;
         // A pull of collection refs from a local candidate reads and writes
         // the refs of its collection, and checks the collection binding of
         // each tip. `Repo::pull_local` reads and writes the ref that each name
         // gives, and checks the collection binding of each `@ID:NAME` name
-        // and of each `REF@CHECKSUM` operand, unless it writes no ref.
+        // and of each `REF@CHECKSUM` operand, unless it writes no ref. A pull
+        // of the names of a remote has the checks of `Repo::pull`.
         let collection = pinned.map(|pinned| (pinned.collection, pinned.allow_unbound));
-        let place = match pinned {
-            Some(pinned) => pinned.place,
-            None => RefPlace::Operands {
-                remote: opts.remote.as_deref(),
-                own: self.config().collection_id(),
-            },
-        };
         // `Repo::pull_local` makes no timestamp check. A pull of collection
-        // refs from a local candidate makes the check of the options. The
-        // check reads a commit that it names one time, before discovery.
-        let timestamp = if pinned.is_some() {
+        // refs from a local candidate and a pull of the names of a remote
+        // make the check of the options. The check reads a commit that it
+        // names one time, before discovery. A pull of the names of a remote
+        // with no target checks no timestamp, so it reads no commit.
+        let timestamp = if pinned.is_some() || (by_config && !targets.is_empty()) {
             TimestampBase::resolve(self, &opts.timestamp_check).await?
         } else {
             TimestampBase::Off
@@ -2796,6 +2897,10 @@ impl Repo {
                 .await?;
         }
 
+        if let Some(bytes) = summary {
+            self.write_mirror_summary(bytes, signature, &opts).await?;
+        }
+
         Ok(PullReport {
             stats: PullStats {
                 metadata_imported: stats.metadata_written,
@@ -2810,6 +2915,61 @@ impl Repo {
             },
             changed_refs,
         })
+    }
+
+    /// Writes the `summary` bytes `summary` of the source of a mirror pull of
+    /// every ref to this repository, and the `summary.sig` bytes `signature`
+    /// if the source holds the file.
+    ///
+    /// A mirror pull of every ref holds all that the source publishes, so the
+    /// summary of the source also describes this repository. The pull copies
+    /// it byte for byte. A mirror pull of named refs holds part of it and
+    /// writes no summary. A pull that writes no ref writes no summary,
+    /// because the summary lists refs that the pull did not write.
+    ///
+    /// The call writes both files under one hold of the update lock, after
+    /// the commit of the transaction of the pull. The `fsync` rule is
+    /// `[core] fsync`, or `false` with
+    /// [`disable_fsync`](PullOptions::disable_fsync).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::LockTimeout`] if the wait for a lock passes
+    ///   `[core] lock-timeout-secs`. The pull then fails with the refs and
+    ///   the `.commitmeta` files of its transaction in place and the summary
+    ///   as it was.
+    /// - [`Error::Io`] if a write fails.
+    async fn write_mirror_summary(
+        &self,
+        summary: Vec<u8>,
+        signature: Option<Vec<u8>>,
+        opts: &PullOptions,
+    ) -> Result<()> {
+        // The early read before the first request checked the value.
+        let fsync = self.config().get::<repo::Fsync>()? && !opts.disable_fsync;
+        // The pull takes the lock after the transaction commit released its
+        // own hold, so no other writer of the summary lands between the files.
+        self.write_locked(move |repo| {
+            let root = repo.root_dir();
+            let temp = root.stage_root_file(&RootFile::Summary, &summary, fsync)?;
+            temp.publish(root, RootFile::Summary.name(), Publish::Replace, false)?;
+            // The signature covers those bytes, so the pull copies it with
+            // them. A client that pulls from this repository with
+            // `gpg-verify-summary=true` reads the pair. If the source holds no
+            // `summary.sig`, the file of this repository stays as it is. The
+            // mirror pull of the `ostree` command does the same, over HTTP
+            // and over `file://`.
+            if let Some(sig) = signature {
+                let temp = root.stage_root_file(&RootFile::SummarySig, &sig, fsync)?;
+                temp.publish(root, RootFile::SummarySig.name(), Publish::Replace, false)?;
+            }
+            // One sync of the root directory makes both renames durable.
+            if fsync {
+                root.sync()?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Plans the objects of `commit` with [`plan_commit`] and imports each
@@ -4451,6 +4611,23 @@ enum LocalWanted<'a> {
     /// operand from the source as a revision ([`resolve_targets`]). The pull
     /// reads no name from [`refs`](PullOptions::refs) of its options.
     Named(&'a [(&'a str, Operand<'a>)]),
+    /// The names of [`refs`](PullOptions::refs), read as [`Repo::pull`]
+    /// reads the names of a remote: the operands, else the refs of the keys
+    /// `branches` and `pull-branches` of the remote `remote`, or under
+    /// [`MIRROR`](PullFlags::MIRROR) each ref of the summary of the source.
+    /// The pull reads the commit of a ref from the summary of the source
+    /// first, and else from the ref file of the source. It makes the
+    /// timestamp check of the options, and checks the collection binding of
+    /// a `CHECKSUM` operand against `commit_collection`.
+    Config {
+        /// The name of the remote.
+        remote: &'a str,
+        /// The key `collection-id` of the remote section, for the
+        /// collection-binding check of a commit that an operand names with
+        /// no ref. `None` for a section with no such key, and for a pull
+        /// with no such operand.
+        commit_collection: Option<&'a str>,
+    },
     /// The refs of a collection pull from a local candidate, each at the
     /// commit that the probe of the candidate selected.
     ///
@@ -4913,8 +5090,9 @@ async fn take_static_deltas(opts: &mut PullOptions) -> Result<Option<chain::Edge
 /// `verification` checks the summary.
 ///
 /// The function reads `summary` if `verification` checks the summary or if
-/// `needed` is `true`. It reads `summary.sig` only if `verification` checks
-/// the summary and `summary` exists. It reads each file under
+/// `needed` is `true`. It reads `summary.sig` only if `summary` exists, and
+/// `verification` checks the summary or `keep_signature` is `true`. It reads
+/// each file under
 /// [`SUMMARY_READ_CAP`](crate::summary::SUMMARY_READ_CAP) with one `openat2`
 /// that follows no symlink, and refuses a file that is not a regular file. A
 /// FIFO does not block the open. If `verification` checks the summary, the
@@ -4927,6 +5105,9 @@ async fn take_static_deltas(opts: &mut PullOptions) -> Result<Option<chain::Edge
 ///
 /// Without the summary verification, returns `None` if `src` has no
 /// `summary`, or if the function does not read it.
+///
+/// The second value is the bytes of `summary.sig` if `keep_signature` is
+/// `true` and the function read the file, and else `None`.
 ///
 /// # Errors
 ///
@@ -4941,7 +5122,8 @@ async fn read_checked_local_summary(
     src: &Repo,
     verification: &verify::Verification,
     needed: bool,
-) -> Result<Option<Arc<Vec<u8>>>> {
+    keep_signature: bool,
+) -> Result<(Option<Arc<Vec<u8>>>, Option<Vec<u8>>)> {
     let checks_summary = verification.checks_summary();
     let root = src.root_dir().clone();
     let (summary, signature) = ostrya_rt::unblock(move || {
@@ -4950,7 +5132,7 @@ async fn read_checked_local_summary(
         } else {
             None
         };
-        let signature = if checks_summary && summary.is_some() {
+        let signature = if (checks_summary || keep_signature) && summary.is_some() {
             crate::summary::read_root_file_blocking(&root, RootFile::SummarySig.name())?
         } else {
             None
@@ -4960,12 +5142,14 @@ async fn read_checked_local_summary(
     .await?;
     verification.check_summary_files(summary.is_some(), signature.is_some())?;
     let summary = summary.map(Arc::new);
-    if checks_summary {
+    let signature = if checks_summary {
         verification
             .check_summary(summary.as_ref(), signature)
-            .await?;
-    }
-    Ok(summary)
+            .await?
+    } else {
+        signature
+    };
+    Ok((summary, signature.filter(|_| keep_signature)))
 }
 
 /// Checks that the `ostree.ref-binding` of a commit names the ref that the pull

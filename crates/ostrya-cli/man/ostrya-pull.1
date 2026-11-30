@@ -1,14 +1,16 @@
 .TH "OSTRYA\-PULL" "1" "" "ostrya" "User Commands"
 .SH NAME
-ostrya\-pull \- Fetch refs and their objects from a remote over HTTP or ssh
+ostrya\-pull \- Fetch refs and their objects from a remote over HTTP, over ssh, or from a local repository
 .SH SYNOPSIS
 .nf
 ostrya pull [OPTIONS] [REMOTE] [REFS]...
 .fi
 .SH DESCRIPTION
-Fetch refs and their objects from a remote over HTTP or ssh.
+Fetch refs and their objects from a remote over HTTP, over ssh, or from a local repository.
 .PP
-The address is \%\-\-url, else the \fB\%pull\-url\fR key of the remote, else its \fB\%url\fR key. An address that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR, is an ssh address, and the pull runs the ssh client. The remote command is \fB\%ostrya send\fR, or the \fB\%send\-command\fR key of the remote. Each other address goes to the HTTP fetcher, which takes \fB\%http\fR and \fB\%https\fR alone. The \fB\%url\fR key cannot hold an ssh address.
+The address is \%\-\-url, else the \fB\%pull\-url\fR key of the remote, else its \fB\%url\fR key. An address that starts with \fB\%file:\fR, in ASCII letters of either case, is the address of a local repository. Else an address that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR, is an ssh address, and the pull runs the ssh client. The remote command is \fB\%ostrya send\fR, or the \fB\%send\-command\fR key of the remote. Each other address goes to the HTTP fetcher, which takes \fB\%http\fR and \fB\%https\fR alone. The \fB\%url\fR key cannot hold an ssh address.
+.PP
+An address \fB\%file://PATH\fR names a local repository. PATH is an absolute path, as written. The pull reads the repository at PATH through the file system, as \fB\%pull\-local\fR reads \%SRC_REPO, and the file permissions are the access. The names, the refs that the pull writes, \%\-\-mirror, the keys of the remote, and the checks are those of a pull over HTTP. The pull reads the commit of a ref from the summary of the repository, and else from its ref file. If the keys of the remote check the signatures of the commits or of the summary, the pull runs as with \%\-\-untrusted. The pull refuses \%\-\-subpath, \%\-\-http\-header, \%\-\-network\-retries above \%0, the \%low\-speed options, and the \fB\%\-\-s3\-*\fR options. It prints the statistics line of \fB\%pull\-local\fR, or the line of a fetch with \%\-\-require\-static\-deltas, and shows no progress line.
 .PP
 The pull stores the objects in one transaction, and then writes each ref under \fB\%refs/remotes/<remote>/\fR, or under \fB\%refs/heads/\fR with \%\-\-mirror. It verifies the signatures that the config of the remote or the verify options ask for. With \fB\%[ex\-ostrya] keep\-detached\-related=false\fR, the pull drops \fB\%ostrya.related\fR\&.
 .PP
@@ -39,9 +41,9 @@ An operand named two times counts one time. With \%\-\-collection, REF and \%@ID
 .SH OPTIONS
 .TP
 \fB\-\-url\fR \fIURL\fR
-Fetch from this address, an HTTP URL, an ssh address, or an \fB\%s3://\fR address.
+Fetch from this address, an HTTP URL, an ssh address, an \fB\%s3://\fR address, or the \fB\%file://\fR address of a local repository.
 .IP
-The address replaces the configured \fB\%pull\-url\fR or \fB\%url\fR of the remote. An address that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR and does not start with \fB\%file:\fR in ASCII letters of either case, is an ssh address. \fB\%s3://BUCKET[/PREFIX]\fR is the address of a bucket repository in an \%S3 bucket, which the pull reads with signed requests. A build without the feature \fB\%s3\fR refuses it. With this option, a pull can use a remote that the config does not describe. The config gives no keys for such a remote, and \fB\%gpg\-verify\fR keeps its default of true. So the pull requires a GPG signature on the commits, as \%\-\-gpg\-verify states, unless the command line states its own signature policy, for example \%\-\-gpg\-verify=false.
+The address replaces the configured \fB\%pull\-url\fR or \fB\%url\fR of the remote. An address that starts with \fB\%ssh://\fR, or that holds no \fB\%://\fR and does not start with \fB\%file:\fR in ASCII letters of either case, is an ssh address. \fB\%file://PATH\fR is the address of the local repository at the absolute path PATH. \fB\%s3://BUCKET[/PREFIX]\fR is the address of a bucket repository in an \%S3 bucket, which the pull reads with signed requests. A build without the feature \fB\%s3\fR refuses it. With this option, a pull can use a remote that the config does not describe. The config gives no keys for such a remote, and \fB\%gpg\-verify\fR keeps its default of true. So the pull requires a GPG signature on the commits, as \%\-\-gpg\-verify states, unless the command line states its own signature policy, for example \%\-\-gpg\-verify=false.
 .TP
 \fB\-\-collection\fR \fIID\fR
 Pull refs of the collection ID from each remote that serves it.
@@ -73,7 +75,7 @@ PATH is an absolute path, and the command refuses a value that does not start wi
 \fB\-\-untrusted\fR
 Verify the checksum of every object.
 .IP
-A pull over HTTP, over ssh, or from an \fB\%s3://\fR address hashes each object that it stores, and compares the result with the name of the object, with or without this switch. For a \fB\%file://\fR candidate of \%\-\-collection, this switch makes the pull hash each object that it imports. Without this switch, and if the keys of the candidate check no signature, the pull links, clones, or copies an object with no hash. An object that the pull writes again in another form always gets a hash.
+A pull over HTTP, over ssh, or from an \fB\%s3://\fR address hashes each object that it stores, and compares the result with the name of the object, with or without this switch. For a remote at a \fB\%file://\fR address, with or without \%\-\-collection, this switch makes the pull hash each object that it imports. Without this switch, and if the keys of the remote check no signature, the pull links, clones, or copies an object with no hash. An object that the pull writes again in another form always gets a hash.
 .TP
 \fB\-\-http\-trusted\fR
 A switch of the \fB\%ostree\fR command that this pull accepts and ignores.

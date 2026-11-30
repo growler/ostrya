@@ -20170,6 +20170,868 @@ fn remote_refs_and_summary_read_a_file_remote() {
     }
 }
 
+/// An `archive` source repository at `base/<name>` with one commit of the
+/// file `hi` with the content `hi\n` on `test/main`, and a summary. The port
+/// writes it.
+fn file_remote_source(base: &Path, name: &str) -> PathBuf {
+    let src = base.join(name);
+    let tree = base.join(format!("{name}-tree"));
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("hi"), b"hi\n").unwrap();
+    let src_s = src.to_str().unwrap();
+    ostrya(&["init", "--repo", src_s, "--mode=archive"], None, &[]).ok();
+    ostrya(
+        &[
+            "commit",
+            "--repo",
+            src_s,
+            "-b",
+            BRANCH,
+            "-s",
+            "hi",
+            tree.to_str().unwrap(),
+        ],
+        None,
+        &[("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)],
+    )
+    .ok();
+    ostrya(&["summary", "--repo", src_s, "-u"], None, &[]).ok();
+    src
+}
+
+/// `ostrya pull REMOTE REF` reads a remote at a `file://` address as a local
+/// repository. It writes the ref of an HTTP pull, `REMOTE:REF`, and prints
+/// the `imported` line of a local pull. A repeat pull imports no object and
+/// prints the line with zero counts. The `ostree` command prints the same
+/// lines and writes the same ref.
+#[test]
+fn pull_reads_a_file_remote() {
+    let tmp = TmpDir::new("pull-file");
+    let base = tmp.path();
+    let src = file_remote_source(base, "src");
+    let url = format!("file://{}", src.display());
+    let mut runs = vec![false];
+    if ostree_available() {
+        runs.push(true);
+    }
+    for tool in runs {
+        let dest = base.join(if tool { "dest-tool" } else { "dest-port" });
+        let dest_arg = format!("--repo={}", dest.display());
+        let run = |args: &[&str]| {
+            let mut all = vec![args[0], dest_arg.as_str()];
+            all.extend_from_slice(&args[1..]);
+            if tool {
+                ostree(&all)
+            } else {
+                ostrya(&all, None, &[])
+            }
+        };
+        run(&["init", "--mode=bare-user"]).ok();
+        run(&["remote", "add", "--no-gpg-verify", "loc", &url]).ok();
+        let first = run(&["pull", "loc", BRANCH]);
+        assert_eq!(
+            code_and_stderr(&first),
+            (Some(0), String::new()),
+            "tool {tool}"
+        );
+        assert_eq!(
+            String::from_utf8(first.stdout.clone()).unwrap(),
+            "3 metadata, 1 content objects imported; 3 bytes content written\n",
+            "tool {tool}"
+        );
+        assert_eq!(
+            resolve(&dest, &format!("loc:{BRANCH}")),
+            resolve(&src, BRANCH),
+            "tool {tool}"
+        );
+        assert!(!dest.join("refs/heads").join(BRANCH).exists());
+        let again = run(&["pull", "loc", BRANCH]);
+        assert_eq!(
+            String::from_utf8(again.ok().stdout.clone()).unwrap(),
+            "0 metadata, 0 content objects imported; 0 bytes content written\n",
+            "tool {tool}"
+        );
+    }
+}
+
+/// Runs `args` with the `ostree` command if `tool` is set, and else with
+/// ostrya.
+fn run_with(tool: bool, args: &[&str]) -> Run {
+    if tool {
+        ostree(args)
+    } else {
+        ostrya(args, None, &[])
+    }
+}
+
+/// Commits a tree of one file `hi` with the content `content` into the
+/// repository `repo` on `branch`, with the commit time `epoch`, and returns
+/// the commit. The commit has the ref binding of `branch` unless `bindings`
+/// is `false`. ostrya writes the commit, or the `ostree` command if `tool`
+/// is set.
+fn commit_hi(
+    repo: &Path,
+    branch: &str,
+    content: &str,
+    epoch: &str,
+    bindings: bool,
+    tool: bool,
+) -> String {
+    let tree = repo.with_file_name(format!(
+        "{}-tree-{}-{content}",
+        repo.file_name().unwrap().to_str().unwrap(),
+        branch.replace('/', "_")
+    ));
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("hi"), format!("{content}\n")).unwrap();
+    let repo_arg = format!("--repo={}", repo.display());
+    let mut args = vec!["commit", repo_arg.as_str(), "-b", branch, "-s", content];
+    if !bindings {
+        args.push("--no-bindings");
+    }
+    let tree_s = tree.to_str().unwrap().to_owned();
+    args.push(&tree_s);
+    let env = [("SOURCE_DATE_EPOCH", epoch)];
+    let run = if tool {
+        ostree_env(&args, &env)
+    } else {
+        ostrya(&args, None, &env)
+    };
+    run.ok().stdout_trimmed()
+}
+
+/// Initializes a repository of `mode` at `path` with ostrya, or with the
+/// `ostree` command if `tool` is set.
+fn init_with(path: &Path, mode: &str, tool: bool) {
+    let repo_arg = format!("--repo={}", path.display());
+    let mode_arg = format!("--mode={mode}");
+    run_with(tool, &["init", &repo_arg, &mode_arg]).ok();
+}
+
+/// Updates the summary of the repository at `path` with ostrya.
+fn summary_of(path: &Path) {
+    ostrya(
+        &["summary", "--repo", path.to_str().unwrap(), "-u"],
+        None,
+        &[],
+    )
+    .ok();
+}
+
+/// A `bare-user` destination at `base/<name>` with the remote `loc` at
+/// `url`, `gpg-verify=false`, and the remote keys of `extra`. ostrya
+/// initializes it.
+fn file_remote_dest(base: &Path, name: &str, url: &str, extra: &str) -> PathBuf {
+    let dest = base.join(name);
+    init_with(&dest, "bare-user", false);
+    let config = dest.join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[remote \"loc\"]\nurl={url}\ngpg-verify=false\n{extra}"
+    ));
+    std::fs::write(&config, text).unwrap();
+    dest
+}
+
+/// The pull of a remote at a `file://` address that ostrya and the `ostree`
+/// command run on twin destinations.
+struct FilePull<'a> {
+    /// The label of the case.
+    label: &'a str,
+    /// The source repository.
+    src: &'a Path,
+    /// The remote keys of the destination.
+    extra: &'a str,
+    /// The arguments of a pull that runs before `args`, with the command
+    /// under test, or empty.
+    before: &'a [&'a str],
+    /// The arguments after `pull`.
+    args: &'a [&'a str],
+    /// `true` if the pull exits 0.
+    ok: bool,
+}
+
+/// Runs the pull of `case` with ostrya into `base/<label>-port`, and, if
+/// the `ostree` command is available, with the tool into
+/// `base/<label>-tool`. Asserts the exit status of `case` for each run, and
+/// that both runs agree on the exit status, the standard output with the
+/// seconds replaced, and the files under `refs/`. Each destination of a
+/// pull that exits 0 passes `ostree fsck`. Returns the destination of the
+/// port.
+fn compare_file_pull(base: &Path, case: &FilePull<'_>) -> PathBuf {
+    let url = format!("file://{}", case.src.display());
+    let mut out = Vec::new();
+    let mut tools = vec![false];
+    if ostree_available() {
+        tools.push(true);
+    }
+    let mut port_dest = None;
+    for tool in tools {
+        let suffix = if tool { "tool" } else { "port" };
+        let dest = file_remote_dest(base, &format!("{}-{suffix}", case.label), &url, case.extra);
+        let dest_arg = format!("--repo={}", dest.display());
+        let pull = |args: &[&str]| {
+            let mut all = vec!["pull", dest_arg.as_str()];
+            all.extend_from_slice(args);
+            run_with(tool, &all)
+        };
+        if !case.before.is_empty() {
+            pull(case.before).ok();
+        }
+        let run = pull(case.args);
+        assert_eq!(
+            run.status.success(),
+            case.ok,
+            "{} tool {tool}: {}",
+            case.label,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        if case.ok && ostree_available() {
+            ostree(&["fsck", &dest_arg]).ok();
+        }
+        out.push((
+            run.status.code(),
+            normalized_statistics(&run.stdout),
+            describe_refs(&dest),
+        ));
+        if !tool {
+            port_dest = Some(dest);
+        }
+    }
+    if let [port, tool] = &out[..] {
+        assert_eq!(port, tool, "{}", case.label);
+    }
+    port_dest.unwrap()
+}
+
+/// `ostrya pull --url file://PATH` reads a remote that the config does not
+/// describe as the local repository at PATH, and writes the ref under the
+/// name of the remote. A `file:` address that the form rules refuse fails
+/// the pull at exit 1 before it opens a repository.
+#[test]
+fn pull_url_names_a_file_address() {
+    let tmp = TmpDir::new("pull-file-url");
+    let base = tmp.path();
+    let src = file_remote_source(base, "src");
+    let dest = base.join("dest");
+    init_with(&dest, "bare-user", false);
+    let dest_arg = format!("--repo={}", dest.display());
+    let url = format!("--url=file://{}", src.display());
+    let run = ostrya(
+        &[
+            "pull",
+            &dest_arg,
+            &url,
+            "--gpg-verify=false",
+            "nosection",
+            BRANCH,
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(code_and_stderr(&run), (Some(0), String::new()));
+    assert_eq!(
+        resolve(&dest, &format!("nosection:{BRANCH}")),
+        resolve(&src, BRANCH)
+    );
+    for (address, reason) in [
+        (
+            format!("file:{}", src.display()),
+            "does not start with file://",
+        ),
+        (format!("file://localhost{}", src.display()), "names a host"),
+    ] {
+        let url = format!("--url={address}");
+        let run = ostrya(
+            &[
+                "pull",
+                &dest_arg,
+                &url,
+                "--gpg-verify=false",
+                "other",
+                BRANCH,
+            ],
+            None,
+            &[],
+        );
+        let (code, stderr) = code_and_stderr(&run);
+        assert_eq!(code, Some(1), "{address}: {stderr}");
+        assert!(
+            stderr.contains(&format!("the file address '{address}' {reason}")),
+            "{stderr}"
+        );
+    }
+    assert!(!dest.join("refs/remotes/other").exists());
+}
+
+/// The pull of a remote at a `file://` address agrees with the `ostree`
+/// command on the exit status, the statistics line, and the refs, for a
+/// named ref, a pull with no ref, a mirror pull, a summary that names an
+/// older commit than the ref file, a source with no summary, an alias, the
+/// timestamp check, each source mode, and static deltas. The port pulls
+/// from a source that the tool wrote too.
+#[test]
+fn pull_from_a_file_remote_matches_the_tool() {
+    let tmp = TmpDir::new("pull-file-tool");
+    let base = tmp.path();
+    const OLD: &str = "1700000000";
+    const NEW: &str = "1700000100";
+
+    // Two refs and a summary.
+    let two = base.join("two");
+    init_with(&two, "archive", false);
+    commit_hi(&two, BRANCH, "main", OLD, true, false);
+    commit_hi(&two, "test/other", "other", OLD, true, false);
+    summary_of(&two);
+    for case in [
+        FilePull {
+            label: "named",
+            src: &two,
+            extra: "",
+            before: &[],
+            args: &["loc", BRANCH],
+            ok: true,
+        },
+        FilePull {
+            label: "branches",
+            src: &two,
+            extra: "branches=test/main;test/other;\n",
+            before: &[],
+            args: &["loc"],
+            ok: true,
+        },
+        FilePull {
+            label: "no-branches",
+            src: &two,
+            extra: "",
+            before: &[],
+            args: &["loc"],
+            ok: false,
+        },
+        FilePull {
+            label: "mirror",
+            src: &two,
+            extra: "",
+            before: &[],
+            args: &["--mirror", "loc"],
+            ok: true,
+        },
+    ] {
+        let dest = compare_file_pull(base, &case);
+        if case.label == "mirror" {
+            assert_eq!(
+                std::fs::read(dest.join("summary")).unwrap(),
+                std::fs::read(two.join("summary")).unwrap()
+            );
+        }
+    }
+
+    // A stale summary: the ref file names a newer commit than the summary.
+    let stale = base.join("stale");
+    init_with(&stale, "archive", false);
+    let listed = commit_hi(&stale, BRANCH, "listed", OLD, true, false);
+    summary_of(&stale);
+    commit_hi(&stale, BRANCH, "newer", NEW, true, false);
+    let dest = compare_file_pull(
+        base,
+        &FilePull {
+            label: "stale",
+            src: &stale,
+            extra: "",
+            before: &[],
+            args: &["loc", BRANCH],
+            ok: true,
+        },
+    );
+    assert_eq!(resolve(&dest, &format!("loc:{BRANCH}")), Some(listed));
+
+    // No summary: the pull reads the ref file, and a mirror pull of every
+    // ref fails.
+    let bare_refs = base.join("nosummary");
+    init_with(&bare_refs, "archive", false);
+    commit_hi(&bare_refs, BRANCH, "main", OLD, true, false);
+    for case in [
+        FilePull {
+            label: "nosummary",
+            src: &bare_refs,
+            extra: "",
+            before: &[],
+            args: &["loc", BRANCH],
+            ok: true,
+        },
+        FilePull {
+            label: "nosummary-mirror",
+            src: &bare_refs,
+            extra: "",
+            before: &[],
+            args: &["--mirror", "loc"],
+            ok: false,
+        },
+    ] {
+        compare_file_pull(base, &case);
+    }
+
+    // An alias with no ref binding, and an alias of a commit bound to
+    // `test/main`. The tool keeps the `.commitpartial` marker of the
+    // refused pull, and the port writes no marker, so the test does not
+    // compare the markers.
+    for bindings in [false, true] {
+        let alias = base.join(format!("alias-{bindings}"));
+        init_with(&alias, "archive", false);
+        commit_hi(&alias, BRANCH, "main", OLD, bindings, false);
+        std::os::unix::fs::symlink("../test/main", alias.join("refs/heads/test/alias")).unwrap();
+        summary_of(&alias);
+        compare_file_pull(
+            base,
+            &FilePull {
+                label: &format!("alias-{bindings}"),
+                src: &alias,
+                extra: "",
+                before: &[],
+                args: &["loc", "test/alias"],
+                ok: !bindings,
+            },
+        );
+    }
+
+    // `-T` refuses an older tip, and the pull with no check moves the ref
+    // back. The pull before the case takes the newer commit.
+    let moved = base.join("moved");
+    init_with(&moved, "archive", false);
+    commit_hi(&moved, BRANCH, "newer", NEW, true, false);
+    summary_of(&moved);
+    for (label, args, ok) in [
+        ("older-t", &["-T", "loc", BRANCH][..], false),
+        ("older", &["loc", BRANCH][..], true),
+    ] {
+        // The source moves back after the first pull of each destination,
+        // so each case runs on a copy of the source.
+        let src = clone_repo(base, &moved, &format!("{label}-src"));
+        let url = format!("file://{}", src.display());
+        let mut out = Vec::new();
+        let mut tools = vec![false];
+        if ostree_available() {
+            tools.push(true);
+        }
+        for tool in tools {
+            let suffix = if tool { "tool" } else { "port" };
+            let dest = file_remote_dest(base, &format!("{label}-{suffix}"), &url, "");
+            let dest_arg = format!("--repo={}", dest.display());
+            run_with(tool, &["pull", &dest_arg, "loc", BRANCH]).ok();
+            out.push(dest);
+        }
+        commit_hi(&src, BRANCH, "older", OLD, true, false);
+        summary_of(&src);
+        let mut runs = Vec::new();
+        for (index, dest) in out.iter().enumerate() {
+            let dest_arg = format!("--repo={}", dest.display());
+            let mut all = vec!["pull", dest_arg.as_str()];
+            all.extend_from_slice(args);
+            let run = run_with(index == 1, &all);
+            assert_eq!(run.status.success(), ok, "{label} {index}");
+            runs.push((
+                run.status.code(),
+                normalized_statistics(&run.stdout),
+                describe_refs(dest),
+            ));
+        }
+        if let [port, tool] = &runs[..] {
+            assert_eq!(port, tool, "{label}");
+        }
+    }
+
+    // Sources in other modes give the line of an `archive` source.
+    for mode in ["bare", "bare-user", "bare-user-only"] {
+        let src = base.join(format!("mode-{mode}"));
+        init_with(&src, mode, false);
+        commit_hi(&src, BRANCH, "main", OLD, true, false);
+        summary_of(&src);
+        compare_file_pull(
+            base,
+            &FilePull {
+                label: &format!("mode-{mode}"),
+                src: &src,
+                extra: "",
+                before: &[],
+                args: &["loc", BRANCH],
+                ok: true,
+            },
+        );
+    }
+
+    // `--require-static-deltas`: the line of a fetch with a delta, and a
+    // refusal with a summary that advertises no delta.
+    let deltas = base.join("deltas");
+    init_with(&deltas, "archive", false);
+    commit_hi(&deltas, BRANCH, "main", OLD, true, false);
+    summary_of(&deltas);
+    compare_file_pull(
+        base,
+        &FilePull {
+            label: "no-delta",
+            src: &deltas,
+            extra: "",
+            before: &[],
+            args: &["--require-static-deltas", "loc", BRANCH],
+            ok: false,
+        },
+    );
+    let deltas_arg = format!("--repo={}", deltas.display());
+    ostrya(
+        &[
+            "static-delta",
+            "generate",
+            &deltas_arg,
+            "--empty",
+            "--to",
+            BRANCH,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    summary_of(&deltas);
+    compare_file_pull(
+        base,
+        &FilePull {
+            label: "delta",
+            src: &deltas,
+            extra: "",
+            before: &[],
+            args: &["--require-static-deltas", "loc", BRANCH],
+            ok: true,
+        },
+    );
+
+    // The port pulls from a source that the tool wrote.
+    if ostree_available() {
+        let written = base.join("tool-written");
+        init_with(&written, "archive", true);
+        let commit = commit_hi(&written, BRANCH, "main", OLD, true, true);
+        ostree(&["summary", &format!("--repo={}", written.display()), "-u"]).ok();
+        let dest = compare_file_pull(
+            base,
+            &FilePull {
+                label: "tool-written",
+                src: &written,
+                extra: "",
+                before: &[],
+                args: &["loc", BRANCH],
+                ok: true,
+            },
+        );
+        assert_eq!(resolve(&dest, &format!("loc:{BRANCH}")), Some(commit));
+    }
+}
+
+/// Runs `pull loc ARGS` from the source `src` with ostrya and, if the
+/// `ostree` command is available, with the tool, each into a new
+/// destination `base/<label>-port` or `base/<label>-tool` with the remote
+/// keys `extra`. Returns the runs and the destinations, the port first.
+fn file_pulls(
+    base: &Path,
+    label: &str,
+    src: &Path,
+    extra: &str,
+    args: &[&str],
+) -> Vec<(Run, PathBuf)> {
+    let url = format!("file://{}", src.display());
+    let mut tools = vec![false];
+    if ostree_available() {
+        tools.push(true);
+    }
+    tools
+        .into_iter()
+        .map(|tool| {
+            let suffix = if tool { "tool" } else { "port" };
+            let dest = file_remote_dest(base, &format!("{label}-{suffix}"), &url, extra);
+            let dest_arg = format!("--repo={}", dest.display());
+            let mut all = vec!["pull", dest_arg.as_str(), "loc"];
+            all.extend_from_slice(args);
+            (run_with(tool, &all), dest)
+        })
+        .collect()
+}
+
+/// The pull of a remote at a `file://` address differs from the `ostree`
+/// command in these cases:
+///
+/// - a ref that the summary does not list, which the port reads from the
+///   ref file, and which the tool refuses;
+/// - a `--mirror` pull with no ref of a source whose summary lists an alias
+///   of a commit with a ref binding, which the port refuses on the
+///   ref-binding check, and which the tool pulls;
+/// - a commit with no binding in a source with a `[core] collection-id`,
+///   which the port pulls, and which the tool refuses;
+/// - a `summary` that is a symlink, which the port refuses, and which the
+///   tool reads;
+/// - a path that does not exist, which both refuse with other words.
+#[test]
+fn pull_from_a_file_remote_differs_from_the_tool() {
+    let tmp = TmpDir::new("pull-file-diverge");
+    let base = tmp.path();
+    const OLD: &str = "1700000000";
+
+    let unlisted = base.join("unlisted");
+    init_with(&unlisted, "archive", false);
+    commit_hi(&unlisted, BRANCH, "main", OLD, true, false);
+    summary_of(&unlisted);
+    let new = commit_hi(&unlisted, "test/new", "new", OLD, true, false);
+    let runs = file_pulls(base, "unlisted", &unlisted, "", &["test/new"]);
+    assert_eq!(code_and_stderr(&runs[0].0), (Some(0), String::new()));
+    assert_eq!(resolve(&runs[0].1, "loc:test/new"), Some(new));
+    if let Some((tool, _)) = runs.get(1) {
+        assert_eq!(
+            code_and_stderr(tool),
+            (
+                Some(1),
+                "error: No such branch 'test/new' in repository summary\n".to_owned()
+            )
+        );
+    }
+
+    let alias = base.join("alias");
+    init_with(&alias, "archive", false);
+    let main = commit_hi(&alias, BRANCH, "main", OLD, true, false);
+    std::os::unix::fs::symlink("../test/main", alias.join("refs/heads/test/alias")).unwrap();
+    summary_of(&alias);
+    let runs = file_pulls(base, "alias", &alias, "", &["--mirror"]);
+    let (code, stderr) = code_and_stderr(&runs[0].0);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "commit {main}: no requested ref 'test/alias' in ref binding metadata (test/main)"
+        )),
+        "{stderr}"
+    );
+    assert!(!runs[0].1.join("refs/heads/test").exists());
+    if let Some((tool, dest)) = runs.get(1) {
+        tool.ok();
+        assert_eq!(resolve(dest, "test/alias"), Some(main));
+    }
+
+    let free = base.join("free");
+    ostrya(
+        &[
+            "init",
+            "--repo",
+            free.to_str().unwrap(),
+            "--mode=archive",
+            "--collection-id=org.example.Src",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let unbound = commit_hi(&free, "free", "free", OLD, false, false);
+    summary_of(&free);
+    let runs = file_pulls(base, "free", &free, "", &["free"]);
+    assert_eq!(code_and_stderr(&runs[0].0), (Some(0), String::new()));
+    assert_eq!(resolve(&runs[0].1, "loc:free"), Some(unbound.clone()));
+    if let Some((tool, dest)) = runs.get(1) {
+        let (code, stderr) = code_and_stderr(tool);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(
+            stderr.contains("Expected commit metadata to have ref binding information"),
+            "{stderr}"
+        );
+        assert_eq!(resolve(dest, "loc:free"), None);
+    }
+
+    let linked = base.join("linked");
+    init_with(&linked, "archive", false);
+    let linked_main = commit_hi(&linked, BRANCH, "main", OLD, true, false);
+    summary_of(&linked);
+    std::fs::rename(linked.join("summary"), linked.join("summary.real")).unwrap();
+    std::os::unix::fs::symlink("summary.real", linked.join("summary")).unwrap();
+    let runs = file_pulls(base, "linked", &linked, "", &[BRANCH]);
+    let (code, stderr) = code_and_stderr(&runs[0].0);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("summary"), "{stderr}");
+    assert!(
+        describe_refs(&runs[0].1)
+            .iter()
+            .all(|line| line.ends_with('/'))
+    );
+    if let Some((tool, dest)) = runs.get(1) {
+        tool.ok();
+        assert_eq!(resolve(dest, &format!("loc:{BRANCH}")), Some(linked_main));
+    }
+
+    let absent = base.join("absent");
+    let runs = file_pulls(base, "absent", &absent, "", &[BRANCH]);
+    let (code, stderr) = code_and_stderr(&runs[0].0);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(absent.to_str().unwrap()), "{stderr}");
+    if let Some((tool, _)) = runs.get(1) {
+        let (code, stderr) = code_and_stderr(tool);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(
+            stderr.starts_with("error: opening repo: opendir("),
+            "{stderr}"
+        );
+    }
+}
+
+/// The source of a `file://` pull holds the bytes of one content object
+/// under the name of another. Without `--untrusted` and with no key, the
+/// port and the tool import the object into an `archive` destination, exit
+/// 0, and a later `fsck` fails. With `--untrusted`, both refuse the object
+/// at exit 1 and write no ref. With `sign-verify=true` and the key that
+/// signed the commit, the port hashes each object as under `--untrusted`,
+/// and refuses the object at exit 1. The tool hashes no object, and exits
+/// 0.
+#[test]
+fn pull_from_a_file_remote_hashes_under_untrusted_or_a_signature_policy() {
+    let tmp = TmpDir::new("pull-file-hash");
+    let base = tmp.path();
+    let src = base.join("src");
+    init_with(&src, "archive", false);
+    let tree = base.join("src-tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("a"), b"first\n").unwrap();
+    std::fs::write(tree.join("b"), b"second\n").unwrap();
+    let src_arg = format!("--repo={}", src.display());
+    let commit = ostrya(
+        &[
+            "commit",
+            &src_arg,
+            "-b",
+            BRANCH,
+            "-s",
+            "two",
+            tree.to_str().unwrap(),
+        ],
+        None,
+        &[("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)],
+    )
+    .ok()
+    .stdout_trimmed();
+    ostrya(&["sign", &src_arg, &commit, ED25519_SECRET_B64], None, &[]).ok();
+    summary_of(&src);
+    // The `.filez` of `a` gets the bytes of the `.filez` of `b`.
+    let files: Vec<String> = block_on(async {
+        let repo = Repo::open(&src).await.unwrap();
+        let checksum = Checksum::from_hex(&commit).unwrap();
+        let (commit, _) = repo.load_commit(&checksum).await.unwrap();
+        let root = repo.load_dirtree(&commit.root_dirtree).await.unwrap();
+        root.files
+            .iter()
+            .map(|(_, checksum)| checksum.to_hex())
+            .collect()
+    });
+    assert_eq!(files.len(), 2);
+    let object = |hex: &str| {
+        src.join("objects")
+            .join(&hex[..2])
+            .join(format!("{}.filez", &hex[2..]))
+    };
+    std::fs::remove_file(object(&files[0])).unwrap();
+    std::fs::copy(object(&files[1]), object(&files[0])).unwrap();
+    let url = format!("file://{}", src.display());
+    let keys = format!("sign-verify=true\nverification-ed25519-key={ED25519_PUBLIC_B64}\n");
+    let mut tools = vec![false];
+    if ostree_available() {
+        tools.push(true);
+    }
+    for tool in tools {
+        for (label, extra, untrusted, ok) in [
+            ("plain", "", false, true),
+            ("untrusted", "", true, false),
+            ("keys", keys.as_str(), false, tool),
+        ] {
+            if tool && label == "keys" && !ostree_supports_ed25519() {
+                continue;
+            }
+            let suffix = if tool { "tool" } else { "port" };
+            let dest = base.join(format!("{label}-{suffix}"));
+            init_with(&dest, "archive", false);
+            let config = dest.join("config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str(&format!(
+                "\n[remote \"loc\"]\nurl={url}\ngpg-verify=false\n{extra}"
+            ));
+            std::fs::write(&config, text).unwrap();
+            let dest_arg = format!("--repo={}", dest.display());
+            let mut args = vec!["pull", dest_arg.as_str(), "loc", BRANCH];
+            if untrusted {
+                args.push("--untrusted");
+            }
+            let run = run_with(tool, &args);
+            assert_eq!(
+                run.status.success(),
+                ok,
+                "{label} tool {tool}: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            if ok {
+                let fsck = ostrya(&["fsck", &dest_arg], None, &[]);
+                assert!(!fsck.status.success(), "{label} tool {tool}");
+            } else {
+                assert_eq!(
+                    resolve(&dest, &format!("loc:{BRANCH}")),
+                    None,
+                    "{label} tool {tool}"
+                );
+            }
+        }
+    }
+}
+
+/// The pull of a remote at a `file://` address refuses the options of
+/// another transport and `--subpath` at exit 1 before it opens the
+/// repository. The path holds no repository, so the refusal is the first
+/// error.
+#[test]
+fn pull_from_a_file_remote_refuses_the_options_of_another_transport() {
+    let tmp = TmpDir::new("pull-file-refusals");
+    let base = tmp.path();
+    let dest = file_remote_dest(
+        base,
+        "dest",
+        &format!("file://{}", base.join("absent").display()),
+        "",
+    );
+    let dest_arg = format!("--repo={}", dest.display());
+    let mut cases = vec![
+        (
+            "--http-header=A=b",
+            "http-header applies to a pull over HTTP, and the pull address of remote 'loc' is a local repository",
+        ),
+        (
+            "--network-retries=1",
+            "applies to a pull over HTTP, and the pull address of remote 'loc' is a local repository",
+        ),
+        (
+            "--low-speed-limit-bytes=10",
+            "applies to a pull over HTTP, and the pull address of remote 'loc' is a local repository",
+        ),
+        (
+            "--low-speed-time-seconds=10",
+            "applies to a pull over HTTP, and the pull address of remote 'loc' is a local repository",
+        ),
+        (
+            "--subpath=/a",
+            "the pull address of remote 'loc' is a local repository, and a pull from a local \
+             repository takes no subpath",
+        ),
+    ];
+    if cfg!(feature = "s3") {
+        cases.push((
+            "--s3-region=eu-west-1",
+            "--s3-region applies to an s3:// address, and the pull address of remote 'loc' is \
+             not one",
+        ));
+    }
+    for (option, message) in cases {
+        let run = ostrya(&["pull", &dest_arg, option, "loc", BRANCH], None, &[]);
+        let (code, stderr) = code_and_stderr(&run);
+        assert_eq!(code, Some(1), "{option}: {stderr}");
+        assert!(stderr.contains(message), "{option}: {stderr}");
+    }
+    assert!(describe_refs(&dest).iter().all(|line| line.ends_with('/')));
+}
+
 /// `remote summary` refuses a malformed `file:` address in `url` and in
 /// `pull-url`, and an S3 key in a remote at a `file://` address. The path
 /// holds no repository, so each refusal comes before the open. The unit

@@ -1271,6 +1271,27 @@ in the same way. Where the remote holds no `summary.sig`, the pull writes
 stays as it is. A mirror pull of named refs writes neither file, and a plain
 pull writes neither file.
 
+A mirror pull from a `file://` remote keeps an earlier `summary.sig` in the
+same way. The source is an `archive` repository with a `summary` from
+`ostree summary -u` and a `summary.sig` that holds marker bytes. The client
+is an `archive` repository with the remote `origin` at the `file://` address
+of the source, and no signature verification:
+
+- The first `pull --mirror origin` copies `summary` and `summary.sig` of the
+  source byte for byte.
+- Then the source gets a new commit of `main`, and `summary -u` writes a new
+  `summary` and removes the `summary.sig` of the source.
+- The second `pull --mirror origin` copies the new `summary`, and keeps the
+  `summary.sig` of the first pull. Both pulls exit 0.
+- A `summary.sig` of the source that is a symlink to a file outside the
+  repository: the pull follows it, exits 0, and writes the bytes of the
+  link target to the `summary.sig` of the client.
+- A `summary.sig` of the source that is a FIFO: the pull blocks. The probe
+  stopped it after 10 seconds, and the client then had no ref and no
+  `summary`.
+
+Observed with libostree 2026.1 on 2026-11-29.
+
 A mirror pull with no ref makes no ref-binding check for a ref of the
 summary. The source of this record has the summary of `summary -u`, which
 lists the alias `test/alias` of `test/main` at a commit whose

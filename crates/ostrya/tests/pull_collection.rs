@@ -2494,13 +2494,14 @@ fn a_file_remote_with_signature_keys_hashes_each_imported_object() {
     });
 }
 
-/// A pull of one remote refuses a `file://` address, and writes nothing.
+/// A pull of one remote reads a `file://` address as a local repository,
+/// and writes the remote ref `REMOTE:REF`, as a pull over HTTP does.
 #[test]
-fn a_pull_from_one_remote_refuses_a_file_address() {
+fn a_pull_from_one_remote_reads_a_file_address() {
     block_on(async {
         let dir = TmpDir::new("pull-collection-file-plain");
         let a = create(dir.path(), "a", Some(ID)).await;
-        commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+        let tip = commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
         summarize(&a).await;
         let dest = dest(dir.path(), None, &[("a", &file_url(dir.path(), "a"), "")]).await;
 
@@ -2508,16 +2509,14 @@ fn a_pull_from_one_remote_refuses_a_file_address() {
             refs: vec![REF.to_owned()],
             ..PullOptions::default()
         };
-        let err = dest.pull("a", opts).await.unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                Error::Unsupported(m) if m == "the pull address of remote 'a' is a local \
-                    repository, and a pull of one remote does not read a local repository"
-            ),
-            "{err:?}"
+        let stats = dest.pull("a", opts).await.unwrap();
+        assert!(stats.metadata_imported > 0 && stats.content_imported > 0);
+        assert_eq!(stats.metadata_fetched + stats.content_fetched, 0);
+        assert_eq!(
+            dest.resolve_rev(&format!("a:{REF}"), false).await.unwrap(),
+            Some(tip)
         );
-        assert_nothing_written(&dest).await;
+        assert_eq!(dest.resolve_rev(REF, true).await.unwrap(), None);
     });
 }
 

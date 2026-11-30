@@ -1,5 +1,10 @@
 //! The pull from a remote, over HTTP or over ssh.
 //!
+//! [`Repo::pull`] of a remote at a `file://` address resolves the names with
+//! the logic of this module, through a reader of the ref files of the local
+//! repository, and imports the objects with the local import of the module
+//! `pull`.
+//!
 //! [`Repo::pull`], [`Repo::pull_with_session`],
 //! [`Repo::remote_fetch_summary`], and [`Repo::remote_fetch_summary_with`]
 //! are the entry points. [`Repo::pull`] holds
@@ -47,7 +52,7 @@ use crate::related::{self, RelatedRule};
 use crate::remote::session::is_absent_status;
 use crate::remote::{Endpoint, PullSession, StreamSessionOptions};
 use crate::repo::Repo;
-use crate::repo_fs::{Publish, RepoDir, RootFile};
+use crate::repo_fs::{RepoDir, RootFile};
 use crate::summary::{COLLECTION_ID_KEY, Summary, collection_map_refs};
 use crate::transaction::Transaction;
 use crate::traverse::reaches_at_least;
@@ -89,7 +94,8 @@ pub(super) const CONFIG_FILE: &str = "config";
 
 /// Methods that pull from a remote over HTTP or ssh.
 impl Repo {
-    /// Pulls refs and their objects from a remote over HTTP or over ssh.
+    /// Pulls refs and their objects from a remote over HTTP, over ssh, or
+    /// from a local repository.
     ///
     /// `remote` names a `[remote "<name>"]` section of the config of this
     /// repository. The section gives the signature policy and the keys
@@ -122,9 +128,9 @@ impl Repo {
     /// [`EndpointOverrides::url`], or else from the remote key `pull-url` or
     /// `url`, and states the rules of the address.
     ///
-    /// The pull refuses a remote at a valid `file://` address, which is a
-    /// local repository. [`pull_collection`](Repo::pull_collection) reads
-    /// such a remote.
+    /// A remote at a valid `file://` address is a local repository, and the
+    /// pull does not call `resolve_pull` for it. `# Local repository` states
+    /// the pull of such a remote.
     ///
     /// An [`Endpoint::Http`] gives an HTTP pull through the fetcher, and an
     /// [`Endpoint::Ssh`] gives a pull over ssh. The fetcher gets each mirror
@@ -136,7 +142,8 @@ impl Repo {
     /// The pull reads the trust of the remote with
     /// [`PullTrust::from_remote`] before it opens the session, with the trust
     /// group of [`trust_group`](PullOptions::trust_group) if the field is set.
-    /// So a refused policy starts no fetcher and no ssh client. Then the pull runs as
+    /// So a refused policy starts no fetcher and no ssh client, and opens no
+    /// local repository. Then the pull runs as
     /// [`pull_with_session`](Repo::pull_with_session) with that session and
     /// that trust, with the keys `pull-branches` and `branches` and the
     /// summary copy of this method.
@@ -277,6 +284,66 @@ impl Repo {
     /// [`no_ref_writes`](PullOptions::no_ref_writes), a pull of the names in
     /// [`refs`](PullOptions::refs) does not make this check, and fetches the
     /// commit of each name.
+    ///
+    /// # Local repository
+    ///
+    /// A remote at a valid `file://` address is a local repository at the
+    /// path of the address. [`EndpointOverrides::url`], else the key
+    /// `pull-url`, else the key `url` gives the address, and
+    /// [`resolve_pull`](crate::endpoint::resolve_pull) states the rules of a
+    /// `file:` address. The pull ignores the TLS keys, the key `proxy`, and
+    /// the ssh keys of the remote. Before it opens the repository, it refuses
+    /// each push field and each field of another transport in
+    /// [`overrides`](PullOptions::overrides). It refuses
+    /// [`subpaths`](PullOptions::subpaths) after the check of the form of each
+    /// subpath, and before it reads the trust.
+    ///
+    /// The pull opens the repository in the strict open mode: the open reads
+    /// `config` and opens `objects` as [`Repo::open`] does, and reads no
+    /// `[ex-ostrya] remotes-config-dir` key and no remotes directory of the
+    /// repository. The repository can have each mode.
+    ///
+    /// The names, the keys `pull-branches` and `branches`,
+    /// [`MIRROR`](PullFlags::MIRROR), the written refs, the ref-binding check,
+    /// the collection-binding checks, and the timestamp check are those of a
+    /// remote over HTTP, as `# Refs` states. The pull reads these files of
+    /// the repository in place of the files of a remote:
+    ///
+    /// - `summary` at its root, unless each name is a commit operand, and
+    ///   `summary.sig` for the summary policy of the trust of the remote,
+    ///   which the pull reads as `# Address` states, and for the copy of a
+    ///   `MIRROR` pull of every ref. The read of each file follows
+    ///   no symlink, does not block on a FIFO, and has the cap of 64 MiB.
+    /// - the ref file of a ref that the summary does not list, or of each ref
+    ///   if the repository has no summary: `refs/heads/<ref>`, or
+    ///   `refs/mirrors/<ID>/<ref>` for an `@ID:NAME` ref, by the rules of
+    ///   `# Refs`. The read has the rules of [`Repo::resolve_ref_tip`]: it
+    ///   follows an alias, and the pull writes the ref under the name of the
+    ///   alias, as a regular file.
+    /// - the `[core] collection-id` and `[core] indexed-deltas` of its
+    ///   `config`, in place of the `config` of a remote.
+    ///
+    /// The collection-binding check of a `CHECKSUM` operand reads the key
+    /// `collection-id` of the section of the remote, as over HTTP. The check
+    /// does not read the `[core] collection-id` of the repository.
+    ///
+    /// The pull imports the objects as [`pull_local`](Repo::pull_local) does:
+    /// it links, clones, or copies each object, and follows
+    /// [`depth`](PullOptions::depth) and the attachments. The static delta
+    /// rules and the rules of
+    /// [`localcache_repos`](PullOptions::localcache_repos) are the rules of
+    /// [`pull_local`](Repo::pull_local). The objects count in the imported
+    /// fields of [`PullStats`], and the fetch fields count as for
+    /// [`pull_local`](Repo::pull_local). The pull writes its
+    /// `.commitpartial` markers before the first import. It does not read
+    /// [`progress`](PullOptions::progress) and
+    /// [`max_outstanding_fetches`](PullOptions::max_outstanding_fetches).
+    ///
+    /// A signature covers a commit or the summary, and not the objects of a
+    /// tree. So if the trust of the remote checks the signatures of the
+    /// commits or of the summary, the pull adds
+    /// [`UNTRUSTED`](PullFlags::UNTRUSTED) to its flags, and hashes each
+    /// object that it imports, as [`pull_local`](Repo::pull_local) states.
     ///
     /// # Proxy
     ///
@@ -483,7 +550,8 @@ impl Repo {
     /// The write path hashes what it stores and compares the result with that
     /// name. So a corrupt or substituted object fails the pull, and the pull
     /// publishes nothing. No flag turns this verification off, so the pull
-    /// ignores [`UNTRUSTED`](PullFlags::UNTRUSTED).
+    /// ignores [`UNTRUSTED`](PullFlags::UNTRUSTED). A pull of a local
+    /// repository reads the flag, as `# Local repository` states.
     ///
     /// The pull makes the mode checks of
     /// [`BAREUSERONLY_FILES`](PullFlags::BAREUSERONLY_FILES) and of a
@@ -799,11 +867,13 @@ impl Repo {
     ///   cannot be read, and a PEM file over 1 MiB is [`Error::InvalidInput`].
     /// - [`Error::InvalidInput`] if the address of the remote is a valid
     ///   `file://` address and [`overrides`](PullOptions::overrides) sets a
-    ///   field of another transport, as
-    ///   [`pull_collection`](Repo::pull_collection) states for a local
-    ///   repository.
+    ///   push field or a field of another transport. The message names the
+    ///   field.
     /// - [`Error::Unsupported`] if the address of the remote is a valid
-    ///   `file://` address. The message names the remote.
+    ///   `file://` address and [`subpaths`](PullOptions::subpaths) is not
+    ///   empty. The message names the remote.
+    /// - For a local repository, the errors of [`Repo::open`], except the
+    ///   errors of the remotes directory.
     /// - [`Error::Remote`] with
     ///   [`InvalidInput`](crate::remote::Error::InvalidInput) if the ssh
     ///   command or the send command of an [`Endpoint::Ssh`] is empty or holds
@@ -886,6 +956,20 @@ impl Repo {
     ///   list, or the superblock of a step.
     /// - [`Error::Pull`] if a requested ref that names a commit of a chain of
     ///   a list fails the ref-binding check or the timestamp check.
+    /// - For a local repository, [`Error::InvalidFormat`] if `summary` or
+    ///   `summary.sig` is a symlink, is not a regular file, or is larger than
+    ///   64 MiB, and [`Error::Io`] if a file cannot be opened or read.
+    /// - For a local repository, the errors of [`Repo::resolve_ref_tip`] for
+    ///   a ref file that the pull reads. Among them, [`Error::NotARef`] for a
+    ///   directory or a FIFO at the path of the ref, or for an alias that
+    ///   breaks the alias rule, and [`Error::InvalidFormat`] for a symlink on
+    ///   the path or a ref file larger than 4096 bytes.
+    ///
+    /// For a local repository, the errors of [`pull_local`](Repo::pull_local)
+    /// that come after the read of the names replace the errors of a fetch
+    /// below. Among them, [`Error::ChecksumMismatch`] under
+    /// [`UNTRUSTED`](PullFlags::UNTRUSTED) if an imported object does not
+    /// hash to its name.
     ///
     /// These errors stop the pull while it fetches:
     ///
@@ -1077,19 +1161,46 @@ impl Repo {
         // The endpoint is resolved first, so a remote the config does not
         // describe reports that before a policy is resolved for it.
         let overrides = std::mem::take(&mut opts.overrides);
-        let endpoint = match resolve_origin(self, remote, overrides).await? {
-            Origin::Endpoint(endpoint) => endpoint,
-            Origin::Local(_) => {
-                return Err(Error::Unsupported(format!(
-                    "the pull address of remote '{remote}' is a local repository, and a pull \
-                     of one remote does not read a local repository"
-                )));
-            }
-        };
+        let origin = resolve_origin(self, remote, overrides).await?;
+        if matches!(origin, Origin::Local(_)) && subpaths.is_some() {
+            return Err(Error::Unsupported(format!(
+                "the pull address of remote '{remote}' is a local repository, and a pull from \
+                 a local repository takes no subpath"
+            )));
+        }
         // The trust comes before the session, so a refused policy starts no
-        // fetcher and no ssh client.
+        // fetcher and no ssh client, and opens no local repository.
         let mut group = opts.trust_group.as_deref().map(FieldGroup::new);
         let trust = PullTrust::for_pull(self, remote, &opts.verify, group.as_mut()).await?;
+        let endpoint = match origin {
+            Origin::Endpoint(endpoint) => endpoint,
+            Origin::Local(path) => {
+                // The local import hashes an object of the source under
+                // `UNTRUSTED` alone. A pull that checks signatures checks
+                // them over the bytes that it imports.
+                if trust.checks_signatures() {
+                    opts.flags |= PullFlags::UNTRUSTED;
+                }
+                opts.remote = opts.remote.or_else(|| Some(remote.to_owned()));
+                let src = ostrya_rt::unblock(move || open_local_blocking(path)).await?;
+                // The state of `pull_local_from` is on the heap, which keeps
+                // the future of this entry small.
+                return Box::pin(self.pull_local_from(
+                    &src,
+                    trust,
+                    related,
+                    opts,
+                    super::LocalWanted::Config {
+                        remote,
+                        commit_collection: commit_collection.as_deref(),
+                    },
+                    edges,
+                    started,
+                    record,
+                ))
+                .await;
+            }
+        };
         let (endpoint, stream) = session_options(endpoint, opts.max_outstanding_fetches);
         let connection = connect(endpoint, stream).await?;
         // The trust and the session now hold what these fields gave.
@@ -1422,44 +1533,13 @@ impl Repo {
                 .await?;
         }
 
-        // A mirror pull of every ref holds all that the remote publishes, so
-        // the summary of the remote also describes this repository. The pull
-        // copies it byte for byte. A mirror pull of named refs holds part of
-        // it and writes no summary. A pull that writes no ref writes no
-        // summary, because the summary lists refs that the pull did not write.
+        // A mirror pull of every ref copies the summary of the remote.
         if mirror
             && opts.refs.is_empty()
             && !opts.no_ref_writes
             && let Some(bytes) = summary_bytes
         {
-            // The early read before the first request checked the value.
-            let fsync = self.config().get::<repo::Fsync>()? && !opts.disable_fsync;
-            // The pull writes both files under one hold of the update lock. It
-            // takes the lock after the transaction commit released its own
-            // hold, so no other writer of the summary lands between the files.
-            // The hold can time out after the transaction commit wrote the
-            // refs and the `.commitmeta` files. The pull then fails with those
-            // files in place and the summary as it was.
-            self.write_locked(move |repo| {
-                let root = repo.root_dir();
-                let temp = root.stage_root_file(&RootFile::Summary, &bytes, fsync)?;
-                temp.publish(root, RootFile::Summary.name(), Publish::Replace, false)?;
-                // The signature covers those bytes, so the pull copies it with
-                // them. A client that pulls from this repository with
-                // `gpg-verify-summary=true` reads the pair. If the remote holds
-                // no `summary.sig`, the file of this repository stays as it
-                // is. The `ostree` command does the same.
-                if let Some(sig) = signature {
-                    let temp = root.stage_root_file(&RootFile::SummarySig, &sig, fsync)?;
-                    temp.publish(root, RootFile::SummarySig.name(), Publish::Replace, false)?;
-                }
-                // One sync of the root directory makes both renames durable.
-                if fsync {
-                    root.sync()?;
-                }
-                Ok(())
-            })
-            .await?;
+            self.write_mirror_summary(bytes, signature, opts).await?;
         }
 
         Ok(PullReport {
@@ -1571,18 +1651,20 @@ impl Repo {
                 place,
                 summary.as_ref(),
                 remote_config.collection_id.as_deref(),
-                source,
+                RefFiles::Remote(source),
             )
             .await?;
         by_checksum.all = by_checksum_only;
         // Discovery reads two values of the summary alone. The pull keeps
         // them for the deltas of the attachments, and drops the rest of the
-        // summary here. A pull that read no summary, because each operand
-        // names its commit, requests the delta index of a commit if the
-        // `config` of the remote states `indexed-deltas=true`. Else it
-        // requests a superblock by name.
+        // summary here, on the blocking pool, as the parse. A pull that read
+        // no summary, because each operand names its commit, requests the
+        // delta index of a commit if the `config` of the remote states
+        // `indexed-deltas=true`. Else it requests a superblock by name.
         let advert = match summary {
-            Some(summary) => Some(DeltaAdvert::from_summary(summary)),
+            Some(summary) => {
+                Some(ostrya_rt::unblock(move || DeltaAdvert::from_summary(summary)).await)
+            }
             None if by_checksum_only && remote_config.indexed_deltas => {
                 Some(DeltaAdvert::index_alone())
             }
@@ -1982,14 +2064,18 @@ impl Repo {
     /// [`Wanted::Config`], it also holds the key `collection-id` of the
     /// remote section of this repository that `wanted` gives, for the
     /// collection-binding check of a commit with no ref.
-    async fn remote_targets(
+    ///
+    /// The call reads a ref file of the source through `refs`: the ref files
+    /// that a remote serves, or the ref store of a local repository. The
+    /// caller reads `summary` and `remote_id`.
+    pub(super) async fn remote_targets(
         &self,
         wanted: Wanted<'_>,
         opts: &PullOptions,
         place: RefPlace<'_>,
         summary: Option<&Summary>,
         remote_id: Option<&str>,
-        source: &RemoteSource,
+        refs: RefFiles<'_>,
     ) -> Result<(Vec<(String, Checksum)>, ChecksumTargets)> {
         let mut by_checksum = ChecksumTargets::default();
         if let Wanted::Pinned(pinned) = wanted {
@@ -2176,30 +2262,60 @@ impl Repo {
             )?;
         }
 
+        // The call first finds the source of the commit of each name, in
+        // order, then reads the ref files that it needs, and then takes the
+        // names in order again. A name that fails stops the call, so the
+        // first failure in the order of the names is the error of the call.
+        let field0 = SummaryRefs::new(summary, wanted_refs.len());
         let mut listed = HashMap::new();
-        let mut out = Vec::with_capacity(wanted_refs.len() + selected.len());
+        let mut tips = Vec::with_capacity(wanted_refs.len());
+        let mut failed = None;
         for (name, target, resolved) in wanted_refs {
-            let checksum = match resolved {
-                Resolved::Bare(commit) | Resolved::At(commit) => Some(commit),
-                Resolved::Lookup(Some((id, ref_name))) => {
-                    remote_collection_ref(
-                        summary,
-                        summary_collection_id,
-                        &mut listed,
-                        remote_id,
-                        &id,
-                        &ref_name,
-                        source,
-                    )
-                    .await?
-                }
-                Resolved::Lookup(None) => match summary.and_then(|summary| summary.lookup(&name)) {
-                    Some(checksum) => Some(checksum),
-                    None => fetch_remote_ref(source, HEADS_DIR, &name).await?,
-                },
+            let tip = match resolved {
+                Resolved::Bare(commit) | Resolved::At(commit) => Ok(Tip::Known(commit)),
+                Resolved::Lookup(Some((id, ref_name))) => remote_collection_ref(
+                    summary,
+                    &field0,
+                    summary_collection_id,
+                    &mut listed,
+                    remote_id,
+                    &id,
+                    ref_name,
+                ),
+                Resolved::Lookup(None) => Ok(match field0.get(&name) {
+                    Some(commit) => Tip::Known(commit),
+                    None => Tip::File(HEADS_DIR.to_owned(), name.clone()),
+                }),
             };
-            let checksum = checksum.ok_or_else(|| Error::RefNotFound(name.clone()))?;
+            match tip {
+                Ok(tip) => tips.push((name, target, tip)),
+                Err(err) => {
+                    failed = Some(err);
+                    break;
+                }
+            }
+        }
+        let files = tips
+            .iter()
+            .filter_map(|(_, _, tip)| match tip {
+                Tip::File(dir, name) => Some((dir.as_str(), name.as_str())),
+                Tip::Known(_) => None,
+            })
+            .collect();
+        let mut read = refs.read_all(files).await.into_iter();
+        let mut out = Vec::with_capacity(tips.len() + selected.len());
+        for (name, target, tip) in tips {
+            let checksum = match tip {
+                Tip::Known(commit) => Some(commit),
+                Tip::File(..) => read.next().transpose()?.flatten(),
+            };
+            let Some(checksum) = checksum else {
+                return Err(Error::RefNotFound(name));
+            };
             out.push((target, checksum));
+        }
+        if let Some(err) = failed {
+            return Err(err);
         }
         out.extend(selected);
         Ok((out, by_checksum))
@@ -4077,17 +4193,18 @@ fn summary_targets(
     Ok(out)
 }
 
-/// Returns the commit of the ref `name` of the collection `id` on the remote,
-/// or `None` if the remote names no such commit.
+/// Returns where the commit of the ref `name` of the collection `id` on the
+/// remote comes from.
 ///
 /// The ref of the collection that the `ostree.summary.collection-id` of
-/// `summary` states is in field 0 of the summary. The ref of each other
-/// collection is in the entry of `id` of `ostree.summary.collection-map`. If
-/// the summary does not list the ref, or the remote serves no summary, the
-/// call reads the ref file of the remote: `refs/heads/<name>` if the
-/// collection id of the remote is `id`, else `refs/mirrors/<id>/<name>`. The
-/// collection id of the remote is `remote_id`, the `[core] collection-id` of
-/// the remote, or `summary_id` if `remote_id` is `None`.
+/// `summary` states is in field 0 of the summary, which `field0` indexes.
+/// The ref of each other collection is in the entry of `id` of
+/// `ostree.summary.collection-map`. If the summary does not list the ref, or
+/// the remote serves no summary, the commit is in the ref file of the
+/// remote: `refs/heads/<name>` if the collection id of the remote is `id`,
+/// else `refs/mirrors/<id>/<name>`. The collection id of the remote is
+/// `remote_id`, the `[core] collection-id` of the remote, or `summary_id` if
+/// `remote_id` is `None`.
 ///
 /// `summary_id` is the `ostree.summary.collection-id` of `summary`, or `None`
 /// if the summary states none.
@@ -4101,19 +4218,18 @@ fn summary_targets(
 ///
 /// - [`Error::InvalidFormat`] if the collection map of the summary is
 ///   malformed.
-/// - The errors of [`fetch_remote_ref`].
-async fn remote_collection_ref(
+fn remote_collection_ref(
     summary: Option<&Summary>,
+    field0: &SummaryRefs<'_>,
     summary_id: Option<&str>,
     listed: &mut HashMap<String, HashMap<String, Checksum>>,
     remote_id: Option<&str>,
     id: &str,
-    name: &str,
-    source: &RemoteSource,
-) -> Result<Option<Checksum>> {
+    name: String,
+) -> Result<Tip> {
     if let Some(summary) = summary {
         let commit = if summary_id == Some(id) {
-            summary.lookup(name)
+            field0.get(&name)
         } else {
             let refs = match listed.get(id) {
                 Some(refs) => refs,
@@ -4125,16 +4241,125 @@ async fn remote_collection_ref(
                     listed.entry(id.to_owned()).or_insert(refs)
                 }
             };
-            refs.get(name).copied()
+            refs.get(&name).copied()
         };
-        if commit.is_some() {
-            return Ok(commit);
+        if let Some(commit) = commit {
+            return Ok(Tip::Known(commit));
         }
     }
     if remote_id.or(summary_id) == Some(id) {
-        fetch_remote_ref(source, HEADS_DIR, name).await
+        Ok(Tip::File(HEADS_DIR.to_owned(), name))
     } else {
-        fetch_remote_ref(source, &format!("{MIRRORS_DIR}/{id}"), name).await
+        Ok(Tip::File(format!("{MIRRORS_DIR}/{id}"), name))
+    }
+}
+
+/// Where the commit of a name of a pull comes from.
+enum Tip {
+    /// The commit that an operand or the summary gives.
+    Known(Checksum),
+    /// The ref file `<dir>/<name>` of the source: a directory and a ref
+    /// name.
+    File(String, String),
+}
+
+/// The commits of field 0 of a summary, by ref name.
+///
+/// If the summary lists a name two times, the first ref counts, as
+/// [`Summary::lookup`] reads it.
+struct SummaryRefs<'a> {
+    /// The summary, or `None` if the source has none.
+    summary: Option<&'a Summary>,
+    /// The index of field 0, or `None` for one lookup or no summary.
+    by_name: Option<HashMap<&'a str, Checksum>>,
+}
+
+impl<'a> SummaryRefs<'a> {
+    /// Indexes field 0 of `summary` if the caller looks up more than one
+    /// name, `lookups`. For one lookup, [`get`](Self::get) reads the list.
+    fn new(summary: Option<&'a Summary>, lookups: usize) -> SummaryRefs<'a> {
+        let by_name = summary.filter(|_| lookups > 1).map(|summary| {
+            let mut by_name = HashMap::with_capacity(summary.refs.len());
+            for entry in &summary.refs {
+                by_name.entry(entry.name.as_str()).or_insert(entry.commit);
+            }
+            by_name
+        });
+        SummaryRefs { summary, by_name }
+    }
+
+    /// Returns the commit that field 0 lists for `name`, or `None` if it does
+    /// not list the ref or the source has no summary.
+    fn get(&self, name: &str) -> Option<Checksum> {
+        match &self.by_name {
+            Some(by_name) => by_name.get(name).copied(),
+            None => self.summary.and_then(|summary| summary.lookup(name)),
+        }
+    }
+}
+
+/// The ref files of the source of a pull: the ref files that a remote
+/// serves, or the ref store of a local repository.
+#[derive(Clone, Copy)]
+pub(super) enum RefFiles<'a> {
+    /// The ref files of a remote, read with [`fetch_remote_ref`].
+    Remote(&'a RemoteSource),
+    /// The ref store of a local repository, read by the read rules of
+    /// [`Repo::resolve_ref_tip`]: the read follows an alias, and refuses a
+    /// symlink on the path.
+    Local(&'a Repo),
+}
+
+impl RefFiles<'_> {
+    /// Returns the commit that each ref file `<dir>/<name>` of `files` of the
+    /// source names, in order, or `None` if the source holds no such ref.
+    ///
+    /// The reads stop after the first read that gives `None` or an error, so
+    /// the result holds that read last. A remote reads one file after the
+    /// other. A local repository reads the files in one job on the blocking
+    /// pool.
+    ///
+    /// # Errors
+    ///
+    /// A failed read gives its error in the result:
+    ///
+    /// - For a remote, the errors of [`fetch_remote_ref`].
+    /// - For a local repository, the errors of [`Repo::resolve_ref_tip`].
+    async fn read_all(self, files: Vec<(&str, &str)>) -> Vec<Result<Option<Checksum>>> {
+        let mut out = Vec::with_capacity(files.len());
+        match self {
+            RefFiles::Remote(source) => {
+                for (dir, name) in files {
+                    let read = fetch_remote_ref(source, dir, name).await;
+                    let last = !matches!(read, Ok(Some(_)));
+                    out.push(read);
+                    if last {
+                        break;
+                    }
+                }
+            }
+            RefFiles::Local(_) if files.is_empty() => {}
+            RefFiles::Local(src) => {
+                let relpaths: Vec<String> = files
+                    .into_iter()
+                    .map(|(dir, name)| format!("{dir}/{name}"))
+                    .collect();
+                let src = src.clone();
+                out = ostrya_rt::unblock(move || {
+                    for relpath in &relpaths {
+                        let read = src.resolve_relpath_tip_blocking(relpath);
+                        let last = !matches!(read, Ok(Some(_)));
+                        out.push(read);
+                        if last {
+                            break;
+                        }
+                    }
+                    out
+                })
+                .await;
+            }
+        }
+        out
     }
 }
 

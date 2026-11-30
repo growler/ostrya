@@ -4233,13 +4233,82 @@ reader `commit --sign` uses.
 port adds `--force-copy`, `--sign-verify`, and `--sign-verify-summary`. It
 also adds the valued forms `--gpg-verify[=BOOL]` and
 `--gpg-verify-summary[=BOOL]`, which the tool refuses with `error: Unknown
-option --gpg-verify` (or the option as written, value included) at exit 1. A
-pull from one `file://` remote, which the tool pulls from, reports `error:
-unsupported: the pull address of remote 'NAME' is a local repository, and a
-pull of one remote does not read a local repository` at exit 1 and writes
-nothing. `pull --collection` takes a `file://` candidate, and reads the
-repository at its path as `pull-local` does (`format-reference.md`, "The pull
-of collection refs").
+option --gpg-verify` (or the option as written, value included) at exit 1.
+`pull --collection` takes a `file://` candidate, and reads the repository at
+its path as `pull-local` does (`format-reference.md`, "The pull of collection
+refs").
+
+`pull REMOTE` of a remote at a `file://` address reads the repository at
+the path as `pull-local` does, with the names, the refs, and the checks of a
+pull over HTTP. The refs, the `imported` line, the summary copy of a
+`--mirror` pull with no ref, and the exit status agree with the tool for
+each case of `cli-behavior.md`, "Pull from a `file://` remote" and "The
+statistics line": a stale summary, no summary, `branches`, no ref and no
+`branches`, `--mirror` with and without a summary, an alias with and without
+a ref binding, `-T`, a source in `bare`, `bare-user`, and `bare-user-only`
+mode, and `--require-static-deltas` with and without a delta. The port
+prints the line of `pull-local` with each count, zero included, and under
+`--require-static-deltas` the line of a fetch, as the tool does. On a
+terminal, it writes `ESC 7`, `ESC 8`, and the padded line, as the tool does,
+and draws no progress line. The port refuses `--subpath`, `--http-header`,
+`--network-retries` above 0, the low-speed options, and the `--s3-*`
+options at exit 1 before it opens the repository, and writes no object and
+no ref. The tool reads `--subpath` over `file://`. These differences stand,
+with libostree 2026.1 on 2026-11-29:
+
+- The binding checks. The port makes the checks of a pull over HTTP. The
+  collection-binding check of a `CHECKSUM` operand reads the remote key
+  `collection-id`, and the port makes no collection-binding check of a
+  plain ref outside `--mirror`. The tool reads the `[core] collection-id` of the source
+  (`cli-behavior.md`, "Ref list and mirror pulls"). So from a source with
+  `[core] collection-id=org.example.Src`, `pull REMOTE free` of a commit
+  with no binding writes `REMOTE:free` at exit 0 in the port. The tool exits
+  1 with `error: Commit <checksum>: Expected commit metadata to have ref
+  binding information, found none` and writes no ref.
+- The open of the source. The port opens the path as a repository in the
+  strict open mode, as `remote refs` does. A `summary` that is a symlink
+  gives `error: invalid format: summary passes through a symlink; ostrya
+  refuses a symlink in the repository` at exit 1 in the port, and the tool
+  pulls at exit 0. A `--mirror` pull with no ref reads `summary.sig` for
+  the copy. The port refuses a `summary.sig` that is a symlink, a FIFO, or
+  a file larger than 64 MiB, and writes no ref. The messages are `error:
+  invalid format: summary.sig passes through a symlink; ostrya refuses a
+  symlink in the repository`, `error: invalid format: summary.sig is not a
+  regular file`, and `error: invalid format: summary.sig is larger than its
+  cap of 67108864 bytes`, at exit 1. The tool follows a `summary.sig`
+  symlink, pulls at exit 0, and writes the bytes of the link target to
+  `summary.sig`. A FIFO at `summary.sig` blocks the tool. The probe stopped
+  it after 10 seconds, and it wrote no ref and no `summary`. Without a
+  summary policy, each other pull reads no `summary.sig`. A path that does
+  not exist gives `error: i/o error: PATH
+  does not exist` in the port, and `error: opening repo: opendir(PATH): No
+  such file or directory` in the tool. A directory with no `config` gives
+  `error: i/o error: config does not exist` in the port, and `error: opening
+  repo: opendir(objects): No such file or directory` in the tool. Both exit
+  1 and write no ref.
+- An alias of a commit whose `ostree.ref-binding` does not name the alias.
+  Both refuse the pull at exit 1 and write no ref. The tool keeps the
+  `state/<checksum>.commitpartial` marker of the commit. The port makes the
+  ref-binding check before its transaction opens, and writes no marker.
+- The hash of an object under the keys of the remote. The `--untrusted`
+  paragraph below states it.
+
+A ref that the summary of the remote does not list. The port reads the ref
+file of the remote, `refs/heads/REF`, or `refs/mirrors/ID/REF` for
+`@ID:REF`, and pulls the commit that it names. This is true over HTTP, over
+ssh, from a bucket repository, and over `file://`. The tool refuses the ref
+at exit 1 with `error: No such branch 'REF' in repository summary`, over
+HTTP and over `file://`, and writes no ref (`cli-behavior.md`, "The refs of
+a `file://` pull").
+
+A `--mirror` pull with no ref makes the ref-binding check of each ref of
+the summary in the port. A summary that lists the alias `test/alias` of a
+commit whose `ostree.ref-binding` is `['test/main']` fails the pull at exit
+1 with `error: pull: commit <checksum>: no requested ref 'test/alias' in ref
+binding metadata (test/main)`, over HTTP and over `file://`, and the port
+writes no ref. The tool makes no ref-binding check for a ref of the summary
+in this pull, and writes `refs/heads/test/alias` at exit 0
+(`cli-behavior.md`, "Ref list and mirror pulls").
 The port reads the remote key `trust=NAME`, and the trust group
 `[ex-ostrya trust "NAME"]` then checks the commits of the pull
 (`ostrya-config(1)`, "REMOTE KEYS"). The tool keeps the key and ignores it
@@ -4441,7 +4510,9 @@ path resolves against the repository root, or against the remotes directory
 for a key of a `.conf` file. A relative path with a `..` component, and a
 FIFO, a device, or a socket at the path, are refused ("Global conventions").
 The tool resolves a relative path against its working directory, and a FIFO
-at the path blocks its pull.
+at the path blocks its pull. For a `file://` address, `pull`, `pull
+--collection`, `remote refs`, and `remote summary` of the port read no TLS
+file and no proxy key, and the TLS keys refuse nothing.
 
 `tls-permissive=true` takes the certificate chain as the server presents it,
 and keeps the host name check. The tool was measured on two terms of the key
@@ -4486,10 +4557,9 @@ path`. `SHOWN` is the value without the text up to its last `@`. A value
 that starts with `s3://` is the address of a bucket repository ("Bucket
 repositories"). A value that starts with `ssh://`, or that holds no `://`
 and does not start with `file:` in ASCII letters of either case, is an ssh
-address. A valid `file://` value is a local repository: `pull --collection`
-reads it, `remote refs` and `remote summary` read its summary, and `pull`
-without `--collection` refuses it. Each other value goes to the fetcher as
-written. For an ssh address, `pull` runs the ssh client with the remote
+address. A valid `file://` value is a local repository: `pull` and `pull
+--collection` read it, and `remote refs` and `remote summary` read its
+summary. Each other value goes to the fetcher as written. For an ssh address, `pull` runs the ssh client with the remote
 command `ostrya send --repo='PATH'` (`send`). `pull` has no option for the
 ssh command or for the remote command: the `OSTRYA_SSH_COMMAND`
 environment variable, and then the `ssh-command` key of the remote, give the
@@ -4701,10 +4771,10 @@ port refuses the value with `error: invalid input: depth <depth> is below -1`
 at exit 1. Both stop before the first request, and neither writes an object
 or a ref (`cli-behavior.md`, "HTTP pull surface", "Depth less than -1").
 
-`--untrusted` over a `file://` remote changes what the tool does; the port
-fetches no `file://` remote. A `file://` candidate of `pull --collection` is
-a local pull. It hashes each imported object under `--untrusted`, as
-`pull-local` does, and also when the keys of the candidate check the
+`--untrusted` over a `file://` remote changes what the tool does. The port
+reads a `file://` remote, and a `file://` candidate of `pull --collection`,
+as a local pull. It hashes each imported object under `--untrusted`, as
+`pull-local` does, and also when the keys of the remote check the
 signatures of the commits or of the summary. The tool hashes an object from
 a `file://` remote only under `--untrusted`, whatever the keys of the remote.
 Without the switch it imports a replaced content object, exits 0, and a later
@@ -4835,8 +4905,8 @@ counts (`cli-behavior.md`, "CLI output formats", `pull`), and
 `--update-frequency=FREQUENCY` is read with the reader and the messages of the
 low-speed values. The same line agrees for a loose pull into `bare-user`, a
 repeat pull into `archive` that reads no body byte, a delta pull into
-`bare-user`, and `pull-local` between the modes the port imports. Six
-differences stand:
+`bare-user`, `pull-local` between the modes the port imports, and a pull
+from a `file://` remote, a repeat pull included. Six differences stand:
 
 - a pull into `archive`, loose or by a delta. From a remote whose summary
   states `ostree.summary.indexed-deltas: true`, the tool asks for no delta

@@ -21,6 +21,10 @@
 //! and an absent bucket does not read as a repository with no summary. The
 //! bucket client adds the byte count of each body to the counters of the
 //! source, as the fetcher of the session does.
+//!
+//! A pull of a remote at a `file://` address reads no source of this module.
+//! It reads the summary, the ref files, and the objects of the local
+//! repository through the file system.
 
 use std::io;
 use std::pin::Pin;

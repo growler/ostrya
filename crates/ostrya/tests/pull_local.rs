@@ -6729,8 +6729,8 @@ fn a_local_pull_reads_a_collection_ref_operand() {
 /// the pair before it reads the source, and writes no object and no ref. The
 /// pull requires static deltas and the source holds no summary: if the check
 /// comes after the first read of the source, the error is that of the absent
-/// summary. The pull refuses the name `main^`, which gives no valid ref to
-/// write, at the same step with [`Error::InvalidRefspec`]. A name given two
+/// summary. The pull refuses the name `main^`, which is not a ref name,
+/// before it reads the source, with [`Error::InvalidRefspec`]. A name given two
 /// times, the pair under a remote, and the pair with no ref writes are no
 /// error.
 #[test]
@@ -7450,17 +7450,17 @@ fn a_collection_ref_path_through_a_directory_or_a_file_fails_the_read() {
     });
 }
 
-/// An `@ID:NAME` operand takes an ancestry suffix: `@ID:main^` pulls the
-/// parent of the collection ref `main`, and not of the local ref `main`. An
-/// abbreviated checksum after `@ID:` is part of the ref name. The source
-/// holds `main` under `refs/heads` at `c2`, and as a collection ref at `c2`.
-/// The ref-binding check reads the operand less `@ID:`, with the suffix.
+/// An `@ID:NAME` operand is a ref name. An abbreviated checksum after `@ID:`
+/// is part of the ref name, so the pull refuses it when the source has no
+/// such ref. The pull refuses `@ID:main^` with `Error::InvalidRefspec` and
+/// the operand as given, before it reads the source. Each refusal writes
+/// nothing.
 #[test]
-fn a_local_pull_reads_a_collection_revision_operand() {
+fn a_local_pull_reads_a_collection_operand_as_a_ref_name() {
     let tmp = TmpDir::new("pull-collection-revision");
     block_on(async {
         let base = tmp.path();
-        let (_src_dir, src, c1, c2) = source_repo(base, RepoMode::Archive).await;
+        let (_src_dir, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
         set_ref(&src, COLLECTION, "main", &c2).await;
         let (dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
         let hex = c2.to_hex();
@@ -7476,28 +7476,15 @@ fn a_local_pull_reads_a_collection_revision_operand() {
         }
         assert_nothing_left(&dst_dir, &dst, &c2).await;
 
-        // The ref-binding check reads `main^`, which the binding of `c1`
-        // does not name, as for the plain operand `main^`.
         let err = dst
             .pull_local(&src, collection_pull(&["main^"]))
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Pull(_)), "{err:?}");
-        assert!(err.to_string().contains("'main^'"), "{err}");
-        assert_nothing_left(&dst_dir, &dst, &c1).await;
-
-        dst.pull_local(
-            &src,
-            PullOptions {
-                flags: PullFlags::DISABLE_VERIFY_BINDINGS,
-                ..collection_pull(&["main^"])
-            },
-        )
-        .await
-        .unwrap();
-        assert_complete(&src, &dst, &dst_dir, &c1).await;
-        assert!(!dst.has_object(ObjectType::Commit, &c2).await.unwrap());
-        assert!(dst.list_refs(None).await.unwrap().is_empty());
+        match err {
+            Error::InvalidRefspec(given) => assert_eq!(given, format!("@{COLLECTION}:main^")),
+            other => panic!("main^: {other:?}"),
+        }
+        assert_nothing_left(&dst_dir, &dst, &c2).await;
     });
 }
 
@@ -11253,12 +11240,13 @@ fn a_checksum_operand_passes_under_the_current_ref_timestamp_check() {
     });
 }
 
-/// An abbreviated checksum is a revision of the source. It writes the ref of
-/// its name and gets the ref-binding check of that name: a commit bound to
-/// `main` is refused, and passes under `DISABLE_VERIFY_BINDINGS`. A ref of
-/// the source whose name is the abbreviation does not change the commit.
+/// An abbreviated checksum is a ref name. With no ref of that name in the
+/// source, the pull fails with `Error::RefNotFound` and the name, and
+/// imports nothing. A ref of the source whose name is the abbreviation gives
+/// its commit, and the pull writes the ref of that name. The commit is bound
+/// to `main`, so the pull passes under `DISABLE_VERIFY_BINDINGS`.
 #[test]
-fn an_abbreviated_checksum_stays_a_revision_of_the_source() {
+fn an_abbreviated_checksum_is_a_ref_name() {
     let tmp = TmpDir::new("pull-local-operand-abbreviated");
     block_on(async {
         let base = tmp.path();
@@ -11267,9 +11255,13 @@ fn an_abbreviated_checksum_stays_a_revision_of_the_source() {
         let abbreviated = &hex[..10];
         let (dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
 
-        assert_refused(
-            dst.pull_local(&src, operand_pull(&[abbreviated])).await,
-            "ref binding",
+        let err = dst
+            .pull_local(&src, operand_pull(&[abbreviated]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::RefNotFound(name) if name == abbreviated),
+            "{err:?}"
         );
         assert!(dst.list_objects().await.unwrap().is_empty());
 
@@ -11283,10 +11275,11 @@ fn an_abbreviated_checksum_stays_a_revision_of_the_source() {
         )
         .await
         .unwrap();
-        assert_complete(&src, &dst, &dst_dir, &c2).await;
+        assert_complete(&src, &dst, &dst_dir, &c1).await;
+        assert!(!dst.has_object(ObjectType::Commit, &c2).await.unwrap());
         assert_eq!(
             dst.list_refs(None).await.unwrap(),
-            [(abbreviated.to_owned(), c2)]
+            [(abbreviated.to_owned(), c1)]
         );
     });
 }
@@ -11933,5 +11926,475 @@ fn a_defective_entry_of_an_attachment_held_complete_fails_the_pull() {
 
         assert_eq!(attachment_error(err).0, Some(held));
         assert_eq!(repo_inventory(&dst_dir), before);
+    });
+}
+
+// --- the ref read --------------------------------------------------------
+
+/// Creates a source as [`source_repo`] does, writes its summary, and then
+/// commits a third commit on `main`. So the summary lists the second commit,
+/// and the ref file names the third. Returns the path, the handle, the
+/// commit of the summary, and the commit of the ref file.
+async fn stale_source(base: &Path) -> (PathBuf, Repo, Checksum, Checksum) {
+    let (path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+    src.regenerate_summary(&SummaryOptions {
+        last_modified: Some(FIXED_TS),
+        ..SummaryOptions::default()
+    })
+    .await
+    .unwrap();
+    build_tree(&base.join("v3"), b"hello three\n");
+    let c3 = commit_tree(&src, base, "v3", "main", Some(c2)).await;
+    (path, src, c2, c3)
+}
+
+/// A local pull reads the commit of a ref from the summary of the source
+/// first. If the ref file names a newer commit, the pull takes the commit
+/// of the summary. With no summary, the pull reads the ref file.
+#[test]
+fn a_local_pull_reads_the_summary_first() {
+    let tmp = TmpDir::new("pull-local-summary-first");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, listed, newer) = stale_source(base).await;
+        let (_dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+
+        pull_main(&dst, &src, PullFlags::default()).await;
+        assert_eq!(dst.resolve_rev("main", false).await.unwrap(), Some(listed));
+
+        // The summary does not list `new`, so the pull reads its ref file.
+        let unlisted = commit_tree(&src, base, "v1", "new", None).await;
+        dst.pull_local(&src, operand_pull(&["new"])).await.unwrap();
+        assert_eq!(dst.resolve_rev("new", false).await.unwrap(), Some(unlisted));
+        let err = dst
+            .pull_local(&src, operand_pull(&["absent"]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::RefNotFound(name) if name == "absent"),
+            "{err:?}"
+        );
+
+        std::fs::remove_file(src_dir.join("summary")).unwrap();
+        pull_main(&dst, &src, PullFlags::default()).await;
+        assert_eq!(dst.resolve_rev("main", false).await.unwrap(), Some(newer));
+    });
+}
+
+/// Signs the summary of `src` with the key of [`SECRET_B64`].
+async fn sign_summary_of(src: &Repo) {
+    src.sign_summary(&Ed25519Signer::from_base64(SECRET_B64).unwrap())
+        .await
+        .unwrap();
+}
+
+/// Returns the keys of a remote section that verifies the summary with the
+/// key of [`PUBLIC_B64`], and no commit.
+fn summary_policy() -> String {
+    format!(
+        "gpg-verify=false\nsign-verify=false\nsign-verify-summary=true\n\
+         verification-ed25519-key={PUBLIC_B64}\n"
+    )
+}
+
+/// Under `sign-verify-summary`, the checked summary of the source is the
+/// list of its refs. The pull takes the commit of `main` from the summary,
+/// also if the ref file names a newer commit. A ref that the summary does
+/// not list fails the pull with `Error::RefNotFound`, and the pull reads no
+/// ref file: the ref file of `garbage` holds no checksum, and a read of it
+/// fails with another error. The rule holds for an `@ID:NAME` name too. A
+/// source with no `summary`, with no `summary.sig`, or with a summary that
+/// another key signed fails the check. Each refusal writes nothing.
+#[test]
+fn a_checked_summary_is_the_list_of_refs_of_a_local_pull() {
+    let tmp = TmpDir::new("pull-local-summary-list");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, listed, _newer) = stale_source(base).await;
+        sign_summary_of(&src).await;
+        commit_tree(&src, base, "v1", "new", None).await;
+        std::fs::write(src_dir.join("refs/heads/garbage"), b"no checksum\n").unwrap();
+        set_ref(&src, COLLECTION, "x", &listed).await;
+        let dst = dest_with_remote(base, &summary_policy()).await;
+        let dst_dir = base.join("dst");
+        let before = repo_inventory(&dst_dir);
+
+        let collection = format!("@{COLLECTION}:x");
+        for name in ["new", "garbage", collection.as_str()] {
+            let err = dst
+                .pull_local(
+                    &src,
+                    PullOptions {
+                        refs: vec![name.to_owned()],
+                        ..origin_pull(PullVerify::default())
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::RefNotFound(given) if given == name),
+                "{name}: {err:?}"
+            );
+            assert_eq!(repo_inventory(&dst_dir), before, "{name}");
+        }
+
+        pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+            .await
+            .unwrap();
+        assert_eq!(
+            dst.resolve_rev("origin:main", true).await.unwrap(),
+            Some(listed)
+        );
+
+        // The summary checks fail before the pull reads a ref.
+        let refused = |expected: &'static str| {
+            move |err: Error| {
+                assert!(
+                    matches!(&err, Error::Signature(m) if m.contains(expected)),
+                    "{expected}: {err:?}"
+                );
+            }
+        };
+        let other = Ed25519Signer::from_base64(OTHER_SECRET_B64).unwrap();
+        std::fs::remove_file(src_dir.join("refs/heads/garbage")).unwrap();
+        src.regenerate_summary(&SummaryOptions {
+            last_modified: Some(FIXED_TS),
+            ..SummaryOptions::default()
+        })
+        .await
+        .unwrap();
+        src.sign_summary(&other).await.unwrap();
+        let err = pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+            .await
+            .unwrap_err();
+        refused("is from a trusted key")(err);
+        std::fs::remove_file(src_dir.join("summary.sig")).unwrap();
+        let err = pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+            .await
+            .unwrap_err();
+        refused("no summary.sig")(err);
+        std::fs::remove_file(src_dir.join("summary")).unwrap();
+        let err = pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+            .await
+            .unwrap_err();
+        refused("no summary is published")(err);
+    });
+}
+
+/// With no name, a local pull takes each ref under `refs/heads` of the
+/// source, and reads the commit of each one from the summary first. The
+/// summary lists `main` at an older commit than its ref file, and does not
+/// list `other`, so the pull reads `other` from its ref file. Under
+/// `sign-verify-summary`, the unlisted `other` fails the pull with
+/// `Error::RefNotFound`, and the pull writes nothing. With no unlisted ref,
+/// the pull passes and writes the commit of the summary.
+#[test]
+fn a_local_pull_with_no_name_reads_each_ref_from_the_summary() {
+    let tmp = TmpDir::new("pull-local-summary-no-name");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, listed, _newer) = stale_source(base).await;
+        sign_summary_of(&src).await;
+        let other = commit_tree(&src, base, "v1", "other", None).await;
+
+        let (_plain_dir, plain) = make_repo(base, "plain", RepoMode::Archive).await;
+        plain
+            .pull_local(&src, PullOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            plain.list_refs(None).await.unwrap(),
+            [("main".to_owned(), listed), ("other".to_owned(), other)]
+        );
+
+        let dst = dest_with_remote(base, &summary_policy()).await;
+        let dst_dir = base.join("dst");
+        let before = repo_inventory(&dst_dir);
+        let all = || PullOptions {
+            remote: Some("origin".to_owned()),
+            ..PullOptions::default()
+        };
+        let err = dst.pull_local(&src, all()).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::RefNotFound(name) if name == "other"),
+            "{err:?}"
+        );
+        assert_eq!(repo_inventory(&dst_dir), before);
+
+        std::fs::remove_file(src_dir.join("refs/heads/other")).unwrap();
+        dst.pull_local(&src, all()).await.unwrap();
+        assert_eq!(
+            dst.resolve_rev("origin:main", true).await.unwrap(),
+            Some(listed)
+        );
+    });
+}
+
+/// A pull of an alias reads the commit that the summary lists for the
+/// alias. With no summary, the pull reads the ref file of the alias, which
+/// gives the commit of its target. The commit binds `main`, so the pull
+/// runs under `DISABLE_VERIFY_BINDINGS`.
+#[test]
+fn a_local_pull_of_an_alias_reads_the_summary_first() {
+    let tmp = TmpDir::new("pull-local-summary-alias");
+    block_on(async {
+        let base = tmp.path();
+        let (_path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+        src.set_ref_alias_immediate(&Ref::local("al"), &Ref::local("main"))
+            .await
+            .unwrap();
+        src.regenerate_summary(&SummaryOptions {
+            last_modified: Some(FIXED_TS),
+            ..SummaryOptions::default()
+        })
+        .await
+        .unwrap();
+        build_tree(&base.join("v3"), b"hello three\n");
+        let c3 = commit_tree(&src, base, "v3", "main", Some(c2)).await;
+        let (_dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+        let alias = || PullOptions {
+            flags: PullFlags::DISABLE_VERIFY_BINDINGS,
+            ..operand_pull(&["al"])
+        };
+
+        dst.pull_local(&src, alias()).await.unwrap();
+        assert_eq!(dst.resolve_rev("al", false).await.unwrap(), Some(c2));
+
+        std::fs::remove_file(base.join("src/summary")).unwrap();
+        dst.pull_local(&src, alias()).await.unwrap();
+        assert_eq!(dst.resolve_rev("al", false).await.unwrap(), Some(c3));
+    });
+}
+
+/// A plain name of a local pull is a ref name. The pull refuses
+/// `origin:main` and `main^` with `Error::InvalidRefspec` and the name as
+/// given, with and without ref writes, before it reads the source. The
+/// source has no summary and the pull requires static deltas, so a check
+/// after the first read of the source fails with another error.
+#[test]
+fn a_local_pull_reads_a_plain_name_as_a_ref_name() {
+    let tmp = TmpDir::new("pull-local-plain-name");
+    block_on(async {
+        let base = tmp.path();
+        let (_src_dir, src, _c1, _c2) = source_repo(base, RepoMode::Archive).await;
+        let (dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+        let before = repo_inventory(&dst_dir);
+        for no_ref_writes in [false, true] {
+            for name in ["origin:main", "main^"] {
+                let opts = PullOptions {
+                    refs: vec![name.to_owned()],
+                    no_ref_writes,
+                    require_static_deltas: true,
+                    ..PullOptions::default()
+                };
+                match dst.pull_local(&src, opts).await {
+                    Err(Error::InvalidRefspec(given)) => assert_eq!(given, name),
+                    other => panic!("{name} {no_ref_writes}: {other:?}"),
+                }
+                assert_eq!(repo_inventory(&dst_dir), before, "{name} {no_ref_writes}");
+            }
+        }
+    });
+}
+
+/// With no name, a local pull reads no ref file of a head that the summary
+/// lists. The ref file of `main` holds no checksum, and a read of it fails.
+/// The summary lists `main`, so the pull takes the commit of the summary,
+/// with the summary verification off and on.
+#[test]
+fn a_local_pull_with_no_name_reads_no_listed_ref_file() {
+    let tmp = TmpDir::new("pull-local-no-name-listed-junk");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, listed, _newer) = stale_source(base).await;
+        sign_summary_of(&src).await;
+        std::fs::write(src_dir.join("refs/heads/main"), b"junk\n").unwrap();
+
+        let (_plain_dir, plain) = make_repo(base, "plain", RepoMode::Archive).await;
+        plain
+            .pull_local(&src, PullOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            plain.list_refs(None).await.unwrap(),
+            [("main".to_owned(), listed)]
+        );
+
+        let dst = dest_with_remote(base, &summary_policy()).await;
+        dst.pull_local(
+            &src,
+            PullOptions {
+                remote: Some("origin".to_owned()),
+                ..PullOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dst.resolve_rev("origin:main", true).await.unwrap(),
+            Some(listed)
+        );
+    });
+}
+
+/// A local pull of a ref reads and parses the `summary` of the source with
+/// no static delta and no summary verification. A `summary` that is a FIFO,
+/// a symlink, larger than 64 MiB, or malformed fails the pull, with a named
+/// ref and with no name, and the pull writes nothing. The read does not wait
+/// for a writer of the FIFO. The oversize `summary` is a sparse file one byte
+/// past the read cap.
+#[test]
+fn a_local_pull_of_a_ref_refuses_a_bad_summary() {
+    let tmp = TmpDir::new("pull-local-bad-summary");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, _c1, _c2) = source_repo(base, RepoMode::Archive).await;
+        let (dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+        let before = repo_inventory(&dst_dir);
+        let summary = src_dir.join("summary");
+        let target = base.join("summary-target");
+        std::fs::write(&target, b"").unwrap();
+        for case in ["fifo", "symlink", "oversize", "malformed"] {
+            match case {
+                "fifo" => {
+                    let status = Command::new("mkfifo").arg(&summary).status().unwrap();
+                    assert!(status.success());
+                }
+                "symlink" => symlink(&target, &summary).unwrap(),
+                "oversize" => {
+                    let file = std::fs::File::create(&summary).unwrap();
+                    file.set_len((64 << 20) + 1).unwrap();
+                }
+                _ => std::fs::write(&summary, b"junk").unwrap(),
+            }
+            for refs in [vec!["main".to_owned()], Vec::new()] {
+                let opts = PullOptions {
+                    refs: refs.clone(),
+                    ..PullOptions::default()
+                };
+                let err = dst.pull_local(&src, opts).await.unwrap_err();
+                let refused = match case {
+                    "fifo" => {
+                        matches!(&err, Error::InvalidFormat(m) if m.contains("is not a regular file"))
+                    }
+                    "symlink" => {
+                        matches!(&err, Error::InvalidFormat(m) if m.contains("passes through a symlink"))
+                    }
+                    "oversize" => matches!(&err, Error::InvalidFormat(m)
+                        if m == "summary is larger than its cap of 67108864 bytes"),
+                    _ => matches!(&err, Error::Core(_) | Error::InvalidFormat(_)),
+                };
+                assert!(refused, "{case} {refs:?}: {err:?}");
+                assert_eq!(repo_inventory(&dst_dir), before, "{case} {refs:?}");
+            }
+            std::fs::remove_file(&summary).unwrap();
+        }
+    });
+}
+
+/// A local pull of commit operands alone reads no `summary` of the source.
+/// So a malformed `summary` does not fail the pull of `CHECKSUM` or of
+/// `NAME@CHECKSUM`.
+#[test]
+fn a_local_pull_of_commit_operands_reads_no_summary() {
+    let tmp = TmpDir::new("pull-local-operands-no-summary");
+    block_on(async {
+        let base = tmp.path();
+        let (src_dir, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+        std::fs::write(src_dir.join("summary"), b"junk").unwrap();
+        let (_dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+        let hex = c2.to_hex();
+        let at = format!("main@{hex}");
+        dst.pull_local(&src, operand_pull(&[&hex, &at]))
+            .await
+            .unwrap();
+        assert_eq!(dst.resolve_rev("main", false).await.unwrap(), Some(c2));
+    });
+}
+
+/// With no summary verification, a local pull of `@ID:NAME` reads the commit
+/// from the summary first. The summary of a source of the collection `ID`
+/// lists the ref in field 0, and the summary of a source of no collection
+/// lists the mirror ref in its collection map. In each source, the ref file
+/// names a newer commit than the summary. The pull writes no ref, and takes
+/// the commit of the summary.
+#[test]
+fn a_local_pull_reads_a_collection_ref_from_the_summary_first() {
+    let tmp = TmpDir::new("pull-local-collection-summary-first");
+    block_on(async {
+        let base = tmp.path();
+        build_tree(&base.join("v1"), b"hello one\n");
+        build_tree(&base.join("v3"), b"hello three\n");
+        for (name, id) in [("own", Some(COLLECTION)), ("mirror", None)] {
+            let (_src_dir, src) = repo_of_collection(base, name, id).await;
+            let listed = commit_tree(&src, base, "v1", "main", None).await;
+            if id.is_none() {
+                set_ref(&src, COLLECTION, "main", &listed).await;
+            }
+            src.regenerate_summary(&SummaryOptions {
+                last_modified: Some(FIXED_TS),
+                ..SummaryOptions::default()
+            })
+            .await
+            .unwrap();
+            let newer = commit_tree(&src, base, "v3", "main", Some(listed)).await;
+            if id.is_none() {
+                set_ref(&src, COLLECTION, "main", &newer).await;
+            }
+            let (_dst_dir, dst) = make_repo(base, &format!("dst-{name}"), RepoMode::Archive).await;
+
+            dst.pull_local(&src, collection_pull(&["main"]))
+                .await
+                .unwrap();
+            assert!(
+                dst.has_object(ObjectType::Commit, &listed).await.unwrap(),
+                "{name}"
+            );
+            assert!(
+                !dst.has_object(ObjectType::Commit, &newer).await.unwrap(),
+                "{name}"
+            );
+        }
+    });
+}
+
+/// The collection id of a source with no `[core] collection-id` is the
+/// `ostree.summary.collection-id` of its summary. The summary does not list
+/// `x`, so with no summary verification, the pull of `@ID:x` reads the ref
+/// file `refs/heads/x` of the source, and the ref file
+/// `refs/mirrors/ID/x` is absent.
+#[test]
+fn the_summary_gives_the_collection_id_of_a_source_with_none() {
+    let tmp = TmpDir::new("pull-local-summary-collection-id");
+    block_on(async {
+        let base = tmp.path();
+        build_tree(&base.join("v1"), b"hello one\n");
+        let (src_dir, src) = repo_of_collection(base, "src", Some(COLLECTION)).await;
+        commit_tree(&src, base, "v1", "main", None).await;
+        src.regenerate_summary(&SummaryOptions {
+            last_modified: Some(FIXED_TS),
+            ..SummaryOptions::default()
+        })
+        .await
+        .unwrap();
+        build_tree(&base.join("v2"), b"hello two\n");
+        let unlisted = commit_tree(&src, base, "v2", "x", None).await;
+        drop(src);
+        let config = src_dir.join("config");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let kept: String = text
+            .lines()
+            .filter(|line| !line.starts_with("collection-id"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_ne!(kept, text);
+        std::fs::write(&config, kept).unwrap();
+        let src = Repo::open(&src_dir).await.unwrap();
+        assert_eq!(src.config().collection_id(), None);
+        assert!(!src_dir.join("refs/mirrors").join(COLLECTION).exists());
+        let (_dst_dir, dst) = make_repo(base, "dst", RepoMode::Archive).await;
+
+        dst.pull_local(&src, collection_pull(&["x"])).await.unwrap();
+        assert!(dst.has_object(ObjectType::Commit, &unlisted).await.unwrap());
     });
 }

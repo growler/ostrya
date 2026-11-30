@@ -4410,15 +4410,18 @@ struct PullArgs {
     /// remote and the refs of the summary that the `pull-branches` key of
     /// the remote selects. The pull looks up each
     /// ref in the summary of the remote. If the summary does not list the ref,
-    /// the pull reads `refs/heads/<ref>` of the remote. With --collection,
-    /// these are the other refs of the collection.
+    /// the pull reads `refs/heads/<ref>` of the remote, with no summary check.
+    /// Under gpg-verify-summary or sign-verify-summary, the pull reads no ref
+    /// file, and a ref that the summary does not list fails the pull. With
+    /// --collection, these are the other refs of the collection.
     ///
     /// A ref is REF or @ID:REF, the ref REF of the collection ID. One pull
     /// takes both forms, and the refs of more than one collection. The
     /// command refuses REMOTE:REF and a `^` suffix before the first request.
     /// The pull looks up @ID:REF in the summary: in the ref list if the
     /// summary states the collection id ID, else in its collection map. If
-    /// the summary does not list the ref, the pull reads `refs/heads/REF` of
+    /// the summary does not list the ref, and the pull makes no summary
+    /// check, the pull reads `refs/heads/REF` of
     /// the remote if the `[core] collection-id` of the `config` file that the
     /// remote serves is ID, else `refs/mirrors/ID/REF`. If the remote serves
     /// no `config` file, or the file has no `collection-id`, the pull uses
@@ -5765,8 +5768,9 @@ struct PullLocalArgs {
     ///
     /// The pull uses the keys of the remote that --remote names. Without
     /// --remote, the command refuses this switch. The switch takes no value.
-    /// A pull whose operands are all commit operands reads no summary, so the
-    /// switch has no effect on it.
+    /// The commit of each ref then comes from the summary, and the pull reads
+    /// no ref file. A pull whose operands are all commit operands reads no
+    /// summary, so the switch has no effect on it.
     #[arg(long)]
     gpg_verify_summary: bool,
     /// Require an ed25519 or spki signature on the commits that the pull
@@ -5785,9 +5789,10 @@ struct PullLocalArgs {
     ///
     /// The switch selects every engine of this build, and takes the keys that
     /// --sign-verify takes. If the source has no `summary` or no
-    /// `summary.sig`, the pull fails. A pull whose operands are all commit
-    /// operands reads no summary, so the switch has no effect on it. The
-    /// switch needs --remote and takes no value.
+    /// `summary.sig`, the pull fails. The commit of each ref then comes from
+    /// the summary, and the pull reads no ref file. A pull whose operands are
+    /// all commit operands reads no summary, so the switch has no effect on
+    /// it. The switch needs --remote and takes no value.
     #[arg(long, requires = "remote")]
     sign_verify_summary: bool,
     /// Do not require a GPG signature on the commits.
@@ -5849,8 +5854,19 @@ struct PullLocalArgs {
     src_repo: Option<PathBuf>,
     /// The refs to pull.
     ///
-    /// Each value is a revision of the source: a ref NAME, REMOTE:NAME, or
-    /// @ID:NAME, or an abbreviated checksum. A value can also name a commit by
+    /// Each value is a ref NAME or @ID:NAME of the source. The pull reads the
+    /// commit of a ref from the summary of the source first, also when the
+    /// ref file names a newer commit. If the source has no summary, or the
+    /// summary does not list the ref, the pull reads the ref file
+    /// `refs/heads/NAME`. For @ID:NAME, the pull reads the summary if it
+    /// states the collection id ID, else its collection map, else the ref
+    /// file `refs/heads/NAME` if ID is the collection id of the source, else
+    /// `refs/mirrors/ID/NAME`. With --gpg-verify-summary or
+    /// --sign-verify-summary, or with such a key of the remote that --remote
+    /// names, the pull reads no ref file, and a ref that the summary does not
+    /// list fails the pull. An abbreviated checksum is a ref name.
+    ///
+    /// A value can also name a commit by
     /// its checksum, 64 lowercase hex characters. Such a commit operand is
     /// CHECKSUM or REF@CHECKSUM, where REF is NAME, REMOTE:NAME, or @ID:NAME.
     /// The pull reads no ref of the source for it. CHECKSUM writes no ref,
@@ -5863,13 +5879,11 @@ struct PullLocalArgs {
     /// --remote, the command refuses REMOTE:NAME@CHECKSUM. If each value is a
     /// commit operand, the pull reads no summary of the source.
     ///
-    /// The command refuses a value with a `^` suffix, and a value with an `@`
-    /// after its first character that does not end in `@` and 64 lowercase
-    /// hex characters, after it opens the source, before it reads a ref or an
-    /// object of the source. @ID:NAME is the ref NAME of
-    /// the collection ID in the source, under `refs/mirrors/ID`, or the local
-    /// ref NAME if ID is the collection id of the source. The pull writes
-    /// @ID:NAME to
+    /// The command refuses REMOTE:NAME, a value with a `^` suffix, a value
+    /// outside the ref-name rule, and a value with an `@` after its first
+    /// character that does not end in `@` and 64 lowercase hex characters,
+    /// after it opens the source, before it reads the summary, a ref, or an
+    /// object of the source. The pull writes @ID:NAME to
     /// `refs/mirrors/ID/NAME`, or to the local ref NAME if ID is the
     /// collection id of this repository, also with --remote. The commit of
     /// @ID:NAME must hold the `ostree.collection-binding` ID, and
@@ -5877,8 +5891,8 @@ struct PullLocalArgs {
     /// counts one time. The command refuses two different values that write
     /// one ref, also NAME beside NAME@CHECKSUM, after it opens the source,
     /// before it reads a ref or an object of the source.
-    /// With none, the pull takes every local
-    /// ref of the source, under `refs/heads`.
+    /// With none, the pull takes every local ref of the source, under
+    /// `refs/heads`, and reads the commit of each one by the same rule.
     refs: Vec<String>,
 }
 

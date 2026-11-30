@@ -4293,13 +4293,18 @@ with libostree 2026.1 on 2026-11-29:
 - The hash of an object under the keys of the remote. The `--untrusted`
   paragraph below states it.
 
-A ref that the summary of the remote does not list. The port reads the ref
-file of the remote, `refs/heads/REF`, or `refs/mirrors/ID/REF` for
-`@ID:REF`, and pulls the commit that it names. This is true over HTTP, over
-ssh, from a bucket repository, and over `file://`. The tool refuses the ref
-at exit 1 with `error: No such branch 'REF' in repository summary`, over
-HTTP and over `file://`, and writes no ref (`cli-behavior.md`, "The refs of
-a `file://` pull").
+A ref that the summary of the remote does not list, with no summary
+verification. The port reads the ref file of the remote, `refs/heads/REF`,
+or `refs/mirrors/ID/REF` for `@ID:REF`, and pulls the commit that it names.
+This is true over HTTP, over ssh, from a bucket repository, and over
+`file://`. The tool refuses the ref at exit 1 with `error: No such branch
+'REF' in repository summary`, over HTTP and over `file://`, and writes no
+ref (`cli-behavior.md`, "The refs of a `file://` pull"). Under
+`gpg-verify-summary` or `sign-verify-summary`, the port reads no ref file,
+and refuses such a ref at exit 1 with `error: ref not found: REF` over
+HTTP, over ssh, from a bucket repository, and over `file://`. This is also
+true for a name of `branches` and for `@ID:REF`. The tool refuses the ref
+in each case.
 
 A `--mirror` pull with no ref makes the ref-binding check of each ref of
 the summary in the port. A summary that lists the alias `test/alias` of a
@@ -4454,8 +4459,9 @@ extension (`../format-reference.md`, "Collection refs from a named remote").
 One run takes plain operands and `@ID:REF` operands of more than one
 collection. The port reads `@ID:REF` from the summary of the remote: from
 field 0 when the summary states the collection id ID, and else from its
-collection map. If the summary does not list the ref, the port reads
-`refs/heads/REF` of the remote when the `[core] collection-id` of the
+collection map. If the summary does not list the ref, the port reads, with
+no summary verification, `refs/heads/REF` of the remote when the
+`[core] collection-id` of the
 `config` file that the remote serves is ID, and else `refs/mirrors/ID/REF`.
 When the remote serves no `config` file, or the file has no
 `collection-id`, the port uses the collection id of the summary in its
@@ -5027,21 +5033,22 @@ lists.
 The ref operands of `pull-local` of the port also take `@ID:REF` as a port
 extension (`../format-reference.md`, "The pull of collection refs"). One
 run takes plain operands and `@ID:REF` operands of more than one collection.
-The port reads `@ID:REF` in the source at `refs/mirrors/ID/REF`, or at
-`refs/heads/REF` when `ID` is the collection id of the source. It writes the
-ref to `refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is the
-collection id of the destination, also with `--remote`. The tip commit of
-`@ID:REF` must hold the `ostree.collection-binding` `ID`, and
-`--disable-verify-bindings` does not skip this check. An operand that starts
-with `@` and is not an `@ID:REF` ref gives `error: Invalid refspec
-<operand>` at exit 1, after the port opens the source, before it reads a ref
-or an object of the source. An operand that gives no valid ref to write gives
-`error: Invalid refspec <ref>` at exit 1, after the port opens the source,
-before it reads a ref or an object of the source, and `<ref>` names the ref
-that the port writes: `--remote=origin SRC 'a b'` gives `error: Invalid
-refspec origin:a b`. The port refuses each operand with a `^` suffix in this
-way: `@ID:main^` into a destination whose collection id is ID gives `error:
-Invalid refspec main^`. Two different operands that write one ref give
+The port reads `@ID:REF` from the summary of the source first: from field 0
+when the summary states the collection id ID, and else from its collection
+map. If the summary does not list the ref, the port reads, with no summary
+verification, `refs/heads/REF` of the source when ID is the collection id
+of the source, and else `refs/mirrors/ID/REF`. The collection id of the
+source is its `[core] collection-id`, else the collection id of the
+summary. It writes the ref to `refs/mirrors/ID/REF`, or to `refs/heads/REF`
+when `ID` is the collection id of the destination, also with `--remote`.
+The tip commit of `@ID:REF` must hold the `ostree.collection-binding` `ID`,
+and `--disable-verify-bindings` does not skip this check. An operand that is
+not a ref `REF` or `@ID:REF`, and not a commit operand, gives `error:
+Invalid refspec <operand>` at exit 1, after the port opens the source,
+before it reads the summary, a ref, or an object of the source:
+`--remote=origin SRC 'a b'` gives `error: Invalid refspec a b`, and
+`@ID:main^` gives `error: Invalid refspec @ID:main^`. Two different operands
+that write one ref give
 `error: pull: the refs A and B write one ref <path>` at exit 1, after the
 port opens the source, before it reads a ref or an object of the source. An
 example is `REF` and `@ID:REF` with no `--remote`, into a destination whose
@@ -5165,10 +5172,38 @@ these results:
   of the commit with the `[core] collection-id` of the source, with or
   without `--remote`. So from a source whose collection id is
   `org.example.Other`, the tool refuses `<C1>`, a commit bound to
-  `org.example.Test`, and the port imports it. An abbreviated checksum
-  stays a revision of the source, and writes the ref of its name.
+  `org.example.Test`, and the port imports it. An abbreviated checksum is a
+  ref name.
 
 Each refusal writes no object and no ref.
+
+`pull-local` reads each operand that is not a commit operand as a ref name,
+and reads its commit from the summary of the source first
+(`../decisions.md`, "The origin of a pull"). The tool reads the summary of
+the source in the same way (`cli-behavior.md`, "The refs of a `file://`
+pull"). The port and the tool differ in these points:
+
+- `pull-local SRC origin:main` gives `error: Invalid refspec origin:main`
+  at exit 1 in the port, before it reads the source, also with
+  `--remote`. The tool gives `error: Invalid ref name origin:main` at exit
+  1. Both write no object and no ref.
+- `pull-local SRC <abbreviated checksum>` reads the ref of that name. With
+  no such ref in the source, the port gives `error: ref not found:
+  <abbreviated checksum>` at exit 1, and the tool gives `error: No such
+  branch '<abbreviated checksum>' in repository summary` at exit 1.
+- A ref that the summary of the source does not list, with no summary
+  verification. The port reads the ref file of the source, and pulls the
+  commit that it names at exit 0. The tool refuses the ref at exit 1 with
+  `error: No such branch 'REF' in repository summary`, and writes no ref.
+  So `pull-local SRC` with no ref, which takes each ref of `refs/heads`,
+  pulls such a ref in the port, and the tool refuses the run. Under
+  `--gpg-verify-summary`, `--sign-verify-summary`, or such a key of the
+  remote of `--remote`, the port reads no ref file, and refuses such a ref
+  at exit 1 with `error: ref not found: REF`.
+- The port reads and parses `summary` of the source also with no summary
+  verification, unless each operand is a commit operand. A `summary` that
+  is a symlink, a FIFO, larger than 64 MiB, or malformed fails the pull at
+  exit 1, and the port writes no object and no ref.
 
 The two GPG switches check what the tool checks and refuse where it refuses
 (`cli-behavior.md`, "Signature verification during a pull"), with the
@@ -7295,9 +7330,12 @@ allow-cleartext-credentials`.
   from the summary of its bucket repository alone, and sends it no ref
   listing request. A candidate with no summary is skipped with a warning
   (`format-reference.md`, "The pull of collection refs").
-- A pull of a named ref reads the ref file of the bucket when the summary
-  does not list the ref, so a bucket repository with no summary serves
-  `pull REMOTE REF`. `remote refs`, `remote summary`, a pull with
+- With no summary verification, a pull of a named ref reads the ref file of
+  the bucket when the summary does not list the ref, so a bucket repository
+  with no summary serves `pull REMOTE REF`. Under the summary verification,
+  the pull reads no ref file, and refuses a ref that the summary does not
+  list at exit 1 with `error: ref not found: REF`. `remote refs`, `remote
+  summary`, a pull with
   `--mirror` and no ref, a pull that verifies the signature of the summary,
   and `pull --collection` need a summary, and a push writes none:
   `remote summary -u` writes it. A pull of a ref that the summary lists

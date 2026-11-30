@@ -381,7 +381,7 @@ The collection that the remote serves.
 A pull that names the remote reads this key only for an operand that names a commit by its checksum with no ref.
 The \fB\%ostree.collection\-binding\fR of that commit must then be this id, and a value with a malformed escape sequence stops the pull before it connects.
 This is true for a remote at a \fB\%file://\fR address too: the check reads this key, and does not read the \fB\%collection\-id\fR of \fB\%[core]\fR of the local repository.
-The pull reads that \fB\%collection\-id\fR of \fB\%[core]\fR to find the ref file of an \fB\%@ID:NAME\fR operand that the summary does not list.
+The pull reads that \fB\%collection\-id\fR of \fB\%[core]\fR to find the ref file of an \fB\%@ID:NAME\fR operand that the summary does not list, when it makes no summary check.
 \fB\%ostrya pull \-\-collection\fR reads the key of each remote, so a value with a malformed escape sequence in any remote fails that command.
 A candidate whose \fB\%pull\-url\fR is an \fB\%s3://\fR address serves the refs that the summary of its bucket repository lists, and the pull skips such a candidate if its bucket repository has no summary.
 A candidate whose pull address is a \fB\%file://\fR address is a local repository, which the pull reads through the file system.
@@ -414,6 +414,7 @@ A build without GPG support refuses \fB\%true\fR.
 .TP
 \fB\%gpg\-verify\-summary\fR (boolean, default false)
 A pull checks the GPG signature of the summary in \fB\%summary.sig\fR.
+The commit of each ref then comes from the checked summary, and the pull reads no ref file, so a ref that the summary does not list fails the pull.
 A pull whose operands all name a commit by its checksum reads no summary, and makes no check of it.
 \fB\%ostrya remote fsck NAME\fR checks the signature of the summary of a bucket repository with these keys too.
 .TP
@@ -444,6 +445,7 @@ The keys are in the two keys below and in the system key stores of \fB\%ostrya\-
 .TP
 \fB\%sign\-verify\-summary\fR (boolean or list, default false)
 A pull checks the signature of the summary with the signature engines.
+The commit of each ref then comes from the checked summary, and the pull reads no ref file, so a ref that the summary does not list fails the pull.
 A pull whose operands all name a commit by its checksum reads no summary, and makes no check of it.
 It is independent of \fB\%sign\-verify\fR.
 \fB\%ostrya remote fsck NAME\fR checks the signature of the summary of a bucket repository with these engines too.
@@ -522,7 +524,7 @@ Each pull refuses such a value with no \fB\%//\fR after \fB\%file:\fR, with a ho
 The refusal applies to this key, to \fB\%url\fR, and to \fB\%ostrya pull \-\-url\fR.
 \fB\%ostrya pull\fR and \fB\%ostrya pull \-\-collection\fR read a valid value as a local repository, and take the path as written.
 \fB\%ostrya pull NAME\fR reads the names, writes the refs, and makes the checks of a pull over HTTP, and imports the objects as \fB\%ostrya pull\-local\fR does.
-It reads the commit of a ref from the summary of the repository, and else from the ref file.
+It reads the commit of a ref from the summary of the repository, and else, with no summary check, from the ref file.
 It refuses \fB\%\-\-subpath\fR for such a remote.
 \fB\%ostrya remote refs\fR and \fB\%ostrya remote summary\fR read the summary of the local repository at the path.
 The commands ignore the TLS keys, \fB\%proxy\fR, and the ssh keys of such a remote.

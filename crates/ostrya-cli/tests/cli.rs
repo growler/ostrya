@@ -8638,6 +8638,8 @@ fn pull_local_imports_an_attachment() {
         &related,
         base.join("src/src").to_str().unwrap(),
     ]);
+    // The pull reads the commit of the branch from the summary first.
+    ostrya(&["summary", "--repo", &src_s, "-u"], None, &[]).ok();
 
     let dest = build_dest(base, "dest");
     ostrya(
@@ -8779,6 +8781,8 @@ fn pulls_do_not_follow_a_composefs_supplement() {
     .ok()
     .stdout_trimmed();
     ostrya_repo(&src, &["composefs-image", "--add", BRANCH]).ok();
+    // The pull reads the commit of the branch from the summary first.
+    ostrya(&["summary", "--repo", &src_s, "-u"], None, &[]).ok();
     let a = Checksum::from_hex(&tip).unwrap();
     let (_, c) = relations_of(&src, &a).supplements.remove(0);
 
@@ -55264,13 +55268,159 @@ fn pull_local_into(base: &Path, name: &str, who: &str, args: &[&str]) -> (Run, P
     (run, dest)
 }
 
+/// `pull-local SRC main` reads the commit of `main` from the summary of the
+/// source first. The source commits C3 on `main` after its summary, which
+/// lists C2, so the pull writes C2, as the `ostree` command does. A ref that
+/// the summary does not list comes from its ref file. The `ostree` command
+/// refuses it. `origin:main` is no ref name, and the pull refuses it before
+/// it reads the source. An abbreviated checksum is a ref name, so the pull
+/// refuses it when the source has no such ref. Each refusal exits 1 and
+/// writes no object and no ref.
+#[test]
+fn pull_local_reads_the_summary_first() {
+    let tool = ostree_available();
+    let tmp = TmpDir::new("pull-local-summary-first");
+    let base = tmp.path();
+    let (src, c1, c2, _) = commit_operand_source(base, "source");
+    let tree = base.join("source-tree");
+    std::fs::write(tree.join("c"), b"three\n").unwrap();
+    let c3 = commit_no_parent(&src, &["-b", "main", "-s=three"], &tree)
+        .ok()
+        .stdout_trimmed();
+    let new = commit_no_parent(&src, &["-b", "new", "-s=new"], &tree)
+        .ok()
+        .stdout_trimmed();
+    assert_ne!(c3, c2);
+    let src_s = src.to_str().unwrap();
+    let abbrev = &c1[..10];
+
+    let (run, dest) = pull_local_into(base, "port-main", "port", &[src_s, "main"]);
+    run.ok();
+    assert_eq!(
+        ref_files(&dest),
+        vec![("refs/heads/main".to_owned(), c2.clone())]
+    );
+    let (run, dest) = pull_local_into(base, "port-new", "port", &[src_s, "new"]);
+    run.ok();
+    assert_eq!(
+        ref_files(&dest),
+        vec![("refs/heads/new".to_owned(), new.clone())]
+    );
+    let refusals = [
+        ("origin:main", "Invalid refspec origin:main".to_owned()),
+        (abbrev, format!("ref not found: {abbrev}")),
+    ];
+    for (i, (name, message)) in refusals.iter().enumerate() {
+        let (run, dest) =
+            pull_local_into(base, &format!("port-refused-{i}"), "port", &[src_s, name]);
+        refused_with_message(&run, message);
+        assert_eq!(ref_files(&dest), NO_PAIRS, "{name}");
+        assert_eq!(loose_objects(&dest), NO_PAIRS, "{name}");
+    }
+
+    if tool {
+        let (run, dest) = pull_local_into(base, "tool-main", "tool", &[src_s, "main"]);
+        run.ok();
+        assert_eq!(
+            ref_files(&dest),
+            vec![("refs/heads/main".to_owned(), c2.clone())]
+        );
+        let refusals = [
+            (
+                "new",
+                "No such branch 'new' in repository summary".to_owned(),
+            ),
+            ("origin:main", "Invalid ref name origin:main".to_owned()),
+            (
+                abbrev,
+                format!("No such branch '{abbrev}' in repository summary"),
+            ),
+        ];
+        for (i, (name, message)) in refusals.iter().enumerate() {
+            let (run, dest) =
+                pull_local_into(base, &format!("tool-refused-{i}"), "tool", &[src_s, name]);
+            refused_with_message(&run, message);
+            assert_eq!(ref_files(&dest), NO_PAIRS, "{name}");
+            assert_eq!(loose_objects(&dest), NO_PAIRS, "{name}");
+        }
+    }
+}
+
+/// `pull-local --remote=origin --sign-verify-summary` takes the checked
+/// summary of the source as the list of its refs. The summary lists `main`
+/// at C2. The source then commits C3 on `main` and the ref `new`. The pull
+/// of `main` writes C2. The pull of `new`, and the pull with no ref, which
+/// takes `new` from `refs/heads`, exit 1 with the ref not found, and write
+/// no object and no ref. With `new` removed and no checksum in the ref file
+/// of `main`, the pull with no ref writes C2, with and without the summary
+/// check, so it reads no ref file of a ref that the summary lists.
+#[test]
+fn pull_local_under_a_summary_check_reads_no_ref_file() {
+    let tmp = TmpDir::new("pull-local-summary-check");
+    let base = tmp.path();
+    let (src, _, c2, _) = commit_operand_source(base, "source");
+    ostrya_at(
+        &src,
+        &["summary", "-u", &format!("--sign={ED25519_SECRET_B64}")],
+    )
+    .ok();
+    let tree = base.join("source-tree");
+    std::fs::write(tree.join("c"), b"three\n").unwrap();
+    commit_no_parent(&src, &["-b", "main", "-s=three"], &tree).ok();
+    commit_no_parent(&src, &["-b", "new", "-s=new"], &tree).ok();
+    let src_s = src.to_str().unwrap();
+    let pull = |name: &str, operands: &[&str]| {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = create_repo(&dir, RepoMode::Archive);
+        configure_remote(
+            &dest,
+            "file:///nonexistent",
+            &format!("gpg-verify=false\nverification-ed25519-key={ED25519_PUBLIC_B64}\n"),
+        );
+        let repo_arg = format!("--repo={}", dest.display());
+        let mut args = vec![
+            "pull-local",
+            repo_arg.as_str(),
+            "--remote=origin",
+            "--sign-verify-summary",
+            src_s,
+        ];
+        args.extend_from_slice(operands);
+        (ostrya(&args, None, &[]), dest)
+    };
+
+    let (run, dest) = pull("main", &["main"]);
+    run.ok();
+    assert_eq!(
+        ref_files(&dest),
+        vec![("refs/remotes/origin/main".to_owned(), c2.clone())]
+    );
+    for (name, operands) in [("new", &["new"][..]), ("all", &[][..])] {
+        let (run, dest) = pull(name, operands);
+        refused_with_message(&run, "ref not found: new");
+        assert_nothing_pulled(&dest, name);
+    }
+
+    std::fs::remove_file(src.join("refs/heads/new")).unwrap();
+    std::fs::write(src.join("refs/heads/main"), b"junk\n").unwrap();
+    let (run, dest) = pull("all-junk", &[]);
+    run.ok();
+    assert_eq!(
+        ref_files(&dest),
+        vec![("refs/remotes/origin/main".to_owned(), c2.clone())]
+    );
+    let (run, dest) = pull_local_into(base, "plain-junk", "port", &[src_s]);
+    run.ok();
+    assert_eq!(ref_files(&dest), vec![("refs/heads/main".to_owned(), c2)]);
+}
+
 /// `pull-local` takes each commit operand form. `main@<C1>` writes the ref of
 /// `main` to C1, which is not the tip of `main`, also with `--remote`. `<C2>`
 /// imports C2 and writes no ref, also with `--remote`. `origin:main@<C1>`
 /// writes `refs/remotes/origin/main`, and `@org.example.X:a@<CX>` writes
 /// `refs/mirrors/org.example.X/a`. `<CX>` gets no collection-binding check.
-/// An abbreviated checksum stays a revision of the source and writes the ref
-/// of its name. The `ostree` command refuses `main@<C1>` and takes `<C2>`.
+/// The `ostree` command refuses `main@<C1>` and takes `<C2>`.
 #[test]
 fn pull_local_takes_each_commit_operand_form() {
     let tool = ostree_available();
@@ -55281,8 +55431,6 @@ fn pull_local_takes_each_commit_operand_form() {
     let main_c1 = format!("main@{c1}");
     let origin_main_c1 = format!("origin:main@{c1}");
     let x_cx = format!("@org.example.X:a@{cx}");
-    let abbrev = &c1[..10];
-    let abbrev_ref = format!("refs/heads/{abbrev}");
     let rows: Vec<OperandRow> = vec![
         (vec![src_s, &main_c1], vec![("refs/heads/main", &c1)], &c1),
         (vec![src_s, &c2], vec![], &c2),
@@ -55303,11 +55451,6 @@ fn pull_local_takes_each_commit_operand_form() {
             &cx,
         ),
         (vec![src_s, &cx], vec![], &cx),
-        (
-            vec!["--disable-verify-bindings", src_s, abbrev],
-            vec![(&abbrev_ref, &c1)],
-            &c1,
-        ),
     ];
     for (i, (args, refs, held)) in rows.iter().enumerate() {
         let (run, dest) = pull_local_into(base, &format!("port-{i}"), "port", args);

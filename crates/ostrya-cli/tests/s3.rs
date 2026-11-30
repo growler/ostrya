@@ -1897,6 +1897,86 @@ fn a_pull_from_a_bucket_stops_at_a_403_of_wrong_credentials_for_summary() {
     );
 }
 
+/// Under `sign-verify-summary`, the checked summary of a bucket repository
+/// is the list of its refs. The summary lists `main` at C1 alone. The bucket
+/// holds a newer commit of `main`, and the refs `new` and
+/// `@org.example.X:a`, which the summary does not list. The pull of `main`
+/// writes C1. The pull of `new`, of `@org.example.X:a`, and of the name `new`
+/// of `branches` exits 1 with the ref not found, and sends no `GET` of a ref
+/// file. With no summary check, the pull of `new` reads its ref file. A
+/// summary that another key signed, a bucket with no `summary.sig`, and a
+/// bucket with no `summary` fail the check.
+#[test]
+fn a_pull_from_a_bucket_under_a_summary_check_reads_no_ref_file() {
+    let scratch = Scratch::new("pull-summary-check");
+    let server = StandIn::start();
+    let source = scratch.repo("source");
+    let listed = scratch.commit(&source, "main", "one");
+    scratch.ok(&[&source, "summary", "-u", &format!("--sign={SECRET_B64}")]);
+    let new = scratch.commit(&source, "new", "two");
+    scratch.commit(&source, "@org.example.X:a", "three");
+    let newer = scratch.commit(&source, "main", "four");
+    assert_ne!(newer, listed);
+    let dest = absent_fixture(&scratch, &server, "source");
+    let endpoint = format!("--set=s3-endpoint={}", server.endpoint());
+    let add = |name: &str, key: &str, extra: &[&str]| {
+        let key = format!("--set=verification-ed25519-key={key}");
+        let mut args = vec![
+            dest.as_str(),
+            "remote",
+            "add",
+            "--no-gpg-verify",
+            name,
+            ADDRESS,
+            &endpoint,
+            "--set=sign-verify-summary=true",
+            &key,
+        ];
+        args.extend_from_slice(extra);
+        scratch.ok(&args);
+    };
+    add("c", PUBLIC_B64, &[]);
+    add("b", PUBLIC_B64, &["--set=branches=new;"]);
+    add("w", OTHER_PUBLIC_B64, &[]);
+
+    for (remote, name) in [
+        ("c", Some("new")),
+        ("c", Some("@org.example.X:a")),
+        ("b", None),
+    ] {
+        let before = server.state().requests.len();
+        let mut args = vec![dest.as_str(), "pull", remote, CLEARTEXT];
+        args.extend(name);
+        let message = scratch.fails(&args);
+        let missing = name.unwrap_or("new");
+        assert_eq!(message, format!("error: ref not found: {missing}\n"));
+        assert!(
+            !server.state().requests[before..]
+                .iter()
+                .any(|(_, target)| target.contains("/refs/")),
+            "{missing}"
+        );
+    }
+    scratch.ok(&[&dest, "pull", "c", "main", CLEARTEXT]);
+    assert_eq!(scratch.ok(&[&dest, "rev-parse", "c:main"]).trim(), listed);
+    scratch.ok(&[&dest, "pull", "r", "new", CLEARTEXT]);
+    assert_eq!(scratch.ok(&[&dest, "rev-parse", "r:new"]).trim(), new);
+
+    let message = scratch.fails(&[&dest, "pull", "w", "main", CLEARTEXT]);
+    assert!(message.contains("is from a trusted key"), "{message}");
+    server.state().objects.remove("repo/summary.sig");
+    let message = scratch.fails(&[&dest, "pull", "c", "main", CLEARTEXT]);
+    assert!(message.contains("no summary.sig"), "{message}");
+    server.state().objects.remove("repo/summary");
+    let message = scratch.fails(&[&dest, "pull", "c", "main", CLEARTEXT]);
+    assert!(message.contains("no summary is published"), "{message}");
+    assert!(
+        scratch
+            .fails(&[&dest, "rev-parse", "w:main"])
+            .contains("main")
+    );
+}
+
 /// A 403 `AccessDenied` for `config` stops the pull. The pull reads the
 /// collection id and the delta layout of the remote from `config`.
 #[test]

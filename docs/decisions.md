@@ -3367,8 +3367,10 @@ each source commit.
 The push writes no summary. The update of the summary of a bucket
 repository is always explicit, as in a local `archive` repository with no
 `auto-update-summary`. A push leaves a `summary` and a `summary.sig` of the
-bucket as they are, so they can list old refs, and a pull of a named ref
-reads the ref file when the summary does not list the ref. The writer
+bucket as they are, so they can list old refs. With no summary
+verification, a pull of a named ref reads the ref file when the summary
+does not list the ref. Under the summary verification, the pull refuses
+such a ref with `Error::RefNotFound`. The writer
 still reads `tombstone-commits` and `indexed-deltas` with the `config`, so
 a value that is not a boolean refuses the push before its first upload.
 
@@ -4914,11 +4916,7 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
   pull of every ref that writes refs copies the files. It checks the files
   under the trust before the parse. The collection id and `indexed-deltas`
   of the source come from its config.
-- The ref read is summary first. With a summary, the commit of a named ref
-  comes from the summary, also when the ref file names a newer commit, as
-  the `ostree` command reads it. A ref that the summary does not list, and
-  each ref of a source with no summary, comes from the ref file, as over
-  HTTP.
+- The ref read is the ref read of a pull, which the next list states.
 - The pull writes the refs of a pull over HTTP of the same remote:
   `refs/remotes/REMOTE/REF`, or the collection ref of `@ID:NAME`. Under
   `MIRROR`, the place has no remote name. A `MIRROR` pull of every ref that
@@ -4938,8 +4936,63 @@ candidates of `Repo::pull_collection` call this resolver. The rules:
   included, and the line of a fetch under `--require-static-deltas`, as the
   tool does.
 
+Each pull reads the commit of a named ref with one rule. The rule applies
+to `Repo::pull` over HTTP, ssh, `s3://`, and `file://`, and to
+`Repo::pull_local`:
+
+- The ref read is summary first. With a summary, the commit of a named ref
+  comes from the summary, also when the ref file names a newer commit, as
+  the `ostree` command reads it.
+- With the summary verification on (`gpg-verify-summary` or
+  `sign-verify-summary`, from the remote or from the options), the checked
+  summary is the list of the refs of the source. A ref that it does not
+  list fails the pull with `Error::RefNotFound`, and the pull reads no ref
+  file. This holds for a name of `branches` and for `@ID:NAME` too. A
+  source with no `summary` or no `summary.sig` fails the check.
+- With the summary verification off, a ref that the summary does not list,
+  and each ref of a source with no summary, comes from the ref file.
+- A commit operand reads no summary and no ref file.
+
+`Repo::pull_collection` keeps the probe rules of its candidates ("The
+local candidate of a collection pull").
+
+`Repo::pull_local` reads its names with the same rule:
+
+- A plain name is a ref name. The pull refuses `REMOTE:NAME`, a `^`
+  suffix, and a name outside the ref-name rule with
+  `Error::InvalidRefspec` and the name as given. The refusal comes before
+  the pull reads the source, also when the pull writes no ref. An
+  abbreviated checksum is a ref name. `REMOTE:NAME@CHECKSUM` stays a commit
+  operand.
+- `@ID:NAME` reads field 0 of the summary if the summary states the
+  collection id `ID`, else the collection map of the summary, else the ref
+  file: `refs/heads/NAME` if the collection id of the source is `ID`, else
+  `refs/mirrors/ID/NAME`. The collection id of the source is its `[core]
+  collection-id`, else the `ostree.summary.collection-id` of the summary.
+- With no name, the pull takes each ref under `refs/heads` of the source,
+  and reads the commit of each one by the rule. The pull gets the names
+  from the entries of `refs/heads`, and opens no ref file to get a name.
+  So under the summary verification, the pull reads no ref file.
+- The ref read follows an alias. A ref file that is larger than 4096
+  bytes, a symlink on the path of a ref file, an entry that is not a
+  regular file, and an alias that breaks the alias rule fail the pull with
+  an error that names the path under the repository. A ref file that is
+  not UTF-8 or that holds no checksum fails the pull with an error that
+  does not name the path. A ref path that passes through a file holds no
+  ref.
+- The pull reads and parses `summary` unless each name is a commit
+  operand, also with the summary verification off. A `summary` that is a
+  symlink, a FIFO, larger than 64 MiB, or malformed fails the pull.
+
 These alternatives were rejected:
 
+- A read of the ref file for a ref that a checked summary does not list.
+  No signature covers the ref file, so the pull then takes a commit that
+  the policy does not check.
+- The revision forms of `Repo::resolve_rev` for a name of
+  `Repo::pull_local`: `REMOTE:NAME`, a `^` suffix, and an abbreviated
+  checksum. A summary cannot list them, and the `ostree` command refuses
+  `REMOTE:NAME` and the `^` suffix.
 - An `Endpoint::Local` variant in the public `Endpoint`. A local repository
   has no session, and each consumer of `Endpoint` then needs an arm that
   refuses it.
@@ -4986,21 +5039,22 @@ These alternatives were rejected:
   commits of the probe, with the trust of the remote, the binding rules of
   the collection pull, and the timestamp check of the options. It reads each
   tip commit from the source, and checks it against the listed timestamp of
-  the probe, as over HTTP. Under a summary policy, it reads the `summary` and
-  the `summary.sig` of the source again, and checks them under the trust of
-  the remote. It does not compare the refs of that summary with the commits
-  of the probe: the pull hashes each commit that it reads against its name.
-- The probe keeps no commit bytes and no summary for the pull. Without a
-  summary policy, it reads each tip commit for its timestamp, and drops the
-  bytes before it reads the next commit. A commit is named by its hash. In a
+  the probe, as over HTTP. Under a summary policy, it takes the `summary`
+  that the probe read and checked under the trust of the remote, as the
+  pull from a remote candidate does. It reads the `summary` and the
+  `summary.sig` of the source one time.
+- The probe keeps no commit bytes for the pull. Under a summary policy, it
+  keeps the bytes of the checked summary for the pull. Without a summary
+  policy, it reads each tip commit for its timestamp, and drops the bytes
+  before it reads the next commit. A commit is named by its hash. In a
   source that does not change, a second read of a tip gives the same bytes.
   The check of the listed timestamp finds a tip commit whose timestamp
   changed between the probe and the pull. Under `PullFlags::UNTRUSTED`, the
   pull hashes the read of each tip commit before the checks, and a tip
   commit that does not hash to its name fails the pull with
   `Error::ChecksumMismatch` before the check of the listed timestamp. The
-  second read of each tip commit without a summary policy, and of the
-  summary under a summary policy, is the cost of this design.
+  second read of each tip commit without a summary policy is the cost of
+  this design.
 - The client groups of the source do not apply. The file permissions are
   the access.
 - Each error of the open and of the probe skips the candidate.
@@ -5083,10 +5137,11 @@ These alternatives were rejected:
   selection ends, so the peak grows with the number of candidates. The pull
   then needs rules of its own for a kept tip: no check of the listed
   timestamp, and a hash of the kept bytes before the hash of the import.
-- The summary of the probe for the pull of a local candidate. It is a rule
-  of the local pull alone, and a read of a local file is cheap. A remote
-  candidate keeps the summary of its probe, because a second request costs a
-  round trip.
+- A second read and check of the `summary` and the `summary.sig` at the
+  pull of a local candidate. The pull then reads both files and checks the
+  signature two times, and the second read can see a summary that the
+  probe did not see. The pull from a remote candidate takes the summary of
+  its probe, and the pull from a local candidate takes it the same way.
 - One statistics line of a fetch with the sums, when the pull fetched
   objects and also imported objects from a local candidate. The line of a
   fetch has no import counts, so the output then drops the counts of the
@@ -5147,13 +5202,14 @@ The library has one typed ref, `ostrya_core::Ref`, with the cases `Local`,
 - A value from a caller can be `@OWN:NAME`, and the ref store maps it to
   the local ref. A value that the library gives is canonical: a ref of the
   own id is `Local`.
-- An operand that can hold a revision stays text: `Repo::resolve_rev`,
-  `PullOptions::refs`, and the refspecs of a push. `resolve_rev` reads
-  `@ID:NAME[^...]`.
-- `Repo::pull_local` reads each name of `PullOptions::refs` as a revision
-  of the source, `@ID:NAME[^...]` included. It refuses a name that starts
-  with `@` and, less each `^` at its end, is not an `@ID:NAME` ref, before
-  it reads the source. It writes the ref of an `@ID:NAME` name as the
+- An operand that can hold a revision or a commit operand stays text:
+  `Repo::resolve_rev`, `PullOptions::refs`, and the refspecs of a push.
+  `resolve_rev` reads `@ID:NAME[^...]`.
+- `Repo::pull_local` reads each name of `PullOptions::refs` as a ref name
+  `NAME` or `@ID:NAME`, or as a commit operand, and reads the commit of a
+  ref by the ref read of a pull ("The origin of a pull"). It refuses each
+  other name, `REMOTE:NAME` and a `^` suffix included, before it reads the
+  source. It writes the ref of an `@ID:NAME` name as the
   collection ref of `ID` by the rule of the own id, and the ref of each
   other name at the place that `PullOptions::remote` names. Without
   `no_ref_writes`, the tip commit of each `@ID:NAME` name must hold the
@@ -5237,10 +5293,10 @@ The library has one typed ref, `ostrya_core::Ref`, with the cases `Local`,
 
 These alternatives were rejected:
 
-- A typed value for each operand. `PullOptions::refs` as `Vec<Ref>` loses
-  the checksum and the `^` pins of a local pull, so it needs a second
-  field. A typed push refspec moves the parser of the refspec into each
-  caller.
+- A typed value for each operand. `PullOptions::refs` holds the operand
+  text of each pull and of the command line, the commit operands included,
+  so `Vec<Ref>` needs a second field. A typed push refspec moves the parser
+  of the refspec into each caller.
 - A typed value only for a collection ref, beside a refspec `&str` for a
   local or a remote ref. The API then has two names for one ref, for
   example a refspec setter for `main` and a collection ref setter for the
@@ -5563,15 +5619,15 @@ of the same name:
 
 - Forms. `REF` is `NAME`, `REMOTE:NAME`, or `@ID:NAME`, and the parser of
   `Ref` must read it. `REMOTE:NAME@CHECKSUM` writes
-  `refs/remotes/REMOTE/NAME`. With `PullOptions::remote`, it gives no valid
-  ref, as `REMOTE:NAME` does, and the pull refuses it with
-  `Error::InvalidRefspec`, unless `no_ref_writes` is set. Under
+  `refs/remotes/REMOTE/NAME`. With `PullOptions::remote`, the ref to write
+  is `REMOTE:NAME` under `refs/remotes` of that remote, and the ref-name
+  rule refuses the `:`. So the operand gives no valid ref, and the pull
+  refuses it with `Error::InvalidRefspec`, unless `no_ref_writes` is set. Under
   `no_ref_writes`, the pull takes it, and it takes no `from` commit of a
-  delta from a ref. Each other name
-  is a revision of the source. So an abbreviated checksum keeps its
-  meaning, writes the ref of its name, and gets the ref-binding check of
-  that name. The pull checks each operand before it reads the source, also
-  under `no_ref_writes`.
+  delta from a ref. Each other name is a ref name `NAME` or `@ID:NAME`
+  ("The origin of a pull"). So an abbreviated checksum is a ref name, and
+  `REMOTE:NAME` and a `^` suffix are refused. The pull checks each operand
+  before it reads the source, also under `no_ref_writes`.
 - Resolution. The pull reads no ref of the source for a commit operand. A
   commit that the source does not hold fails the pull with
   `Error::ObjectNotFound`. A pull that reads static deltas checks that the
@@ -5617,8 +5673,8 @@ These alternatives were rejected:
   `[core] collection-id` of the source, as `ostree pull-local` does. The
   operand writes no ref, so no ref of the client must hold a commit of a
   given collection.
-- A structured operand type in `PullOptions::refs`. The field holds text,
-  because an operand of a local pull can hold a revision.
+- A structured operand type in `PullOptions::refs`. The field holds the
+  operand text of each pull and of the command line.
 
 ## The mirrored collections of a remote
 
@@ -5982,9 +6038,12 @@ patterns, which the key type `remote::PullBranches` reads as a
   its tip as a requested `@ID:NAME` ref.
 - A name `REF` of `branches` and a match `REF` of field 0 are one target,
   `refs/remotes/NAME/REF`, also when an `@ID:REF` pattern selected the
-  match. The pull takes the target one time. A name of `branches` that the
-  summary does not list falls back to `refs/heads/REF` of the remote, and
-  a miss fails the pull with `Error::RefNotFound`.
+  match. The pull takes the target one time. With no summary verification,
+  a name of `branches` that the summary does not list falls back to
+  `refs/heads/REF` of the remote, and a miss fails the pull with
+  `Error::RefNotFound`. Under the summary verification, such a name fails
+  the pull with `Error::RefNotFound`, and the pull reads no ref file ("The
+  origin of a pull").
 - Only the matches go through the ref-name rule. A bad name of a ref that
   the key does not select does not fail the pull.
 - A remote with no summary fails the pull with `[remote "NAME"]

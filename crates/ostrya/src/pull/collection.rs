@@ -379,8 +379,9 @@ struct Probed {
     /// refs. [`report_skipped_refs`] takes the list out after the probe, so
     /// the list is empty after the find step.
     skipped: Vec<String>,
-    /// The `summary` of a remote, if the probe read the refs from it. `None`
-    /// for a local candidate.
+    /// The `summary` of the candidate, if the probe read the refs from it.
+    /// The probe of a local candidate reads the refs from the summary under
+    /// a summary policy alone.
     summary: Option<Arc<Vec<u8>>>,
     /// Each commit of the commit operands that the probe asked for and that
     /// the remote serves, with the timestamp of the commit.
@@ -761,9 +762,9 @@ impl Repo {
     /// [`timestamp_check`](PullOptions::timestamp_check). So a tip commit
     /// whose timestamp changed between the probe and the pull fails the
     /// pull. Under a summary policy, the listed timestamps come from the
-    /// verified summary, and the pull reads and checks the `summary` and the
-    /// `summary.sig` of the repository again. A listed commit that the
-    /// repository does not hold fails the pull.
+    /// verified summary, and the pull takes that summary from the probe. It
+    /// reads the `summary` and the `summary.sig` of the repository one time.
+    /// A listed commit that the repository does not hold fails the pull.
     ///
     /// A local repository serves the commit of a commit operand if it holds
     /// the commit object. If each name is a commit operand, the pull reads no
@@ -1154,8 +1155,7 @@ impl Repo {
                 }
                 // The pull reads each tip commit from the source again, and
                 // checks it against the listed timestamp. Under a summary
-                // policy, it also reads and checks the summary of the source
-                // again.
+                // policy, it takes the summary that the probe checked.
                 Session::Local(src) => {
                     self.pull_local_candidate(&src, candidate.trust, related, run, &pinned)
                         .await
@@ -1857,16 +1857,16 @@ async fn probe(
     let connection = match candidate.transport.open().await? {
         Session::Remote(connection) => connection,
         Session::Local(src) => {
-            let ListedRefs { listed, skipped } = if read_refs {
+            let (ListedRefs { listed, skipped }, summary) = if read_refs {
                 let verification = Verification::from_trust(candidate.trust.clone());
                 probe_local(&src, &verification, id, names).await?
             } else {
-                ListedRefs::default()
+                (ListedRefs::default(), None)
             };
             return Ok(Probed {
                 listed,
                 skipped,
-                summary: None,
+                summary,
                 commits: local_commits(&src, commits).await?,
                 session: Some(Session::Local(src)),
             });
@@ -2051,8 +2051,9 @@ type Refs = (ListedRefs, Option<Arc<Vec<u8>>>);
 /// If `verification` checks the summary, the refs come from the `summary`
 /// of `src`, after the check of the summary and its `summary.sig`, as from a
 /// remote. [`read_checked_local_summary`] reads these files under the size
-/// cap of a summary, with no symlink followed. The probe drops the bytes of the summary after the parse
-/// of the refs.
+/// cap of a summary, with no symlink followed. The result then also holds
+/// the bytes of the checked summary, so the pull from the candidate does not
+/// read or check the summary again.
 ///
 /// Otherwise the refs come from the ref files of `src`, through
 /// [`Repo::list_collection_refs_in`]. So the collection id of `src` puts its
@@ -2063,7 +2064,7 @@ type Refs = (ListedRefs, Option<Arc<Vec<u8>>>);
 /// probe reads each commit one time, on the blocking pool, under the size cap
 /// of a metadata object, and drops its bytes before it reads the next commit.
 ///
-/// The result holds the refs and the skipped names alone.
+/// Otherwise the result holds the refs and the skipped names alone.
 ///
 /// # Errors
 ///
@@ -2082,14 +2083,14 @@ async fn probe_local(
     verification: &Verification,
     id: &str,
     names: &[&str],
-) -> Result<ListedRefs> {
+) -> Result<Refs> {
     if verification.checks_summary() {
         let (Some(bytes), _) = read_checked_local_summary(src, verification, false, false).await?
         else {
             unreachable!("the summary check needs a summary");
         };
-        let (_, refs) = parse_refs(bytes, id, names).await?;
-        return Ok(refs);
+        let (_, refs) = parse_refs(Arc::clone(&bytes), id, names).await?;
+        return Ok((refs, Some(bytes)));
     }
     let refs = src
         .list_collection_refs_in(id, &RefSelector::parse(names.iter().copied())?)
@@ -2118,7 +2119,7 @@ async fn probe_local(
             .collect::<Result<Vec<Listed>>>()
     })
     .await?;
-    Ok(ListedRefs { listed, skipped })
+    Ok((ListedRefs { listed, skipped }, None))
 }
 
 /// Reads the refs of `names` in the collection `id` from `source`, or each
@@ -3141,16 +3142,18 @@ mod tests {
         depth: i32,
     ) -> Result<PullStats> {
         let verification = Verification::from_trust(trust.clone());
-        let listed = probe_local(src, &verification, LOCAL_ID, names)
-            .await?
-            .listed;
+        let (refs, summary) = probe_local(src, &verification, LOCAL_ID, names).await?;
+        let listed = refs.listed;
         let run = PullOptions {
             refs: listed.iter().map(|l| l.name.clone()).collect(),
             flags,
             depth,
             ..PullOptions::default()
         };
-        let pinned = pinned_of(dst, &listed);
+        let pinned = Pinned {
+            summary: Mutex::new(summary),
+            ..pinned_of(dst, &listed)
+        };
         let related = RelatedRule::of(dst.config()).unwrap();
         dst.pull_local_candidate(src, trust, related, run, &pinned)
             .await
@@ -3248,6 +3251,7 @@ mod tests {
             let listed = probe_local(&src, &unverified, LOCAL_ID, &[])
                 .await
                 .unwrap()
+                .0
                 .listed;
             assert_eq!(listed.len(), 3);
             let timestamps: HashMap<Checksum, u64> =
@@ -3266,6 +3270,7 @@ mod tests {
             let mut from_summary = probe_local(&src, &policy, LOCAL_ID, &[])
                 .await
                 .unwrap()
+                .0
                 .listed;
             let mut expected = listed;
             from_summary.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -3274,14 +3279,14 @@ mod tests {
         });
     }
 
-    /// Under a summary policy, the pull of a local candidate reads the
-    /// `summary` and the `summary.sig` of the source again, and checks them.
-    /// So a pull that requires static deltas applies the delta that the
-    /// summary advertises. A source that holds no `summary.sig` at the pull
-    /// fails the pull with [`Error::Signature`], with and without static
-    /// deltas, and the pull writes nothing.
+    /// Under a summary policy, the pull of a local candidate takes the
+    /// `summary` that the probe read and checked, and reads neither the
+    /// `summary` nor the `summary.sig` of the source again. So a pull that
+    /// requires static deltas applies the delta that the probed summary
+    /// advertises. After the probe, a removal of both files from the source
+    /// does not fail the pull, with and without static deltas.
     #[test]
-    fn a_local_candidate_reads_and_checks_the_summary_again() {
+    fn a_local_candidate_takes_the_summary_that_the_probe_checked() {
         ostrya_rt::block_on(async {
             let scratch = Scratch::new();
             let src = scratch.create("src").await;
@@ -3295,47 +3300,59 @@ mod tests {
             src.sign_summary(&ed25519_signer()).await.unwrap();
             let trust = PullTrust::unverified().with_summary(ed25519_keys());
             let verification = Verification::from_trust(trust.clone());
-            let listed = probe_local(&src, &verification, LOCAL_ID, &["os/a"])
+            let (refs, summary) = probe_local(&src, &verification, LOCAL_ID, &["os/a"])
                 .await
-                .unwrap()
-                .listed;
+                .unwrap();
+            let listed = refs.listed;
+            let summary = summary.expect("the probe gives the checked summary");
+            let pinned_with = |dst: &Repo| Pinned {
+                summary: Mutex::new(Some(Arc::clone(&summary))),
+                ..pinned_of(dst, &listed)
+            };
             let run = PullOptions {
                 refs: vec!["os/a".to_owned()],
                 require_static_deltas: true,
                 ..PullOptions::default()
             };
+            let cref = crate::Ref::collection(LOCAL_ID, "os/a");
 
             let dst = scratch.create("dst").await;
-            let pinned = pinned_of(&dst, &listed);
             let related = RelatedRule::of(dst.config()).unwrap();
             let stats = dst
-                .pull_local_candidate(&src, trust.clone(), related, run.clone(), &pinned)
+                .pull_local_candidate(
+                    &src,
+                    trust.clone(),
+                    related,
+                    run.clone(),
+                    &pinned_with(&dst),
+                )
                 .await
                 .unwrap()
                 .stats;
             assert!(stats.delta_parts > 0, "{stats:?}");
-            let cref = crate::Ref::collection(LOCAL_ID, "os/a");
             assert_eq!(dst.resolve_ref_tip(&cref).await.unwrap(), Some(tip));
 
-            std::fs::remove_file(scratch.root.join("src").join("summary.sig")).unwrap();
-            // A pull that reads no static delta also reads and checks the
-            // summary.
+            for file in ["summary.sig", "summary"] {
+                std::fs::remove_file(scratch.root.join("src").join(file)).unwrap();
+            }
             let plain = PullOptions {
                 refs: vec!["os/a".to_owned()],
                 ..PullOptions::default()
             };
-            for (name, run) in [("unsigned", run), ("unsigned-plain", plain)] {
+            for (name, run, deltas) in [("unsigned", run, true), ("unsigned-plain", plain, false)] {
                 let dst = scratch.create(name).await;
-                let pinned = pinned_of(&dst, &listed);
                 let related = RelatedRule::of(dst.config()).unwrap();
-                let pulled = dst
-                    .pull_local_candidate(&src, trust.clone(), related, run, &pinned)
-                    .await;
-                assert!(
-                    matches!(pulled, Err(Error::Signature(_))),
-                    "{name}: {pulled:?}"
+                let stats = dst
+                    .pull_local_candidate(&src, trust.clone(), related, run, &pinned_with(&dst))
+                    .await
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .stats;
+                assert_eq!(stats.delta_parts > 0, deltas, "{name}: {stats:?}");
+                assert_eq!(
+                    dst.resolve_ref_tip(&cref).await.unwrap(),
+                    Some(tip),
+                    "{name}"
                 );
-                assert_nothing_written(&dst, &scratch.root.join(name)).await;
             }
         });
     }
@@ -3426,6 +3443,7 @@ mod tests {
             let listed = probe_local(&src, &unverified, LOCAL_ID, &["os/a"])
                 .await
                 .unwrap()
+                .0
                 .listed;
             assert_eq!(
                 listed,
@@ -3485,6 +3503,7 @@ mod tests {
             let listed = probe_local(&src, &unverified, LOCAL_ID, &names)
                 .await
                 .unwrap()
+                .0
                 .listed;
             let run = PullOptions {
                 refs: names.map(str::to_owned).to_vec(),

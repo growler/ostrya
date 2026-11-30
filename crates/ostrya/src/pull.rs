@@ -197,7 +197,8 @@
 //!
 //! - `summary.sig` and `summary`
 //! - the ref listing `_ostrya/refs/v1` of an ostrya server
-//! - a ref file of a remote with no summary
+//! - a ref file that the pull reads with no summary verification: of a
+//!   remote with no summary, or for a ref that the summary does not list
 //! - the delta index of a commit, and a superblock that the pull asks for
 //!   by name
 //! - the `.commitmeta` of a commit
@@ -319,7 +320,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_lite::AsyncReadExt;
@@ -643,6 +644,9 @@ pub struct PullVerify {
     /// `# When the pull verifies` names these commits.
     pub gpg: Option<bool>,
     /// A GPG signature on the summary of the remote, from the same keyrings.
+    ///
+    /// The commit of each ref then comes from the checked summary, and the
+    /// pull reads no ref file.
     pub gpg_summary: Option<bool>,
     /// A sign-api signature on each commit that the pull verifies, from a
     /// trusted key.
@@ -651,6 +655,9 @@ pub struct PullVerify {
     /// from the config of the remote or from the system key store.
     pub sign: Option<bool>,
     /// A sign-api signature on the summary of the remote, from a trusted key.
+    ///
+    /// The commit of each ref then comes from the checked summary, and the
+    /// pull reads no ref file.
     pub sign_summary: Option<bool>,
 }
 
@@ -691,7 +698,8 @@ pub struct PullOptions {
     /// The ref names to pull.
     ///
     /// With an empty list, a local pull takes each ref of the source under
-    /// `refs/heads`. [`Repo::pull`] takes each ref that the summary of the
+    /// `refs/heads`, and reads the commit of each one from the summary of the
+    /// source first. [`Repo::pull`] takes each ref that the summary of the
     /// remote lists under [`MIRROR`](PullFlags::MIRROR). Otherwise it takes
     /// the configured `branches` of the remote and the refs of the summary
     /// that the `pull-branches` key of the remote selects, as
@@ -699,11 +707,13 @@ pub struct PullOptions {
     /// states. [`Repo::pull_with_session`] reads neither key,
     /// and refuses an empty list with [`Error::InvalidInput`].
     ///
-    /// A local pull reads each name that is not a commit operand as a
-    /// revision of the source, `@ID:NAME` and a `^` suffix included, as
-    /// [`Repo::pull_local`] states. An abbreviated checksum is such a
-    /// revision. A local pull also takes the commit operands `CHECKSUM`,
-    /// `NAME@CHECKSUM`, `REMOTE:NAME@CHECKSUM`, and `@ID:NAME@CHECKSUM`.
+    /// A local pull reads each name that is not a commit operand as a ref
+    /// `NAME` or a collection ref `@ID:NAME`, by the ref read of
+    /// [`Repo::pull`] in "Refs", and refuses each other form, `REMOTE:NAME`
+    /// and a `^` suffix included, as [`Repo::pull_local`] states. An
+    /// abbreviated checksum is a ref name. A local pull also takes the commit
+    /// operands `CHECKSUM`, `NAME@CHECKSUM`, `REMOTE:NAME@CHECKSUM`, and
+    /// `@ID:NAME@CHECKSUM`.
     /// [`Repo::pull`] and [`Repo::pull_with_session`] read each name as a ref
     /// `NAME`, a collection ref `@ID:NAME`, or a commit operand, and refuse
     /// each other form, as [`Repo::pull`] states in "Refs". [`Repo::pull`]
@@ -747,11 +757,10 @@ pub struct PullOptions {
     /// [`PullStats`] does not report the commits of a pull. A caller pins the
     /// commit of a pull with a commit operand, which names the commit that the
     /// pull fetches, as [`Repo::pull`] states in "Refs" and
-    /// [`Repo::pull_local`] states in "Names". A local pull resolves each other
-    /// name in [`refs`](PullOptions::refs) on the source with revision syntax.
-    /// A pull from a remote resolves each other name through the summary or
-    /// the ref file of the remote. Under this option, the pull makes no check
-    /// that two names write one ref.
+    /// [`Repo::pull_local`] states in "Names". Each pull resolves each other
+    /// name in [`refs`](PullOptions::refs) through the summary or the ref
+    /// file of the source, as [`Repo::pull`] states in "Refs". Under this
+    /// option, the pull makes no check that two names write one ref.
     ///
     /// A pull from a remote still reads the ref that it writes without the
     /// option. Delta discovery takes the commit of that ref as the source of a
@@ -1458,18 +1467,38 @@ impl Repo {
     ///
     /// # Names
     ///
-    /// A name in [`refs`](PullOptions::refs) is a revision of `src` or a
-    /// commit operand.
+    /// A name in [`refs`](PullOptions::refs) is a ref `NAME`, a collection
+    /// ref `@ID:NAME`, or a commit operand.
     ///
-    /// The pull reads each name that is not a commit operand as a revision of
-    /// `src`, as [`Repo::resolve_rev`] reads it. So a name can be an
-    /// abbreviated checksum or a ref with a `^` suffix, and a ref is `NAME`,
-    /// `REMOTE:NAME`, or `@ID:NAME`. The pull reads `@ID:NAME` in `src` at the
-    /// path that [`Repo::resolve_ref_tip`] reads: `refs/mirrors/<ID>/<NAME>`,
-    /// or `refs/heads/<NAME>` if the `[core] collection-id` of `src` is `ID`.
-    /// One pull can take names of more than one collection, and plain names
-    /// beside them. An abbreviated checksum writes the ref that it gives, as
-    /// each other revision does.
+    /// The pull reads the commit of each ref by the ref read of
+    /// [`Repo::pull`] in "Refs". It reads the commit from the summary of
+    /// `src` first, also if the ref file names a newer commit. If `src` has
+    /// no summary, or the summary does not list the ref, the pull reads the
+    /// ref file `refs/heads/<NAME>`. For `@ID:NAME`, the pull reads field 0
+    /// of the summary if the summary states the collection id `ID`, and else
+    /// the collection map of the summary. Else it reads `refs/heads/<NAME>`
+    /// if the collection id of `src` is `ID`, and else
+    /// `refs/mirrors/<ID>/<NAME>`. The collection id of `src` is its
+    /// `[core] collection-id`, else the `ostree.summary.collection-id` of
+    /// the summary. The read of a ref file follows an alias. One pull can
+    /// take names of more than one collection, and plain names beside them.
+    ///
+    /// Under the summary policy of [`verify`](PullOptions::verify) and of
+    /// the remote section, the checked summary is the list of the refs of
+    /// `src`. The pull then reads no ref file, and a ref that the summary
+    /// does not list fails the pull with [`Error::RefNotFound`].
+    ///
+    /// A name holds no revision syntax. The pull refuses `REMOTE:NAME`, a
+    /// `^` suffix, and a name that fails the ref-name rule with
+    /// [`Error::InvalidRefspec`] before it reads `src`, also under
+    /// [`no_ref_writes`](PullOptions::no_ref_writes). The error holds the
+    /// name as given. An abbreviated checksum is a ref name.
+    ///
+    /// With no name, the pull takes each ref under `refs/heads` of `src`,
+    /// and reads the commit of each one by the same rule. The pull gets the
+    /// names from the entries of `refs/heads`, as [`Repo::list_refs`] lists
+    /// them, and opens no ref file to get a name. So under a summary policy,
+    /// the pull reads no ref file.
     ///
     /// A commit operand names the commit that the pull takes, and the pull
     /// reads no ref of `src` for it. If `src` does not hold the commit, the
@@ -1495,11 +1524,11 @@ impl Repo {
     ///   `refs/heads/<NAME>` if the `[core] collection-id` of this repository
     ///   is `ID`, whatever [`remote`](PullOptions::remote) is.
     /// - Each other name gives `refs/remotes/<remote>/<name>` if `remote` is
-    ///   set, and else the ref of the name as a refspec: `refs/heads/<name>`,
-    ///   or `refs/remotes/<REMOTE>/<NAME>` for `REMOTE:NAME`.
+    ///   set, and else `refs/heads/<name>`.
     /// - A `REF@CHECKSUM` operand gives the ref of `REF` by these rules, at
-    ///   `CHECKSUM`. So `REMOTE:NAME@CHECKSUM` with `remote` set gives no valid
-    ///   ref, as `REMOTE:NAME` does.
+    ///   `CHECKSUM`. `REMOTE:NAME@CHECKSUM` gives
+    ///   `refs/remotes/<REMOTE>/<NAME>` if `remote` is not set, and no valid
+    ///   ref if `remote` is set.
     ///
     /// A name given two times counts one time. Two different names that write
     /// one ref stop the pull before it reads `src`. Examples are `main` and
@@ -1525,8 +1554,8 @@ impl Repo {
     /// `[core] collection-id` of this repository. For a `NAME@CHECKSUM` or a
     /// `REMOTE:NAME@CHECKSUM` operand, the key must state the
     /// `[core] collection-id` of this repository. If this repository has no
-    /// collection id, the commit must have no such key. A plain `NAME` and a
-    /// plain `REMOTE:NAME` get no collection-binding check. The pull makes
+    /// collection id, the commit must have no such key. A plain `NAME` gets no
+    /// collection-binding check. The pull makes
     /// these checks before it writes an object, a marker, or a ref.
     /// [`DISABLE_VERIFY_BINDINGS`](PullFlags::DISABLE_VERIFY_BINDINGS) skips
     /// the ref-binding check alone, and the collection-binding checks stay
@@ -2004,9 +2033,11 @@ impl Repo {
     ///   the pull reads `src`.
     /// - [`Error::Core`] if `[ex-ostrya] keep-detached-related` of this
     ///   repository is not a boolean, before the pull reads `src`.
-    /// - [`Error::InvalidRefspec`] if a name starts with `@` and is not an
-    ///   `@ID:NAME` ref that [`Ref`] reads, less each `^` at its end, before
-    ///   the pull reads `src`. The error holds the name.
+    /// - [`Error::InvalidRefspec`] if a name that is not a commit operand is
+    ///   not a ref `NAME` or `@ID:NAME` that [`Ref`] reads, for example
+    ///   `REMOTE:NAME` or a name with a `^` suffix, before the pull reads
+    ///   `src`, also under [`no_ref_writes`](PullOptions::no_ref_writes). The
+    ///   error holds the name.
     /// - [`Error::InvalidRefspec`] if the part of a name after its last `@`
     ///   after position 0 is not 64 lowercase hex characters, or if [`Ref`]
     ///   does not read the part before it, before the pull reads `src`, also
@@ -2014,8 +2045,8 @@ impl Repo {
     ///   the name.
     /// - [`Error::InvalidRefspec`] if, without
     ///   [`no_ref_writes`](PullOptions::no_ref_writes), a name gives no valid
-    ///   ref to write, for example a name with a `^` suffix, before the pull
-    ///   reads `src`.
+    ///   ref to write, for example `REMOTE:NAME@CHECKSUM` with
+    ///   [`remote`](PullOptions::remote) set, before the pull reads `src`.
     /// - [`Error::Pull`] if, without
     ///   [`no_ref_writes`](PullOptions::no_ref_writes), two different names
     ///   write one ref, before the pull reads `src`. The error names both
@@ -2088,8 +2119,11 @@ impl Repo {
     ///   policy, each commit of a chain included. Also if the signatures of the
     ///   superblock of a target or of a step fail the policy, or if the policy
     ///   covers the summary and `src` has no `summary` or no `summary.sig`.
-    /// - [`Error::RefNotFound`] if `src` does not hold a requested ref. For a
-    ///   collection ref, the error holds `@ID:NAME`.
+    /// - [`Error::RefNotFound`] if `src` does not hold a requested ref, or if
+    ///   under a summary policy the checked summary does not list a requested
+    ///   ref or a ref under `refs/heads` of a pull with no name. A ref path
+    ///   that passes through a file holds no ref. For a collection ref, the
+    ///   error holds `@ID:NAME`.
     /// - [`Error::ObjectNotFound`] if `src` does not hold the commit of a
     ///   commit operand, also under
     ///   [`require_static_deltas`](PullOptions::require_static_deltas) and
@@ -2116,6 +2150,19 @@ impl Repo {
     ///   if no source holds one. It verifies no attachment. If
     ///   `[ex-ostrya] keep-detached-related` of this repository is `false`, the
     ///   pull parses each `.commitmeta` that it stores.
+    /// - [`Error::Core`] or [`Error::InvalidFormat`] if the `summary` of `src`
+    ///   does not parse, by the errors of
+    ///   [`Summary::parse`](crate::summary::Summary::parse), unless each name
+    ///   is a commit operand.
+    /// - The errors of the read of a ref file of `src`, by the read rules of
+    ///   [`Repo::resolve_ref_tip`]. [`Error::InvalidFormat`] with the path of
+    ///   the ref file under `src` if the ref file is larger than 4096 bytes,
+    ///   or if a symlink is on its path. [`Error::NotARef`] with the same path
+    ///   if the entry at the path is not a regular file, for example a
+    ///   directory or a FIFO, or if it is an alias that breaks the alias rule.
+    ///   [`Error::InvalidFormat`] if the ref file is not UTF-8, and
+    ///   [`Error::Core`] if it holds no checksum. These two errors do not name
+    ///   the path.
     /// - [`Error::InvalidFormat`] if the `summary` or `summary.sig` of `src` is
     ///   larger than 64 MiB or is not a regular file. Also if a static delta of
     ///   `src` is malformed, or if `src` does not hold a superblock of a chain
@@ -2133,9 +2180,8 @@ impl Repo {
     ///   marker that the pull removes after its transaction commits.
     /// - [`Error::Io`] for an I/O failure of the file system. Also for a held
     ///   dirtree that the pull cannot read. Also if the read of a ref file of
-    ///   `src` fails, for example with `EACCES`, or if the path of a requested
-    ///   ref names a directory or goes through a file, before the pull writes
-    ///   an object.
+    ///   `src` fails, for example with `EACCES`, before the pull writes an
+    ///   object.
     /// - [`Error::Io`] if the load of a content object of `src`, or of a
     ///   metadata object of `src` under [`PullFlags::UNTRUSTED`], fails with
     ///   an error of the operating system, for example `EACCES`. The error
@@ -2291,21 +2337,35 @@ impl Repo {
             LocalWanted::Config { .. } => commit_operands_alone(&opts.refs),
             LocalWanted::Pinned(pinned) => pinned.commits_alone,
         };
-        // A pull of the names of a remote reads the summary of the source
-        // for the commits of the refs, as a pull from a remote reads the
-        // summary of the remote. A mirror pull of every ref that writes refs
-        // copies the `summary` and the `summary.sig` of the source.
+        // A pull that reads refs reads the summary of the source for the
+        // commits of the refs, as a pull from a remote reads the summary of
+        // the remote. A mirror pull of every ref that writes refs copies the
+        // `summary` and the `summary.sig` of the source.
         let by_config = matches!(wanted, LocalWanted::Config { .. });
+        let reads_refs = !matches!(wanted, LocalWanted::Pinned(_));
         let mirror = by_config && opts.flags.contains(PullFlags::MIRROR);
         let copies_summary = mirror && opts.refs.is_empty() && !opts.no_ref_writes;
         let needs_summary = fetching && edges.is_none() && !commits_alone;
+        // The probe of a local candidate of a collection pull read and
+        // checked the summary under the trust of this pull, so the pull does
+        // not read or check it again.
+        let probed = match wanted {
+            LocalWanted::Pinned(pinned) => pinned
+                .summary
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+            _ => None,
+        };
         let (summary, signature) = if commits_alone {
             (None, None)
+        } else if probed.is_some() {
+            (probed, None)
         } else {
             read_checked_local_summary(
                 src,
                 &verification,
-                needs_summary || by_config,
+                needs_summary || reads_refs,
                 copies_summary,
             )
             .await?
@@ -2320,17 +2380,19 @@ impl Repo {
                 src.mode().as_mode_str()
             )));
         }
-        // Discovery reads two values of the parsed summary alone, and the
-        // pull of the names of a remote reads its refs. A summary can be as
-        // large as `SUMMARY_READ_CAP`, so the parse runs on the blocking
-        // pool, and the rest of the parse drops there. A pull of the names of
-        // a remote keeps the parse for the refs, and the bytes come back only
-        // for the copy of a mirror pull. The check is done, so the job holds
-        // the one `Arc` of the bytes, and the unwrap makes no copy.
-        let (parsed, mut advert, summary) = match summary.filter(|_| needs_summary || by_config) {
-            Some(bytes) if by_config => {
+        // Discovery reads two values of the parsed summary alone, and a pull
+        // that reads refs reads its refs. A summary can be as large as
+        // `SUMMARY_READ_CAP`, so the parse runs on the blocking pool, and the
+        // rest of the parse drops there. A pull that reads refs keeps the
+        // parse and the index of its refs, which the same job builds, and the
+        // bytes come back only for the copy of a mirror pull. The check is
+        // done, so the job holds the one `Arc` of the bytes, and the unwrap
+        // makes no copy.
+        let (parsed, mut advert, summary) = match summary.filter(|_| needs_summary || reads_refs) {
+            Some(bytes) if reads_refs => {
                 let (parsed, bytes) = ostrya_rt::unblock(move || {
-                    let parsed = crate::summary::Summary::parse(&bytes);
+                    let parsed =
+                        crate::summary::Summary::parse(&bytes).map(http::IndexedSummary::new);
                     (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
                 })
                 .await;
@@ -2356,19 +2418,26 @@ impl Repo {
             },
         };
 
+        // Under the summary verification, the checked summary is the list of
+        // the refs of the source, and the pull reads no ref file.
+        let ref_files = (!verification.checks_summary()).then_some(http::RefFiles::Local(src));
         let resolved;
         // The targets that come from a commit operand.
         let mut by_checksum;
         let (targets, pinned) = match wanted {
             LocalWanted::Named(operands) => {
-                (resolved, by_checksum) = resolve_targets(src, operands).await?;
+                let read = resolve_targets(src, operands, parsed.as_ref(), ref_files).await;
+                (resolved, by_checksum) = match read {
+                    Ok(read) => read,
+                    Err(err) => return Err(http::drop_unblocked(parsed, err).await),
+                };
                 (resolved.as_slice(), None)
             }
             LocalWanted::Config {
                 remote,
                 commit_collection,
             } => {
-                (resolved, by_checksum) = self
+                let read = self
                     .remote_targets(
                         http::Wanted::Config {
                             remote,
@@ -2378,9 +2447,13 @@ impl Repo {
                         place,
                         parsed.as_ref(),
                         src.config().collection_id(),
-                        http::RefFiles::Local(src),
+                        ref_files,
                     )
-                    .await?;
+                    .await;
+                (resolved, by_checksum) = match read {
+                    Ok(read) => read,
+                    Err(err) => return Err(http::drop_unblocked(parsed, err).await),
+                };
                 (resolved.as_slice(), None)
             }
             LocalWanted::Pinned(pinned) => {
@@ -2397,7 +2470,7 @@ impl Repo {
         // pool.
         if let Some(parsed) = parsed {
             advert = ostrya_rt::unblock(move || {
-                needs_summary.then(|| delta::DeltaAdvert::from_summary(parsed))
+                needs_summary.then(|| delta::DeltaAdvert::from_summary(parsed.into_summary()))
             })
             .await;
         }
@@ -3481,27 +3554,46 @@ impl<'a> RefPlace<'a> {
 /// `REF@CHECKSUM` is `REF` as given, and the target of `CHECKSUM` is the hex
 /// form of the commit. The second value of the result holds these targets.
 /// The operands `<C>` and `<C>@<C>` give one target: the name `<C>`, which
-/// writes the ref and takes the checks of `REF@CHECKSUM`. The function reads
-/// each other name as a revision of `src` ([`Repo::resolve_rev`]), and the
-/// target keeps the name as given. [`local_operands`] read each name, and
-/// gave each name one time.
+/// writes the ref and takes the checks of `REF@CHECKSUM`. [`local_operands`]
+/// read each name, and gave each name one time.
+///
+/// Each other name is a ref name `NAME` or `@ID:NAME`, and the target keeps
+/// the name as given. The function reads its commit by [`http::resolve_tips`]:
+/// from `summary` first, and else from the ref file of `src` through `refs`.
+/// The collection id of `src` is its `[core] collection-id`, else the
+/// `ostree.summary.collection-id` of `summary`. With no name, the function
+/// lists the names of the refs under `refs/heads` of `src` on the blocking
+/// pool, with no read of a ref file ([`Repo::list_head_names`]). It then
+/// reads the commit of each one by `resolve_tips`, as for a plain name.
+///
+/// `refs` is `None` under the summary verification. A name that `summary`
+/// does not list then fails the call, and the call reads no ref file.
 async fn resolve_targets(
     src: &Repo,
     operands: &[(&str, Operand<'_>)],
+    summary: Option<&http::IndexedSummary>,
+    refs: Option<http::RefFiles<'_>>,
 ) -> Result<(Vec<(String, Checksum)>, ChecksumTargets)> {
     let mut by_checksum = ChecksumTargets::default();
     if operands.is_empty() {
-        return Ok((src.list_refs(None).await?, by_checksum));
+        let wanted = src
+            .list_head_names()
+            .await?
+            .into_iter()
+            .map(|name| (name.clone(), name, http::Resolved::Lookup(None)))
+            .collect();
+        let out = http::resolve_tips(wanted, summary, src.config().collection_id(), refs).await?;
+        return Ok((out, by_checksum));
     }
     // The commit of each `REF@CHECKSUM` operand whose `REF` is the hex form
     // of that commit.
     let mut own_name = HashSet::new();
-    let mut out = Vec::with_capacity(operands.len());
+    let mut wanted = Vec::with_capacity(operands.len());
     for (name, operand) in operands {
-        let target = match *operand {
+        let (target, resolved) = match *operand {
             Operand::Commit(commit) => {
                 by_checksum.bare.insert(commit);
-                (commit.to_hex(), commit)
+                (commit.to_hex(), http::Resolved::Bare(commit))
             }
             Operand::NameAt { name: r, commit } => {
                 if operand_collection(r).is_none() {
@@ -3510,18 +3602,17 @@ async fn resolve_targets(
                 if Checksum::from_hex_lower(r) == Ok(commit) {
                     own_name.insert(commit);
                 }
-                (r.to_owned(), commit)
+                (r.to_owned(), http::Resolved::At(commit))
             }
             Operand::Name(r) => {
-                let checksum = src
-                    .resolve_rev(r, false)
-                    .await?
-                    .ok_or_else(|| Error::RefNotFound((*name).to_owned()))?;
-                ((*name).to_owned(), checksum)
+                let operand = operand_collection(r)
+                    .map(|(id, ref_name)| (id.to_owned(), ref_name.to_owned()));
+                (r.to_owned(), http::Resolved::Lookup(operand))
             }
         };
-        out.push(target);
+        wanted.push(((*name).to_owned(), target, resolved));
     }
+    let mut out = http::resolve_tips(wanted, summary, src.config().collection_id(), refs).await?;
     // The bare target and the target of `<C>@<C>` are the same pair, so the
     // pull keeps one of them.
     if !own_name.is_empty() {
@@ -3535,8 +3626,7 @@ async fn resolve_targets(
 }
 
 /// Returns the collection id and the rest of an `@ID:NAME` name of a pull,
-/// or `None` if the name does not start with `@`. The rest of a name of a
-/// local pull can hold a `^` suffix. [`local_operands`] and
+/// or `None` if the name does not start with `@`. [`local_operands`] and
 /// [`check_remote_operands`] checked each name that starts with `@`, and a
 /// mirror pull makes each other such name from a [`Ref`], so it holds a `:`.
 fn operand_collection(name: &str) -> Option<(&str, &str)> {
@@ -4594,12 +4684,12 @@ struct Pinned<'a> {
     allow_unbound: bool,
     /// The place of the written refs.
     place: RefPlace<'a>,
-    /// The `summary` of a remote candidate, if the probe read the refs from
-    /// it. The probe checked it under the trust of this pull, so the pull
-    /// from the remote reads these bytes in place of the `summary` and the
+    /// The `summary` of the candidate, if the probe read the refs from it.
+    /// The probe checked it under the trust of this pull, so the pull from
+    /// the candidate reads these bytes in place of the `summary` and the
     /// `summary.sig`, and does not check them again. The pull takes them out
-    /// before the parse. `None` for a local candidate: its pull reads and
-    /// checks the summary of the source again.
+    /// before the parse. The probe of a local candidate reads the refs from
+    /// the summary under a summary policy alone.
     summary: Mutex<Option<Arc<Vec<u8>>>>,
 }
 
@@ -4607,16 +4697,18 @@ struct Pinned<'a> {
 enum LocalWanted<'a> {
     /// The names of [`refs`](PullOptions::refs) as [`local_operands`] read
     /// them, or each ref under `refs/heads` of the source if the list is
-    /// empty. The pull reads the commit of each name that is not a commit
-    /// operand from the source as a revision ([`resolve_targets`]). The pull
-    /// reads no name from [`refs`](PullOptions::refs) of its options.
+    /// empty. The pull reads the commit of each ref by the ref read of a
+    /// pull: from the summary of the source first, and else from the ref
+    /// file of the source ([`resolve_targets`]). The pull reads no name from
+    /// [`refs`](PullOptions::refs) of its options.
     Named(&'a [(&'a str, Operand<'a>)]),
     /// The names of [`refs`](PullOptions::refs), read as [`Repo::pull`]
     /// reads the names of a remote: the operands, else the refs of the keys
     /// `branches` and `pull-branches` of the remote `remote`, or under
     /// [`MIRROR`](PullFlags::MIRROR) each ref of the summary of the source.
     /// The pull reads the commit of a ref from the summary of the source
-    /// first, and else from the ref file of the source. It makes the
+    /// first, and else, with no summary verification, from the ref file of
+    /// the source. It makes the
     /// timestamp check of the options, and checks the collection binding of
     /// a `CHECKSUM` operand against `commit_collection`.
     Config {
@@ -4634,7 +4726,9 @@ enum LocalWanted<'a> {
     /// The pull reads no ref of the source, and does not read
     /// [`refs`](PullOptions::refs). It reads each tip commit from the source,
     /// and checks it against [`listed`](Pinned::listed), as the pull from a
-    /// remote does. It does not read [`summary`](Pinned::summary).
+    /// remote does. If the probe read the summary, the pull takes
+    /// [`summary`](Pinned::summary) in place of the `summary` and the
+    /// `summary.sig` of the source, as the pull from a remote does.
     Pinned(&'a Pinned<'a>),
 }
 
@@ -4700,15 +4794,15 @@ impl Repo {
     }
 }
 
-/// Reads the names `refs` of a local pull, and checks the names that start
-/// with `@` and the commit operands.
+/// Reads the names `refs` of a local pull, and checks each name.
 ///
 /// [`Operand`] must read each name. A commit operand `CHECKSUM` passes. The
 /// ref part of a commit operand `REF@CHECKSUM` must be a ref that [`Ref`]
-/// reads: `NAME`, `REMOTE:NAME`, or `@ID:NAME`. Each other name that starts
-/// with `@`, less each `^` at its end, must be an `@ID:NAME` ref that [`Ref`]
-/// reads. The function checks the names in order, and refuses the first name
-/// that fails. The check reads nothing.
+/// reads: `NAME`, `REMOTE:NAME`, or `@ID:NAME`. Each other name must be a
+/// ref `NAME` or `@ID:NAME` that [`Ref`] reads, so the function refuses
+/// `REMOTE:NAME`, a `^` suffix, and a name that fails the ref-name rule. An
+/// abbreviated checksum is a ref name. The function checks the names in
+/// order, and refuses the first name that fails. The check reads nothing.
 ///
 /// The result holds each name as given, with its operand, in the order of
 /// `refs`. A name given two times is in the result one time.
@@ -4725,10 +4819,10 @@ fn local_operands(refs: &[String]) -> Result<Vec<(&str, Operand<'_>)>> {
         let valid = match operand {
             Operand::Commit(_) => true,
             Operand::NameAt { name: r, .. } => r.parse::<Ref>().is_ok(),
-            Operand::Name(r) if r.starts_with('@') => {
-                r.trim_end_matches('^').parse::<Ref>().is_ok()
-            }
-            Operand::Name(_) => true,
+            Operand::Name(r) => matches!(
+                r.parse::<Ref>(),
+                Ok(Ref::Local { .. } | Ref::Collection { .. })
+            ),
         };
         if !valid {
             return Err(Error::InvalidRefspec(name.clone()));
@@ -5966,12 +6060,14 @@ mod tests {
         }
     }
 
-    /// The check of the names of a local pull takes each revision, each
-    /// commit operand whose ref part is a `NAME`, a `REMOTE:NAME`, or an
-    /// `@ID:NAME`, and a `CHECKSUM` operand. It refuses each malformed commit
-    /// operand and each malformed `@ID:NAME` name with the name as given. It
-    /// gives a name that occurs again one time, and refuses the first name
-    /// that fails, in the given order.
+    /// The check of the names of a local pull takes each ref name `NAME` and
+    /// `@ID:NAME`, an abbreviated checksum as a ref name, each commit operand
+    /// whose ref part is a `NAME`, a `REMOTE:NAME`, or an `@ID:NAME`, and a
+    /// `CHECKSUM` operand. It refuses `REMOTE:NAME`, a `^` suffix, a name
+    /// outside the ref-name rule, each malformed commit operand, and each
+    /// malformed `@ID:NAME` name with the name as given. It gives a name that
+    /// occurs again one time, and refuses the first name that fails, in the
+    /// given order.
     #[test]
     fn a_local_pull_checks_each_operand() {
         let hex = "5a".repeat(32);
@@ -6007,10 +6103,7 @@ mod tests {
         }
         for name in [
             "os/stable".to_owned(),
-            "os/stable^".to_owned(),
-            "origin:os/stable".to_owned(),
             "@org.example.Os:os/stable".to_owned(),
-            "@org.example.Os:os/stable^".to_owned(),
             hex[..10].to_owned(),
             hex.clone(),
             upper.clone(),
@@ -6022,6 +6115,10 @@ mod tests {
             check(&name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
         for name in [
+            "os/stable^".to_owned(),
+            "origin:os/stable".to_owned(),
+            "@org.example.Os:os/stable^".to_owned(),
+            "os stable".to_owned(),
             "os/stable@".to_owned(),
             format!("@{hex}"),
             format!("os/stable@{}", &hex[..10]),

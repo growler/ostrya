@@ -4459,6 +4459,134 @@ fn the_summary_signature_is_checked_when_the_remote_asks_for_it() {
     });
 }
 
+/// Under `sign-verify-summary`, the checked summary is the list of the refs
+/// of the remote. A ref that the summary does not list fails the pull with
+/// `Error::RefNotFound`, also if the remote serves a ref file for it. The
+/// pull requests no ref file. The rule holds for an operand, for a name of
+/// `branches`, and for an `@ID:NAME` operand.
+#[test]
+fn a_checked_summary_is_the_list_of_refs() {
+    block_on(async {
+        let dir = TmpDir::new("pull-http-summary-list");
+        let (remote, _commit) = build_signed_remote(dir.path(), Some(SECRET_B64)).await;
+        // The commits come after the summary, so it lists none of them.
+        commit_bound(&remote, dir.path(), "src", &Ref::local("test/new"), None).await;
+        commit_bound(
+            &remote,
+            dir.path(),
+            "src",
+            &Ref::collection(ID_X, "x"),
+            Some(ID_X),
+        )
+        .await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let policy = format!(
+            "sign-verify=false\nsign-verify-summary=true\n\
+             verification-ed25519-key={PUBLIC_B64}\n"
+        );
+        let cases = [
+            (refs_of(&["test/new"]), String::new(), "test/new".to_owned()),
+            (refs_of(&[&at(ID_X, "x")]), String::new(), at(ID_X, "x")),
+            (
+                PullOptions::default(),
+                "branches=test/new;\n".to_owned(),
+                "test/new".to_owned(),
+            ),
+        ];
+        for (opts, branches, missing) in cases {
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &format!("{policy}{branches}"),
+            )
+            .await;
+            server.forget();
+            let err = dest.pull("origin", opts).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::RefNotFound(name) if *name == missing),
+                "{missing}: {err}"
+            );
+            assert!(
+                !server.seen().iter().any(|path| path.starts_with("refs/")),
+                "{missing}: {:?}",
+                server.seen()
+            );
+            assert_nothing_published(&dest).await;
+            drop(dest);
+            std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
+        }
+    });
+}
+
+/// A pull reads the commit of a ref from the summary first. If the ref file
+/// of the remote names a newer commit, the pull takes the commit of the
+/// summary, with and without `sign-verify-summary`. This holds for an
+/// operand and for a name of `branches`. With no summary check, the pull
+/// reads the ref file of a ref that the summary does not list.
+#[test]
+fn a_stale_summary_gives_the_commit_of_the_summary() {
+    block_on(async {
+        let dir = TmpDir::new("pull-http-stale-summary");
+        let (remote, listed) = build_signed_remote(dir.path(), Some(SECRET_B64)).await;
+        let newer = commit_tree(
+            &remote,
+            dir.path(),
+            "src",
+            "test/main",
+            Some(listed),
+            FIXED_TS + 1,
+        )
+        .await;
+        assert_ne!(listed, newer);
+        let unlisted =
+            commit_bound(&remote, dir.path(), "src", &Ref::local("test/new"), None).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let policy = format!(
+            "sign-verify=false\nsign-verify-summary=true\n\
+             verification-ed25519-key={PUBLIC_B64}\n"
+        );
+        for checked in [false, true] {
+            let extra = if checked { policy.as_str() } else { "" };
+            for branches in [false, true] {
+                let (opts, keys) = if branches {
+                    (PullOptions::default(), "branches=test/main;\n")
+                } else {
+                    (refs_of(&["test/main"]), "")
+                };
+                let dest = build_dest(
+                    dir.path(),
+                    RepoMode::Archive,
+                    &server.url(),
+                    &format!("{extra}{keys}"),
+                )
+                .await;
+                server.forget();
+                dest.pull("origin", opts).await.unwrap();
+                assert_eq!(
+                    dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                    Some(listed),
+                    "checked {checked}, branches {branches}"
+                );
+                assert!(
+                    !server.seen().iter().any(|path| path.starts_with("refs/")),
+                    "checked {checked}, branches {branches}: {:?}",
+                    server.seen()
+                );
+                drop(dest);
+                std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
+            }
+        }
+
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", refs_of(&["test/new"])).await.unwrap();
+        assert_eq!(
+            dest.resolve_rev("origin:test/new", true).await.unwrap(),
+            Some(unlisted)
+        );
+    });
+}
+
 /// A pull verifies the tip and each parent that a depth pull follows. If the
 /// tip is signed and its parent is not, the pull refuses the parent.
 #[test]

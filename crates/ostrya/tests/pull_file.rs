@@ -875,6 +875,100 @@ fn a_file_remote_reads_the_summary_first() {
     });
 }
 
+/// Under `sign-verify-summary`, the checked summary of the source is the
+/// list of its refs. The pull takes the commit of the summary, also when the
+/// ref file names a newer commit. A ref that the summary does not list fails
+/// the pull with `Error::RefNotFound`, also when the source holds a ref file
+/// for it: an operand, a name of `branches`, and an `@ID:NAME` operand. The
+/// ref file of `test/garbage` holds no checksum, so a read of it fails with
+/// another error. Each refusal writes nothing.
+#[test]
+fn a_checked_summary_of_a_file_remote_is_the_list_of_refs() {
+    block_on(async {
+        let dir = TmpDir::new("pull-file-summary-list");
+        let src = create(dir.path(), "src", RepoMode::Archive, None).await;
+        let listed = commit(
+            &src,
+            dir.path(),
+            "listed",
+            Some(&Ref::local(MAIN)),
+            TS,
+            Bind::default(),
+        )
+        .await;
+        summarize(&src).await;
+        src.sign_summary(&Ed25519Signer::from_base64(SECRET_B64).unwrap())
+            .await
+            .unwrap();
+        commit(
+            &src,
+            dir.path(),
+            "stale",
+            Some(&Ref::local(MAIN)),
+            TS + 1,
+            Bind::default(),
+        )
+        .await;
+        commit(
+            &src,
+            dir.path(),
+            "new",
+            Some(&Ref::local("test/new")),
+            TS,
+            Bind::default(),
+        )
+        .await;
+        commit(
+            &src,
+            dir.path(),
+            "other",
+            Some(&Ref::collection(OTHER, "x")),
+            TS,
+            Bind {
+                collection: Some(OTHER),
+                refs: None,
+            },
+        )
+        .await;
+        std::fs::write(
+            path(dir.path(), "src/refs/heads/test/garbage"),
+            b"no checksum\n",
+        )
+        .unwrap();
+        let policy =
+            format!("sign-verify-summary=ed25519\nverification-ed25519-key={PUBLIC_B64}\n");
+        let collection = format!("@{OTHER}:x");
+        for (i, (opts, keys, missing)) in [
+            (refs(&["test/new"]), "", "test/new"),
+            (refs(&["test/garbage"]), "", "test/garbage"),
+            (refs(&[&collection]), "", collection.as_str()),
+            (PullOptions::default(), "branches=test/new;\n", "test/new"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let d = dest_named(
+                dir.path(),
+                &format!("dest-{i}"),
+                RepoMode::BareUser,
+                None,
+                &format!("{policy}{keys}"),
+            )
+            .await;
+            let err = d.pull("loc", opts).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::RefNotFound(name) if name == missing),
+                "{missing}: {err:?}"
+            );
+            assert_nothing_written(&d).await;
+        }
+
+        let d = dest(dir.path(), &policy).await;
+        d.pull("loc", refs(&[MAIN])).await.unwrap();
+        assert_eq!(remote_ref(&d, MAIN).await, Some(listed));
+    });
+}
+
 /// The pull refuses a field of `overrides` that applies to another
 /// transport, and a push field, before it opens the source. It refuses a
 /// subpath after the check of the form of the subpath. The path of the

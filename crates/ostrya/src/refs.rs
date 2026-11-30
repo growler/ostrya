@@ -812,6 +812,33 @@ impl Repo {
         Ok(refs)
     }
 
+    /// Returns the names of the local refs, sorted by name, with no read of
+    /// a ref file.
+    ///
+    /// The result holds the names that [`list_refs`](Repo::list_refs) with
+    /// no prefix gives, by the same walk of `refs/heads`. The call reads the
+    /// type of each entry, and does not open a ref file. A regular file is a
+    /// ref. For an alias, the call reads the body of the symlink and the type
+    /// of its target by the alias rule, and does not open the target. An
+    /// alias that breaks the rule, an alias whose target names no ref, and a
+    /// FIFO, a socket, or a device file are not in the result. A ref file
+    /// whose content does not parse is in the result.
+    ///
+    /// The call runs on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidFormat`] if `refs` or `refs/heads` is a symlink.
+    /// - [`Error::Io`] if a read from the file system fails.
+    pub(crate) async fn list_head_names(&self) -> Result<Vec<String>> {
+        let repo = self.clone();
+        let mut names =
+            ostrya_rt::unblock(move || collect_head_names(&repo, open_refs(&repo)?.as_ref()))
+                .await?;
+        names.sort();
+        Ok(names)
+    }
+
     /// Returns the local refs and the collection refs that `keep` selects,
     /// each with its commit.
     ///
@@ -1924,6 +1951,42 @@ fn collect_heads(
         }
         if let Some((bytes, _)) = read_listed_ref(repo.root_dir(), HEADS_DIR, &entry, None)? {
             out.push((entry.path.to_owned(), parse_ref_content(&bytes)?));
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Collects the name of each ref under `refs/heads` and its subdirectories,
+/// with no read of a ref file. `refs` is the handle of `refs/` that
+/// [`open_refs`] gives. The walk keeps the entries that [`collect_heads`]
+/// keeps: a regular file, and an alias whose target is a ref by the alias
+/// rule.
+fn collect_head_names(repo: &Repo, refs: Option<&RepoDir>) -> Result<Vec<String>> {
+    let Some(heads) = open_top_in(refs, HEADS_DIR)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    walk_ref_dir(&heads, "", &mut |entry| {
+        let holds_ref = match entry.file_type {
+            FileType::RegularFile => true,
+            FileType::Symlink => match read_alias_body(&entry)? {
+                Some(body) => {
+                    let link_dir = match entry.path.rsplit_once('/') {
+                        Some((dir, _)) => format!("{HEADS_DIR}/{dir}"),
+                        None => HEADS_DIR.to_owned(),
+                    };
+                    match resolve_alias(&link_dir, body.as_bytes()) {
+                        Some(target) => alias_target_is_ref(repo.root_dir(), &target)?,
+                        None => false,
+                    }
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if holds_ref {
+            out.push(entry.path.to_owned());
         }
         Ok(())
     })?;
@@ -3134,6 +3197,17 @@ fn read_alias_target(root: &RepoDir, target: &str) -> Result<AliasTarget> {
             ..
         }) => Ok(AliasTarget::Broken(ALIAS_TO_NO_FILE)),
         Err(e) => alias_target_error(e),
+    }
+}
+
+/// Returns `true` if the target of an alias is a ref by the alias rule of
+/// [`read_alias_target`]. One `lstat` with no symlink followed reads the
+/// type of the target, and the call does not open the target. The errors
+/// are those of [`alias_target_error`].
+fn alias_target_is_ref(root: &RepoDir, target: &str) -> Result<bool> {
+    match root.lstat(target) {
+        Ok(stat) => Ok(stat.file_type == FileType::RegularFile),
+        Err(e) => alias_target_error(e).map(|_| false),
     }
 }
 
@@ -4807,6 +4881,58 @@ mod tests {
             assert_invalid(repo.list_all_refs().await, cap, "all");
             std::os::unix::fs::symlink("x", heads.join("al")).unwrap();
             assert_invalid(repo.resolve_ref_tip(&Ref::local("al")).await, cap, "alias");
+        });
+    }
+
+    /// The walk of the names of the local refs gives the names that the
+    /// listing of the local refs gives, sorted, and opens no ref file. A
+    /// FIFO, a socket, an alias to a FIFO, to a directory, to an alias, and
+    /// out of `refs/`, and a dangling alias are not in the result. A ref file
+    /// whose content does not parse fails the listing, and is in the result
+    /// of the walk.
+    #[test]
+    fn the_walk_of_the_head_names_gives_the_names_of_the_listing() {
+        use std::os::unix::fs::symlink;
+
+        let root = Root::new("head-names");
+        let path = root.dir.join("repo");
+        let repo = ostrya_rt::block_on(archive_repo(&path));
+        let commit = Checksum::from_bytes([8; 32]);
+        let heads = path.join("refs/heads");
+        std::fs::create_dir(heads.join("real")).unwrap();
+        std::fs::write(heads.join("real/main"), ref_text(&commit)).unwrap();
+        std::fs::write(heads.join("top"), ref_text(&commit)).unwrap();
+        symlink("real/main", heads.join("good")).unwrap();
+        symlink("good", heads.join("chain")).unwrap();
+        symlink("nosuch", heads.join("dangling")).unwrap();
+        symlink("real", heads.join("to-dir")).unwrap();
+        symlink("/dev/null", heads.join("null")).unwrap();
+        mkfifo(&heads.join("fifo"));
+        symlink("fifo", heads.join("to-fifo")).unwrap();
+        // The path of a socket has a short length limit, so the bind uses a
+        // short path and a rename moves the socket into place.
+        let short = root.dir.join("s");
+        let _socket = std::os::unix::net::UnixListener::bind(&short).unwrap();
+        std::fs::rename(&short, heads.join("sock")).unwrap();
+        ostrya_rt::block_on(async {
+            let listed: Vec<String> = repo
+                .list_refs(None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(listed, ["good", "real/main", "top"]);
+            assert_eq!(repo.list_head_names().await.unwrap(), listed);
+            std::fs::write(heads.join("junk"), b"junk\n").unwrap();
+            assert!(matches!(
+                repo.list_refs(None).await,
+                Err(Error::Core(ostrya_core::Error::InvalidChecksum(_)))
+            ));
+            assert_eq!(
+                repo.list_head_names().await.unwrap(),
+                ["good", "junk", "real/main", "top"]
+            );
         });
     }
 

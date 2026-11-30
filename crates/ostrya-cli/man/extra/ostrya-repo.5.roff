@@ -504,7 +504,8 @@ If the write of \fB\%summary.sig\fR fails after the write of \fB\%summary\fR, th
 A push and a prune write no summary, and leave these two keys as they are.
 A prune keeps each commit that the summary names, with no parent, and the attachments of that commit.
 A summary that names a static delta that a prune deleted stays as it is until an update of the summary.
-A pull of a named ref reads the ref file when the summary does not list the ref.
+A pull of a named ref with no summary check reads the ref file when the summary does not list the ref.
+A pull that verifies the summary reads no ref file.
 A pull of a ref that the summary lists takes the commit of the summary, so after a push moves that ref, the pull takes the old commit until an update of the summary.
 A pull with \fB\%\-\-mirror\fR and no named ref, a pull that verifies the signature of the summary, \fB\%ostrya pull \-\-collection\fR, \fB\%ostrya remote refs\fR, and \fB\%ostrya remote summary\fR need a summary.
 A commit operand names a commit by its checksum, as \fB\%ostrya\-pull\fR(1) states.

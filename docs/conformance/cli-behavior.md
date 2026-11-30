@@ -2576,7 +2576,11 @@ list and mirror pulls", and "The statistics line" hold other records of a
   repository summary`. `pull-local SRC` with no ref takes each ref of
   `refs/heads` of the source and reads each one from the summary, so the
   same unlisted ref fails the run. `pull-local SRC test/main^` exits 1 with
-  `error: Invalid ref name test/main^`.
+  `error: Invalid ref name test/main^`. `pull-local SRC origin:test/main`
+  exits 1 with `error: Invalid ref name origin:test/main`. `pull-local SRC
+  aa828a7538`, the first ten hex characters of a commit of the source,
+  exits 1 with `error: No such branch 'aa828a7538' in repository summary`.
+  So the tool reads each name of `pull-local` as a ref name.
 
 #### The subpath over `file://`
 

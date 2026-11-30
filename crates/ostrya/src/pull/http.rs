@@ -155,6 +155,14 @@ impl Repo {
     /// the pull reads `refs/heads/<ref>` of the remote.
     /// [`refs`](PullOptions::refs) states what an empty list takes.
     ///
+    /// Under the summary policy (`gpg-verify-summary` or
+    /// `sign-verify-summary`, from the remote or from
+    /// [`verify`](PullOptions::verify)), the checked summary is the list of
+    /// the refs of the remote. The pull then reads no ref file, and a ref that
+    /// the summary does not list fails the pull with [`Error::RefNotFound`].
+    /// This is also true for a name of `branches`, for an `@ID:NAME` ref, and
+    /// for a remote at a `file://` address.
+    ///
     /// If [`refs`](PullOptions::refs) is empty and
     /// [`MIRROR`](PullFlags::MIRROR) is not set, the pull reads the key
     /// `pull-branches` of the section with
@@ -187,8 +195,9 @@ impl Repo {
     /// - The pull reads field 0 of the summary if the
     ///   `ostree.summary.collection-id` of the summary is `ID`, and else the
     ///   entry of `ID` of `ostree.summary.collection-map`.
-    /// - If the summary does not list the ref, or the remote serves no
-    ///   summary, the pull reads `refs/heads/<NAME>` of the remote if the
+    /// - With no summary policy, if the summary does not list the ref, or the
+    ///   remote serves no summary, the pull reads `refs/heads/<NAME>` of the
+    ///   remote if the
     ///   collection id of the remote is `ID`, and else
     ///   `refs/mirrors/<ID>/<NAME>`. The collection id of the remote is the
     ///   `[core] collection-id` of the `config` of the remote. If the remote
@@ -261,7 +270,8 @@ impl Repo {
     /// Under [`MIRROR`](PullFlags::MIRROR), a plain ref `NAME` of a remote
     /// whose summary states the `ostree.summary.collection-id` `ID` is the
     /// ref `@ID:NAME`. The pull reads it as the plain ref `NAME`: from field
-    /// 0 of the summary, and else from `refs/heads/<NAME>` of the remote. It
+    /// 0 of the summary, and else, with no summary policy, from
+    /// `refs/heads/<NAME>` of the remote. It
     /// writes the ref and checks the bindings of its tip as for an `@ID:NAME`
     /// ref. A plain ref of a remote with no summary, or with a summary that
     /// states no collection id, is the local ref `refs/heads/<NAME>`. A
@@ -314,8 +324,9 @@ impl Repo {
     ///   which the pull reads as `# Address` states, and for the copy of a
     ///   `MIRROR` pull of every ref. The read of each file follows
     ///   no symlink, does not block on a FIFO, and has the cap of 64 MiB.
-    /// - the ref file of a ref that the summary does not list, or of each ref
-    ///   if the repository has no summary: `refs/heads/<ref>`, or
+    /// - with no summary policy, the ref file of a ref that the summary does
+    ///   not list, or of each ref if the repository has no summary:
+    ///   `refs/heads/<ref>`, or
     ///   `refs/mirrors/<ID>/<ref>` for an `@ID:NAME` ref, by the rules of
     ///   `# Refs`. The read has the rules of [`Repo::resolve_ref_tip`]: it
     ///   follows an alias, and the pull writes the ref under the name of the
@@ -921,7 +932,9 @@ impl Repo {
     /// - [`Error::Pull`] if two names of the pull write one ref.
     /// - [`Error::RefNotFound`] if neither the summary nor the ref file of the
     ///   remote names a requested ref or a name of the key `branches`. Over
-    ///   HTTP, a 403, a 404, and a 410 for the ref file mark it absent.
+    ///   HTTP, a 403, a 404, and a 410 for the ref file mark it absent. Under
+    ///   the summary policy, if the checked summary does not list such a
+    ///   name, with no read of a ref file.
     /// - [`Error::Pull`] if [`refs`](PullOptions::refs) is empty and the remote
     ///   serves no summary under `MIRROR` or with the key `pull-branches`, if
     ///   no ref of the summary matches `pull-branches` and the key `branches`
@@ -1603,9 +1616,9 @@ impl Repo {
             _ => commit_operands_alone(&opts.refs),
         };
         let summary = if let Some(bytes) = probed {
-            // The parse runs on the blocking pool, as below.
+            // The parse and the index run on the blocking pool, as below.
             root = RootFiles::default();
-            Some(ostrya_rt::unblock(move || Summary::parse(&bytes)).await?)
+            Some(ostrya_rt::unblock(move || Summary::parse(&bytes).map(IndexedSummary::new)).await?)
         } else if by_checksum_only {
             root = RootFiles::default();
             None
@@ -1626,14 +1639,15 @@ impl Repo {
                 .check_summary(summary.as_ref(), root.signature.take())
                 .await?
                 .filter(|_| copies_summary);
-            // A summary can be as large as its read cap, so the parse runs on
-            // the blocking pool. The bytes come back only for the write of a
-            // mirror pull, and else drop there. The check is done, so the job
-            // holds the one `Arc` of the bytes, and the unwrap makes no copy.
+            // A summary can be as large as its read cap, so the parse and the
+            // index of its refs run on the blocking pool. The bytes come back
+            // only for the write of a mirror pull, and else drop there. The
+            // check is done, so the job holds the one `Arc` of the bytes, and
+            // the unwrap makes no copy.
             match summary {
                 Some(bytes) => {
                     let (parsed, bytes) = ostrya_rt::unblock(move || {
-                        let parsed = Summary::parse(&bytes);
+                        let parsed = Summary::parse(&bytes).map(IndexedSummary::new);
                         (parsed, copies_summary.then(|| Arc::unwrap_or_clone(bytes)))
                     })
                     .await;
@@ -1644,16 +1658,22 @@ impl Repo {
             }
         };
         let remote_config = check_remote_mode(root.config(source).await?)?;
-        let (targets, mut by_checksum) = self
+        // Under the summary verification, the checked summary is the list of
+        // the refs of the remote, and the pull reads no ref file.
+        let resolved = self
             .remote_targets(
                 wanted,
                 opts,
                 place,
                 summary.as_ref(),
                 remote_config.collection_id.as_deref(),
-                RefFiles::Remote(source),
+                (!verification.checks_summary()).then_some(RefFiles::Remote(source)),
             )
-            .await?;
+            .await;
+        let (targets, mut by_checksum) = match resolved {
+            Ok(resolved) => resolved,
+            Err(err) => return Err(drop_unblocked(summary, err).await),
+        };
         by_checksum.all = by_checksum_only;
         // Discovery reads two values of the summary alone. The pull keeps
         // them for the deltas of the attachments, and drops the rest of the
@@ -1662,9 +1682,9 @@ impl Repo {
         // delta index of a commit if the `config` of the remote states
         // `indexed-deltas=true`. Else it requests a superblock by name.
         let advert = match summary {
-            Some(summary) => {
-                Some(ostrya_rt::unblock(move || DeltaAdvert::from_summary(summary)).await)
-            }
+            Some(summary) => Some(
+                ostrya_rt::unblock(move || DeltaAdvert::from_summary(summary.into_summary())).await,
+            ),
             None if by_checksum_only && remote_config.indexed_deltas => {
                 Some(DeltaAdvert::index_alone())
             }
@@ -2065,23 +2085,28 @@ impl Repo {
     /// remote section of this repository that `wanted` gives, for the
     /// collection-binding check of a commit with no ref.
     ///
-    /// The call reads a ref file of the source through `refs`: the ref files
-    /// that a remote serves, or the ref store of a local repository. The
-    /// caller reads `summary` and `remote_id`.
+    /// The call reads the commit of each name by [`resolve_tips`]: from
+    /// `summary` first, and else from a ref file of the source through
+    /// `refs`: the ref files that a remote serves, or the ref store of a
+    /// local repository. `refs` is `None` under the summary verification. The
+    /// call then reads no ref file, and a name that `summary` does not list
+    /// fails the call. The caller reads `summary` and `remote_id`.
     pub(super) async fn remote_targets(
         &self,
         wanted: Wanted<'_>,
         opts: &PullOptions,
         place: RefPlace<'_>,
-        summary: Option<&Summary>,
+        summary: Option<&IndexedSummary>,
         remote_id: Option<&str>,
-        refs: RefFiles<'_>,
+        refs: Option<RefFiles<'_>>,
     ) -> Result<(Vec<(String, Checksum)>, ChecksumTargets)> {
         let mut by_checksum = ChecksumTargets::default();
         if let Wanted::Pinned(pinned) = wanted {
             by_checksum.bare.clone_from(&pinned.bare);
             return Ok((pinned.targets.clone(), by_checksum));
         }
+        let indexed = summary;
+        let summary = indexed.map(IndexedSummary::summary);
         let mirror = opts.flags.contains(PullFlags::MIRROR);
         // Under `MIRROR`, a plain name and each ref of field 0 of the summary
         // are refs of the collection that the summary states.
@@ -2262,61 +2287,7 @@ impl Repo {
             )?;
         }
 
-        // The call first finds the source of the commit of each name, in
-        // order, then reads the ref files that it needs, and then takes the
-        // names in order again. A name that fails stops the call, so the
-        // first failure in the order of the names is the error of the call.
-        let field0 = SummaryRefs::new(summary, wanted_refs.len());
-        let mut listed = HashMap::new();
-        let mut tips = Vec::with_capacity(wanted_refs.len());
-        let mut failed = None;
-        for (name, target, resolved) in wanted_refs {
-            let tip = match resolved {
-                Resolved::Bare(commit) | Resolved::At(commit) => Ok(Tip::Known(commit)),
-                Resolved::Lookup(Some((id, ref_name))) => remote_collection_ref(
-                    summary,
-                    &field0,
-                    summary_collection_id,
-                    &mut listed,
-                    remote_id,
-                    &id,
-                    ref_name,
-                ),
-                Resolved::Lookup(None) => Ok(match field0.get(&name) {
-                    Some(commit) => Tip::Known(commit),
-                    None => Tip::File(HEADS_DIR.to_owned(), name.clone()),
-                }),
-            };
-            match tip {
-                Ok(tip) => tips.push((name, target, tip)),
-                Err(err) => {
-                    failed = Some(err);
-                    break;
-                }
-            }
-        }
-        let files = tips
-            .iter()
-            .filter_map(|(_, _, tip)| match tip {
-                Tip::File(dir, name) => Some((dir.as_str(), name.as_str())),
-                Tip::Known(_) => None,
-            })
-            .collect();
-        let mut read = refs.read_all(files).await.into_iter();
-        let mut out = Vec::with_capacity(tips.len() + selected.len());
-        for (name, target, tip) in tips {
-            let checksum = match tip {
-                Tip::Known(commit) => Some(commit),
-                Tip::File(..) => read.next().transpose()?.flatten(),
-            };
-            let Some(checksum) = checksum else {
-                return Err(Error::RefNotFound(name));
-            };
-            out.push((target, checksum));
-        }
-        if let Some(err) = failed {
-            return Err(err);
-        }
+        let mut out = resolve_tips(wanted_refs, indexed, remote_id, refs).await?;
         out.extend(selected);
         Ok((out, by_checksum))
     }
@@ -3300,10 +3271,11 @@ fn no_refs() -> Error {
     Error::InvalidInput("a pull with a session needs at least one ref name".into())
 }
 
-/// How a pull from a remote gets the commit of one name.
-enum Resolved {
-    /// From the summary, else from a ref file of the remote. The value is
-    /// the collection id and the ref name of an `@ID:NAME` operand.
+/// How a pull gets the commit of one name.
+pub(super) enum Resolved {
+    /// From the summary, else, with no summary verification, from a ref file
+    /// of the source. The value is the collection id and the ref name of an
+    /// `@ID:NAME` operand.
     Lookup(Option<(String, String)>),
     /// From a `REF@CHECKSUM` operand.
     At(Checksum),
@@ -4193,18 +4165,108 @@ fn summary_targets(
     Ok(out)
 }
 
+/// Returns the target and the commit of each name of `wanted`, in order.
+///
+/// Each item of `wanted` is a name as given, its target, and how the call
+/// gets its commit. A commit operand gives its commit. The call reads the
+/// commit of each other name from `summary` first: field 0 for a plain
+/// name, and for an `@ID:NAME` name the place that [`remote_collection_ref`]
+/// states. If `summary` is `None` or does not list the ref, the call reads
+/// the ref file of the source through `refs`. `remote_id` is the
+/// `[core] collection-id` of the source.
+///
+/// `refs` is `None` under the summary verification. The checked summary is
+/// then the list of the refs of the source, and the call reads no ref file.
+///
+/// The call first finds the source of the commit of each name, in order,
+/// then reads the ref files that it needs, and then takes the names in order
+/// again. A name that fails stops the call, so the first failure in the
+/// order of the names is the error of the call.
+///
+/// # Errors
+///
+/// - [`Error::RefNotFound`] with the name as given if the summary does not
+///   list a name and `refs` is `None`, or if the source holds no ref file
+///   for it.
+/// - The errors of [`remote_collection_ref`] and of
+///   [`RefFiles::read_all`].
+pub(super) async fn resolve_tips(
+    wanted: Vec<(String, String, Resolved)>,
+    summary: Option<&IndexedSummary>,
+    remote_id: Option<&str>,
+    refs: Option<RefFiles<'_>>,
+) -> Result<Vec<(String, Checksum)>> {
+    let summary_id = summary
+        .and_then(|summary| summary.summary().metadata_value(COLLECTION_ID_KEY))
+        .and_then(Value::as_str);
+    let mut listed = HashMap::new();
+    let mut tips = Vec::with_capacity(wanted.len());
+    let mut failed = None;
+    for (name, target, resolved) in wanted {
+        let tip = match resolved {
+            Resolved::Bare(commit) | Resolved::At(commit) => Ok(Tip::Known(commit)),
+            Resolved::Lookup(Some((id, ref_name))) => {
+                remote_collection_ref(summary, summary_id, &mut listed, remote_id, &id, ref_name)
+            }
+            Resolved::Lookup(None) => Ok(match summary.and_then(|summary| summary.get(&name)) {
+                Some(commit) => Tip::Known(commit),
+                None => Tip::File(HEADS_DIR.to_owned(), name.clone()),
+            }),
+        };
+        let tip = match tip {
+            Ok(Tip::File(..)) if refs.is_none() => Err(Error::RefNotFound(name.clone())),
+            tip => tip,
+        };
+        match tip {
+            Ok(tip) => tips.push((name, target, tip)),
+            Err(err) => {
+                failed = Some(err);
+                break;
+            }
+        }
+    }
+    let files = tips
+        .iter()
+        .filter_map(|(_, _, tip)| match tip {
+            Tip::File(dir, name) => Some((dir.as_str(), name.as_str())),
+            Tip::Known(_) => None,
+        })
+        .collect();
+    let mut read = match refs {
+        Some(refs) => refs.read_all(files).await,
+        None => Vec::new(),
+    }
+    .into_iter();
+    let mut out = Vec::with_capacity(tips.len());
+    for (name, target, tip) in tips {
+        let checksum = match tip {
+            Tip::Known(commit) => Some(commit),
+            Tip::File(..) => read.next().transpose()?.flatten(),
+        };
+        let Some(checksum) = checksum else {
+            return Err(Error::RefNotFound(name));
+        };
+        out.push((target, checksum));
+    }
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    Ok(out)
+}
+
 /// Returns where the commit of the ref `name` of the collection `id` on the
 /// remote comes from.
 ///
 /// The ref of the collection that the `ostree.summary.collection-id` of
-/// `summary` states is in field 0 of the summary, which `field0` indexes.
+/// `summary` states is in field 0 of the summary.
 /// The ref of each other collection is in the entry of `id` of
 /// `ostree.summary.collection-map`. If the summary does not list the ref, or
 /// the remote serves no summary, the commit is in the ref file of the
 /// remote: `refs/heads/<name>` if the collection id of the remote is `id`,
 /// else `refs/mirrors/<id>/<name>`. The collection id of the remote is
 /// `remote_id`, the `[core] collection-id` of the remote, or `summary_id` if
-/// `remote_id` is `None`.
+/// `remote_id` is `None`. [`resolve_tips`] reads that ref file only with no
+/// summary verification.
 ///
 /// `summary_id` is the `ostree.summary.collection-id` of `summary`, or `None`
 /// if the summary states none.
@@ -4219,8 +4281,7 @@ fn summary_targets(
 /// - [`Error::InvalidFormat`] if the collection map of the summary is
 ///   malformed.
 fn remote_collection_ref(
-    summary: Option<&Summary>,
-    field0: &SummaryRefs<'_>,
+    summary: Option<&IndexedSummary>,
     summary_id: Option<&str>,
     listed: &mut HashMap<String, HashMap<String, Checksum>>,
     remote_id: Option<&str>,
@@ -4229,13 +4290,13 @@ fn remote_collection_ref(
 ) -> Result<Tip> {
     if let Some(summary) = summary {
         let commit = if summary_id == Some(id) {
-            field0.get(&name)
+            summary.get(&name)
         } else {
             let refs = match listed.get(id) {
                 Some(refs) => refs,
                 None => {
                     let mut refs = HashMap::new();
-                    for entry in collection_map_refs(&summary.metadata, id)? {
+                    for entry in collection_map_refs(&summary.summary().metadata, id)? {
                         refs.entry(entry.name).or_insert(entry.commit);
                     }
                     listed.entry(id.to_owned()).or_insert(refs)
@@ -4263,39 +4324,61 @@ enum Tip {
     File(String, String),
 }
 
-/// The commits of field 0 of a summary, by ref name.
+/// A parsed summary and an index of its field 0 by ref name.
 ///
-/// If the summary lists a name two times, the first ref counts, as
-/// [`Summary::lookup`] reads it.
-struct SummaryRefs<'a> {
-    /// The summary, or `None` if the source has none.
-    summary: Option<&'a Summary>,
-    /// The index of field 0, or `None` for one lookup or no summary.
-    by_name: Option<HashMap<&'a str, Checksum>>,
+/// The parse of a summary builds the index in the same job on the blocking
+/// pool, and the pull drops both together there. If the summary lists a
+/// name two times, the first ref counts, as [`Summary::lookup`] reads it.
+pub(super) struct IndexedSummary {
+    /// The summary.
+    summary: Summary,
+    /// The position of each ref of field 0 in the list of `summary`, sorted
+    /// by name. The sort is stable, so of two refs with one name, the first
+    /// ref of the list comes first.
+    by_name: Vec<usize>,
 }
 
-impl<'a> SummaryRefs<'a> {
-    /// Indexes field 0 of `summary` if the caller looks up more than one
-    /// name, `lookups`. For one lookup, [`get`](Self::get) reads the list.
-    fn new(summary: Option<&'a Summary>, lookups: usize) -> SummaryRefs<'a> {
-        let by_name = summary.filter(|_| lookups > 1).map(|summary| {
-            let mut by_name = HashMap::with_capacity(summary.refs.len());
-            for entry in &summary.refs {
-                by_name.entry(entry.name.as_str()).or_insert(entry.commit);
-            }
-            by_name
-        });
-        SummaryRefs { summary, by_name }
+impl IndexedSummary {
+    /// Indexes field 0 of `summary`.
+    pub(super) fn new(summary: Summary) -> IndexedSummary {
+        let mut by_name: Vec<usize> = (0..summary.refs.len()).collect();
+        by_name.sort_by(|&a, &b| summary.refs[a].name.cmp(&summary.refs[b].name));
+        IndexedSummary { summary, by_name }
+    }
+
+    /// Returns the summary.
+    pub(super) fn summary(&self) -> &Summary {
+        &self.summary
+    }
+
+    /// Returns the summary, and drops the index.
+    pub(super) fn into_summary(self) -> Summary {
+        self.summary
     }
 
     /// Returns the commit that field 0 lists for `name`, or `None` if it does
-    /// not list the ref or the source has no summary.
-    fn get(&self, name: &str) -> Option<Checksum> {
-        match &self.by_name {
-            Some(by_name) => by_name.get(name).copied(),
-            None => self.summary.and_then(|summary| summary.lookup(name)),
-        }
+    /// not list the ref.
+    pub(super) fn get(&self, name: &str) -> Option<Checksum> {
+        let refs = &self.summary.refs;
+        let at = self
+            .by_name
+            .partition_point(|&i| refs[i].name.as_str() < name);
+        self.by_name
+            .get(at)
+            .map(|&i| &refs[i])
+            .filter(|entry| entry.name == name)
+            .map(|entry| entry.commit)
     }
+}
+
+/// Drops `value` on the blocking pool, and returns `err`.
+///
+/// A parsed summary can be as large as the read cap of a summary. The
+/// success path of a pull drops it on the blocking pool, and a pull that
+/// fails after the parse drops it there with this call.
+pub(super) async fn drop_unblocked<T: Send + 'static>(value: T, err: Error) -> Error {
+    ostrya_rt::unblock(move || drop(value)).await;
+    err
 }
 
 /// The ref files of the source of a pull: the ref files that a remote

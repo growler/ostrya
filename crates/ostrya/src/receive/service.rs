@@ -435,7 +435,15 @@ impl ReceiveService {
     ///   a metadata value of the server commit is not a `v` in normal form or
     ///   is too deep for a commit.
     /// - [`remote::Error::Protocol`] if the request holds a server commit and
-    ///   the session holds a detached metadata dict or staged a commit object.
+    ///   two attachments of the server commit have one name.
+    /// - [`remote::Error::Protocol`] if the request holds a server commit, and
+    ///   the session holds a detached metadata dict for a commit outside the
+    ///   full set of attachments of the server commit, or staged a commit
+    ///   outside that set. The full set holds the attachments that field 2 of
+    ///   the server commit names, and the attachments below them. A dict for a
+    ///   commit of the set that the repository holds passes, and the session
+    ///   drops it. If the repository marks a held commit of the set partial,
+    ///   the error is [`remote::Error::MissingObjects`] for that commit.
     /// - [`remote::Error::Protocol`] if a detached metadata dict belongs to a
     ///   commit that is not a commit of the session, unless the repository
     ///   holds the commit and field 2 of a commit of the session, or of a held
@@ -479,9 +487,10 @@ impl ReceiveService {
     /// - [`remote::Error::MissingObjects`] if a new commit, or an object of the
     ///   tree of a commit of the session, is neither staged nor present.
     /// - [`remote::Error::MissingObjects`] if an attachment of a staged commit,
-    ///   of a new commit that the repository holds complete, or of an
-    ///   attachment below them that the repository holds complete, is neither
-    ///   staged nor present. The error lists each such attachment.
+    ///   of a new commit that the repository holds complete, of a server
+    ///   commit, or of an attachment below them that the repository holds
+    ///   complete, is neither staged nor present. The error lists each such
+    ///   attachment.
     ///   An attachment that the repository holds and marks partial also gives
     ///   this error, with no object listed and the text of
     ///   [`Error::InvalidRelations`], unless it is a new commit of an update.

@@ -97,15 +97,19 @@ pub(super) fn cut(message: &mut String) {
 /// - the objects of the session
 /// - the collection anchor ref and the rule of the policy
 /// - the completeness of the tree
+/// - the attachments
 ///
-/// Then the staged objects become durable, and the hook runs. If the commit
-/// fails one of these checks, it does not call the hook.
+/// Then the staged objects become durable. At the same time, the commit
+/// finds the size of the merge of the detached metadata dict of each staged
+/// attachment with its stored dict, and a merged dict over the size limit is
+/// `limit-exceeded`. Then the hook runs. If the commit fails one of these
+/// checks, it does not call the hook.
 ///
 /// The hook gets the server commit as a [`ReceiveServerCommit`], with the
-/// canonical name of the branch and of each tag. The branch and the tags are
-/// in one namespace. The new commit does not exist yet, because the server
-/// builds it under the update lock. The hook gives no detached-metadata
-/// entries.
+/// canonical name of the branch and of each tag, and the attachments sorted
+/// by name. The branch and the tags are in one namespace. The new commit does
+/// not exist yet, because the server builds it under the update lock. The hook
+/// gives no detached-metadata entries.
 ///
 /// These checks run after the hook, under the update lock, in this order:
 ///
@@ -113,6 +117,8 @@ pub(super) fn cut(message: &mut String) {
 /// 2. `non-fast-forward` for `orphan` on a branch that is present, if the rule
 ///    does not allow it
 /// 3. `ref-mismatch` for a tag that is present
+/// 4. `limit-exceeded` for a merged dict of a staged attachment over the size
+///    limit, if its stored dict changed after the size check before the hook
 ///
 /// If one of these checks fails, no ref changes. The carried value drops
 /// once, after the release of the update lock, and `after_update` does not
@@ -378,6 +384,12 @@ pub struct ReceiveServerCommit {
     /// Each entry is a key and the bytes of a `v` in normal form, as the
     /// protocol `ServerCommit` holds them.
     pub metadata: Vec<(String, Vec<u8>)>,
+    /// The attachments of the commit, field 2 of the new commit: each entry
+    /// is a name and the checksum of a commit, sorted by name in byte order.
+    ///
+    /// The session checked that no name occurs two times, and that each
+    /// attachment, and each attachment below it, is staged or held complete.
+    pub related: Vec<(String, Checksum)>,
     /// The commit time in seconds since the Unix epoch, UTC, or `None` for the
     /// clock of the server.
     pub timestamp: Option<u64>,

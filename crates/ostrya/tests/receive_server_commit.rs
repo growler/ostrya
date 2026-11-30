@@ -107,6 +107,7 @@ fn server_commit(branch: &str) -> ServerCommit {
         subject: "subject".into(),
         body: "body".into(),
         metadata: vec![("version".into(), text("1"))],
+        related: Vec::new(),
         timestamp: Some(TIMESTAMP),
         orphan: false,
     }
@@ -217,7 +218,11 @@ fn refused(pushed: Pushed, code: ErrorCode) -> ErrorMessage {
     let (result, reply) = pushed;
     let error = reply.expect_err("the push is refused");
     assert_eq!(error.code, code, "{error:?}");
-    assert_eq!(returned_code(&result), Some(code));
+    if code != ErrorCode::Internal {
+        assert_eq!(returned_code(&result), Some(code));
+    } else {
+        assert!(result.is_err(), "{result:?}");
+    }
     error
 }
 
@@ -263,13 +268,20 @@ fn load(repo: &Repo, commit: &Checksum) -> (Vec<u8>, Commit) {
 
 /// The bytes of the commit that a server commit of `sc` writes with `parent`,
 /// the refs `refs` in its ref binding, and the collection binding
-/// `collection`. The metadata of `sc` holds no binding key.
+/// `collection`. The metadata of `sc` holds no binding key. Field 2 holds
+/// the attachments of `sc`, sorted by name.
 fn expected_bytes(
     sc: &ServerCommit,
     parent: Option<Checksum>,
     refs: &[&str],
     collection: Option<&str>,
 ) -> Vec<u8> {
+    let mut related: Vec<(String, Vec<u8>)> = sc
+        .related
+        .iter()
+        .map(|(name, commit)| (name.clone(), commit.as_bytes().to_vec()))
+        .collect();
+    related.sort();
     let metadata = sc.metadata.iter().map(|(key, value)| {
         let value = ostrya_core::from_bytes(&Type::Variant, value).unwrap();
         (key.clone(), value)
@@ -277,7 +289,7 @@ fn expected_bytes(
     Commit {
         metadata: ostrya::commit::commit_metadata(metadata, Some(refs), collection),
         parent,
-        related: Vec::new(),
+        related,
         subject: sc.subject.clone(),
         body: sc.body.clone(),
         timestamp: sc.timestamp.unwrap(),
@@ -1116,6 +1128,542 @@ fn a_gpg_server_key_signs_the_commit() {
 }
 
 // ---------------------------------------------------------------------------
+// Attachments.
+// ---------------------------------------------------------------------------
+
+/// The server commit on `main` with the attachments `related`, in this order.
+fn with_related(related: &[(&str, Checksum)]) -> ServerCommit {
+    ServerCommit {
+        related: related
+            .iter()
+            .map(|(name, commit)| ((*name).to_owned(), *commit))
+            .collect(),
+        ..server_commit("main")
+    }
+}
+
+/// A commit over the fixture tree with the subject `subject` and the field 2
+/// entries `related`.
+fn attachment(subject: &str, related: &[(&str, &Checksum)]) -> Obj {
+    let related: Vec<(&str, &[u8])> = related
+        .iter()
+        .map(|(name, commit)| (*name, &commit.as_bytes()[..]))
+        .collect();
+    build_commit(None, subject, Value::Array(Vec::new()), &related)
+}
+
+/// Stores the commit objects `commits` in `repo` outside a session, with no
+/// partial marker.
+fn hold(repo: &Repo, commits: &[&Obj]) {
+    block_on(async {
+        let txn = repo.transaction().await.unwrap();
+        for commit in commits {
+            let written = txn
+                .write_metadata(ObjectType::Commit, None, &commit.bytes)
+                .await
+                .unwrap();
+            assert_eq!(written, commit.checksum);
+        }
+        txn.commit().await.unwrap();
+    });
+}
+
+/// The tree objects and the commit objects `commits`.
+fn with_commits(commits: &[&Obj]) -> Vec<Obj> {
+    let mut objects = tree_objects();
+    objects.extend(commits.iter().map(|&commit| commit.clone()));
+    objects
+}
+
+/// `true` if the repository holds the commit object `commit`.
+fn holds(repo: &Repo, commit: &Checksum) -> bool {
+    block_on(repo.has_object(ObjectType::Commit, commit)).unwrap()
+}
+
+/// `true` if the repository marks `commit` partial.
+fn marked_partial(repo: &Repo, commit: &Checksum) -> bool {
+    repo.path()
+        .join(format!("state/{commit}.commitpartial"))
+        .exists()
+}
+
+/// The bytes of a detached metadata dict with the string `value` under each
+/// key of `keys`.
+fn dict_of(keys: &[&str], value: &str) -> Vec<u8> {
+    let mut dict = ostrya::DictBuilder::new();
+    for key in keys {
+        dict.insert_str(key, value);
+    }
+    ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict.build()).unwrap()
+}
+
+/// The keys of the stored detached metadata of `commit`, in order, or `None`
+/// for no dict.
+fn detached_keys(repo: &Repo, commit: &Checksum) -> Option<Vec<String>> {
+    let dict = block_on(repo.read_commit_detached_metadata(commit)).unwrap()?;
+    Some(
+        dict.as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_tuple().unwrap()[0].as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+
+/// A server commit that names two staged attachments gives a commit whose
+/// field 2 holds the entries of the client, sorted by name. The server holds
+/// each attachment with no partial marker.
+#[test]
+fn a_server_commit_holds_the_attachments_of_the_client() {
+    let tmp = TmpDir::new("sc-att");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let a = attachment("att-a", &[]);
+    let b = attachment("att-b", &[]);
+    let sc = with_related(&[("z", a.checksum), ("a", b.checksum)]);
+    let report = committed(push_sc(
+        &repo,
+        &policy_allowing(&["c:**"]),
+        &with_commits(&[&a, &b]),
+        sc.clone(),
+    ));
+    let commit = new_commit(&report);
+    let (bytes, parsed) = load(&repo, &commit);
+    assert_eq!(bytes, expected_bytes(&sc, None, &["main"], None));
+    assert_eq!(
+        parsed.related,
+        vec![
+            ("a".to_owned(), b.checksum.as_bytes().to_vec()),
+            ("z".to_owned(), a.checksum.as_bytes().to_vec()),
+        ]
+    );
+    for att in [&a, &b] {
+        assert!(holds(&repo, &att.checksum));
+        assert!(!marked_partial(&repo, &att.checksum));
+    }
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(staging_entries(repo.path()).is_empty());
+}
+
+/// A staged commit that is not in the attachments of the server commit is
+/// `protocol`.
+#[test]
+fn a_staged_commit_outside_the_attachments_is_protocol() {
+    let tmp = TmpDir::new("sc-att-stray");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let a = attachment("att-a", &[]);
+    let stray = attachment("stray", &[]);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&a, &stray]),
+            with_related(&[("a", a.checksum)]),
+        ),
+        ErrorCode::Protocol,
+    );
+    assert!(error.message.contains("is staged"), "{error:?}");
+    assert!(
+        error.message.contains(&stray.checksum.to_string()),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+}
+
+/// An attachment that is neither staged nor held is `missing-objects`, and
+/// the detail lists it. This applies to an attachment of the server commit
+/// and to an attachment of a staged attachment.
+#[test]
+fn an_absent_attachment_is_missing_objects() {
+    let tmp = TmpDir::new("sc-att-absent");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let absent = attachment("absent", &[]);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &tree_objects(),
+            with_related(&[("a", absent.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert_eq!(
+        error.missing,
+        vec![ostrya::ObjectName::new(absent.checksum, ObjectType::Commit)]
+    );
+    assert!(
+        error.message.contains("neither staged nor present"),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+
+    let staged = attachment("staged", &[("below", &absent.checksum)]);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&staged]),
+            with_related(&[("a", staged.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert_eq!(
+        error.missing,
+        vec![ostrya::ObjectName::new(absent.checksum, ObjectType::Commit)]
+    );
+    assert_unchanged(&repo, &before);
+}
+
+/// An attachment that the repository holds and marks partial is
+/// `missing-objects`, with no object listed.
+#[test]
+fn a_held_partial_attachment_is_missing_objects() {
+    let tmp = TmpDir::new("sc-att-partial");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let a = attachment("att-a", &[]);
+    hold(&repo, &[&a]);
+    common::mark_partial(&repo, &a.checksum);
+    let before = snapshot(&repo);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &tree_objects(),
+            with_related(&[("a", a.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert!(error.missing.is_empty(), "{error:?}");
+    assert!(error.message.contains("partial"), "{error:?}");
+    assert!(error.message.contains(&a.checksum.to_string()), "{error:?}");
+    assert_unchanged(&repo, &before);
+}
+
+/// The server reads no field 2 of an attachment that the repository marks
+/// partial. A staged commit or a detached metadata dict for a commit below
+/// such an attachment is then `missing-objects` for the partial attachment,
+/// as in a mirror push of the same commits. This applies to a staged commit,
+/// to a staged commit with its dict, and to a dict alone.
+#[test]
+fn an_object_below_a_held_partial_attachment_is_missing_objects() {
+    let tmp = TmpDir::new("sc-att-partial-below");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let b = attachment("att-b", &[]);
+    let a = attachment("att-a", &[("b", &b.checksum)]);
+    hold(&repo, &[&a]);
+    common::mark_partial(&repo, &a.checksum);
+    let before = snapshot(&repo);
+    let dict = vec![(b.checksum, dict_of(&["k"], "b"))];
+    for (case, objects, meta) in [
+        ("staged", with_commits(&[&b]), Vec::new()),
+        ("staged with a dict", with_commits(&[&b]), dict.clone()),
+        ("dict", tree_objects(), dict),
+    ] {
+        let error = refused(
+            push_request(
+                &repo,
+                &policy_allowing(&["c:**"]),
+                &["main"],
+                &objects,
+                &meta,
+                request(with_related(&[("a", a.checksum)])),
+            ),
+            ErrorCode::MissingObjects,
+        );
+        assert!(error.missing.is_empty(), "{case}: {error:?}");
+        assert!(error.message.contains("partial"), "{case}: {error:?}");
+        assert!(
+            error.message.contains(&a.checksum.to_string()),
+            "{case}: {error:?}"
+        );
+        assert_unchanged(&repo, &before);
+    }
+}
+
+/// Two attachments with one name are `protocol`.
+#[test]
+fn two_attachments_with_one_name_are_protocol() {
+    let tmp = TmpDir::new("sc-att-dup");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let a = attachment("att-a", &[]);
+    let b = attachment("att-b", &[]);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&a, &b]),
+            with_related(&[("x", a.checksum), ("x", b.checksum)]),
+        ),
+        ErrorCode::Protocol,
+    );
+    assert!(
+        error.message.contains("two entries have the name x"),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+}
+
+/// The attachments of an attachment are in the set of the server commit: a
+/// staged attachment of a staged attachment, a staged attachment of a held
+/// attachment, and a held attachment of a staged attachment.
+#[test]
+fn an_attachment_of_an_attachment_is_an_attachment_of_the_server_commit() {
+    let tmp = TmpDir::new("sc-att-deep");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = policy_allowing(&["c:**"]);
+
+    let below = attachment("below-1", &[]);
+    let above = attachment("above-1", &[("lib", &below.checksum)]);
+    committed(push_sc(
+        &repo,
+        &policy,
+        &with_commits(&[&above, &below]),
+        with_related(&[("a", above.checksum)]),
+    ));
+    assert!(holds(&repo, &below.checksum));
+
+    let below = attachment("below-2", &[]);
+    let above = attachment("above-2", &[("lib", &below.checksum)]);
+    hold(&repo, &[&above]);
+    committed(push_sc(
+        &repo,
+        &policy,
+        std::slice::from_ref(&below),
+        with_related(&[("a", above.checksum)]),
+    ));
+    assert!(holds(&repo, &below.checksum));
+
+    let below = attachment("below-3", &[]);
+    let above = attachment("above-3", &[("lib", &below.checksum)]);
+    hold(&repo, &[&below]);
+    committed(push_sc(
+        &repo,
+        &policy,
+        std::slice::from_ref(&above),
+        with_related(&[("a", above.checksum)]),
+    ));
+    assert!(holds(&repo, &above.checksum));
+}
+
+/// The completeness walk covers the tree of a staged attachment.
+#[test]
+fn the_tree_of_a_staged_attachment_is_walked() {
+    let tmp = TmpDir::new("sc-att-tree");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let dirtree = sha(b"an absent dirtree");
+    let bytes = Commit {
+        metadata: Value::Array(Vec::new()),
+        parent: None,
+        related: Vec::new(),
+        subject: "other tree".into(),
+        body: String::new(),
+        timestamp: TIMESTAMP,
+        root_dirtree: dirtree,
+        root_dirmeta: checksum(ROOT_DIRMETA),
+    }
+    .serialize()
+    .unwrap();
+    let a = Obj {
+        ty: ObjectType::Commit,
+        checksum: sha(&bytes),
+        encoding: Encoding::Raw,
+        bytes,
+    };
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&a]),
+            with_related(&[("a", a.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert_eq!(
+        error.missing,
+        vec![ostrya::ObjectName::new(dirtree, ObjectType::DirTree)]
+    );
+    assert_unchanged(&repo, &before);
+}
+
+/// The dict of a staged attachment merges with no signature. The dict of a
+/// held attachment drops with no merge. A dict for a held commit outside the
+/// attachments is `protocol`.
+#[test]
+fn the_dict_of_a_staged_attachment_merges_and_of_a_held_attachment_drops() {
+    let tmp = TmpDir::new("sc-att-dict");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let staged = attachment("staged", &[]);
+    let held = attachment("held", &[]);
+    let outside = attachment("outside", &[]);
+    hold(&repo, &[&held, &outside]);
+    let policy = ReceivePolicy {
+        signers: vec![server_signer(SERVER_SECRET_B64)],
+        ..policy_allowing(&["c:**"])
+    };
+    let sc = with_related(&[("s", staged.checksum), ("h", held.checksum)]);
+
+    let before = snapshot(&repo);
+    let error = refused(
+        push_request(
+            &repo,
+            &policy,
+            &["main"],
+            &with_commits(&[&staged]),
+            &[(outside.checksum, dict_of(&["k"], "outside"))],
+            request(sc.clone()),
+        ),
+        ErrorCode::Protocol,
+    );
+    assert!(error.message.contains("detached metadata"), "{error:?}");
+    assert_unchanged(&repo, &before);
+
+    let report = committed(push_request(
+        &repo,
+        &policy,
+        &["main"],
+        &with_commits(&[&staged]),
+        &[
+            (staged.checksum, dict_of(&["k"], "staged")),
+            (held.checksum, dict_of(&["k"], "held")),
+        ],
+        request(sc),
+    ));
+    let commit = new_commit(&report);
+    assert_eq!(
+        detached_keys(&repo, &staged.checksum),
+        Some(vec!["k".to_owned()])
+    );
+    assert_eq!(detached_keys(&repo, &held.checksum), None);
+    assert!(stored_signatures(&repo, &staged.checksum, ED25519_KEY).is_empty());
+    let (bytes, _) = load(&repo, &commit);
+    assert_eq!(
+        stored_signatures(&repo, &commit, ED25519_KEY),
+        vec![ed25519_signature(SERVER_SECRET_B64, &bytes)]
+    );
+}
+
+/// With `keep-detached-related=false`, the server drops `ostrya.related` from
+/// the dict of a staged attachment.
+#[test]
+fn keep_detached_related_false_filters_the_dict_of_a_staged_attachment() {
+    let tmp = TmpDir::new("sc-att-keep");
+    let repo = new_repo(
+        &tmp,
+        RepoMode::Archive,
+        "\n[ex-ostrya]\nkeep-detached-related=false\n",
+    );
+    let staged = attachment("staged", &[]);
+    let mut dict = ostrya::DictBuilder::new();
+    dict.insert_str("kept", "a");
+    dict.insert(
+        "ostrya.related",
+        Type::parse("a(say)").unwrap(),
+        Value::Array(vec![Value::Tuple(vec![
+            Value::Str("layer/base".into()),
+            Value::Bytes(staged.checksum.as_bytes().to_vec()),
+        ])]),
+    );
+    let dict = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict.build()).unwrap();
+    committed(push_request(
+        &repo,
+        &policy_allowing(&["c:**"]),
+        &["main"],
+        &with_commits(&[&staged]),
+        &[(staged.checksum, dict)],
+        request(with_related(&[("s", staged.checksum)])),
+    ));
+    assert_eq!(
+        detached_keys(&repo, &staged.checksum),
+        Some(vec!["kept".to_owned()])
+    );
+}
+
+/// The server signs the server commit alone. A staged attachment gets no
+/// server signature.
+#[test]
+fn a_staged_attachment_gets_no_server_signature() {
+    let tmp = TmpDir::new("sc-att-sign");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let staged = attachment("staged", &[]);
+    let policy = ReceivePolicy {
+        signers: vec![server_signer(SERVER_SECRET_B64)],
+        ..policy_allowing(&["c:**"])
+    };
+    let report = committed(push_sc(
+        &repo,
+        &policy,
+        &with_commits(&[&staged]),
+        with_related(&[("s", staged.checksum)]),
+    ));
+    let commit = new_commit(&report);
+    assert_eq!(stored_signatures(&repo, &commit, ED25519_KEY).len(), 1);
+    assert!(stored_signatures(&repo, &staged.checksum, ED25519_KEY).is_empty());
+    assert_eq!(detached_keys(&repo, &staged.checksum), None);
+}
+
+/// The publication removes the partial marker of a staged attachment.
+#[test]
+fn a_staged_attachment_loses_its_partial_marker() {
+    let tmp = TmpDir::new("sc-att-marker");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let staged = attachment("staged", &[]);
+    common::mark_partial(&repo, &staged.checksum);
+    committed(push_sc(
+        &repo,
+        &policy_allowing(&["c:**"]),
+        &with_commits(&[&staged]),
+        with_related(&[("s", staged.checksum)]),
+    ));
+    assert!(holds(&repo, &staged.checksum));
+    assert!(!marked_partial(&repo, &staged.checksum));
+}
+
+/// An entry of field 2 of a held attachment with a checksum that is not 32
+/// bytes is `internal`. The same entry in a staged attachment is `protocol`.
+#[test]
+fn a_defective_entry_of_a_held_attachment_is_internal() {
+    let tmp = TmpDir::new("sc-att-defect");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let short = [7u8; 31];
+    let held = build_commit(None, "held", Value::Array(Vec::new()), &[("x", &short)]);
+    hold(&repo, &[&held]);
+    let before = snapshot(&repo);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &tree_objects(),
+            with_related(&[("h", held.checksum)]),
+        ),
+        ErrorCode::Internal,
+    );
+    assert!(
+        error.message.contains(&held.checksum.to_string()),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+
+    let staged = build_commit(None, "staged", Value::Array(Vec::new()), &[("x", &short)]);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&staged]),
+            with_related(&[("s", staged.checksum)]),
+        ),
+        ErrorCode::Protocol,
+    );
+    assert!(
+        error.message.contains(&staged.checksum.to_string()),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+}
+
+// ---------------------------------------------------------------------------
 // The refusals before the update lock.
 // ---------------------------------------------------------------------------
 
@@ -1617,6 +2165,7 @@ mod tool {
             subject: parsed.subject,
             body: parsed.body,
             metadata,
+            related: Vec::new(),
             timestamp: Some(parsed.timestamp),
             orphan,
         }

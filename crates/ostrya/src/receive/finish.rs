@@ -8,9 +8,12 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use ostrya_core::{Checksum, Commit, ObjectName, ObjectType, Ref, Type, Value, to_bytes, validate};
+use ostrya_core::{
+    ArrayIter, Checksum, Commit, GvDecode, ObjectName, ObjectType, Ref, Type, Value, to_bytes,
+    validate,
+};
 
 use super::ancestry::{Parents, Walks};
 use super::hooks::{self, HookRefusal, HostEntry, ReceiveHooks, ReceiveRefUpdate, UpdatePlan};
@@ -167,7 +170,7 @@ struct Prepared<'a> {
 
 /// The detached-metadata edit of one commit of the session, planned before
 /// the update lock and checked again under it.
-struct Edit<'a> {
+pub(super) struct Edit<'a> {
     commit: Checksum,
     /// The commit bytes, the payload of its signatures. A commit that no
     /// update names gets no signature, and its payload is empty.
@@ -1102,19 +1105,72 @@ async fn read_commits(
                         None => return Ok(ReadCommit::Absent),
                     }
                 };
-                Ok(match Commit::parse(&bytes) {
+                if i < targets {
+                    return Ok(match Commit::parse(&bytes) {
+                        Err(e) => ReadCommit::Unparsable(e),
+                        Ok(commit) => ReadCommit::Target(bytes, commit),
+                    });
+                }
+                Ok(match parse_commit_links(&bytes) {
                     Err(e) => ReadCommit::Unparsable(e),
-                    Ok(commit) if i < targets => ReadCommit::Target(bytes, commit),
-                    Ok(commit) => ReadCommit::Other(
-                        (commit.root_dirtree, commit.root_dirmeta),
-                        commit.parent,
-                        commit.related,
-                    ),
+                    Ok(links) => ReadCommit::Other(links.root, links.parent, links.related),
                 })
             })
             .collect()
     })
     .await
+}
+
+/// The type `a{sv}` of the metadata dict of a commit.
+static METADATA_TYPE: LazyLock<Type> =
+    LazyLock::new(|| Type::parse("a{sv}").expect("valid signature"));
+
+/// A `(a{sv}aya(say)sstayay)` commit object, as its bytes hold it.
+type CommitView<'a> = (
+    &'a [u8],
+    &'a [u8],
+    ArrayIter<'a, (&'a str, &'a [u8])>,
+    &'a str,
+    &'a str,
+    u64,
+    &'a [u8],
+    &'a [u8],
+);
+
+/// The parent, field 2, and the root of a commit object, as
+/// [`parse_commit_links`] reads them.
+pub(super) struct CommitLinks {
+    /// The parent, or `None` for a root commit.
+    pub(super) parent: Option<Checksum>,
+    /// The entries of field 2, in the stored order, with no check of an
+    /// entry.
+    pub(super) related: Vec<(String, Vec<u8>)>,
+    /// The root dirtree and the root dirmeta.
+    pub(super) root: (Checksum, Checksum),
+}
+
+/// Parses the parent, field 2, and the root dirtree and root dirmeta of the
+/// commit object `data`.
+///
+/// The call accepts the input that [`Commit::parse`] accepts. For each input
+/// that [`Commit::parse`] refuses, it returns an error of the same kind. It
+/// checks the metadata dict with [`validate`], and builds no value tree of
+/// the dict.
+pub(super) fn parse_commit_links(data: &[u8]) -> ostrya_core::Result<CommitLinks> {
+    let (metadata, _, related, ..): CommitView = GvDecode::decode(data)?;
+    validate(&METADATA_TYPE, metadata)?;
+    let link = Commit::parse_link(data)?;
+    let related = related
+        .map(|item| {
+            item.map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
+                .map_err(ostrya_core::Error::from)
+        })
+        .collect::<ostrya_core::Result<Vec<_>>>()?;
+    Ok(CommitLinks {
+        parent: link.parent,
+        related,
+        root: (link.root_dirtree, link.root_dirmeta),
+    })
 }
 
 /// Returns the `missing-objects` failure for `missing`.
@@ -1211,7 +1267,7 @@ async fn check_attachments(
     // Each attachment, the commit that first names it, and the name of that
     // entry.
     let mut known = HashSet::new();
-    let mut named: Vec<(Checksum, Checksum, Cow<'_, str>)> = Vec::new();
+    let mut named: Vec<(Checksum, Option<Checksum>, Cow<'_, str>)> = Vec::new();
     for commit in naming {
         let Some(field) = fields.get(commit) else {
             continue;
@@ -1228,7 +1284,7 @@ async fn check_attachments(
         })?;
         for (name, attachment) in entries {
             if known.insert(attachment) {
-                named.push((attachment, *commit, Cow::Borrowed(name)));
+                named.push((attachment, Some(*commit), Cow::Borrowed(name)));
             }
         }
     }
@@ -1250,29 +1306,66 @@ async fn check_attachments(
     };
     named.extend(
         deep.into_iter()
-            .map(|(attachment, naming, name)| (attachment, naming, Cow::Owned(name))),
+            .map(|(attachment, naming, name)| (attachment, Some(naming), Cow::Owned(name))),
     );
+    check_attachment_states(
+        &named,
+        &states,
+        "the commits of the session and the held attachments below them name as attachments",
+    )
+}
+
+/// Checks the states of the attachments `named`, in order.
+///
+/// Each entry of `named` is an attachment, the commit that names it, and the
+/// name of the entry. The commit is `None` for an entry of a commit that the
+/// server writes. `states` holds the state of each held attachment. An
+/// attachment with no state passes.
+///
+/// - Each attachment is staged or held (`missing-objects`). The failure lists
+///   each absent attachment, in the order of `named`. `what` completes the
+///   phrase "objects that ..." of the message.
+/// - Each held attachment is complete (`missing-objects`, with no object
+///   listed). The first partial attachment in the order of `named` gives the
+///   message.
+pub(super) fn check_attachment_states(
+    named: &[(Checksum, Option<Checksum>, Cow<'_, str>)],
+    states: &HashMap<Checksum, HeldAttachment>,
+    what: &str,
+) -> Checked<()> {
     let mut absent = Missing::default();
-    for (attachment, ..) in &named {
+    for (attachment, ..) in named {
         if states.get(attachment) == Some(&HeldAttachment::Absent) {
             absent.add(ObjectName::new(*attachment, ObjectType::Commit));
         }
     }
     if absent.total > 0 {
-        return Err(missing_objects(
-            absent,
-            "the commits of the session and the held attachments below them name as attachments",
-        ));
+        return Err(missing_objects(absent, what));
     }
-    for (attachment, naming, name) in named {
-        if states.get(&attachment) == Some(&HeldAttachment::Partial) {
-            return Err(Failure::Wire(remote::Error::MissingObjects {
-                message: related::partial_attachment(naming, &name, &attachment).to_string(),
+    match partial_attachment_failure(named, states) {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
+}
+
+/// Returns the `missing-objects` failure, with no object listed, of the first
+/// attachment of `named` that `states` marks partial, or `None` if no
+/// attachment of `named` is partial.
+///
+/// `named` and `states` are as [`check_attachment_states`] states.
+pub(super) fn partial_attachment_failure(
+    named: &[(Checksum, Option<Checksum>, Cow<'_, str>)],
+    states: &HashMap<Checksum, HeldAttachment>,
+) -> Option<Failure> {
+    named
+        .iter()
+        .find(|(attachment, ..)| states.get(attachment) == Some(&HeldAttachment::Partial))
+        .map(|(attachment, naming, name)| {
+            Failure::Wire(remote::Error::MissingObjects {
+                message: related::partial_attachment(*naming, name, attachment).to_string(),
                 missing: Vec::new(),
-            }));
-        }
-    }
-    Ok(())
+            })
+        })
 }
 
 /// Reads the held attachments `held`, then the attachments below them, one
@@ -1787,6 +1880,44 @@ async fn filter_detached(
     .map_err(Failure::Internal)
 }
 
+/// Returns the detached-metadata edits of the dicts `commit_meta` of the
+/// staged attachments of a server commit.
+///
+/// The rule of `[ex-ostrya] keep-detached-related` applies to each dict, as
+/// [`filter_detached`] states. Each filtered dict then gets an edit that
+/// merges it into the stored dict of its commit, with no server signature.
+/// The call reads the stored dict of each commit with a filtered dict, in one
+/// trip to the blocking pool, and finds the size of each merged dict. A
+/// merged dict over the size limit is `limit-exceeded`. With no dict, the
+/// call reads nothing.
+pub(super) async fn attachment_edits(
+    repo: &Repo,
+    commit_meta: HashMap<Checksum, Vec<u8>>,
+) -> Checked<Vec<Edit<'static>>> {
+    if commit_meta.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commit_meta = commit_meta
+        .into_iter()
+        .map(|(commit, bytes)| (commit, Arc::new(bytes)))
+        .collect();
+    let incoming = filter_detached(repo, commit_meta).await?;
+    if incoming.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commits: Vec<Checksum> = incoming.keys().copied().collect();
+    let read = read_stored(repo, commits.clone()).await?;
+    let mut stored = commits.into_iter().zip(read).collect();
+    let edits = prepare_signatures(plan(&[], &[], &mut stored, incoming), true).await?;
+    if let Some((commit, size)) = edits
+        .iter()
+        .find_map(|edit| Some((edit.commit, edit.oversize?)))
+    {
+        return Err(oversize_failure(&commit, size));
+    }
+    Ok(edits)
+}
+
 /// Returns the detached-metadata edits of the session.
 ///
 /// A new commit gets an edit if it has a server key or a filtered incoming
@@ -1853,6 +1984,11 @@ async fn check_edit(
     if stored.is_none() && incoming.is_none() {
         return Ok(build.then(empty_dict));
     }
+    // With no stored dict, the edit checks nothing. With no build, it then
+    // returns no dict, so no trip to the blocking pool is needed.
+    if stored.is_none() && !build {
+        return Ok(None);
+    }
     ostrya_rt::unblock(move || -> Result<Option<Value>> {
         let incoming = incoming.as_deref().map(Vec::as_slice);
         let stored = stored.as_deref().map(Vec::as_slice);
@@ -1912,13 +2048,11 @@ fn size_over(
     written: Option<Value>,
     keep: &[String],
 ) -> Result<Option<u64>> {
-    let sources = (stored.map_or(0, <[u8]>::len) + incoming.map_or(0, <[u8]>::len)) as u64;
-    let bound = 16 * sources
-        + signatures
-            .iter()
-            .map(|(_, signature)| signature.len() as u64 + 8)
-            .sum::<u64>()
-        + 64 * SIGNATURE_KEYS.len() as u64;
+    let bound = size_bound(
+        stored.map_or(0, <[u8]>::len),
+        incoming.map_or(0, <[u8]>::len),
+        signatures.iter().map(|(_, signature)| signature.len()),
+    );
     if bound <= limit {
         return Ok(None);
     }
@@ -1936,11 +2070,30 @@ fn size_over(
     Ok((size > limit).then_some(size))
 }
 
+/// Returns the bound of [`size_over`] on the size of a written dict, from
+/// the sizes of the stored dict, of the incoming dict, and of each new
+/// signature.
+fn size_bound(stored: usize, incoming: usize, signatures: impl Iterator<Item = usize>) -> u64 {
+    16 * (stored + incoming) as u64
+        + signatures.map(|len| len as u64 + 8).sum::<u64>()
+        + 64 * SIGNATURE_KEYS.len() as u64
+}
+
 /// Calls [`size_over`] for `edit` on the blocking pool.
 ///
 /// The call uses `MAX_METADATA_SIZE`, the kept signatures, and the keys of the
-/// edit that keep a stored value.
+/// edit that keep a stored value. If the bound of [`size_over`] shows that
+/// the dict fits, the call returns `None` on the calling thread, with no trip
+/// to the blocking pool.
 async fn oversize(edit: &Edit<'_>, written: Option<Value>) -> Checked<Option<u64>> {
+    let bound = size_bound(
+        edit.stored.as_ref().map_or(0, |bytes| bytes.len()),
+        edit.incoming.as_ref().map_or(0, |bytes| bytes.len()),
+        edit.signatures.iter().map(|p| p.signature.len()),
+    );
+    if bound <= MAX_METADATA_SIZE {
+        return Ok(None);
+    }
     let stored = edit.stored.clone();
     let incoming = edit.incoming.clone();
     let keep = edit.keep.clone();
@@ -2382,7 +2535,11 @@ async fn add_host_entries<'a>(
 /// size again.
 ///
 /// Last, [`queue_edit`] queues each edit.
-async fn queue_detached(repo: &Repo, txn: &Transaction, edits: Vec<Edit<'_>>) -> Checked<()> {
+pub(super) async fn queue_detached(
+    repo: &Repo,
+    txn: &Transaction,
+    edits: Vec<Edit<'_>>,
+) -> Checked<()> {
     let stored = read_stored(repo, edits.iter().map(|e| e.commit).collect()).await?;
     for (mut edit, stored) in edits.into_iter().zip(stored) {
         if stored != edit.stored {

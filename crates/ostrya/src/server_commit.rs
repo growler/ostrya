@@ -37,6 +37,9 @@ pub(crate) struct CommitFields<'a> {
     /// The metadata entries of the client, each a key and the bytes of a `v`
     /// in normal form.
     pub(crate) metadata: &'a [(String, Vec<u8>)],
+    /// The attachments, field 2 of the commit, sorted by name in byte order
+    /// with no name two times. The caller sorts and checks the entries.
+    pub(crate) related: &'a [(String, Checksum)],
     /// The flag that makes a commit with no parent.
     pub(crate) orphan: bool,
 }
@@ -45,20 +48,28 @@ pub(crate) struct CommitFields<'a> {
 ///
 /// The parent is `tip`, or none with `orphan`. The metadata comes from
 /// [`server_commit_metadata`], with the names of `fields` as the ref
-/// binding, and `collection_id` as the collection binding. The commit has no
-/// related objects. The caller checked that a commit can hold each metadata
-/// value of `fields`.
+/// binding, and `collection_id` as the collection binding. Field 2 holds the
+/// attachments of `fields`, in their order. The caller checked that a commit
+/// can hold each metadata value of `fields`.
 pub(crate) fn commit_bytes(
     fields: &CommitFields<'_>,
     tip: Option<Checksum>,
     timestamp: u64,
     collection_id: Option<&str>,
 ) -> ostrya_core::Result<Vec<u8>> {
+    debug_assert!(
+        fields.related.windows(2).all(|w| w[0].0 < w[1].0),
+        "the attachments are sorted by name with no name two times"
+    );
     let metadata = server_commit_metadata(fields.metadata, &fields.refs, collection_id)?;
     Commit {
         metadata: Value::Array(Vec::new()),
         parent: if fields.orphan { None } else { tip },
-        related: Vec::new(),
+        related: fields
+            .related
+            .iter()
+            .map(|(name, commit)| (name.clone(), commit.as_bytes().to_vec()))
+            .collect(),
         subject: fields.subject.to_owned(),
         body: fields.body.to_owned(),
         timestamp,
@@ -238,11 +249,16 @@ mod tests {
     }
 
     /// The commit takes the tip as its parent, and none with `orphan`. The
-    /// bound names are the names of the fields, sorted.
+    /// bound names are the names of the fields, sorted. Field 2 holds the
+    /// attachments of the fields.
     #[test]
     fn the_commit_takes_the_tip_unless_orphan() {
         let tip = Checksum::from_bytes([7; 32]);
         let metadata = vec![entry("k", text("v"))];
+        let related = vec![
+            ("a".to_owned(), Checksum::from_bytes([3; 32])),
+            ("b".to_owned(), Checksum::from_bytes([4; 32])),
+        ];
         let mut fields = CommitFields {
             refs: vec!["main", "v1", "alias"],
             root_dirtree: Checksum::from_bytes([1; 32]),
@@ -250,6 +266,7 @@ mod tests {
             subject: "s",
             body: "b",
             metadata: &metadata,
+            related: &related,
             orphan: false,
         };
         let commit =
@@ -260,6 +277,10 @@ mod tests {
         assert_eq!(commit.ref_bindings(), ["alias", "main", "v1"]);
         assert_eq!(commit.collection_binding(), Some("org.a"));
         assert_eq!(commit.metadata.dict_get("k"), Some(&text("v")));
+        assert_eq!(
+            commit.related,
+            vec![("a".to_owned(), vec![3; 32]), ("b".to_owned(), vec![4; 32])]
+        );
         fields.orphan = true;
         let commit = Commit::parse(&commit_bytes(&fields, Some(tip), 42, None).unwrap()).unwrap();
         assert_eq!(commit.parent, None);

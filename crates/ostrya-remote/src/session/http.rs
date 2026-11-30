@@ -978,6 +978,7 @@ mod tests {
                 subject: String::new(),
                 body: String::new(),
                 metadata: Vec::new(),
+                related: Vec::new(),
                 timestamp: None,
                 orphan: false,
             }));

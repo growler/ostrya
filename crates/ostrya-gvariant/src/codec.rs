@@ -28,7 +28,7 @@ use crate::{Error, Result, Type, Value};
 /// - `String` and [`Slice`] implement [`GvType`] and [`GvEncode`].
 /// - [`ArrayIter`], [`Variant`], and [`VariantBytes`] implement all three
 ///   traits.
-/// - A tuple of 2 to 8 members implements each trait that all of its members
+/// - A tuple of 2 to 9 members implements each trait that all of its members
 ///   implement. A one-member tuple implements none of them.
 ///
 /// The ostree object structs in `ostrya-core` implement the traits. These
@@ -926,6 +926,7 @@ impl_tuple!(A 0, B 1, C 2, D 3 ; E 4);
 impl_tuple!(A 0, B 1, C 2, D 3, E 4 ; F 5);
 impl_tuple!(A 0, B 1, C 2, D 3, E 4, F 5 ; G 6);
 impl_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6 ; H 7);
+impl_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7 ; I 8);
 
 #[cfg(test)]
 mod tests {

@@ -14,7 +14,7 @@ use super::{
 use crate::error::{Error, ErrorCode, Result};
 
 /// The type of the `server-commit` value of a `Commit`.
-const SERVER_COMMIT_SIGNATURE: &str = "(sasas(ayay)ssa{sv}a{sv})";
+const SERVER_COMMIT_SIGNATURE: &str = "(sasas(ayay)ssa{sv}a(say)a{sv})";
 
 fn parse(signature: &str) -> Type {
     Type::parse(signature).expect("valid signature")
@@ -211,7 +211,7 @@ pub struct CommitRequest {
 /// A commit that the server makes from a tree and the fields that the client
 /// sends, the value of the `server-commit` key of a `Commit`.
 ///
-/// The value has the type `(sasas(ayay)ssa{sv}a{sv})`. Its members hold the
+/// The value has the type `(sasas(ayay)ssa{sv}a(say)a{sv})`. Its members hold the
 /// fields in the order of this struct. The root dirtree and the root dirmeta
 /// make one `(ayay)` member. [`timestamp`](Self::timestamp) and
 /// [`orphan`](Self::orphan) are keys of the last member, a dict of options.
@@ -256,6 +256,16 @@ pub struct ServerCommit {
     /// occurs two times. The decoder and the encoder check the bytes of each
     /// entry and build no value tree.
     pub metadata: Vec<(String, Vec<u8>)>,
+    /// The attachments of the commit, in the order of the client: field 2 of
+    /// the commit.
+    ///
+    /// Each entry is a name and the checksum of a commit. The member has the
+    /// type `a(say)`, with the 32 bytes of each checksum. The encoder and the
+    /// decoder refuse an entry with an empty name. The decoder refuses a
+    /// checksum that is not 32 bytes. Both keep two entries with one name, and
+    /// the server refuses them. The server writes the entries sorted by name
+    /// in byte order.
+    pub related: Vec<(String, Checksum)>,
     /// The commit time in seconds since the Unix epoch, UTC, under the key
     /// `timestamp`.
     ///
@@ -606,6 +616,7 @@ impl Message {
     ///   that does not match its expected commit
     /// - the value under `server-commit` of a `Commit`, or under `timestamp`
     ///   or `orphan` of its options, has the wrong type
+    /// - an attachment of a server commit has an empty name
     /// - an `Error` message has an unknown code, has one of the keys `ref`
     ///   and `current` alone, or has the code `ref-mismatch` with neither
     /// - a `GetReply` whose `found` is `false` has a length
@@ -945,8 +956,9 @@ fn encode_commit_parts(
 
 /// Returns the bytes of the `server-commit` value of a `Commit`.
 ///
-/// The bytes of each metadata entry must be a `v` in normal form, else the
-/// call returns [`Error::Protocol`].
+/// The bytes of each metadata entry must be a `v` in normal form, and each
+/// attachment must have a name that is not empty, else the call returns
+/// [`Error::Protocol`].
 fn server_commit_bytes(sc: &ServerCommit) -> Result<Vec<u8>> {
     let tags: Vec<&str> = sc.tags.iter().map(String::as_str).collect();
     let bind_refs: Vec<&str> = sc.bind_refs.iter().map(String::as_str).collect();
@@ -959,6 +971,9 @@ fn server_commit_bytes(sc: &ServerCommit) -> Result<Vec<u8>> {
             Ok((key.as_str(), VariantSlice { inner: value }))
         })
         .collect::<Result<Vec<_>>>()?;
+    if sc.related.iter().any(|(name, _)| name.is_empty()) {
+        return Err(protocol("encode: an attachment has an empty name"));
+    }
     let mut opts = Vec::new();
     if let Some(timestamp) = sc.timestamp {
         opts.push((
@@ -977,12 +992,13 @@ fn server_commit_bytes(sc: &ServerCommit) -> Result<Vec<u8>> {
         sc.subject.as_str(),
         sc.body.as_str(),
         Slice(&metadata),
+        Slice(&sc.related),
         Slice(&dict_entries(&opts)),
     ))
     .map_err(encode_error)
 }
 
-/// A `(sasas(ayay)ssa{sv}a{sv})` server commit, as the body holds it.
+/// A `(sasas(ayay)ssa{sv}a(say)a{sv})` server commit, as the body holds it.
 type ServerCommitView<'a> = (
     &'a str,
     ArrayIter<'a, &'a str>,
@@ -991,6 +1007,7 @@ type ServerCommitView<'a> = (
     &'a str,
     &'a str,
     ArrayIter<'a, (&'a str, VariantSlice<'a>)>,
+    ArrayIter<'a, (&'a str, &'a [u8])>,
     Dict<'a>,
 );
 
@@ -998,9 +1015,10 @@ type ServerCommitView<'a> = (
 ///
 /// The decoder checks that the bytes of each entry of the metadata dict are
 /// a `v` in normal form, and keeps the bytes, in order, also a key that occurs
-/// two times. It builds no value tree.
+/// two times. It builds no value tree. It keeps the attachments in order, also
+/// two entries with one name.
 fn decode_server_commit(
-    (branch, tags, bind_refs, (dirtree, dirmeta), subject, body, metadata, opts): ServerCommitView,
+    (branch, tags, bind_refs, (dirtree, dirmeta), subject, body, metadata, related, opts): ServerCommitView,
 ) -> Result<ServerCommit> {
     let [timestamp, orphan] = dict(opts, ["timestamp", "orphan"])?;
     let timestamp = field(timestamp, "timestamp", &Type::U64)?;
@@ -1009,6 +1027,19 @@ fn decode_server_commit(
         ostrya_gvariant::validate(&Type::Variant, value.inner).map_err(malformed)?;
         Ok((key.to_owned(), value.inner.to_vec()))
     })?;
+    // The list grows with each entry. An element of a hostile body can take
+    // a few bytes, so a capacity from the count of the elements can be many
+    // times the size of the frame.
+    let mut attachments = Vec::new();
+    for entry in related {
+        let (name, sum) = entry.map_err(malformed)?;
+        if name.is_empty() {
+            return Err(protocol(
+                "an attachment of a server commit has an empty name",
+            ));
+        }
+        attachments.push((name.to_owned(), checksum(sum)?));
+    }
     Ok(ServerCommit {
         branch: branch.to_owned(),
         tags: collect(tags, |t| Ok(t.to_owned()))?,
@@ -1018,6 +1049,7 @@ fn decode_server_commit(
         subject: subject.to_owned(),
         body: body.to_owned(),
         metadata,
+        related: attachments,
         timestamp,
         orphan,
     })

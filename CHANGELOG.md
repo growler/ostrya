@@ -269,6 +269,27 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `PullSession::fetch_summary` and `PullSession::fetch_refs` read a 403 and
   a 410 over HTTP as an absent file, and give `None`. The release before it
   gave `Error::Fetch` with the status.
+- Breaking: `ostrya_remote::proto::ServerCommit` and `ReceiveServerCommit`
+  have the field `related`: the attachments of the server commit, each a
+  name and a commit checksum. Field 2 of the new commit holds them.
+  `ReceiveHooks::before_server_commit` gets them sorted by name.
+- Breaking: the value of `server-commit` in a `Commit` message has the new
+  member `a(say)`, the attachments, before the options dict. Its type is
+  `(sasas(ayay)ssa{sv}a(say)a{sv})`. A server of 0.16.0 refuses a server
+  commit of this release with `protocol`, and a server of this release
+  refuses a server commit of 0.16.0 with `protocol`. The encoder and the
+  decoder refuse an attachment with an empty name with `Error::Protocol`.
+- The receive accepts a server commit with attachments. The server writes
+  field 2 of the client sorted by name in byte order, and refuses two
+  entries with one name with `protocol`. A session with a server commit
+  can stage each commit of the full set of attachments of the server
+  commit, and send the detached metadata of each such commit. The server
+  checks the full set by the rules of the attachments of a mirror push. It
+  merges the dict of a staged attachment with no signature, under
+  `[ex-ostrya] keep-detached-related`, and drops the dict of a held
+  attachment. It signs the server commit alone.
+- A tuple of 9 members implements `GvType`, `GvEncode`, and `GvDecode` of
+  `ostrya-gvariant`, as a tuple of 2 to 8 members does.
 
 ### CLI
 

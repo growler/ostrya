@@ -977,6 +977,7 @@ fn a_server_commit_through_the_endpoint() {
                 subject: subject.into(),
                 body: String::new(),
                 metadata: Vec::new(),
+                related: Vec::new(),
                 timestamp: Some(1_700_000_000),
                 orphan: false,
             })),

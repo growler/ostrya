@@ -373,6 +373,7 @@ fn server_commit(
         subject,
         body,
         metadata,
+        related: Vec::new(),
         timestamp: Some(opts.timestamp.unwrap_or(timestamp)),
         orphan: opts.orphan,
     }

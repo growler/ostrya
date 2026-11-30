@@ -796,10 +796,16 @@ pub(crate) fn held_attachment_blocking<T>(
 
 /// Returns the error for the attachment `name` of `commit`, which names the
 /// commit `attachment` that the repository marks partial.
+///
+/// `commit` is `None` for a commit that is not written yet.
 #[cfg_attr(not(any(feature = "push", feature = "receive")), allow(dead_code))]
-pub(crate) fn partial_attachment(commit: Checksum, name: &str, attachment: &Checksum) -> Error {
+pub(crate) fn partial_attachment(
+    commit: Option<Checksum>,
+    name: &str,
+    attachment: &Checksum,
+) -> Error {
     Error::InvalidRelations {
-        commit: Some(commit),
+        commit,
         field: RelationField::Attachments,
         reason: attachment_reason(name, attachment, PARTIAL_REASON),
     }

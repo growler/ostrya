@@ -304,28 +304,50 @@ impl Repo {
     ///    passes the refspec rule and has no `:`. Then the form of the message
     ///    (`protocol`): no update, no `force`, the branch and each tag are refs
     ///    of `Hello`, no ref occurs two times among them, the branch and each
-    ///    tag are in one namespace, and a commit can hold each metadata value
-    ///    within the depth limit of 128 levels of containers.
+    ///    tag are in one namespace, a commit can hold each metadata value
+    ///    within the depth limit of 128 levels of containers, and no two
+    ///    attachments have one name.
     /// 2. The size of `CommitReply` (`limit-exceeded`).
-    /// 3. The session holds no detached metadata and staged no commit object
-    ///    (`protocol`).
+    /// 3. The session reads the full set of attachments: the attachments that
+    ///    field 2 of the server commit names, then the attachments that field
+    ///    2 of each of these names, one level at a time. It reads field 2 of a
+    ///    staged commit, and of a held commit with no partial marker. A staged
+    ///    commit of the set that does not parse, or that has a defective entry
+    ///    in field 2, is `protocol`. A defective entry in field 2 of a held
+    ///    commit of the set is `internal`. Then each detached metadata dict is
+    ///    for a staged or a held commit of the set, and each staged commit is
+    ///    in the set (`protocol`). If one of these two checks fails and the
+    ///    repository marks a held commit of the set partial, the failure is
+    ///    `missing-objects` for that commit, as in check 6.
     /// 4. The rights (`ref-denied`), each in the namespace of its ref: the
     ///    branch needs `c`, and each tag needs `t` or `w`. A branch or a tag
     ///    `ostree-metadata` in the local refs of a repository with a
     ///    collection id is refused.
-    /// 5. The tree of the commit is complete (`missing-objects`).
+    /// 5. The tree of the commit and the tree of each staged commit of the set
+    ///    are complete (`missing-objects`).
+    /// 6. Each commit of the set is staged or held (`missing-objects`, with
+    ///    each absent commit listed in level order), and each held commit of
+    ///    the set is complete (`missing-objects`, with no object listed).
     ///
     /// The bindings and the signature verification of the policy do not
-    /// apply. Under the update lock, the session reads the branch and the
-    /// tags, with the checks of the ref paths above. `orphan` on a branch that
-    /// is present needs `d` (`non-fast-forward`), and a tag that is present is
+    /// apply. The session drops the dict of a held commit of the set with no
+    /// merge. The dict of a staged commit of the set merges into its stored
+    /// dict with no signature, after the rule of `[ex-ostrya]
+    /// keep-detached-related`. A merged dict over the size limit is
+    /// `limit-exceeded`, before the hook of the host.
+    ///
+    /// Under the update lock, the session reads the branch and the tags, with
+    /// the checks of the ref paths above. `orphan` on a branch that is present
+    /// needs `d` (`non-fast-forward`), and a tag that is present is
     /// `ref-mismatch`. Then the session builds the commit. Its parent is the
     /// commit of the branch, or none with `orphan` or for an absent branch.
-    /// Its timestamp is the value of the client, else the system clock. The
-    /// session signs the commit with each server key of the policy, moves the
-    /// branch, and creates each tag, in one transaction commit. A bound name
-    /// gets no ref. `docs/format-reference.md`, "Server commit", states the
-    /// metadata of the commit.
+    /// Field 2 holds the attachments of the client, sorted by name in byte
+    /// order. Its timestamp is the value of the client, else the system
+    /// clock. The session signs the commit with each server key of the
+    /// policy, and signs no attachment. It moves the branch, and creates each
+    /// tag, in one transaction commit. A bound name gets no ref.
+    /// `docs/format-reference.md`, "Server commit", states the metadata of
+    /// the commit.
     ///
     /// # After the transaction commit
     ///

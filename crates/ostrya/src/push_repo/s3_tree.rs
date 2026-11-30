@@ -292,6 +292,7 @@ impl BucketRepo {
             subject: &sc.subject,
             body: &sc.body,
             metadata: &sc.metadata,
+            related: &[],
             orphan: sc.orphan,
         };
         let bytes = commit_bytes(&fields, tip, timestamp, binding)?;

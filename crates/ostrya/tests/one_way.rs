@@ -732,6 +732,7 @@ fn a_server_commit_is_protocol() {
             subject: String::new(),
             body: String::new(),
             metadata: Vec::new(),
+            related: Vec::new(),
             timestamp: None,
             orphan: false,
         })),

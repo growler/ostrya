@@ -955,6 +955,7 @@ impl PushSession {
     ///   the refs of one collection.
     /// - [`Error::Protocol`] if the bytes of a metadata entry of `sc` are not
     ///   a `v` in normal form.
+    /// - [`Error::Protocol`] if an attachment of `sc` has an empty name.
     /// - [`Error::InvalidInput`] if a commit cannot hold a metadata value of
     ///   `sc`. A commit holds 128 levels of containers, counted from its
     ///   metadata dict, so the value can hold two levels fewer than a `v`.

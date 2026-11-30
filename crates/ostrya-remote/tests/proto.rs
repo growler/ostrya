@@ -1728,7 +1728,7 @@ fn get_ref_shows_the_buffered_bytes() {
 }
 
 /// A server commit with the branch `m`, no tag, no bound name, the root
-/// `ck(0)`, no subject, no body, no metadata, and no option.
+/// `ck(0)`, no subject, no body, no metadata, no attachment, and no option.
 fn minimal_server_commit() -> ServerCommit {
     ServerCommit {
         branch: "m".into(),
@@ -1739,13 +1739,15 @@ fn minimal_server_commit() -> ServerCommit {
         subject: String::new(),
         body: String::new(),
         metadata: Vec::new(),
+        related: Vec::new(),
         timestamp: None,
         orphan: false,
     }
 }
 
 /// A server commit with tags, bound names, metadata with a key that occurs
-/// two times and a value that is not a string, a timestamp, and `orphan`.
+/// two times and a value that is not a string, two attachments that are not
+/// in name order, a timestamp, and `orphan`.
 fn full_server_commit() -> ServerCommit {
     ServerCommit {
         branch: "os/main".into(),
@@ -1764,6 +1766,7 @@ fn full_server_commit() -> ServerCommit {
                 variant(ty("as"), Value::Array(vec![st("a"), st("b")])),
             ),
         ],
+        related: vec![("b".into(), ck(3)), ("a".into(), ck(4))],
         timestamp: Some(1_700_000_000),
         orphan: true,
     }
@@ -1795,12 +1798,21 @@ fn server_commit_request(sc: ServerCommit) -> Message {
 }
 
 /// The type of the `server-commit` value.
-const SERVER_COMMIT: &str = "(sasas(ayay)ssa{sv}a{sv})";
+const SERVER_COMMIT: &str = "(sasas(ayay)ssa{sv}a(say)a{sv})";
+
+/// The type of the `server-commit` value with no list of attachments.
+const SERVER_COMMIT_NO_RELATED: &str = "(sasas(ayay)ssa{sv}a{sv})";
 
 /// A `server-commit` value with the branch `m`, no tag, no bound name, the
-/// root pair `(dirtree, dirmeta)`, no subject, no body, and the dicts
-/// `metadata` and `options`.
-fn server_commit_value(dirtree: Value, dirmeta: Value, metadata: Value, options: Value) -> Value {
+/// root pair `(dirtree, dirmeta)`, no subject, no body, the dict `metadata`,
+/// the list `related`, and the dict `options`.
+fn server_commit_value(
+    dirtree: Value,
+    dirmeta: Value,
+    metadata: Value,
+    related: Value,
+    options: Value,
+) -> Value {
     t(vec![
         st("m"),
         Value::Array(vec![]),
@@ -1809,8 +1821,14 @@ fn server_commit_value(dirtree: Value, dirmeta: Value, metadata: Value, options:
         st(""),
         st(""),
         metadata,
+        related,
         options,
     ])
+}
+
+/// An entry of the list of attachments: the name and the checksum bytes.
+fn attachment(name: &str, checksum: Value) -> Value {
+    t(vec![st(name), checksum])
 }
 
 /// A `Commit` body with no update and the dict `entries`.
@@ -1823,33 +1841,33 @@ fn server_commit_body(entries: Vec<Value>) -> Vec<u8> {
 
 /// The bytes of a `Commit` with the minimal server commit.
 ///
-/// The value `(sasas(ayay)ssa{sv}a{sv})` has these bytes:
+/// The value `(sasas(ayay)ssa{sv}a(say)a{sv})` has these bytes:
 ///
 /// - the branch `m\0`
 /// - two empty string arrays of 0 bytes
 /// - the root pair: two checksums of 32 bytes and the framing offset of the
 ///   end of the first one, 32
 /// - two empty strings, each the one byte `0`
-/// - 3 bytes of padding to the alignment 8 of the dicts, and two empty dicts
-///   of 0 bytes
-/// - the framing offsets of the ends of the first seven members, in reverse
-///   order: 72, 69, 68, 67, 2, 2, and 2
+/// - 3 bytes of padding to the alignment 8 of the dicts, an empty dict, an
+///   empty list of attachments, and an empty dict, each of 0 bytes
+/// - the framing offsets of the ends of the first eight members, in reverse
+///   order: 72, 72, 69, 68, 67, 2, 2, and 2
 ///
-/// The value is 79 bytes. The dict entry holds the key `server-commit\0`
-/// (14 bytes), 2 bytes of padding, the value, a zero separator, the type (25
+/// The value is 80 bytes. The dict entry holds the key `server-commit\0`
+/// (14 bytes), 2 bytes of padding, the value, a zero separator, the type (31
 /// bytes), and the framing offset of the end of the key, 14. The array of one
-/// entry of 122 bytes adds the offset of the end of the entry, 122. The empty
+/// entry of 129 bytes adds the offset of the end of the entry, 129. The empty
 /// update list comes first, so the body ends with its framing offset, 0.
 #[test]
 fn a_server_commit_has_golden_bytes() {
-    let mut expected = hex("00 00 00 7d 08");
+    let mut expected = hex("00 00 00 84 08");
     expected.extend(b"server-commit\0");
     expected.extend(hex("00 00 6d 00"));
     expected.extend(ck_bytes(0));
     expected.extend(ck_bytes(0));
-    expected.extend(hex("20 00 00 00 00 00 48 45 44 43 02 02 02 00"));
+    expected.extend(hex("20 00 00 00 00 00 48 48 45 44 43 02 02 02 00"));
     expected.extend(SERVER_COMMIT.as_bytes());
-    expected.extend(hex("0e 7a 00"));
+    expected.extend(hex("0e 81 00"));
     golden(server_commit_request(minimal_server_commit()), expected);
     // A `Commit` with no server commit writes no key.
     golden(
@@ -1870,6 +1888,7 @@ fn a_server_commit_has_golden_bytes() {
 fn a_server_commit_decodes_strictly() {
     let good = || Value::Bytes(ck_bytes(0));
     let none = || opts(&[]);
+    let empty = || Value::Array(vec![]);
     let read = |value: Value, sig: &str| {
         read_one(&frame(
             8,
@@ -1877,7 +1896,7 @@ fn a_server_commit_decodes_strictly() {
         ))
     };
     let valid = read(
-        server_commit_value(good(), good(), none(), none()),
+        server_commit_value(good(), good(), none(), empty(), none()),
         SERVER_COMMIT,
     );
     assert_eq!(
@@ -1888,11 +1907,11 @@ fn a_server_commit_decodes_strictly() {
     for len in [0, 31, 33] {
         let bad = || bytes_value(len);
         assert_protocol(read(
-            server_commit_value(bad(), good(), none(), none()),
+            server_commit_value(bad(), good(), none(), empty(), none()),
             SERVER_COMMIT,
         ));
         assert_protocol(read(
-            server_commit_value(good(), bad(), none(), none()),
+            server_commit_value(good(), bad(), none(), empty(), none()),
             SERVER_COMMIT,
         ));
     }
@@ -1905,14 +1924,14 @@ fn a_server_commit_decodes_strictly() {
         options("orphan", "u", Value::U32(1)),
     ] {
         assert_protocol(read(
-            server_commit_value(good(), good(), none(), bad),
+            server_commit_value(good(), good(), none(), empty(), bad),
             SERVER_COMMIT,
         ));
     }
 
     let ignored = options("zz-unknown", "u", Value::U32(1));
     let got = read(
-        server_commit_value(good(), good(), none(), ignored),
+        server_commit_value(good(), good(), none(), empty(), ignored),
         SERVER_COMMIT,
     );
     assert_eq!(
@@ -1931,7 +1950,7 @@ fn a_server_commit_decodes_strictly() {
         ("orphan", "b", Value::Bool(false)),
     ]);
     let got = read(
-        server_commit_value(good(), good(), metadata, options),
+        server_commit_value(good(), good(), metadata, empty(), options),
         SERVER_COMMIT,
     );
     let expected = ServerCommit {
@@ -1952,7 +1971,7 @@ fn a_server_commit_decodes_strictly() {
     let mut body = server_commit_body(vec![entry(
         "server-commit",
         SERVER_COMMIT,
-        server_commit_value(good(), good(), metadata, none()),
+        server_commit_value(good(), good(), metadata, empty(), none()),
     )]);
     let at = body.windows(3).position(|w| w == b"\x01\0b").unwrap();
     body[at] = 2;
@@ -1967,6 +1986,75 @@ fn a_server_commit_decodes_strictly() {
         assert_protocol(block_on(w.write_message(&server_commit_request(sc))));
         assert!(w.into_inner().is_empty());
     }
+}
+
+/// Decodes a `Commit` whose `server-commit` value is `value` of the type
+/// `sig`.
+fn read_server_commit(value: Value, sig: &str) -> Result<Option<Message>, Error> {
+    read_one(&frame(
+        8,
+        &server_commit_body(vec![entry("server-commit", sig, value)]),
+    ))
+}
+
+/// A `server-commit` value of the type with no list of attachments is
+/// `Error::Protocol`.
+#[test]
+fn a_server_commit_with_no_list_of_attachments_is_protocol() {
+    let good = || Value::Bytes(ck_bytes(0));
+    let value = t(vec![
+        st("m"),
+        Value::Array(vec![]),
+        Value::Array(vec![]),
+        t(vec![good(), good()]),
+        st(""),
+        st(""),
+        opts(&[]),
+        opts(&[]),
+    ]);
+    assert_protocol(read_server_commit(value, SERVER_COMMIT_NO_RELATED));
+}
+
+/// The decoder keeps the attachments of a server commit in the order of the
+/// client, also two entries with one name. An entry with an empty name or
+/// with a checksum that is not 32 bytes is `Error::Protocol`. The encoder
+/// refuses an entry with an empty name and writes nothing.
+#[test]
+fn a_server_commit_attachment_decodes_strictly() {
+    let good = || Value::Bytes(ck_bytes(0));
+    let none = || opts(&[]);
+    let read = |related: Vec<Value>| {
+        read_server_commit(
+            server_commit_value(good(), good(), none(), Value::Array(related), none()),
+            SERVER_COMMIT,
+        )
+    };
+    let sum = |n: u8| Value::Bytes(ck_bytes(n));
+
+    let got = read(vec![attachment("z", sum(5)), attachment("a", sum(6))]);
+    let expected = ServerCommit {
+        related: vec![("z".into(), ck(5)), ("a".into(), ck(6))],
+        ..minimal_server_commit()
+    };
+    assert_eq!(got.unwrap(), Some(server_commit_request(expected)));
+
+    let got = read(vec![attachment("a", sum(5)), attachment("a", sum(6))]);
+    let expected = ServerCommit {
+        related: vec![("a".into(), ck(5)), ("a".into(), ck(6))],
+        ..minimal_server_commit()
+    };
+    assert_eq!(got.unwrap(), Some(server_commit_request(expected)));
+
+    assert_protocol(read(vec![attachment("a", sum(5)), attachment("", sum(6))]));
+    for len in [0, 31, 33] {
+        assert_protocol(read(vec![attachment("a", bytes_value(len))]));
+    }
+
+    let mut sc = minimal_server_commit();
+    sc.related.push((String::new(), ck(5)));
+    let mut w = FrameWriter::new(Vec::new());
+    assert_protocol(block_on(w.write_message(&server_commit_request(sc))));
+    assert!(w.into_inner().is_empty());
 }
 
 /// The depth of a metadata value counts from its `v`, not from the start of

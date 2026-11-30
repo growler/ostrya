@@ -2,26 +2,32 @@
 //! from a tree and the fields that the client sends.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use ostrya_core::{Checksum, ObjectType, Ref, Type, validate};
 
 use super::finish::{
-    Checked, Named, check_anchor, check_ref_paths, commit_ref, missing_objects, protocol, publish,
-    report, sign_server_commit,
+    Checked, Named, attachment_edits, check_anchor, check_attachment_states, check_ref_paths,
+    commit_ref, missing_objects, parse_commit_links, partial_attachment_failure, protocol, publish,
+    queue_detached, report, sign_server_commit,
 };
 use super::hooks::{self, HookRefusal, ReceiveHooks, ReceiveServerCommit};
 use super::policy::SessionPolicy;
 use super::session::{Failure, ReceiveCommit, ReceiveRefOutcome};
 use super::walk;
+use crate::MAX_METADATA_SIZE;
 use crate::error::Error;
+use crate::related::{self, HeldAttachment, RelationField};
 use crate::remote::proto::{CommitRequest, MAX_FRAME, Message, ServerCommit};
 use crate::remote::{self, RefOutcome};
 use crate::repo::Repo;
+use crate::repo_fs::RepoDir;
 use crate::server_commit::{CommitFields, clock, commit_bytes};
 use crate::summary::OSTREE_METADATA_REF;
 use crate::transaction::Transaction;
+use crate::write::flat_name;
 
 /// The type of a `v` at the depth of a metadata value in a commit.
 ///
@@ -49,29 +55,47 @@ static VALUE_IN_COMMIT: LazyLock<Type> =
 ///    64 lowercase hex characters. Each bound name is a valid ref name with
 ///    no `:` (`invalid-ref`). The message holds no ref update and no
 ///    `force`, the branch and each tag are refs of `Hello`, no ref occurs two
-///    times among them, the branch and each tag are in one namespace, and a
+///    times among them, the branch and each tag are in one namespace, a
 ///    commit can hold each metadata value within the depth limit of 128
-///    levels of containers (`protocol`).
+///    levels of containers, and no two attachments have one name
+///    (`protocol`).
 /// 2. The `CommitReply` fits in a frame of [`MAX_FRAME`], with an old commit
 ///    on the branch (`limit-exceeded`).
-/// 3. The session holds no detached metadata dict and staged no commit
-///    object (`protocol`).
+/// 3. The function reads the full set of attachments: the attachments that
+///    field 2 of the server commit names, then the attachments that field 2
+///    of each of these names, one level at a time, as [`attachment_set`]
+///    states. A staged commit of the set that does not parse, or that has a
+///    defective entry in field 2, is `protocol`. A defective entry in field 2
+///    of a held commit of the set is `internal`. Then each detached metadata
+///    dict is for a staged or a held commit of the set, and each staged commit
+///    is in the set (`protocol`), as [`check_session_objects`] states. If one
+///    of these two checks fails and the repository marks a held commit of the
+///    set partial, the failure is `missing-objects` for that commit, as in
+///    step 6.
 /// 4. No ref is the local collection anchor ref of a repository with a
 ///    collection id, and `policy` gives the rule of the server commit, with
 ///    the rights of each ref in its namespace (`ref-denied`).
-/// 5. The tree of the commit is complete (`missing-objects`).
+/// 5. The tree of the commit and the tree of each staged commit of the set
+///    are complete (`missing-objects`).
+/// 6. Each commit of the set is staged or held (`missing-objects`, with each
+///    absent commit listed in level order), and each held commit of the set
+///    is complete (`missing-objects`, with no object listed).
 ///
-/// The bindings and the signature verification of a commit that the client
-/// built do not apply.
+/// With an empty field 2, steps 3 and 6 read nothing. The bindings and the
+/// signature verification of a commit that the client built do not apply.
 ///
 /// # Hooks
 ///
-/// After the checks, the staged objects become durable. If `hooks` are given,
-/// [`ReceiveHooks::before_server_commit`] runs next with the server commit
-/// and the canonical name of its branch and of each tag. If the hook
-/// refuses, the session ends with the code of the refusal. The default method
-/// of the trait refuses with `ref-denied`, so a host without the method
-/// refuses each server commit at this step.
+/// After the checks, the staged objects become durable. At the same time, if
+/// `[ex-ostrya] keep-detached-related` of the repository is `false`, this
+/// function drops `ostrya.related` from the dict of each staged commit of the
+/// set, and plans the merge of that dict with no signature. A merged dict
+/// over the size limit is `limit-exceeded`, before the hook. If `hooks` are
+/// given, [`ReceiveHooks::before_server_commit`] runs next with the server
+/// commit, the canonical name of its branch and of each tag, and the sorted
+/// attachments. If the hook refuses, the session ends with the code of the
+/// refusal. The default method of the trait refuses with `ref-denied`, so a
+/// host without the method refuses each server commit at this step.
 ///
 /// If a failure occurs after the hook, the carried value drops once. If the
 /// update lock is held, it drops after the release of the lock.
@@ -79,9 +103,11 @@ static VALUE_IN_COMMIT: LazyLock<Type> =
 ///
 /// # Under the update lock
 ///
-/// Then this function takes the update lock and reads the refs. The checks of
-/// the ref paths of [`finish`](super::finish::finish) apply, with a write to
-/// each ref. The branch comes first, then each tag in order:
+/// Then this function takes the update lock and reads the refs. At the same
+/// time, it reads the stored dict of each planned merge again and queues the
+/// merge in the transaction. The checks of the ref paths of
+/// [`finish`](super::finish::finish) apply, with a write to each ref. The
+/// branch comes first, then each tag in order:
 ///
 /// - `orphan` on a branch that is present needs `d` on the branch
 ///   (`non-fast-forward`).
@@ -94,13 +120,18 @@ static VALUE_IN_COMMIT: LazyLock<Type> =
 /// tag without the `@ID:` part, and each bound name. The
 /// `ostree.collection-binding` is the id of the namespace of the branch: the
 /// collection id of the repository for a local ref, with no key in a
-/// repository with no collection id. Its timestamp is the value of the
-/// client, else the system clock. The server keys of the rule sign the
-/// commit. The branch moves to the commit, and each tag is created at the
-/// commit. A bound name gets no ref. A failure of the build is `internal`.
+/// repository with no collection id. Field 2 holds the attachments of the
+/// client, sorted by name in byte order. Its timestamp is the value of the
+/// client, else the system clock. Before the build, if a stored dict of a
+/// planned merge changed after the plan, a merged dict over the size limit
+/// is `limit-exceeded`. The server keys of the rule sign the commit, and no
+/// other commit. The branch moves to the commit, and each tag is created at
+/// the commit. A bound name gets no ref. A failure of the build is
+/// `internal`.
 ///
-/// The steps of [`publish`] follow. The report holds the outcome of the
-/// branch, then the outcome of each tag.
+/// The steps of [`publish`] follow. The commits of the session are the new
+/// commit and each staged commit of the set. The report holds the outcome of
+/// the branch, then the outcome of each tag.
 ///
 /// # After the update lock
 ///
@@ -115,7 +146,7 @@ pub(super) async fn finish(
     hooks: Option<&dyn ReceiveHooks>,
     txn: Transaction,
     named: Named<'_>,
-    commit_meta: HashMap<Checksum, Vec<u8>>,
+    mut commit_meta: HashMap<Checksum, Vec<u8>>,
     request: CommitRequest,
 ) -> Checked<ReceiveCommit> {
     let CommitRequest {
@@ -123,15 +154,20 @@ pub(super) async fn finish(
         force,
         server_commit,
     } = request;
-    let Some(sc) = server_commit.map(|sc| *sc) else {
+    let Some(mut sc) = server_commit.map(|sc| *sc) else {
         unreachable!("the commit of a session passes a request with a server commit")
     };
     let own = repo.config().collection_id();
     let indices = check_names(own, &named, &sc, updates.len(), force)?;
     let paths: Arc<[String]> = indices.iter().map(|&i| named.paths[i].clone()).collect();
     check_metadata(&sc)?;
+    let related = std::mem::take(&mut sc.related);
+    let related = related::sorted_new(related).map_err(|e| protocol(e.to_string()))?;
     check_reply_fits(&sc)?;
-    check_session_objects(&txn, &commit_meta)?;
+    let staged_commits = txn.staged_of_type(ObjectType::Commit);
+    let set = attachment_set(&txn, &related, &staged_commits).await?;
+    check_session_objects(&staged_commits, &mut commit_meta, &set, &related)?;
+    drop(staged_commits);
     // The client text of each name goes into the reply. The server commit
     // keeps the canonical names.
     let ServerCommit {
@@ -145,6 +181,7 @@ pub(super) async fn finish(
         metadata,
         timestamp,
         orphan,
+        ..
     } = sc;
     let mut names = indices.iter().map(|&i| named.refs[i].clone());
     let sc = ReceiveServerCommit {
@@ -156,6 +193,7 @@ pub(super) async fn finish(
         subject,
         body,
         metadata,
+        related,
         timestamp,
         orphan,
     };
@@ -164,15 +202,31 @@ pub(super) async fn finish(
         check_anchor(own.is_some(), name)?;
     }
     let rule = policy.server_commit_rule(&sc.branch, &sc.tags)?;
+    let Attachments {
+        staged,
+        below,
+        held,
+    } = set;
+    let roots = staged.iter().map(|(_, root)| *root);
     let root = (sc.root_dirtree, sc.root_dirmeta);
-    let missing = walk::completeness(&txn, [root]).await?;
+    let missing = walk::completeness(&txn, std::iter::once(root).chain(roots)).await?;
     if missing.total > 0 {
         return Err(missing_objects(
             missing,
-            "the tree of the server commit reaches",
+            "the trees of the server commit and of its staged attachments reach",
         ));
     }
-    txn.sync_staged().await.map_err(Failure::Internal)?;
+    check_attachment_states(
+        &attachment_names(&sc.related, &below),
+        &held,
+        "the server commit and the attachments below it name as attachments",
+    )?;
+    drop((below, held));
+    let staged: Vec<Checksum> = staged.into_iter().map(|(commit, _)| commit).collect();
+    let (synced, edits) =
+        futures_lite::future::zip(txn.sync_staged(), attachment_edits(repo, commit_meta)).await;
+    synced.map_err(Failure::Internal)?;
+    let edits = edits?;
 
     // Declared before the update lock, so on each failure the carried value
     // drops after the lock is released. On success it goes to `after_update`,
@@ -188,10 +242,20 @@ pub(super) async fn finish(
     };
     let held = repo.lock_update().await.map_err(Failure::Internal)?;
     let anchor = policy.regenerates_summary() && repo.config().collection_id().is_some();
-    let (states, anchor_parent) = repo
-        .read_ref_states(Arc::clone(&paths), anchor.then_some(OSTREE_METADATA_REF))
-        .await
-        .map_err(Failure::Internal)?;
+    // The read of the refs and the queue of the detached metadata are
+    // independent, so they run at the same time. A failure of the refs comes
+    // first.
+    let (states, queued) = futures_lite::future::zip(
+        repo.read_ref_states(Arc::clone(&paths), anchor.then_some(OSTREE_METADATA_REF)),
+        async {
+            if edits.is_empty() {
+                return Ok(());
+            }
+            queue_detached(repo, &txn, edits).await
+        },
+    )
+    .await;
+    let (states, anchor_parent) = states.map_err(Failure::Internal)?;
     let written: Vec<(&str, &str, bool)> = std::iter::once(branch_text.as_str())
         .chain(tag_texts.iter().map(String::as_str))
         .zip(paths.iter())
@@ -220,6 +284,7 @@ pub(super) async fn finish(
             }));
         }
     }
+    queued?;
 
     let collection_id = match &sc.branch {
         Ref::Collection { id, .. } => Some(id.as_str()),
@@ -240,6 +305,7 @@ pub(super) async fn finish(
         subject: &sc.subject,
         body: &sc.body,
         metadata: &sc.metadata,
+        related: &sc.related,
         orphan: sc.orphan,
     };
     let bytes = Arc::new(
@@ -256,9 +322,10 @@ pub(super) async fn finish(
         subject,
         body,
         metadata,
+        related,
         ..
     } = sc;
-    drop((bind_refs, subject, body, metadata));
+    drop((bind_refs, subject, body, metadata, related));
     let commit = txn
         .write_metadata(ObjectType::Commit, None, &bytes)
         .await
@@ -283,7 +350,7 @@ pub(super) async fn finish(
         held,
         changed,
         anchor_parent,
-        vec![commit],
+        std::iter::once(commit).chain(staged).collect(),
     ))
     .await?;
     // The state of the checks is freed here, so it is not held while the
@@ -446,26 +513,206 @@ fn check_reply_fits(sc: &ServerCommit) -> Checked<()> {
     Ok(())
 }
 
-/// Checks that the session sent no detached metadata dict and staged no
-/// commit object (`protocol`).
+/// Checks the commit objects and the detached metadata dicts of the session
+/// against the attachments `set` of the server commit, whose field 2 is
+/// `related` (`protocol`).
 ///
-/// A server commit is the one commit of its session, and the server signs
-/// it alone.
+/// - Each detached metadata dict is for a staged commit of `set`, or for a
+///   commit of `set` that the repository holds. The first other dict in the
+///   order of the checksums is the refusal.
+/// - Each commit of `staged`, the commits that the session staged, is a
+///   staged commit of `set`. The first other staged commit in the order of
+///   the checksums is the refusal.
+///
+/// The walk of [`attachment_set`] reads no field 2 of a commit that the
+/// repository marks partial, so an object of the session can be below such a
+/// commit. If one of these checks fails and `set` holds a commit that the
+/// repository marks partial, the failure is the `missing-objects` failure of
+/// the first such commit in level order, as [`check_attachment_states`]
+/// gives it.
+///
+/// Then the call drops each dict of a held commit from `commit_meta`, so
+/// that dict gets no merge and no write. The repository held the commit and
+/// its dict before the session. Each dict that stays is for a staged commit
+/// of `set`.
 fn check_session_objects(
-    txn: &Transaction,
-    commit_meta: &HashMap<Checksum, Vec<u8>>,
+    staged: &[Checksum],
+    commit_meta: &mut HashMap<Checksum, Vec<u8>>,
+    set: &Attachments,
+    related: &[(String, Checksum)],
 ) -> Checked<()> {
-    if let Some(commit) = commit_meta.keys().min() {
+    let members: HashSet<&Checksum> = set.staged.iter().map(|(commit, _)| commit).collect();
+    let held = |commit: &Checksum| {
+        set.held
+            .get(commit)
+            .is_some_and(|state| *state != HeldAttachment::Absent)
+    };
+    let dict = commit_meta
+        .keys()
+        .filter(|commit| !members.contains(commit) && !held(commit))
+        .min();
+    let commit = staged
+        .iter()
+        .filter(|commit| !members.contains(commit))
+        .min();
+    if (dict.is_some() || commit.is_some())
+        && set
+            .held
+            .values()
+            .any(|state| *state == HeldAttachment::Partial)
+        && let Some(failure) =
+            partial_attachment_failure(&attachment_names(related, &set.below), &set.held)
+    {
+        return Err(failure);
+    }
+    if let Some(commit) = dict {
         return Err(protocol(format!(
-            "detached metadata for commit {commit} in a session with a server commit"
+            "detached metadata for commit {commit} in a session with a server commit: the \
+             commit is not a staged or held attachment of the server commit"
         )));
     }
-    if let Some(commit) = txn.staged_of_type(ObjectType::Commit).into_iter().min() {
+    if let Some(commit) = commit {
         return Err(protocol(format!(
-            "commit {commit} is staged in a session with a server commit"
+            "commit {commit} is staged in a session with a server commit, and is not an \
+             attachment of the server commit"
         )));
     }
+    commit_meta.retain(|commit, _| members.contains(commit));
     Ok(())
+}
+
+/// The attachments of a server commit, as [`attachment_set`] reads them.
+#[derive(Default)]
+struct Attachments {
+    /// Each staged commit of the set, with its root dirtree and root dirmeta,
+    /// in level order.
+    staged: Vec<(Checksum, (Checksum, Checksum))>,
+    /// Each commit of the set below the first level, the commit that first
+    /// names it, and the name of that entry, in level order.
+    below: Vec<(Checksum, Checksum, String)>,
+    /// The state of each commit of the set that the session did not stage.
+    held: HashMap<Checksum, HeldAttachment>,
+}
+
+/// Returns each commit of the set of attachments, the commit that first
+/// names it, and the name of that entry, in level order.
+///
+/// The first level comes from `related`, field 2 of the server commit, and
+/// has no naming commit. `below` holds the levels below it, as
+/// [`Attachments`] holds them.
+fn attachment_names<'a>(
+    related: &'a [(String, Checksum)],
+    below: &'a [(Checksum, Checksum, String)],
+) -> Vec<(Checksum, Option<Checksum>, Cow<'a, str>)> {
+    let mut known = HashSet::new();
+    related
+        .iter()
+        .filter(|(_, attachment)| known.insert(*attachment))
+        .map(|(name, attachment)| (*attachment, None, Cow::Borrowed(name.as_str())))
+        .chain(below.iter().map(|(attachment, naming, name)| {
+            (*attachment, Some(*naming), Cow::Borrowed(name.as_str()))
+        }))
+        .collect()
+}
+
+/// Reads the full set of attachments of a server commit whose field 2 is
+/// `related`.
+///
+/// The set holds the attachments that `related` names, then the attachments
+/// that field 2 of each of these commits names, one level at a time, until a
+/// level is empty. `staged` holds the commits that the session staged. The
+/// walk reads field 2 of a staged commit from the staging directory, and of a
+/// held commit with no partial marker from the object store. It reads field
+/// 2 of no held commit with a partial marker, and of no absent commit. It
+/// reads each commit object one time, reads no tree, and builds no value
+/// tree of a metadata dict. All reads run in one trip to the blocking pool.
+/// With an empty `related`, the call reads nothing.
+///
+/// # Errors
+///
+/// - `protocol` for a staged commit of the set that does not parse, or for
+///   an entry of its field 2 with an empty name or with a checksum that is
+///   not 32 bytes.
+/// - `internal` for such an entry in field 2 of a held commit, and for each
+///   error of a read.
+async fn attachment_set(
+    txn: &Transaction,
+    related: &[(String, Checksum)],
+    staged: &[Checksum],
+) -> Checked<Attachments> {
+    if related.is_empty() {
+        return Ok(Attachments::default());
+    }
+    let repo = txn.repo().clone();
+    let staging = txn.staging_dir().clone();
+    let staged: HashSet<Checksum> = staged.iter().copied().collect();
+    let mut known = HashSet::new();
+    let first: Vec<Checksum> = related
+        .iter()
+        .map(|(_, attachment)| *attachment)
+        .filter(|attachment| known.insert(*attachment))
+        .collect();
+    ostrya_rt::unblock(move || attachment_levels_blocking(&repo, &staging, &staged, first)).await
+}
+
+/// Walks the attachments below the first level `first` on the calling
+/// thread, as [`attachment_set`] states.
+///
+/// `staging` is the staging directory of the session, and `staged` holds
+/// each commit that the session staged. `first` holds each commit of the
+/// first level one time.
+fn attachment_levels_blocking(
+    repo: &Repo,
+    staging: &RepoDir,
+    staged: &HashSet<Checksum>,
+    first: Vec<Checksum>,
+) -> Checked<Attachments> {
+    let mut set = Attachments::default();
+    let mut known: HashSet<Checksum> = first.iter().copied().collect();
+    let mut level = first;
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for attachment in level {
+            let entries = if staged.contains(&attachment) {
+                let flat = flat_name(&attachment, ObjectType::Commit, repo.mode());
+                let bytes = staging
+                    .read_capped(&flat, MAX_METADATA_SIZE)
+                    .map_err(|e| Failure::Internal(e.into()))?;
+                let links = parse_commit_links(&bytes)
+                    .map_err(|e| protocol(format!("commit {attachment} does not parse: {e}")))?;
+                set.staged.push((attachment, links.root));
+                related::checked_attachments(&attachment, links.related)
+                    .map_err(|e| protocol(e.to_string()))?
+            } else {
+                let state =
+                    related::held_attachment_blocking(repo, None, &attachment, |_, entries| {
+                        related::checked_entries(
+                            RelationField::Attachments,
+                            Some(attachment),
+                            entries,
+                        )
+                    })
+                    .map_err(Failure::Internal)?;
+                let (state, entries) = match state {
+                    HeldAttachment::Absent => (HeldAttachment::Absent, Vec::new()),
+                    HeldAttachment::Partial => (HeldAttachment::Partial, Vec::new()),
+                    HeldAttachment::Complete { value } => {
+                        (HeldAttachment::Complete { value: () }, value)
+                    }
+                };
+                set.held.insert(attachment, state);
+                entries
+            };
+            for (name, below) in entries {
+                if known.insert(below) {
+                    next.push(below);
+                    set.below.push((below, attachment, name));
+                }
+            }
+        }
+        level = next;
+    }
+    Ok(set)
 }
 
 #[cfg(test)]
@@ -489,6 +736,7 @@ mod tests {
             subject: String::new(),
             body: String::new(),
             metadata,
+            related: Vec::new(),
             timestamp: None,
             orphan: false,
         }

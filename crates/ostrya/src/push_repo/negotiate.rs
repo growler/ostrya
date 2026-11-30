@@ -482,7 +482,11 @@ impl Commits {
                         });
                     }
                     Local::Partial => {
-                        return Err(related::partial_attachment(naming, &name, &attachment));
+                        return Err(related::partial_attachment(
+                            Some(naming),
+                            &name,
+                            &attachment,
+                        ));
                     }
                     // A commit that `local` held before the call can have a
                     // field 2 that no check read.

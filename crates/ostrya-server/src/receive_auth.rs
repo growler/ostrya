@@ -298,5 +298,8 @@ pub struct SessionSetup {
     ///   the policy does not allow, gets 409 with `non-fast-forward`.
     /// - Under the update lock, a tag that is present gets 409 with
     ///   `ref-mismatch`.
+    /// - Under the update lock, if the stored dict of a staged attachment
+    ///   changed after the size check before the hook, a merged dict over the
+    ///   size limit gets 422 with `limit-exceeded`.
     pub hooks: Option<Arc<dyn ReceiveHooks>>,
 }

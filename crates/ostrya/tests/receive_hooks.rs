@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use common::receive::{
-    Obj, assert_staging_removed, body, collections_policy, fixture_objects, is_root, new_repo,
-    policy_allowing,
+    Obj, assert_staging_removed, body, build_commit, collections_policy, fixture_objects, is_root,
+    new_repo, policy_allowing,
 };
 use common::{COMMIT, ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, foreign_holder, lock_holder_main};
 use ostrya::remote::proto::{CommitRequest, Hello, ServerCommit};
@@ -512,6 +512,7 @@ fn server_commit(branch: &str, tags: &[&str]) -> ServerCommit {
         subject: String::new(),
         body: String::new(),
         metadata: Vec::new(),
+        related: Vec::new(),
         timestamp: Some(TIMESTAMP),
         orphan: false,
     }
@@ -579,6 +580,95 @@ fn outcome(name: &str, old: Option<Checksum>, new: Checksum) -> ReceiveRefOutcom
 fn main_with_v1(repo: &Repo) -> Checksum {
     let (_, result) = run_server(repo, None, &tree(), server_commit("main", &["v1"]));
     result.unwrap().refs[0].new.unwrap()
+}
+
+/// `before_server_commit` gets the attachments of the server commit sorted
+/// by name, the field 2 that the new commit holds.
+#[test]
+fn before_server_commit_sees_the_attachments() {
+    let tmp = TmpDir::new("hooks-sc-related");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let a = build_commit(None, "att-a", Value::Array(Vec::new()), &[]);
+    let b = build_commit(None, "att-b", Value::Array(Vec::new()), &[]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let hook = ServerHook::new(Hook::giving(Vec::new(), &drops), move |commit| {
+        record.lock().unwrap().push(commit.related.clone());
+        Ok(Box::new(()))
+    });
+    let sc = ServerCommit {
+        related: vec![("z".into(), a.checksum), ("a".into(), b.checksum)],
+        ..server_commit("main", &[])
+    };
+    let mut objects = tree();
+    objects.extend([a.clone(), b.clone()]);
+    let hooks = Some(hook as Arc<dyn ReceiveHooks>);
+    let (_, report) = run_server(&repo, hooks, &objects, sc);
+    let commit = report.unwrap().refs[0].new.unwrap();
+    let expected = vec![("a".to_owned(), b.checksum), ("z".to_owned(), a.checksum)];
+    assert_eq!(*seen.lock().unwrap(), vec![expected.clone()]);
+    let bytes = block_on(repo.load_object_bytes(ObjectType::Commit, &commit)).unwrap();
+    let related: Vec<(String, Checksum)> = Commit::parse(&bytes)
+        .unwrap()
+        .related
+        .into_iter()
+        .map(|(name, sum)| (name, Checksum::from_ay(&sum).unwrap()))
+        .collect();
+    assert_eq!(related, expected);
+}
+
+/// The merge of the dict of a staged attachment with its stored dict is over
+/// the size limit. The server commit is `limit-exceeded` before
+/// `before_server_commit`: the hook does not run, and no carried value is
+/// made.
+#[test]
+fn a_merged_dict_of_an_attachment_over_the_limit_is_refused_before_the_hook() {
+    let tmp = TmpDir::new("hooks-sc-over-limit");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let a = build_commit(None, "att-a", Value::Array(Vec::new()), &[]);
+    let big = || Value::variant(Type::parse("ay").unwrap(), Value::Bytes(vec![0; 65 << 20]));
+    let stored = dict_bytes(vec![("a", big())]);
+    let incoming = dict_bytes(vec![("k", big())]);
+    assert!(stored.len() as u64 <= MAX_METADATA_SIZE);
+    assert!((stored.len() + incoming.len()) as u64 > MAX_METADATA_SIZE);
+    // The repository holds a dict for the attachment, and not its commit.
+    let path = repo.path().join("objects").join(ostrya::loose_path(
+        &a.checksum,
+        ObjectType::CommitMeta,
+        repo.mode(),
+    ));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, stored).unwrap();
+    let mut objects = tree();
+    objects.push(a.clone());
+    objects.push(Obj {
+        ty: ObjectType::CommitMeta,
+        checksum: a.checksum,
+        encoding: Encoding::Raw,
+        bytes: incoming,
+    });
+    let drops = Arc::new(AtomicUsize::new(0));
+    let hook = ServerHook::giving(&drops);
+    let sc = ServerCommit {
+        related: vec![("a".into(), a.checksum)],
+        ..server_commit("main", &[])
+    };
+    let hooks = Some(hook.clone() as Arc<dyn ReceiveHooks>);
+    let (service, result) = run_server(&repo, hooks, &objects, sc);
+    assert!(
+        matches!(
+            &result,
+            Err(Error::Remote(remote::Error::LimitExceeded(m))) if m.contains("merged detached metadata")
+        ),
+        "{result:?}"
+    );
+    assert_eq!(hook.calls(), 0);
+    assert_eq!(hook.inner.after_calls(), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert_eq!(ref_of(&repo, "main"), None);
+    assert_staging_removed(repo.path());
+    assert_aborted(&service, "over the limit");
 }
 
 /// A host that does not implement `before_server_commit` refuses a server

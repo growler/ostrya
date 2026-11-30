@@ -1315,6 +1315,7 @@ fn server_commit(branch: &str, tags: &[&str]) -> ServerCommit {
             ostrya_gvariant::to_bytes(&Type::Variant, &Value::variant(Type::Str, "1".into()))
                 .unwrap(),
         )],
+        related: Vec::new(),
         timestamp: Some(1_700_000_000),
         orphan: false,
     }

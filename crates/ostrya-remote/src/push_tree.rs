@@ -458,6 +458,7 @@ impl Prepared {
                 subject: subject.unwrap_or_default(),
                 body: body.unwrap_or_default(),
                 metadata,
+                related: Vec::new(),
                 timestamp,
                 orphan,
             },

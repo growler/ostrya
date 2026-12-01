@@ -10,8 +10,8 @@ use ostrya_core::{Checksum, ObjectType, Ref, Type, validate};
 
 use super::finish::{
     Checked, Named, attachment_edits, check_anchor, check_attachment_states, check_ref_paths,
-    commit_ref, missing_objects, parse_commit_links, partial_attachment_failure, protocol, publish,
-    queue_detached, report, sign_server_commit,
+    checked_link_attachments, commit_ref, missing_objects, parse_commit_links,
+    partial_attachment_failure, protocol, publish, queue_detached, report, sign_server_commit,
 };
 use super::hooks::{self, HookRefusal, ReceiveHooks, ReceiveServerCommit};
 use super::policy::SessionPolicy;
@@ -71,17 +71,18 @@ static VALUE_IN_COMMIT: LazyLock<Type> =
 ///    is in the set (`protocol`), as [`check_session_objects`] states. If one
 ///    of these two checks fails and the repository marks a held commit of the
 ///    set partial, the failure is `missing-objects` for that commit, as in
-///    step 6.
+///    step 5.
 /// 4. No ref is the local collection anchor ref of a repository with a
 ///    collection id, and `policy` gives the rule of the server commit, with
 ///    the rights of each ref in its namespace (`ref-denied`).
-/// 5. The tree of the commit and the tree of each staged commit of the set
-///    are complete (`missing-objects`).
-/// 6. Each commit of the set is staged or held (`missing-objects`, with each
+/// 5. Each commit of the set is staged or held (`missing-objects`, with each
 ///    absent commit listed in level order), and each held commit of the set
-///    is complete (`missing-objects`, with no object listed).
+///    is complete (`missing-objects`, with no object listed). This step uses
+///    the states that step 3 read, and reads no tree.
+/// 6. The tree of the commit and the tree of each staged commit of the set
+///    are complete (`missing-objects`).
 ///
-/// With an empty field 2, steps 3 and 6 read nothing. The bindings and the
+/// With an empty field 2, steps 3 and 5 read nothing. The bindings and the
 /// signature verification of a commit that the client built do not apply.
 ///
 /// # Hooks
@@ -207,6 +208,12 @@ pub(super) async fn finish(
         below,
         held,
     } = set;
+    check_attachment_states(
+        &attachment_names(&sc.related, &below),
+        &held,
+        "the server commit and the attachments below it name as attachments",
+    )?;
+    drop((below, held));
     let roots = staged.iter().map(|(_, root)| *root);
     let root = (sc.root_dirtree, sc.root_dirmeta);
     let missing = walk::completeness(&txn, std::iter::once(root).chain(roots)).await?;
@@ -216,12 +223,6 @@ pub(super) async fn finish(
             "the trees of the server commit and of its staged attachments reach",
         ));
     }
-    check_attachment_states(
-        &attachment_names(&sc.related, &below),
-        &held,
-        "the server commit and the attachments below it name as attachments",
-    )?;
-    drop((below, held));
     let staged: Vec<Checksum> = staged.into_iter().map(|(commit, _)| commit).collect();
     let (synced, edits) =
         futures_lite::future::zip(txn.sync_staged(), attachment_edits(repo, commit_meta)).await;
@@ -678,11 +679,13 @@ fn attachment_levels_blocking(
                 let bytes = staging
                     .read_capped(&flat, MAX_METADATA_SIZE)
                     .map_err(|e| Failure::Internal(e.into()))?;
-                let links = parse_commit_links(&bytes)
-                    .map_err(|e| protocol(format!("commit {attachment} does not parse: {e}")))?;
+                let unparsable = |e| protocol(format!("commit {attachment} does not parse: {e}"));
+                let links = parse_commit_links(&bytes).map_err(unparsable)?;
                 set.staged.push((attachment, links.root));
-                related::checked_attachments(&attachment, links.related)
-                    .map_err(|e| protocol(e.to_string()))?
+                checked_link_attachments(&attachment, links.related).map_err(|e| match e {
+                    Error::Core(e) => unparsable(e),
+                    e => protocol(e.to_string()),
+                })?
             } else {
                 let state =
                     related::held_attachment_blocking(repo, None, &attachment, |_, entries| {

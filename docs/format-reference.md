@@ -5051,7 +5051,7 @@ failed check ends the session, and the session writes nothing:
    dict or a staged commit object can be for a commit below it. If one of
    these two checks fails and the repository holds a commit of the full set
    with a partial-commit marker, the failure is the `missing-objects` failure
-   of check 6 for that commit, with no `missing` detail.
+   of check 5 for that commit, with no `missing` detail.
 4. These are `ref-denied`:
    - a branch or a tag `ostree-metadata` in the local refs of a repository
      with a collection id;
@@ -5060,10 +5060,7 @@ failed check ends the session, and the session writes nothing:
    - a tag with neither `t` nor `w` in its namespace.
 
    A bound name gets no ref and needs no right.
-5. Each object that the tree of the commit reaches, or the tree of a staged
-   commit of the full set, must be staged or present, else
-   `missing-objects`.
-6. Each commit of the full set must be staged or present, else
+5. Each commit of the full set must be staged or present, else
    `missing-objects`. Then a commit of the full set that the repository holds
    with a partial-commit marker is `missing-objects`, with no `missing`
    detail. These are the rules of the second part of check 6 of "Commit and
@@ -5071,8 +5068,12 @@ failed check ends the session, and the session writes nothing:
    has no commit that holds it, so its message names no commit. The message
    of the absent commits is `<n> objects that the server commit and the
    attachments below it name as attachments are neither staged nor present`.
-   A staged commit of the full set is complete through check 5, also with a
-   partial-commit marker.
+   A staged commit of the full set passes this check, also with a
+   partial-commit marker, and check 6 walks its tree. The server uses the
+   states that check 3 read, and reads no tree for this check.
+6. Each object that the tree of the commit reaches, or the tree of a staged
+   commit of the full set, must be staged or present, else
+   `missing-objects`.
 
 The commits of the session are the server commit and each staged commit of
 the full set.
@@ -5259,7 +5260,7 @@ rules of "Attachments in a push":
   or entries that are not sorted by name in byte order.
 - If the server holds an attachment and marks it partial, the client sends
   nothing for it. The server then refuses the server commit with
-  `missing-objects` (check 6).
+  `missing-objects` (check 5).
 
 Observed behavior: a local commit of `ostrya commit --no-xattrs` in a
 repository with a collection id, with a `--bind-ref` of its own, goes to a

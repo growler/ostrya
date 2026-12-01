@@ -242,11 +242,12 @@ impl Repo {
     /// the full set. If the server lacks an attachment, the push walks the
     /// tree of each lacking attachment. A second round runs only if these
     /// trees hold objects that the first round did not offer, and it offers
-    /// these objects alone. A commit with no attachment gets one round. The push sends the objects that the server
-    /// lacks and the detached metadata of each lacking attachment, and then
-    /// the server commit. [`PushOutcome::commit`] holds the commit
-    /// that the server wrote, and [`PushOutcome::refs`] holds the outcome of
-    /// the branch, then of each tag.
+    /// these objects alone. A commit with no attachment gets one round. The
+    /// push sends the objects that the server lacks and the detached metadata
+    /// of each lacking attachment, and then the server commit.
+    /// [`PushOutcome::commit`] holds the commit that the server wrote, and
+    /// [`PushOutcome::refs`] holds the outcome of the branch, then of each
+    /// tag.
     ///
     /// If the push fails after the session opened and before `Commit`, it
     /// ends the session and returns that failure. It writes `Abort` if the
@@ -525,17 +526,15 @@ impl Onto {
                 &mut names,
             )
             .await?;
-        // The walk of the tree of a lacking attachment skips each object
-        // that the first round offered. With no attachment, no walk follows,
-        // so the set goes before the first round.
-        let seen = (!self.attachments.is_empty()).then_some(seen);
+        // The set is not held during the first round. If an attachment is
+        // lacking, the set is made again from `names` after the round.
+        drop(seen);
         names.extend(
             self.attachments
                 .iter()
                 .map(|(attachment, _)| ObjectName::new(*attachment, ObjectType::Commit)),
         );
         let mut missing = session.missing(&names).await?;
-        drop(names);
         // The local commit is not offered, so each commit that the server
         // lacks is an attachment.
         let lacking_set: HashSet<Checksum> = missing
@@ -550,7 +549,12 @@ impl Onto {
             .map(|(attachment, _)| *attachment)
             .filter(|attachment| lacking_set.contains(attachment))
             .collect();
-        if let Some(mut seen) = seen.filter(|_| !lacking.is_empty()) {
+        // The walk of the tree of a lacking attachment skips each object
+        // that the first round offered.
+        let seen: Option<HashSet<ObjectName>> =
+            (!lacking.is_empty()).then(|| names.iter().copied().collect());
+        drop(names);
+        if let Some(mut seen) = seen {
             let mut tree_names = Vec::new();
             for (_, link) in self
                 .attachments

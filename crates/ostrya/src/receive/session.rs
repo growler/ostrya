@@ -318,16 +318,16 @@ impl Repo {
     ///    for a staged or a held commit of the set, and each staged commit is
     ///    in the set (`protocol`). If one of these two checks fails and the
     ///    repository marks a held commit of the set partial, the failure is
-    ///    `missing-objects` for that commit, as in check 6.
+    ///    `missing-objects` for that commit, as in check 5.
     /// 4. The rights (`ref-denied`), each in the namespace of its ref: the
     ///    branch needs `c`, and each tag needs `t` or `w`. A branch or a tag
     ///    `ostree-metadata` in the local refs of a repository with a
     ///    collection id is refused.
-    /// 5. The tree of the commit and the tree of each staged commit of the set
-    ///    are complete (`missing-objects`).
-    /// 6. Each commit of the set is staged or held (`missing-objects`, with
+    /// 5. Each commit of the set is staged or held (`missing-objects`, with
     ///    each absent commit listed in level order), and each held commit of
     ///    the set is complete (`missing-objects`, with no object listed).
+    /// 6. The tree of the commit and the tree of each staged commit of the set
+    ///    are complete (`missing-objects`).
     ///
     /// The bindings and the signature verification of the policy do not
     /// apply. The session drops the dict of a held commit of the set with no

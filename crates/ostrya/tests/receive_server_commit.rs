@@ -1340,6 +1340,52 @@ fn a_held_partial_attachment_is_missing_objects() {
     assert_unchanged(&repo, &before);
 }
 
+/// The server checks the states of the attachments before it walks a tree.
+/// A server commit that names a held partial attachment, or an absent
+/// attachment, and whose tree the server does not hold, fails for the
+/// attachment.
+#[test]
+fn the_attachments_are_checked_before_the_tree_walk() {
+    let tmp = TmpDir::new("sc-att-first");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let partial = attachment("partial", &[]);
+    hold(&repo, &[&partial]);
+    common::mark_partial(&repo, &partial.checksum);
+    let absent = attachment("absent", &[]);
+    let before = snapshot(&repo);
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &[],
+            with_related(&[("a", partial.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert!(error.missing.is_empty(), "{error:?}");
+    assert!(error.message.contains("partial"), "{error:?}");
+    assert!(
+        error.message.contains(&partial.checksum.to_string()),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &[],
+            with_related(&[("a", absent.checksum)]),
+        ),
+        ErrorCode::MissingObjects,
+    );
+    assert_eq!(
+        error.missing,
+        vec![ostrya::ObjectName::new(absent.checksum, ObjectType::Commit)]
+    );
+    assert_unchanged(&repo, &before);
+}
+
 /// The server reads no field 2 of an attachment that the repository marks
 /// partial. A staged commit or a detached metadata dict for a commit below
 /// such an attachment is then `missing-objects` for the partial attachment,
@@ -1661,6 +1707,87 @@ fn a_defective_entry_of_a_held_attachment_is_internal() {
         "{error:?}"
     );
     assert_unchanged(&repo, &before);
+}
+
+/// A staged attachment whose commit object does not parse is `protocol`, and
+/// the message names the attachment.
+#[test]
+fn a_staged_attachment_that_does_not_parse_is_protocol() {
+    let tmp = TmpDir::new("sc-att-unparsable");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let bytes = b"not a commit".to_vec();
+    let broken = Obj {
+        ty: ObjectType::Commit,
+        checksum: sha(&bytes),
+        encoding: Encoding::Raw,
+        bytes,
+    };
+    let error = refused(
+        push_sc(
+            &repo,
+            &policy_allowing(&["c:**"]),
+            &with_commits(&[&broken]),
+            with_related(&[("a", broken.checksum)]),
+        ),
+        ErrorCode::Protocol,
+    );
+    assert!(error.message.contains("does not parse"), "{error:?}");
+    assert!(
+        error.message.contains(&broken.checksum.to_string()),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+}
+
+/// An attachment that the server commit names, and that another attachment
+/// of the server commit also names, is one commit of the set. The server
+/// commit keeps both entries, and the server holds each attachment with no
+/// partial marker. This applies to a staged and to a held attachment at the
+/// two levels.
+#[test]
+fn an_attachment_at_two_levels_is_one_attachment() {
+    let tmp = TmpDir::new("sc-att-two-levels");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = policy_allowing(&["c:**"]);
+
+    let inner = attachment("inner-1", &[]);
+    let outer = attachment("outer-1", &[("lib", &inner.checksum)]);
+    let report = committed(push_sc(
+        &repo,
+        &policy,
+        &with_commits(&[&outer, &inner]),
+        with_related(&[("outer", outer.checksum), ("inner", inner.checksum)]),
+    ));
+    let (_, parsed) = load(&repo, &new_commit(&report));
+    assert_eq!(
+        parsed.related,
+        vec![
+            ("inner".to_owned(), inner.checksum.as_bytes().to_vec()),
+            ("outer".to_owned(), outer.checksum.as_bytes().to_vec()),
+        ]
+    );
+    for att in [&outer, &inner] {
+        assert!(holds(&repo, &att.checksum));
+        assert!(!marked_partial(&repo, &att.checksum));
+    }
+
+    let inner = attachment("inner-2", &[]);
+    let outer = attachment("outer-2", &[("lib", &inner.checksum)]);
+    hold(&repo, &[&inner]);
+    let report = committed(push_sc(
+        &repo,
+        &policy,
+        std::slice::from_ref(&outer),
+        with_related(&[("inner", inner.checksum), ("outer", outer.checksum)]),
+    ));
+    let (_, parsed) = load(&repo, &new_commit(&report));
+    assert_eq!(parsed.related.len(), 2, "{:?}", parsed.related);
+    assert!(holds(&repo, &outer.checksum));
+    assert!(!marked_partial(&repo, &outer.checksum));
+    let fsck = block_on(repo.fsck(&ostrya::FsckOptions::default())).unwrap();
+    assert!(fsck.is_ok(), "{fsck:?}");
+    assert!(staging_entries(repo.path()).is_empty());
 }
 
 // ---------------------------------------------------------------------------

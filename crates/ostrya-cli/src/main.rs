@@ -5025,11 +5025,11 @@ struct PushArgs {
     /// transaction. The parent of the new commit is the commit of BRANCH on
     /// the server. The new commit takes the subject, the body, the metadata,
     /// the attachments (field 2), and the timestamp of the local commit. The
-    /// push leaves out the local
-    /// `ostree.ref-binding` and `ostree.collection-binding`, and the server
-    /// writes the bindings of the namespace of BRANCH: the name parts of
-    /// BRANCH and of each --tag, and each --bind-ref. The push does not check
-    /// the bindings of the local commit.
+    /// push leaves out the local `ostree.ref-binding` and
+    /// `ostree.collection-binding`, and the server writes the bindings of the
+    /// namespace of BRANCH: the name parts of BRANCH and of each --tag, and
+    /// each --bind-ref. The push does not check the bindings of the local
+    /// commit.
     ///
     /// The push sends no parent, and no commit object and no detached
     /// metadata of the local commit, so no signature of the local commit

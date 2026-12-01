@@ -1111,10 +1111,17 @@ async fn read_commits(
                         Ok(commit) => ReadCommit::Target(bytes, commit),
                     });
                 }
-                Ok(match parse_commit_links(&bytes) {
-                    Err(e) => ReadCommit::Unparsable(e),
-                    Ok(links) => ReadCommit::Other(links.root, links.parent, links.related),
-                })
+                let read = parse_commit_links(&bytes).and_then(|links| {
+                    let related = links
+                        .related
+                        .map(|item| {
+                            item.map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
+                                .map_err(ostrya_core::Error::from)
+                        })
+                        .collect::<ostrya_core::Result<Vec<_>>>()?;
+                    Ok(ReadCommit::Other(links.root, links.parent, related))
+                });
+                Ok(read.unwrap_or_else(ReadCommit::Unparsable))
             })
             .collect()
     })
@@ -1139,12 +1146,12 @@ type CommitView<'a> = (
 
 /// The parent, field 2, and the root of a commit object, as
 /// [`parse_commit_links`] reads them.
-pub(super) struct CommitLinks {
+pub(super) struct CommitLinks<'a> {
     /// The parent, or `None` for a root commit.
     pub(super) parent: Option<Checksum>,
-    /// The entries of field 2, in the stored order, with no check of an
-    /// entry.
-    pub(super) related: Vec<(String, Vec<u8>)>,
+    /// The entries of field 2, in the stored order. The iterator decodes
+    /// each entry when it gets to it, and checks no entry.
+    pub(super) related: ArrayIter<'a, (&'a str, &'a [u8])>,
     /// The root dirtree and the root dirmeta.
     pub(super) root: (Checksum, Checksum),
 }
@@ -1152,25 +1159,63 @@ pub(super) struct CommitLinks {
 /// Parses the parent, field 2, and the root dirtree and root dirmeta of the
 /// commit object `data`.
 ///
-/// The call accepts the input that [`Commit::parse`] accepts. For each input
-/// that [`Commit::parse`] refuses, it returns an error of the same kind. It
-/// checks the metadata dict with [`validate`], and builds no value tree of
-/// the dict.
-pub(super) fn parse_commit_links(data: &[u8]) -> ostrya_core::Result<CommitLinks> {
+/// The call and a decode of each entry of [`CommitLinks::related`] accept
+/// the input that [`Commit::parse`] accepts. For each input that
+/// [`Commit::parse`] refuses, the call or the decode of an entry returns an
+/// error of the same kind. The call checks the metadata dict with
+/// [`validate`], and builds no value tree of the dict.
+pub(super) fn parse_commit_links(data: &[u8]) -> ostrya_core::Result<CommitLinks<'_>> {
     let (metadata, _, related, ..): CommitView = GvDecode::decode(data)?;
     validate(&METADATA_TYPE, metadata)?;
     let link = Commit::parse_link(data)?;
-    let related = related
-        .map(|item| {
-            item.map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
-                .map_err(ostrya_core::Error::from)
-        })
-        .collect::<ostrya_core::Result<Vec<_>>>()?;
     Ok(CommitLinks {
         parent: link.parent,
         related,
         root: (link.root_dirtree, link.root_dirmeta),
     })
+}
+
+/// Decodes and checks each entry of field 2 of the commit `commit`, in one
+/// pass over `related`, and returns the entries as names and checksums, in
+/// the stored order.
+///
+/// # Errors
+///
+/// - [`Error::Core`] for the first entry that does not decode. This error
+///   comes before a defect of an entry that decodes.
+/// - [`Error::InvalidRelations`] with `commit` and
+///   [`RelationField::Attachments`] for the first entry with an empty name
+///   or with a checksum that is not 32 bytes.
+pub(super) fn checked_link_attachments(
+    commit: &Checksum,
+    related: ArrayIter<'_, (&str, &[u8])>,
+) -> Result<Vec<(String, Checksum)>> {
+    let mut entries = Vec::new();
+    let mut defect = None;
+    for (index, item) in related.enumerate() {
+        let (name, bytes) = item.map_err(ostrya_core::Error::from)?;
+        if defect.is_some() {
+            continue;
+        }
+        match Checksum::from_ay(bytes) {
+            Ok(checksum) if !name.is_empty() => entries.push((name.to_owned(), checksum)),
+            checksum => {
+                let entry = related::RelatedEntry {
+                    name: name.to_owned(),
+                    checksum: checksum.map_err(|_| bytes.len()),
+                };
+                defect = entry.defect(index);
+            }
+        }
+    }
+    match defect {
+        Some(reason) => Err(Error::InvalidRelations {
+            commit: Some(*commit),
+            field: RelationField::Attachments,
+            reason,
+        }),
+        None => Ok(entries),
+    }
 }
 
 /// Returns the `missing-objects` failure for `missing`.

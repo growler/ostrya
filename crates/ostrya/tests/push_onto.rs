@@ -764,6 +764,54 @@ fn a_push_sends_an_attachment_below_an_attachment_the_server_holds() {
     assert!(fsck.is_ok(), "{fsck:?}");
 }
 
+/// The local commit names `outer` and `inner`, and `outer` also names
+/// `inner`. The first round offers the commit of each attachment one time,
+/// and the push sends each object one time. The server commit holds field 2
+/// of the local commit, and the server holds each attachment complete.
+#[test]
+fn an_attachment_at_two_levels_is_offered_and_sent_once() {
+    let pair = Pair::new("attachment-two-levels", "", "");
+    let (_, outer, inner) = attachment_chain(&pair.client, "one");
+    let c1 = commit_with(
+        &pair.client,
+        "main",
+        "two",
+        local_metadata(),
+        CommitModifierFlags::empty(),
+        &[("boot/inner", inner), ("boot/outer", outer)],
+    );
+    let local = load(&pair.client, &c1);
+    let ((report, outcome), wire) = push_on_wire(&pair, onto("main", "srv/main"));
+    report.unwrap();
+    let s1 = outcome.unwrap().commit.unwrap();
+    assert_eq!(s1, expected(&local, None, TIMESTAMP, &["srv/main"], None));
+    assert_eq!(load(&pair.server, &s1).related, local.related);
+    let haves = wire.haves();
+    for attachment in [outer, inner] {
+        let name = ObjectName::new(attachment, ObjectType::Commit);
+        let offers = haves
+            .iter()
+            .flat_map(|round| round.iter())
+            .filter(|&&offered| offered == name)
+            .count();
+        assert_eq!(offers, 1, "{name:?}: {haves:?}");
+    }
+    let sent = wire.sent();
+    let distinct: HashSet<ObjectName> = sent.iter().copied().collect();
+    assert_eq!(distinct.len(), sent.len(), "{sent:?}");
+    for name in [
+        ObjectName::new(outer, ObjectType::Commit),
+        ObjectName::new(outer, ObjectType::CommitMeta),
+        ObjectName::new(inner, ObjectType::Commit),
+    ] {
+        assert!(sent.contains(&name), "{name:?}: {sent:?}");
+    }
+    assert_complete(&pair.client, &pair.server, &outer);
+    assert_complete(&pair.client, &pair.server, &inner);
+    let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
+    assert!(fsck.is_ok(), "{fsck:?}");
+}
+
 /// An attachment that the server holds and marks partial gets no object
 /// from the push, and the server refuses the server commit with
 /// `missing-objects`. The branch does not move.

@@ -2142,6 +2142,91 @@ mod cli {
         assert_eq!(rev_parse(&server, "srv/main"), second);
     }
 
+    /// `ostrya push --onto` over HTTP of a commit with two attachments, of
+    /// which one has the other as its own attachment, gives a commit with
+    /// field 2 of the local commit. The server holds each attachment complete
+    /// with no ref, and passes `fsck`.
+    #[test]
+    fn push_onto_over_http_keeps_the_attachments() {
+        let setup = Setup::new("cli-onto-attachments");
+        let client = setup.init("client", "archive");
+        let server = setup.init("server", "archive");
+        add_config(
+            &server,
+            "[ex-ostrya client \"push\"]\nauth=anonymous\nallow=c:srv/**\n",
+        );
+        let client_arg = format!("--repo={}", client.display());
+        let commit = |branch: &str, files: usize, related: &[String]| {
+            let src = tree(setup.tmp.path(), branch, files, 100 * files);
+            let mut args = vec![
+                client_arg.as_str(),
+                "commit",
+                "-b",
+                branch,
+                "-s",
+                branch,
+                "--no-xattrs",
+                src.to_str().unwrap(),
+            ];
+            args.extend(related.iter().map(String::as_str));
+            let out = ok("ostrya", &args);
+            Checksum::from_hex(out.trim()).unwrap()
+        };
+        let inner = commit("inner", 1, &[]);
+        let outer = commit("outer", 2, &[format!("--related=boot/inner={inner}")]);
+        commit(
+            "main",
+            3,
+            &[
+                format!("--related=boot/outer={outer}"),
+                format!("--related=boot/inner={inner}"),
+            ],
+        );
+        let serving = Serving::start(&server, &[]);
+
+        let out = push_from(&client, &["--onto=srv/main", &serving.url, "main"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let made = stdout(&out).trim().to_owned();
+        assert_eq!(rev_parse(&server, "srv/main"), made);
+        assert_eq!(
+            load_commit(&server, "srv/main").related,
+            load_commit(&client, "main").related
+        );
+        let out = ok(
+            "ostrya",
+            &[
+                &format!("--repo={}", server.display()),
+                "show",
+                "--print-related",
+                &made,
+            ],
+        );
+        assert_eq!(out, format!("boot/inner {inner}\nboot/outer {outer}\n"));
+        block_on(async {
+            let client = Repo::open(&client).await.unwrap();
+            let server = Repo::open(&server).await.unwrap();
+            for attachment in [outer, inner] {
+                assert_eq!(
+                    server.commit_state(&attachment).await.unwrap(),
+                    ostrya::CommitState::Normal,
+                    "{attachment}"
+                );
+                for name in client.traverse_commit(&attachment, 0).await.unwrap() {
+                    assert!(
+                        server.has_object(name.ty, &name.checksum).await.unwrap(),
+                        "{attachment}: {name:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                server.list_refs(None).await.unwrap(),
+                [("srv/main".to_owned(), Checksum::from_hex(&made).unwrap())]
+            );
+            let fsck = server.fsck(&ostrya::FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok(), "{fsck:?}");
+        });
+    }
+
     /// `ostrya push-tree` over HTTP takes `--tag`, `--bind-ref`, and
     /// `--collection`, and refuses a binding key of `--add-metadata-string`
     /// before any connection.

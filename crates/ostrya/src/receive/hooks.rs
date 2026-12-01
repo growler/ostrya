@@ -96,8 +96,8 @@ pub(super) fn cut(message: &mut String) {
 /// - the size of the reply
 /// - the objects of the session
 /// - the collection anchor ref and the rule of the policy
-/// - the completeness of the tree
 /// - the attachments
+/// - the completeness of the tree
 ///
 /// Then the staged objects become durable. At the same time, the commit
 /// finds the size of the merge of the detached metadata dict of each staged

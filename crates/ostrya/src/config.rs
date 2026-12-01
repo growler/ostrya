@@ -731,6 +731,32 @@ crate::__config_group! {
         ///
         /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
         SecretKeyFile: Option<ConfigPath> = "secret-key-file";
+        /// The file of the X.509 certificate chain of an `spki` key.
+        ///
+        /// The file holds PEM `CERTIFICATE` blocks of one chain, the leaf
+        /// certificate first. The key of the leaf certificate is the key of
+        /// one `PRIVATE KEY` block of `secret-key-file`. Each signature of
+        /// that key carries the chain in `ostrya.x509.chains`. A relative
+        /// path is relative to the repository root. The key has no default.
+        /// A read gives [`Error::InvalidFormat`] if the value is a relative
+        /// path with a `..` component, and [`Error::Core`] if the value holds
+        /// a malformed escape sequence. The read accepts an empty value, and
+        /// [`SigningKey::from_key_group`] refuses it.
+        ///
+        /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
+        CertificateChainFile: Option<ConfigPath> = "certificate-chain-file";
+        /// The file of the X.509 CRLs of an `spki` key.
+        ///
+        /// The file holds PEM `X509 CRL` blocks. Each signature of the keys
+        /// of the group carries the CRLs in `ostrya.x509.crls`. A relative
+        /// path is relative to the repository root. The key has no default.
+        /// A read gives [`Error::InvalidFormat`] if the value is a relative
+        /// path with a `..` component, and [`Error::Core`] if the value holds
+        /// a malformed escape sequence. The read accepts an empty value, and
+        /// [`SigningKey::from_key_group`] refuses it.
+        ///
+        /// [`SigningKey::from_key_group`]: crate::sign::SigningKey::from_key_group
+        CrlFile: Option<ConfigPath> = "crl-file";
         /// The GnuPG selector of the secret key of a `gpg` key.
         ///
         /// The key has no default. A read gives [`Error::Core`] if the value
@@ -1708,8 +1734,9 @@ impl RepoConfig {
     ///   with no keyring or with an empty entry of `gpgkeypath`, and a
     ///   verification key of an engine that the group does not select.
     /// - A key group: a group with no [`key::Type`], a key of another type,
-    ///   and an absent or empty [`key::SecretKeyFile`] or [`key::GpgKey`]
-    ///   that the type needs.
+    ///   an absent or empty [`key::SecretKeyFile`] or [`key::GpgKey`] that
+    ///   the type needs, and an empty [`key::CertificateChainFile`] or
+    ///   [`key::CrlFile`].
     /// - The refusals of a type or an engine that the build does not have.
     ///
     /// The call does not check a key that an open group does not list, for
@@ -5172,6 +5199,24 @@ mod check_tests {
                 true,
             ),
             (
+                "type=ed25519\ncertificate-chain-file=../c\n",
+                "invalid format: [ex-ostrya key \"k\"] certificate-chain-file ../c has a `..` \
+                 component, which a relative path in a config cannot have",
+                false,
+            ),
+            (
+                "type=spki\nsecret-key-file=/s\ncrl-file=a/../c\n",
+                "invalid format: [ex-ostrya key \"k\"] crl-file a/../c has a `..` \
+                 component, which a relative path in a config cannot have",
+                true,
+            ),
+            (
+                "certificate-chain-file=\\q\n",
+                "keyfile: invalid escape '\\q'",
+                false,
+            ),
+            ("crl-file=\\q\n", "keyfile: invalid escape '\\q'", false),
+            (
                 "secret-key-file=\\q\n",
                 "keyfile: invalid escape '\\q'",
                 false,
@@ -5249,6 +5294,10 @@ mod check_tests {
             "type=gpg\ngpg-key=\n",
             "type=ed25519\nsecret-key-file=/s\ngpg-key=A\n",
             "type=gpg\ngpg-key=A\nsecret-key-file=/s\n",
+            "type=ed25519\nsecret-key-file=/s\ncertificate-chain-file=/c\n",
+            "type=gpg\ngpg-key=A\ncrl-file=/c\n",
+            "type=spki\nsecret-key-file=/s\ncertificate-chain-file=\n",
+            "type=spki\nsecret-key-file=/s\ncrl-file=\n",
         ] {
             let cfg = config(&format!("[ex-ostrya key \"k\"]\n{keys}"));
             cfg.check().unwrap();
@@ -5638,6 +5687,8 @@ mod text_in_effect_tests {
             (k, "gpg-key", value("A B")),
             (k, "zzz", value("1")),
             (k, "secret-key-file", TextInEffect::NoKey),
+            (k, "certificate-chain-file", TextInEffect::NoKey),
+            (k, "crl-file", TextInEffect::NoKey),
             (l, "type", TextInEffect::NoKey),
             (l, "secret-key-file", TextInEffect::NoKey),
             (l, "gpg-key", TextInEffect::NoKey),

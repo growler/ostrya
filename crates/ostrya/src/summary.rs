@@ -53,7 +53,7 @@ use crate::repo::Repo;
 use crate::repo_fs::{
     FsError, FsResultExt, Publish, Reason, RepoDir, RepoLayout, RootFile, TempFile,
 };
-use crate::sign::{Signer, SigningKey, Verifier, VerifyOutcome, append_signature, verify_all};
+use crate::sign::{Signer, SigningKey, Verifier, VerifyOutcome, append_signed, verify_all};
 
 /// The GVariant type of the summary: `(refs, global_metadata)`.
 const SUMMARY_SIGNATURE: &str = "(a(s(taya{sv}))a{sv})";
@@ -890,8 +890,8 @@ impl Repo {
     /// Each signer signs the exact bytes of each summary, in slice order. Two
     /// summaries with the same bytes get the same signatures, which the
     /// signers make one time. The signature file of a summary holds these
-    /// signatures alone, in the form of
-    /// [`sign_summary_all`](Repo::sign_summary_all). With no signer, the
+    /// signatures alone, with the X.509 chains and CRLs of the signers, in
+    /// the form of [`sign_summary_all`](Repo::sign_summary_all). With no signer, the
     /// call removes each signature file of the summaries that it writes. If
     /// a signer fails, the summaries before the summary of the failure keep
     /// their new files, and the summary of the failure and the summaries
@@ -1150,24 +1150,25 @@ impl Repo {
         // SHA-256 digest of its bytes. Two summaries with the same bytes
         // share one signature file, so each signer signs each distinct
         // summary one time.
-        let mut signed: HashMap<Checksum, Vec<u8>> = HashMap::new();
+        let mut signed: HashMap<Checksum, Arc<[u8]>> = HashMap::new();
         let mut sign = async |bytes: &[u8]| -> std::result::Result<_, SummaryFailure> {
             if signers.is_empty() {
                 return Ok(None);
             }
             let key = Checksum::sha256(bytes);
             if let Some(signatures) = signed.get(&key) {
-                return Ok(Some(signatures.clone()));
+                return Ok(Some(Arc::clone(signatures)));
             }
-            let signatures = sign_summary_bytes(bytes, signers)
+            let signatures: Option<Arc<[u8]>> = sign_summary_bytes(bytes, signers)
                 .await
                 .map_err(|(key, error)| SummaryFailure {
                     step: SummaryStep::Sign,
                     key,
                     error,
-                })?;
+                })?
+                .map(Arc::from);
             if let Some(signatures) = &signatures {
-                signed.insert(key, signatures.clone());
+                signed.insert(key, Arc::clone(signatures));
             }
             Ok(signatures)
         };
@@ -1763,7 +1764,11 @@ impl Repo {
     ///
     /// The call appends the signature to the array of the engine of `signer`.
     /// If the dict or the array does not exist, the call creates it. The
-    /// arrays of the other engines stay as they are. The call replaces
+    /// arrays of the other engines stay as they are. If
+    /// [`Signer::x509_attachments`] of `signer` gives chains or CRLs, the call
+    /// appends them after the signature with
+    /// [`append_x509`](crate::sign::append_x509), each one that the dict does
+    /// not hold. The call replaces
     /// `summary.sig` atomically, with the mode `0644`, through a named temp
     /// file in `tmp/`. If `[core] fsync` is `true`, it syncs the temp file
     /// with `fsync` before the rename, and the directory of `summary.sig`
@@ -1808,7 +1813,9 @@ impl Repo {
     ///
     /// If a signer fails, the call stops before the first write, and each
     /// signature file stays as it is. An empty slice reads nothing, writes
-    /// nothing, and takes no lock.
+    /// nothing, and takes no lock. The X.509 chains and CRLs of each signer
+    /// come after its signature, as [`sign_summary`](Repo::sign_summary)
+    /// states.
     ///
     /// # Locks
     ///
@@ -1910,7 +1917,12 @@ impl Repo {
             drop(data);
             let mut dict = dict.unwrap_or_else(|| Value::Array(Vec::new()));
             for (signer, signature) in signers.iter().zip(signatures) {
-                append_signature(&mut dict, signer.metadata_key(), signature)?;
+                append_signed(
+                    &mut dict,
+                    signer.metadata_key(),
+                    signature,
+                    signer.x509_attachments(),
+                )?;
             }
             written.push((stem, serialize_signature_dict(&dict)?));
         }
@@ -2944,8 +2956,13 @@ pub(crate) async fn sign_summary_bytes(
             .sign(bytes)
             .await
             .map_err(|e| (Some(signer.name().to_owned()), e.into()))?;
-        append_signature(&mut dict, signer.metadata_key(), signature)
-            .map_err(|e| (None, e.into()))?;
+        append_signed(
+            &mut dict,
+            signer.metadata_key(),
+            signature,
+            signer.x509_attachments(),
+        )
+        .map_err(|e| (None, e.into()))?;
     }
     serialize_signature_dict(&dict)
         .map(Some)
@@ -2957,7 +2974,7 @@ pub(crate) async fn sign_summary_bytes(
 fn put_root_summary_blocking(
     repo: &Repo,
     bytes: &[u8],
-    signatures: Option<Vec<u8>>,
+    signatures: Option<Arc<[u8]>>,
     fsync: bool,
 ) -> Result<()> {
     let root = repo.root_dir();
@@ -3023,7 +3040,7 @@ fn put_summary_files_blocking(
 fn put_item_summary_blocking(
     dir: &RepoDir,
     bytes: &[u8],
-    signatures: Option<Vec<u8>>,
+    signatures: Option<Arc<[u8]>>,
     files: &SummaryFiles,
     fsync: bool,
 ) -> Result<()> {

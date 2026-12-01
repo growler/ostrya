@@ -119,6 +119,14 @@ Ostrya adds these functions, which the `ostree` command does not have:
   media repository on the mounted volumes, and pulls the refs from it under
   the trust of the remote of each collection. It also reads the media of
   `ostree create-usb`.
+- X.509 chains. An spki signature can carry the X.509 certificate chain of
+  its key and CRLs, in the detached-metadata keys `ostrya.x509.chains` and
+  `ostrya.x509.crls`. `ostrya commit`, `sign`, `summary`, `remote summary
+  -u`, and `static-delta generate` take `--x509-chain` and `--x509-crl`, and
+  a key group takes `certificate-chain-file` and `crl-file`. The `ostree`
+  command verifies such a signature when it trusts the leaf key. `ostree
+  sign` keeps the two keys, and `ostree summary -u` writes a `summary.sig`
+  with neither key.
 - Library functions: a staging tree with a tree merge, and the import of an
   overlay changeset.
 
@@ -254,7 +262,8 @@ The features of the `ostrya` crate are:
 - `verify-gpg`: GPG signature verification and key management.
 - `sign-gpg`: GPG signing through the `gpg` command. It turns on `verify-gpg`.
 - `sign-x509`: the X.509 certificate chain of a signer for a CMS signature,
-  and the trust of the keys of X.509 certificates.
+  the trust of the keys of X.509 certificates, and the X.509 chains and CRLs
+  that an spki signature carries in the detached metadata.
 - `push`: the client side of a push.
 - `receive`: the server side of a push.
 - `s3`: the pull from a bucket repository in an S3 bucket, its init and its

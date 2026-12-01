@@ -28,6 +28,21 @@
 //!
 //! With the feature `sign-x509`, the trait `X509Signer` gives the X.509
 //! certificate chain of a signer for a CMS signature.
+//!
+//! # X.509 chains in the detached metadata
+//!
+//! A signature of the spki engine can carry X.509 certificate chains and
+//! CRLs. A writer of this crate appends the signature, and then the chains
+//! and the CRLs that [`Signer::x509_attachments`] gives, with
+//! [`append_x509`], under [`X509_CHAINS_KEY`] and [`X509_CRLS_KEY`]. With the
+//! features `sign-spki` and `sign-x509`, `spki::X509ChainSigner` is such a
+//! signer, and [`SigningKey::from_key_group`] makes one from the keys
+//! `certificate-chain-file` and `crl-file` of a key group. The writers are
+//! [`Repo::sign_commit`], [`Transaction::sign_commit`](crate::Transaction::sign_commit),
+//! [`Repo::sign_summary_all`], [`Repo::regenerate_summaries`], and
+//! [`Repo::generate_static_delta`]. A commit signature that the receive
+//! endpoint makes with a key group, for a pushed commit or a server commit,
+//! carries no chain and no CRL.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,8 +58,10 @@ mod signing_key;
 #[cfg(feature = "sign-x509")]
 pub use ostrya_sign::X509Signer;
 pub use ostrya_sign::{
-    DummySigner, DummyVerifier, Ed25519Signer, Ed25519Verifier, MAX_KEY_FILE, SignFuture, SignKeys,
-    SignatureInfo, Signer, Verifier, VerifyOutcome, append_signature, key_text, read_key_file,
+    DummySigner, DummyVerifier, Ed25519Signer, Ed25519Verifier, MAX_KEY_FILE, MAX_X509_CERTIFICATE,
+    MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, MAX_X509_CRL, MAX_X509_CRL_FILE, MAX_X509_CRLS,
+    SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome, X509_CHAINS_KEY,
+    X509_CRLS_KEY, X509Attachments, append_signature, append_x509, key_text, read_key_file,
     read_key_source,
 };
 #[doc(hidden)]
@@ -76,6 +93,11 @@ impl Repo {
     /// key for the engine, the call adds the key. If the file is absent, the
     /// call creates the file. The arrays of the other engines stay unchanged.
     /// The new file replaces the old file atomically.
+    ///
+    /// If [`Signer::x509_attachments`] of `signer` gives chains or CRLs, the
+    /// call appends them after the signature, with [`append_x509`]: each chain
+    /// to `ostrya.x509.chains` and each CRL to `ostrya.x509.crls`, if the
+    /// array does not hold it.
     ///
     /// # Locks
     ///
@@ -109,6 +131,9 @@ impl Repo {
     ///   `-1`.
     /// - [`Error::InvalidFormat`] if the value of the key of the engine is not
     ///   an array.
+    /// - [`Error::InvalidFormat`] if [`append_x509`] refuses the dict: a value
+    ///   of `ostrya.x509.chains` or `ostrya.x509.crls` of another type, or an
+    ///   array over its limit after the append.
     /// - [`Error::InvalidFormat`] if the commit object is larger than
     ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
     ///   file, or if a symlink is on its path.
@@ -133,7 +158,7 @@ impl Repo {
         let fsync = self.config().get::<repo::Fsync>()?;
         let repo_mode = self.mode();
         let checksum = *checksum;
-        let appends = vec![(signer.metadata_key().to_owned(), signature)];
+        let appends = vec![crate::commit::SignatureAppend::of(signer, signature)];
         self.write_locked(move |repo| {
             crate::commit::merge_detached_blocking(
                 None,
@@ -297,6 +322,30 @@ impl Repo {
     /// - If the commit has no detached metadata, or no blob matches, the call
     ///   removes nothing and does not write the file.
     ///
+    /// # X.509 chains
+    ///
+    /// If `metadata_key` is `ostree.sign.spki` and the call removes at least
+    /// one blob, it also removes the chain of each removed signature from
+    /// `ostrya.x509.chains`. A chain belongs to a signature through the key
+    /// of its first certificate, the leaf. The call removes each chain whose
+    /// leaf key verifies no blob left under `ostree.sign.spki`, and keeps
+    /// each chain whose leaf key verifies a blob left:
+    ///
+    /// - A chain stays if it holds no certificate, if its first certificate
+    ///   is not one strict DER certificate, or if the spki engine refuses the
+    ///   key of that certificate. Such an element is an element of another
+    ///   writer.
+    /// - If the value of `ostrya.x509.chains` is not a variant that holds an
+    ///   `aaay`, the call does not change it.
+    /// - If the array of the chains becomes empty, the call removes the key.
+    /// - The call never changes `ostrya.x509.crls`.
+    /// - The work has no limit: the call verifies each blob left with the key
+    ///   of each chain, up to the first blob that verifies. The size cap of
+    ///   the `.commitmeta` file bounds it.
+    ///
+    /// A build without the feature `sign-spki` or `sign-x509` keeps each
+    /// chain.
+    ///
     /// # Locks
     ///
     /// The call loads the payload first. Then it takes the locks that
@@ -428,6 +477,27 @@ pub fn signatures_for(dict: &Value, metadata_key: &str) -> crate::Result<Vec<Vec
         .into_iter()
         .map(<[u8]>::to_vec)
         .collect())
+}
+
+/// Appends `signature` under `metadata_key` to the `a{sv}` dict `dict`, and
+/// then the chains and the CRLs of `x509`.
+///
+/// The writers that the docs of this module list call this function, so the keys `ostrya.x509.chains` and `ostrya.x509.crls` come
+/// after the signature that carries them. A commit signature of the receive
+/// endpoint goes through [`append_signature`] alone, and carries no chain and
+/// no CRL. [`append_signature`] and [`append_x509`] state the
+/// rules and the errors.
+pub(crate) fn append_signed(
+    dict: &mut Value,
+    metadata_key: &str,
+    signature: Vec<u8>,
+    x509: Option<&X509Attachments>,
+) -> Result<()> {
+    append_signature(dict, metadata_key, signature)?;
+    match x509 {
+        Some(attachments) => append_x509(dict, attachments),
+        None => Ok(()),
+    }
 }
 
 /// Returns the signature blobs under `metadata_key` in `dict` as slices of
@@ -608,6 +678,103 @@ pub(crate) fn remove_signatures(
     }
     Ok(removed)
 }
+
+/// Removes each chain of `ostrya.x509.chains` in the `a{sv}` dict `dict`
+/// whose leaf key verifies no blob under `ostree.sign.spki` over `payload`.
+///
+/// The call reads the first entry of `ostrya.x509.chains`. If its value is
+/// not a variant that holds an `aaay` with at least one chain, the call
+/// changes nothing and reads no blob. A chain stays if it holds no
+/// certificate, if its first certificate is not one strict DER certificate,
+/// or if the spki engine refuses the key of that certificate. Each other
+/// chain stays if a verifier that trusts its leaf key alone verifies one blob
+/// of `ostree.sign.spki`. For each chain, the call verifies the blobs in
+/// order, up to the first blob that verifies, with no limit. If the call
+/// removes the last chain, it removes the entry. The call never changes
+/// `ostrya.x509.crls`. Returns the number of removed chains.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub(crate) fn remove_orphan_chains(dict: &mut Value, payload: &[u8]) -> usize {
+    use crate::spki::SpkiVerifier;
+
+    let Value::Array(entries) = dict else {
+        return 0;
+    };
+    // The first entry of the chains, if it holds a variant of a non-empty
+    // `aaay`. Else the call changes nothing, and reads no blob.
+    let Some(index) = entries.iter().position(
+        |entry| matches!(entry.as_tuple(), Some([key, _]) if key.as_str() == Some(X509_CHAINS_KEY)),
+    ) else {
+        return 0;
+    };
+    let holds_chains = entries[index].as_tuple().is_some_and(|fields| {
+        matches!(fields[1].as_variant(), Some((ty, inner))
+            if ty.signature() == "aaay" && inner.as_array().is_some_and(|c| !c.is_empty()))
+    });
+    if !holds_chains {
+        return 0;
+    }
+    let blobs: Vec<Vec<u8>> = entries
+        .iter()
+        .find_map(|entry| match entry.as_tuple() {
+            Some([key, value]) if key.as_str() == Some(SPKI_METADATA_KEY) => Some(value),
+            _ => None,
+        })
+        .map(|value| match value.as_variant() {
+            Some((_, inner)) => inner,
+            None => value,
+        })
+        .and_then(Value::as_array)
+        .map(|elements| {
+            elements
+                .iter()
+                .filter_map(Value::as_bytes)
+                .map(<[u8]>::to_vec)
+                .collect()
+        })
+        .unwrap_or_default();
+    // `true` if a verifier of the leaf key of `chain` verifies a blob left,
+    // or if the chain does not give a key. The search stops at the first blob
+    // that verifies.
+    let keep = |chain: &Value| -> bool {
+        let Some(leaf) = chain
+            .as_array()
+            .and_then(<[Value]>::first)
+            .and_then(Value::as_bytes)
+        else {
+            return true;
+        };
+        // `from_certificates` reads an item that does not start with the
+        // tag of a `SEQUENCE` as PEM text.
+        if leaf.first() != Some(&0x30) {
+            return true;
+        }
+        let Ok(verifier) = SpkiVerifier::from_certificates([leaf]) else {
+            return true;
+        };
+        blobs.iter().any(|blob| {
+            verifier
+                .verify(payload, std::slice::from_ref(blob))
+                .map_or(true, |outcome| outcome.valid)
+        })
+    };
+    let mut removed = 0;
+    if let Value::Tuple(fields) = &mut entries[index]
+        && let Value::Variant(inner) = &mut fields[1]
+        && let Value::Array(chains) = &mut inner.1
+    {
+        let before = chains.len();
+        chains.retain(|chain| keep(chain));
+        removed = before - chains.len();
+        if chains.is_empty() {
+            entries.remove(index);
+        }
+    }
+    removed
+}
+
+/// The detached-metadata key of the spki engine.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+const SPKI_METADATA_KEY: &str = "ostree.sign.spki";
 
 /// The system directories of the key store, in search order.
 ///
@@ -1067,5 +1234,72 @@ mod tests {
         );
         assert!(first.calls().is_empty());
         assert!(second.calls().is_empty());
+    }
+
+    /// `remove_orphan_chains` keeps a dict with no chain as it is, also with
+    /// an empty array of chains or a value of another type. A chain stays
+    /// when its leaf key verifies one blob among blobs that do not verify,
+    /// and a chain whose leaf key verifies no blob goes.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn orphan_chains_go_and_a_dict_with_no_chain_stays() {
+        use crate::spki::X509Chain;
+
+        let fixture = |name: &str| {
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/x509")
+                    .join(name),
+            )
+            .unwrap()
+        };
+        let chain = |ty: &str| {
+            X509Chain::from_pem(&fixture(&format!("chain-{ty}.pem")), "chain")
+                .unwrap()
+                .certificates()
+                .to_vec()
+        };
+        let signer = crate::spki::spki_secret_keys(fixture("leaf-p256.key.pem"), "leaf")
+            .unwrap()
+            .remove(0);
+        let payload = b"payload";
+        let signature = ostrya_rt::block_on(signer.sign(payload)).unwrap();
+        let mut dict = Value::Array(Vec::new());
+        for blob in [b"not a signature".to_vec(), signature, b"x".to_vec()] {
+            append_signature(&mut dict, SPKI_METADATA_KEY, blob).unwrap();
+        }
+
+        let before = dict.clone();
+        assert_eq!(remove_orphan_chains(&mut dict, payload), 0);
+        assert_eq!(dict, before);
+        for (ty, value) in [
+            ("aaay", Value::Array(Vec::new())),
+            ("aay", Value::Array(vec![Value::Bytes(b"a".to_vec())])),
+        ] {
+            let mut odd = before.clone();
+            let Value::Array(entries) = &mut odd else {
+                unreachable!()
+            };
+            entries.push(Value::Tuple(vec![
+                Value::Str(X509_CHAINS_KEY.into()),
+                Value::variant(ostrya_core::Type::parse(ty).unwrap(), value),
+            ]));
+            let kept = odd.clone();
+            assert_eq!(remove_orphan_chains(&mut odd, payload), 0);
+            assert_eq!(odd, kept);
+        }
+
+        let attachments =
+            X509Attachments::new(vec![chain("p256"), chain("p384")], Vec::new()).unwrap();
+        append_x509(&mut dict, &attachments).unwrap();
+        assert_eq!(remove_orphan_chains(&mut dict, payload), 1);
+        let (_, chains) = dict
+            .dict_get(X509_CHAINS_KEY)
+            .unwrap()
+            .as_variant()
+            .unwrap();
+        let first = chains.as_array().unwrap()[0].as_array().unwrap();
+        assert_eq!(first[0].as_bytes(), Some(chain("p256")[0].as_slice()));
+        assert_eq!(chains.as_array().unwrap().len(), 1);
     }
 }

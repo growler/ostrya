@@ -140,12 +140,38 @@ impl SigningKey {
     ///   `spki public key: expected SubjectPublicKeyInfo DER`.
     #[cfg(feature = "sign-spki")]
     pub fn spki(signer: crate::spki::SpkiSigner) -> Result<SigningKey> {
-        let verifier =
-            crate::spki::SpkiVerifier::new([signer.public_key_der()], Vec::<Vec<u8>>::new())?;
+        let der = signer.public_key_der();
+        SigningKey::unblocked(Arc::new(signer), der)
+    }
+
+    /// Creates a signing key from an spki signer that carries X.509
+    /// certificate chains and CRLs.
+    ///
+    /// The verifier is a [`SpkiVerifier`](crate::spki::SpkiVerifier) that
+    /// trusts the public key of `signer` alone. The key signs on the blocking
+    /// pool, as the key of [`spki`](Self::spki) does. The signer that
+    /// [`signer`](Self::signer) returns gives the chains and the CRLs of
+    /// `signer` through [`Signer::x509_attachments`]. The writers that the
+    /// docs of the `sign` module list append them after each signature of
+    /// the key.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`spki`](Self::spki).
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    pub fn spki_x509(signer: crate::spki::X509ChainSigner) -> Result<SigningKey> {
+        let der = signer.public_key_der();
+        SigningKey::unblocked(Arc::new(signer), der)
+    }
+
+    /// Returns the signing key of the spki signer `signer`, which signs on
+    /// the blocking pool, with a verifier that trusts the public key `der`
+    /// alone.
+    #[cfg(feature = "sign-spki")]
+    fn unblocked(signer: Arc<dyn Signer>, der: Vec<u8>) -> Result<SigningKey> {
+        let verifier = crate::spki::SpkiVerifier::new([der], Vec::<Vec<u8>>::new())?;
         Ok(SigningKey {
-            signer: Box::new(Unblocked {
-                inner: Arc::new(signer),
-            }),
+            signer: Box::new(Unblocked { inner: signer }),
             verifier: Arc::new(verifier),
         })
     }
@@ -286,8 +312,8 @@ impl SigningKey {
 /// The data is a commit object or a summary, whose size the format caps.
 #[cfg(feature = "sign-spki")]
 struct Unblocked {
-    /// The signer that does the work.
-    inner: Arc<crate::spki::SpkiSigner>,
+    /// The signer that does the work, a signer of the spki engine.
+    inner: Arc<dyn Signer>,
 }
 
 #[cfg(feature = "sign-spki")]
@@ -306,6 +332,10 @@ impl Signer for Unblocked {
         Box::pin(ostrya_rt::unblock(move || {
             futures_lite::future::block_on(inner.sign(&data))
         }))
+    }
+
+    fn x509_attachments(&self) -> Option<&crate::sign::X509Attachments> {
+        self.inner.x509_attachments()
     }
 }
 

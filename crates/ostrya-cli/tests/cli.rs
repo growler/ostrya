@@ -18420,6 +18420,18 @@ fn config_set_checks_the_key_groups() {
             "invalid format: [ex-ostrya key \"k\"] secret-key-file ../s has a `..` \
              component, which a relative path in a config cannot have",
         ),
+        (
+            "certificate-chain-file",
+            "../c",
+            "invalid format: [ex-ostrya key \"k\"] certificate-chain-file ../c has a `..` \
+             component, which a relative path in a config cannot have",
+        ),
+        (
+            "crl-file",
+            "../c",
+            "invalid format: [ex-ostrya key \"k\"] crl-file ../c has a `..` component, \
+             which a relative path in a config cannot have",
+        ),
     ];
     for (key, value, message) in cases {
         let name = format!("ex-ostrya key \"k\".{key}");
@@ -18433,6 +18445,8 @@ fn config_set_checks_the_key_groups() {
         ("gpg-key", "ABCD"),
         ("gpg-homedir", "/gnupg"),
         ("type", "ed25519"),
+        ("certificate-chain-file", ""),
+        ("crl-file", "c.pem"),
     ] {
         let name = format!("ex-ostrya key \"k\".{key}");
         assert_config_written(&repo, &["set", &name, value]);
@@ -18441,7 +18455,7 @@ fn config_set_checks_the_key_groups() {
     assert!(
         text.contains(
             "[ex-ostrya key \"k\"]\nsecret-key-file=\ngpg-key=ABCD\ngpg-homedir=/gnupg\n\
-             type=ed25519\n"
+             type=ed25519\ncertificate-chain-file=\ncrl-file=c.pem\n"
         ),
         "{text}"
     );
@@ -18541,7 +18555,14 @@ fn config_get_effective_reads_the_trust_and_key_keys() {
     ] {
         get_effective_refused(&repo, &[&format!("{u}.{key}")], &no_key_text(u, key));
     }
-    for key in ["type", "secret-key-file", "gpg-key", "gpg-homedir"] {
+    for key in [
+        "type",
+        "secret-key-file",
+        "certificate-chain-file",
+        "crl-file",
+        "gpg-key",
+        "gpg-homedir",
+    ] {
         get_effective_refused(&repo, &[&format!("{l}.{key}")], &no_key_text(l, key));
     }
     get_effective_refused(
@@ -56904,4 +56925,569 @@ fn media_import_auto_summary_writes_no_anchor_commit() {
         .unwrap();
     assert_eq!(listed.commit.to_hex(), anchor);
     assert!(!client.join("summary.sig").exists());
+}
+
+/// Returns the path of the X.509 fixture file `name`.
+#[cfg(feature = "spki")]
+fn x509_fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/x509")
+        .join(name)
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Returns the base64 body of the PEM `PRIVATE KEY` of the X.509 fixture
+/// leaf of the key type `ty`, the form of an spki `--sign` key.
+#[cfg(feature = "spki")]
+fn x509_leaf_secret(ty: &str) -> String {
+    std::fs::read_to_string(x509_fixture(&format!("leaf-{ty}.key.pem")))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect()
+}
+
+/// Returns the number of signatures, chains, and CRLs in the signature dict
+/// `dict`.
+#[cfg(feature = "spki")]
+fn x509_counts(dict: &Value) -> (usize, usize, usize) {
+    let count = |key: &str| {
+        dict.dict_get(key)
+            .and_then(Value::as_variant)
+            .and_then(|(_, inner)| inner.as_array())
+            .map_or(0, <[Value]>::len)
+    };
+    (
+        count("ostree.sign.spki"),
+        count("ostrya.x509.chains"),
+        count("ostrya.x509.crls"),
+    )
+}
+
+/// Returns the detached metadata of the commit `rev` of `repo`.
+#[cfg(feature = "spki")]
+fn x509_detached(repo: &Path, rev: &str) -> Option<Value> {
+    let checksum = Checksum::from_hex(&resolve(repo, rev).unwrap()).unwrap();
+    block_on(async {
+        Repo::open(repo)
+            .await
+            .unwrap()
+            .read_commit_detached_metadata(&checksum)
+            .await
+            .unwrap()
+    })
+}
+
+/// Returns the relative path and the bytes of each file under `dir`, sorted.
+#[cfg(feature = "spki")]
+fn x509_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                out.push((name, bytes));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The refusal of a `--x509-chain` whose leaf key is not the key of an spki
+/// secret key of the run.
+#[cfg(feature = "spki")]
+fn x509_mismatch(path: &str) -> String {
+    format!(
+        "--x509-chain {path}: the key of the first certificate is not the key of an spki secret \
+         key of this run"
+    )
+}
+
+/// A `--x509-chain` whose leaf key is not the key of an spki secret key of
+/// the run refuses the run, and the run writes nothing: `commit` writes no
+/// object and moves no ref, `sign` leaves the `.commitmeta`, `summary -u`
+/// leaves `summary` and `summary.sig`, and `static-delta generate` writes no
+/// superblock.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_chain_of_another_key_refuses_the_run_and_writes_nothing() {
+    let tmp = TmpDir::new("x509-mismatch");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    let src = base.join("src");
+    let foreign = x509_fixture("chain-p384.pem");
+    let key = x509_fixture("leaf-p256.key.pem");
+    let chain_arg = format!("--x509-chain={foreign}");
+    let key_file = format!("--keys-file={key}");
+    let sign_file = format!("--sign-from-file={key}");
+    let sign_key = format!("--sign={}", x509_leaf_secret("p256"));
+    let refused = |run: &Run| {
+        assert!(!run.status.success());
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(&x509_mismatch(&foreign)), "{stderr}");
+    };
+    ostrya(&["summary", "--repo", r, "-u"], None, &[]).ok();
+    let before = x509_tree(&repo);
+
+    let run = ostrya(
+        &[
+            "commit",
+            "--repo",
+            r,
+            "-b",
+            BRANCH,
+            "-s",
+            "second",
+            "--sign-type=spki",
+            &sign_file,
+            &chain_arg,
+            src.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    refused(&run);
+    assert_eq!(resolve(&repo, BRANCH).as_deref(), Some(COMMIT));
+    let run = ostrya(
+        &[
+            "sign",
+            "--repo",
+            r,
+            COMMIT,
+            "--sign-type=spki",
+            &key_file,
+            &chain_arg,
+        ],
+        None,
+        &[],
+    );
+    refused(&run);
+    let run = ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "-u",
+            "--sign-type=spki",
+            &key_file,
+            &chain_arg,
+        ],
+        None,
+        &[],
+    );
+    refused(&run);
+    let run = ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "--sign-type=spki",
+            &key_file,
+            &chain_arg,
+        ],
+        None,
+        &[],
+    );
+    refused(&run);
+    let run = ostrya(
+        &[
+            "static-delta",
+            "generate",
+            "--repo",
+            r,
+            "--empty",
+            &format!("--to={COMMIT}"),
+            "--sign-type=spki",
+            &sign_key,
+            &chain_arg,
+        ],
+        None,
+        &[],
+    );
+    refused(&run);
+    // An ed25519 key is not an spki key.
+    let run = ostrya(
+        &[
+            "sign",
+            "--repo",
+            r,
+            COMMIT,
+            ED25519_SECRET_B64,
+            &format!("--x509-chain={}", x509_fixture("chain-p256.pem")),
+        ],
+        None,
+        &[],
+    );
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr)
+            .contains(&x509_mismatch(&x509_fixture("chain-p256.pem")))
+    );
+    assert_eq!(x509_tree(&repo), before);
+}
+
+/// `sign` with a chain appends the chain one time, and each `--x509-crl`
+/// CRL one time, with a signature for each run. `commit`, `summary -u`, a
+/// signing `summary`, and `static-delta generate` take the options too.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_chain_and_crl_are_appended_once() {
+    let tmp = TmpDir::new("x509-append");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    let key_file = format!("--keys-file={}", x509_fixture("leaf-p256.key.pem"));
+    let chain_arg = format!("--x509-chain={}", x509_fixture("chain-p256.pem"));
+    let crl_arg = format!("--x509-crl={}", x509_fixture("intermediate.crl.pem"));
+    let root_crl = format!("--x509-crl={}", x509_fixture("root.crl.pem"));
+    for _ in 0..2 {
+        ostrya(
+            &[
+                "sign",
+                "--repo",
+                r,
+                COMMIT,
+                "--sign-type=spki",
+                &key_file,
+                &chain_arg,
+                &crl_arg,
+                &crl_arg,
+            ],
+            None,
+            &[],
+        )
+        .ok();
+    }
+    let dict = x509_detached(&repo, BRANCH).unwrap();
+    assert_eq!(x509_counts(&dict), (2, 1, 1));
+    // A CRL with no chain, and a second CRL.
+    ostrya(
+        &[
+            "sign",
+            "--repo",
+            r,
+            COMMIT,
+            "--sign-type=spki",
+            &key_file,
+            &root_crl,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(
+        x509_counts(&x509_detached(&repo, BRANCH).unwrap()),
+        (3, 1, 2)
+    );
+
+    let src = base.join("src");
+    std::fs::write(src.join("new.txt"), b"new\n").unwrap();
+    ostrya(
+        &[
+            "commit",
+            "--repo",
+            r,
+            "-b",
+            "x509",
+            "--sign-type=spki",
+            &format!("--sign-from-file={}", x509_fixture("leaf-p256.key.pem")),
+            &chain_arg,
+            &crl_arg,
+            src.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(
+        x509_counts(&x509_detached(&repo, "x509").unwrap()),
+        (1, 1, 1)
+    );
+
+    let summary_sig = |repo: &Path| -> Value {
+        let bytes = std::fs::read(repo.join("summary.sig")).unwrap();
+        ostrya::from_bytes(&Type::parse("a{sv}").unwrap(), &bytes).unwrap()
+    };
+    ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "-u",
+            "--sign-type=spki",
+            &key_file,
+            &chain_arg,
+            &crl_arg,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(x509_counts(&summary_sig(&repo)), (1, 1, 1));
+    ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "--sign-type=spki",
+            &key_file,
+            &chain_arg,
+            &root_crl,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(x509_counts(&summary_sig(&repo)), (2, 1, 2));
+
+    ostrya(
+        &[
+            "static-delta",
+            "generate",
+            "--repo",
+            r,
+            "--empty",
+            &format!("--to={COMMIT}"),
+            "--sign-type=spki",
+            &format!("--sign={}", x509_leaf_secret("p256")),
+            &chain_arg,
+            &crl_arg,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let superblock = std::fs::read(
+        repo.join(ostrya::static_delta_relative_dir(
+            None,
+            &Checksum::from_hex(COMMIT).unwrap(),
+        ))
+        .join("superblock"),
+    )
+    .unwrap();
+    let envelope = ostrya::from_bytes(&Type::parse("(taya{sv})").unwrap(), &superblock).unwrap();
+    assert_eq!(x509_counts(&envelope.as_tuple().unwrap()[2]), (1, 1, 1));
+}
+
+/// A run with more than 16 different chains is refused before a write, and
+/// a chain file given two times counts one time. `sign` and `commit` also
+/// count the chains of the dict that the signatures append to, so a run whose
+/// chains with those of the dict come to more than 16 writes nothing, also
+/// with two keys.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_runs_over_the_chain_limit_write_nothing() {
+    let tmp = TmpDir::new("x509-limit");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    let src = base.join("src");
+    let src = src.to_str().unwrap();
+    let pem = |name: &str| std::fs::read_to_string(x509_fixture(name)).unwrap();
+    let (leaf, intermediate, root) = (
+        pem("leaf-p256.pem"),
+        pem("intermediate.pem"),
+        pem("root.pem"),
+    );
+    // Chain `n` holds the leaf, then one certificate for each bit of `n`
+    // after its first bit: the intermediate for 0 and the root for 1.
+    let paths: Vec<String> = (1..=17u32)
+        .map(|n| {
+            let mut text = leaf.clone();
+            for bit in (0..n.ilog2()).rev() {
+                text.push_str(if n >> bit & 1 == 0 {
+                    &intermediate
+                } else {
+                    &root
+                });
+            }
+            let path = base.join(format!("chain-{n}.pem"));
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_owned()
+        })
+        .collect();
+    let chain_args: Vec<String> = paths.iter().map(|p| format!("--x509-chain={p}")).collect();
+    let p256 = format!("--keys-file={}", x509_fixture("leaf-p256.key.pem"));
+    let p384 = format!("--keys-file={}", x509_fixture("leaf-p384.key.pem"));
+    let p256_file = format!("--sign-from-file={}", x509_fixture("leaf-p256.key.pem"));
+    let p384_file = format!("--sign-from-file={}", x509_fixture("leaf-p384.key.pem"));
+    let p384_chain = format!("--x509-chain={}", x509_fixture("chain-p384.pem"));
+    let sign = |extra: &[&str]| {
+        let mut args = vec!["sign", "--repo", r, COMMIT, "--sign-type=spki"];
+        args.extend(extra);
+        ostrya(&args, None, &[])
+    };
+    // The fixture commit again: with no parent and the same metadata, it has
+    // the checksum of the fixture commit.
+    let commit = |extra: &[&str]| {
+        let mut args = vec![
+            "commit",
+            "--repo",
+            r,
+            "-b",
+            BRANCH,
+            "--orphan",
+            "-s",
+            SUBJECT,
+            "--canonical-permissions",
+            "--sign-type=spki",
+        ];
+        args.extend(extra);
+        args.push(src);
+        ostrya(&args, None, &[("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)])
+    };
+    let refused = |run: &Run, text: &str| {
+        assert!(!run.status.success());
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(text), "{stderr}");
+    };
+    let over_run = format!(
+        "error: signature: --x509-chain {}: the run holds more than 16 different chains",
+        paths[16]
+    );
+    let over_dict = "error: invalid format: detached-metadata value 'ostrya.x509.chains' would \
+                     hold 17 elements, more than 16";
+    let before = x509_tree(&repo);
+
+    let mut args = vec![p256.as_str()];
+    args.extend(chain_args.iter().map(String::as_str));
+    refused(&sign(&args), &over_run);
+    args[0] = p256_file.as_str();
+    refused(&commit(&args), &over_run);
+    assert_eq!(x509_tree(&repo), before);
+
+    let mut args = vec![p256.as_str()];
+    args.extend(chain_args[..16].iter().map(String::as_str));
+    args.push(&chain_args[0]);
+    sign(&args).ok();
+    let dict = x509_detached(&repo, COMMIT).unwrap();
+    assert_eq!(x509_counts(&dict), (1, 16, 0));
+
+    // The p256 key signs first and adds no chain. The chain of the p384 key
+    // is the 17th, so the run writes no signature.
+    let before = x509_tree(&repo);
+    refused(&sign(&[&p256, &p384, &p384_chain]), over_dict);
+    refused(&commit(&[&p256_file, &p384_file, &p384_chain]), over_dict);
+    // The dict of `--add-detached-metadata-string` holds the chains as a
+    // string, which the append refuses.
+    refused(
+        &commit(&[
+            "--add-detached-metadata-string=ostrya.x509.chains=x",
+            &p384_file,
+            &p384_chain,
+        ]),
+        "error: invalid format: detached-metadata value 'ostrya.x509.chains' is not of type \
+         aaay",
+    );
+    assert_eq!(x509_tree(&repo), before);
+    assert_eq!(resolve(&repo, BRANCH).as_deref(), Some(COMMIT));
+}
+
+/// The options are refused in a verify, in a read of the summary, and in a
+/// run with no spki secret key, before the run writes anything.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_options_are_refused_where_nothing_signs_with_spki() {
+    let tmp = TmpDir::new("x509-refused");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    let chain_arg = format!("--x509-chain={}", x509_fixture("chain-p256.pem"));
+    let crl_arg = format!("--x509-crl={}", x509_fixture("root.crl.pem"));
+    let public = format!("--keys-file={}", x509_fixture("leaf-p256.pub.pem"));
+    ostrya(&["summary", "--repo", r, "-u"], None, &[]).ok();
+    let before = x509_tree(&repo);
+    let alone = "--x509-chain and --x509-crl apply to a signing run alone";
+    let no_spki = "--x509-crl applies to a run with an spki secret key";
+    let src = base.join("src");
+    let src = src.to_str().unwrap();
+    for (args, message) in [
+        (
+            vec![
+                "sign",
+                "--repo",
+                r,
+                "--verify",
+                COMMIT,
+                "--sign-type=spki",
+                &public,
+                &crl_arg,
+            ],
+            alone,
+        ),
+        (
+            vec![
+                "summary",
+                "--repo",
+                r,
+                "--verify",
+                "--sign-type=spki",
+                &public,
+                &chain_arg,
+            ],
+            alone,
+        ),
+        (vec!["summary", "--repo", r, "--raw", &crl_arg], alone),
+        (vec!["summary", "--repo", r, &crl_arg], alone),
+        (vec!["summary", "--repo", r, "-u", &crl_arg], no_spki),
+        (
+            vec!["commit", "--repo", r, "-b", BRANCH, &crl_arg, src],
+            no_spki,
+        ),
+        (
+            vec![
+                "commit",
+                "--repo",
+                r,
+                "-b",
+                BRANCH,
+                "--sign",
+                ED25519_SECRET_B64,
+                &crl_arg,
+                src,
+            ],
+            no_spki,
+        ),
+        (
+            vec![
+                "static-delta",
+                "generate",
+                "--repo",
+                r,
+                "--empty",
+                "--to",
+                COMMIT,
+                &crl_arg,
+            ],
+            no_spki,
+        ),
+    ] {
+        let run = ostrya(&args, None, &[]);
+        assert!(!run.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    }
+    let run = ostrya(
+        &["commit", "--repo", r, "-b", BRANCH, &chain_arg, src],
+        None,
+        &[],
+    );
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr)
+            .contains(&x509_mismatch(&x509_fixture("chain-p256.pem")))
+    );
+    assert_eq!(x509_tree(&repo), before);
+    assert_eq!(resolve(&repo, BRANCH).as_deref(), Some(COMMIT));
 }

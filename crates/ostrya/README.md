@@ -88,7 +88,11 @@ API documentation: <https://docs.rs/ostrya>
   `verify-gpg`.
 - `sign-x509`: `X509Signer`, the trait of a signer with an X.509 certificate
   chain for a CMS signature. With `sign-spki`, also `X509SpkiSigner`,
-  `SpkiSigner::with_certificates`, and `SpkiVerifier::from_certificates`.
+  `SpkiSigner::with_certificates`, `SpkiVerifier::from_certificates`,
+  `X509Chain`, `x509_crls`, `X509ChainSigner`, and `SigningKey::spki_x509`,
+  the X.509 chains and CRLs that an spki signature carries in the detached
+  metadata, the keys `certificate-chain-file` and `crl-file` of a key group,
+  and the chain removal of `Repo::delete_signatures`.
 - `receive`: the `receive` module, the receive side of a push.
 - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push
   from a repository.

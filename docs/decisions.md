@@ -518,15 +518,27 @@ type. The rules:
   reader keeps its read order, and it reads the value of an inline
   verification key when it builds the keys, after its checks.
 - The key group. `[ex-ostrya key "NAME"]` is a closed named group with the
-  keys `type`, `secret-key-file`, `gpg-key`, and `gpg-homedir`, in the order
-  of `ostrya-config(1)`. `type` is `required`, and its value type
-  `SigningKeyType` refuses a value other than `ed25519`, `spki`, and `gpg`
-  with the malformed-value text, also `dummy`, with its own reason.
-  `secret-key-file` is a `ConfigPath`, and the two GnuPG keys are text. The
-  reader keeps its read order: the closed check, `type` with its own text
-  for an absent key, a key of another type, a key that the type needs and
-  that is absent or empty, a relative path with a `..` component, and the
-  refusal of a type that the build cannot sign with. `sign` of a client
+  keys `type`, `secret-key-file`, `certificate-chain-file`, `crl-file`,
+  `gpg-key`, and `gpg-homedir`, in the order of `ostrya-config(1)`. `type`
+  is `required`, and its value type `SigningKeyType` refuses a value other
+  than `ed25519`, `spki`, and `gpg` with the malformed-value text, also
+  `dummy`, with its own reason. `secret-key-file`, `certificate-chain-file`,
+  and `crl-file` are `ConfigPath` values, so the check of the group refuses a
+  relative path with a `..` component in each, and the two GnuPG keys are
+  text. The reader keeps its read order: the closed check, `type` with its
+  own text for an absent key, and a key of another type. Then the keys of
+  the type, one key at a time, in the order `secret-key-file`,
+  `certificate-chain-file`, `crl-file`, `gpg-key`: a relative path with a
+  `..` component, a key that the type needs and that is absent or empty, and
+  an empty `certificate-chain-file` or `crl-file`. Last, the refusal of a
+  type that the build cannot sign with. `certificate-chain-file` and
+  `crl-file` are keys of an `spki` group alone. The reader refuses them in a
+  group of another type, and the check of the group does not, as for the
+  other keys of another type. A build without `sign-x509` refuses them with
+  `Error::Unsupported`. The key of the leaf of the chain must be the key of
+  a `PRIVATE KEY` block of the group, and `SigningKey::from_key_group`
+  refuses another key with `Error::Signature` and the prefix
+  `[ex-ostrya key "NAME"]: `. `sign` of a client
   group and `sign-summary` of the server group stay `KeyGroupNames` of text
   names, and the reader checks that each name names a key group.
 - The server group. `[ex-ostrya server]` is a closed single group. Its keys
@@ -893,8 +905,9 @@ A key of a remote that names a file has a base for a relative path. The
 keys are `verification-<type>-file`, `gpgkeypath`, `tls-ca-path`,
 `tls-client-cert-path`, `tls-client-key-path`, and `push-token-file`. A
 relative path in `config` is relative to the repository root, also in a trust
-group, and so are `secret-key-file` of a key group and `tls-cert`, `tls-key`,
-and `tls-client-ca` of `[ex-ostrya server]`. A relative path in a
+group, and so are `secret-key-file`, `certificate-chain-file`, and
+`crl-file` of a key group and `tls-cert`, `tls-key`, and `tls-client-ca` of
+`[ex-ostrya server]`. A relative path in a
 `.conf` file is relative to the remotes directory, for each form of the
 directory. A path of a caller is relative to the working directory. A
 relative path with a `..` component is refused, and the check reads the text

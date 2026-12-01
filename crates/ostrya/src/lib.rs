@@ -52,7 +52,7 @@
 //! - `sign-spki`: the `spki` module, the spki signing engine with each of its key types: ECDSA P-256, ECDSA P-384, Ed25519, and RSA. It turns on the feature `spki` of `ostrya-sign`.
 //! - `verify-gpg`: the `gpg` module: the GPG verifier of `ostrya-sign` with the trait `FromOstreeKeyrings`, which reads the keyrings of a remote and the `gpgkeys.gpg` keyring of a repository through a repository handle, and the keyring management of a remote. It turns on the feature `gpg` of `ostrya-sign`.
 //! - `sign-gpg`: `GpgSigner`, which signs with the `gpg` command. It turns on `verify-gpg`.
-//! - `sign-x509`: `X509Signer`, the trait of a signer with an X.509 certificate chain for a CMS signature. With `sign-spki`, also `X509SpkiSigner`, `SpkiSigner::with_certificates`, and `SpkiVerifier::from_certificates`.
+//! - `sign-x509`: `X509Signer`, the trait of a signer with an X.509 certificate chain for a CMS signature. With `sign-spki`, also `X509SpkiSigner`, `SpkiSigner::with_certificates`, `SpkiVerifier::from_certificates`, `X509Chain`, `x509_crls`, `X509ChainSigner`, and `SigningKey::spki_x509`, the X.509 chains and CRLs that an spki signature carries in the detached metadata, the keys `certificate-chain-file` and `crl-file` of a key group, and the chain removal of `Repo::delete_signatures`.
 //! - `receive`: the `receive` module, the receive side of a push.
 //! - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push from a repository.
 //! - `s3`: the pull from a bucket repository at an `s3://` address and the pull of collection refs from one, the `bucket` module with the fsck, the prune, and the summary update of a bucket repository, the `s3` module of `ostrya-remote`, and with `push`, the push of commits and of a local directory to a bucket repository.
@@ -122,11 +122,11 @@ pub mod sign;
 pub mod spki {
     //! The spki signing engine: ECDSA P-256 and P-384, Ed25519, and RSA
     //! PKCS#1 v1.5 signatures, with SPKI public keys.
-    #[cfg(feature = "sign-x509")]
-    pub use ostrya_sign::X509SpkiSigner;
     pub use ostrya_sign::{
         SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
     };
+    #[cfg(feature = "sign-x509")]
+    pub use ostrya_sign::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
 }
 mod staging;
 pub mod staging_tree;
@@ -259,14 +259,14 @@ pub use sign::{
     SignKeys, SignatureInfo, Signer, SigningKey, Verifier, VerifyOutcome, load_sign_keys,
     load_sign_keys_from,
 };
-#[cfg(all(feature = "sign-x509", feature = "sign-spki"))]
-#[doc(hidden)]
-pub use spki::X509SpkiSigner;
 #[cfg(feature = "sign-spki")]
 #[doc(hidden)]
 pub use spki::{
     SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
 };
+#[cfg(all(feature = "sign-x509", feature = "sign-spki"))]
+#[doc(hidden)]
+pub use spki::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
 #[doc(hidden)]
 pub use staging_tree::{
     MergeOptions, RootDirmeta, StagedFileWriter, StagingEntry, StagingLookup, StagingTree,

@@ -116,6 +116,7 @@ The key \fB\%ostrya.related\fR, an extension of ostrya, holds the supplements of
 \fB\%ostrya prune\fR keeps the supplements of each commit that it keeps.
 \fB\%ostrya composefs\-image \-\-add\fR names the composefs image commit of the commit as the supplement \fB\%composefs\fR.
 A transfer into a repository whose \fB\%config\fR sets \fB\%keep\-detached\-related=false\fR does not store the key, as \fB\%ostrya\-config\fR(1) states.
+The keys \fB\%ostrya.x509.chains\fR and \fB\%ostrya.x509.crls\fR, extensions of ostrya, hold the X.509 certificate chains and the CRLs that the spki signatures carry, also in \fB\%summary.sig\fR and in a signed static delta.
 .TP
 \fB\%.tombstone\-commit\fR
 A marker that records a commit that a prune deleted.

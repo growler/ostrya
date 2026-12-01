@@ -375,7 +375,7 @@ The keys \fB\%tls\-cert\fR, \fB\%tls\-key\fR, and \fB\%tls\-client\-ca\fR of \fB
 A path is absolute, or relative to a base:
 .IP \(bu 2
 A relative path in \fB\%config\fR is relative to the repository root.
-This also applies to a trust group, to \fB\%secret\-key\-file\fR of a key group, and to the server group.
+This also applies to a trust group, to \fB\%secret\-key\-file\fR, \fB\%certificate\-chain\-file\fR, and \fB\%crl\-file\fR of a key group, and to the server group.
 .IP \(bu 2
 A relative path in a \fB\%.conf\fR file of the remotes directory is relative to the remotes directory.
 A message names the file as the path of the remotes directory joined with the value.
@@ -387,7 +387,7 @@ A relative path in an option of the command, for example \fB\%\-\-tls\-ca\-path\
 ostrya refuses a relative path with a \fB\%..\fR component when it reads the key, and the command fails.
 It accepts an absolute path with a \fB\%..\fR component.
 It refuses an empty value of \fB\%tls\-cert\fR, \fB\%tls\-key\fR, or \fB\%tls\-client\-ca\fR of the server group, and the command fails.
-\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group, in the server group, in a trust group, and in \fB\%secret\-key\-file\fR of a key group, and an empty value of a path of the server group.
+\fB\%ostrya config set\fR refuses a relative path with a \fB\%..\fR component in a remote group, in the server group, in a trust group, and in \fB\%secret\-key\-file\fR, \fB\%certificate\-chain\-file\fR, and \fB\%crl\-file\fR of a key group, and an empty value of a path of the server group.
 ostrya does not expand \fB\%~\fR.
 A read follows a symlink at each component of the path, also to a path outside the repository.
 It opens the file with \fB\%O_NONBLOCK\fR, and refuses each file that is not a regular file.
@@ -1243,8 +1243,9 @@ With \fB\%\-\-remote\fR, the refusals of the remote keys beside \fB\%trust\fR ap
 Without \fB\%\-\-remote\fR, the pull checks no summary.
 .SS "Signing key keys"
 A key group refuses a key of another type, for example \fB\%gpg\-key\fR in an \fB\%ed25519\fR group.
-\fB\%ostrya config set\fR refuses each key that a key group does not take, a bad \fB\%type\fR, and a relative \fB\%secret\-key\-file\fR with a \fB\%..\fR component.
-It writes a group with no \fB\%type\fR, a key of another type, and an empty key that the type needs.
+\fB\%ostrya config set\fR refuses each key that a key group does not take, a bad \fB\%type\fR, and a relative \fB\%secret\-key\-file\fR, \fB\%certificate\-chain\-file\fR, or \fB\%crl\-file\fR with a \fB\%..\fR component.
+It writes a group with no \fB\%type\fR, a key of another type, an empty key that the type needs, and an empty \fB\%certificate\-chain\-file\fR or \fB\%crl\-file\fR.
+ostrya refuses each of these when it reads the key group.
 .TP
 \fB\%type\fR (string)
 \fB\%ed25519\fR, \fB\%spki\fR, or \fB\%gpg\fR.
@@ -1262,6 +1263,31 @@ Each block gives one signing key, in the order of the file.
 An empty file, a file with no block, a block with another label, and a block that holds no valid PKCS#8 key are refused.
 The time of an RSA signature can disclose information about the private key, and a client that pushes can start a signature and measure its time.
 Where a client that is not trusted can push, use a P\-256, a P\-384, or an Ed25519 key in an \fB\%spki\fR group, or an \fB\%ed25519\fR group.
+.TP
+\fB\%certificate\-chain\-file\fR (string)
+For \fB\%spki\fR: the X.509 certificate chain of a key of the group.
+It is optional.
+The file is a regular file of at most 1 MiB, and holds the PEM \fB\%CERTIFICATE\fR blocks of one chain: the leaf certificate first, then the intermediate certificates, at most 8 certificates of at most 16 KiB each.
+The key of the leaf certificate must be the key of a \fB\%PRIVATE KEY\fR block of \fB\%secret\-key\-file\fR.
+The summaries that the groups of \fB\%sign\-summary\fR sign carry the chain in the detached\-metadata key \fB\%ostrya.x509.chains\fR, if the array does not hold the chain.
+A commit that the group signs for \fB\%sign\fR of a client group gets no chain.
+ostrya validates no chain.
+A path is relative as for \fB\%secret\-key\-file\fR.
+An empty value, a chain of another key, a file with no block, a block with another label, a block that holds no strict DER certificate, and a leaf key of a type that the spki engine does not have are refused.
+A group of another type refuses the key.
+A build without the X.509 support of the library refuses the key.
+.TP
+\fB\%crl\-file\fR (string)
+For \fB\%spki\fR: the X.509 CRLs that the signatures of the group carry.
+It is optional, also with no \fB\%certificate\-chain\-file\fR.
+The file is a regular file of at most 1.5 MiB, and holds PEM \fB\%X509 CRL\fR blocks, at most 16 CRLs of at most 1 MiB each.
+The summaries that the groups of \fB\%sign\-summary\fR sign carry the CRLs in the detached\-metadata key \fB\%ostrya.x509.crls\fR, if the array does not hold them.
+A commit that the group signs for \fB\%sign\fR of a client group gets no CRL.
+ostrya checks no signature of a CRL.
+A path is relative as for \fB\%secret\-key\-file\fR.
+An empty value, a file with no block, a block with another label, and a block that holds no strict DER CRL are refused.
+A group of another type refuses the key.
+A build without the X.509 support of the library refuses the key.
 .TP
 \fB\%gpg\-key\fR (string)
 For \fB\%gpg\fR: a selector that names exactly one secret key.

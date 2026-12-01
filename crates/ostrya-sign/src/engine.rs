@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::Result;
+use crate::{Result, X509Attachments};
 
 /// The boxed future that [`Signer::sign`] returns.
 ///
@@ -43,6 +43,21 @@ pub trait Signer: Send + Sync {
     ///
     /// [`Error::Signature`]: crate::Error::Signature
     fn sign<'a>(&'a self, data: &'a [u8]) -> SignFuture<'a>;
+
+    /// Returns the X.509 certificate chains and the CRLs that each signature
+    /// of this signer carries.
+    ///
+    /// A writer appends the signature of [`sign`](Self::sign) under
+    /// [`metadata_key`](Self::metadata_key) with [`append_signature`], and
+    /// then appends these attachments with [`append_x509`]. The default gives
+    /// `None`. With the features `x509` and `spki`, `X509ChainSigner` gives
+    /// its chains and its CRLs.
+    ///
+    /// [`append_signature`]: crate::append_signature
+    /// [`append_x509`]: crate::append_x509
+    fn x509_attachments(&self) -> Option<&X509Attachments> {
+        None
+    }
 }
 
 /// An engine that verifies detached signatures over an opaque payload.

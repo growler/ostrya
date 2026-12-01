@@ -25,7 +25,7 @@ use p256::ecdsa::signature::{Signer as _, hazmat::PrehashVerifier as _};
 use p256::pkcs8::EncodePublicKey;
 
 #[cfg(feature = "x509")]
-pub use self::x509::X509SpkiSigner;
+pub use self::x509::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
 use crate::pem;
 use crate::{Error, Result, SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome};
 

@@ -308,6 +308,13 @@ jobs:
         run: cargo clippy -p ostrya-sign --no-default-features --features x509,spki --all-targets -- -D warnings
       - name: The ostrya-sign unit tests pass with the X.509 feature and the spki feature
         run: cargo test -p ostrya-sign --no-default-features --features x509,spki --lib
+      # `ostrya` with `sign-spki` and `sign-x509` reads the chains and the
+      # CRLs of a key group and removes the chain of a removed signature.
+      # These steps build that form, and run its tests of the X.509 chains.
+      - name: ostrya with the spki and X.509 features compiles
+        run: cargo check -p ostrya --no-default-features --features smol,sign-spki,sign-x509
+      - name: The X.509 chain tests pass with the spki and X.509 features
+        run: cargo test -p ostrya --no-default-features --features smol,sign-spki,sign-x509 --test sign_x509
 
       # `ostrya-cli` builds with the spki engine or the gpg engine and no
       # subcommand feature, with no warning. `--all-targets` also checks the

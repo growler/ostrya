@@ -16,7 +16,9 @@ path = "src/main.rs"
 default = ["smol", "spki", "gpg", "receive", "push", "serve", "send", "s3", "lzma-static"]
 smol = ["ostrya/smol", "ostrya-rt/smol", "ostrya-server?/smol"]
 tokio = ["ostrya/tokio", "ostrya-rt/tokio", "ostrya-server?/tokio"]
-spki = ["ostrya/sign-spki"]
+# The spki engine. `sign-x509` reads the leaf of each `--x509-chain` and
+# checks that its key is the key of an spki secret key of the run.
+spki = ["ostrya/sign-spki", "ostrya/sign-x509"]
 gpg = ["ostrya/sign-gpg"]
 # `ostrya receive`, the server side of a push over ssh.
 receive = ["ostrya/receive"]

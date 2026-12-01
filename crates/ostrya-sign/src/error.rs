@@ -25,12 +25,16 @@ pub enum Error {
     /// - A signer or a verifier fails.
     #[error("signature: {0}")]
     Signature(String),
-    /// A detached-metadata dict that [`append_signature`] cannot change.
+    /// A detached-metadata dict that [`append_signature`] or [`append_x509`]
+    /// cannot change.
     ///
-    /// The value is not an `a{sv}` dict, or the signature value of the engine
-    /// in it is not an array.
+    /// The value is not an `a{sv}` dict, the signature value of the engine
+    /// in it is not an array, the value of the chains or the CRLs is of
+    /// another type, or the chains or the CRLs are over their limit after the
+    /// append.
     ///
     /// [`append_signature`]: crate::append_signature
+    /// [`append_x509`]: crate::append_x509
     #[error("invalid format: {0}")]
     InvalidFormat(String),
     /// An [`ostrya_core::Error`], for example from a base64 decode.

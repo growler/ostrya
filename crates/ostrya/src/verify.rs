@@ -1508,6 +1508,17 @@ fn read_sign_keys(
 /// `O_NONBLOCK`. The type check after the open refuses each file that is not
 /// a regular file, so a FIFO does not block the read.
 pub(crate) fn read_key_file_at(base: BorrowedFd<'_>, at: &Path, subject: &str) -> Result<Vec<u8>> {
+    read_capped_file_at(base, at, subject, MAX_KEY_FILE)
+}
+
+/// Reads the whole file at `at` relative to `base`, up to `ceiling` bytes,
+/// by the rules of [`read_key_file_at`].
+pub(crate) fn read_capped_file_at(
+    base: BorrowedFd<'_>,
+    at: &Path,
+    subject: &str,
+    ceiling: u64,
+) -> Result<Vec<u8>> {
     let refuse = |what: String| Err(Error::Signature(format!("{subject} {what}")));
     let fd = match open_named(base, at, Named::File) {
         Ok(fd) => fd,
@@ -1525,11 +1536,7 @@ pub(crate) fn read_key_file_at(base: BorrowedFd<'_>, at: &Path, subject: &str) -
         ) => return refuse(format!("cannot be opened: {}", io_of(err))),
         Err(other) => return Err(other.into()),
     };
-    Ok(read_key_source(
-        std::fs::File::from(fd),
-        subject,
-        MAX_KEY_FILE,
-    )?)
+    Ok(read_key_source(std::fs::File::from(fd), subject, ceiling)?)
 }
 
 /// Reads the keys of one `verification-<engine>-file` at `at` relative to

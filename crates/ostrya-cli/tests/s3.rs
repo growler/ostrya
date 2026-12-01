@@ -2883,6 +2883,8 @@ fn remote_summary_update_conflicts_with_the_read_options_and_its_options_need_it
         "--keys-file=/nonexistent",
         "--break-lock",
         "--last-modified=1",
+        "--x509-chain=/nonexistent",
+        "--x509-crl=/nonexistent",
     ] {
         let message = scratch.fails(&["remote", "summary", option, ADDRESS, &endpoint, CLEARTEXT]);
         assert!(
@@ -2949,6 +2951,71 @@ fn remote_summary_update_refuses_a_key_file_with_the_options_of_the_command() {
         );
     }
     assert!(server.state().requests.is_empty());
+}
+
+/// `remote summary -u` attaches the chain and the CRLs of `--x509-chain` and
+/// `--x509-crl` to the spki signature of `summary.sig`. A chain of another
+/// key refuses the run before any request.
+#[cfg(feature = "spki")]
+#[test]
+fn remote_summary_update_attaches_the_x509_chain() {
+    let scratch = Scratch::new("summary-update-x509");
+    let server = StandIn::start();
+    let _ = prune_fixture(&scratch, &server);
+    let endpoint = endpoint_of(&server);
+    let fixture = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/x509")
+            .join(name)
+    };
+    let keys_file = format!("--keys-file={}", fixture("leaf-p256.key.pem").display());
+    let crl = format!("--x509-crl={}", fixture("root.crl.pem").display());
+    let foreign = fixture("chain-p384.pem");
+    let requests = server.state().requests.len();
+    let message = scratch.fails(&[
+        "remote",
+        "summary",
+        "-u",
+        "--sign-type=spki",
+        &keys_file,
+        &format!("--x509-chain={}", foreign.display()),
+        ADDRESS,
+        &endpoint,
+        CLEARTEXT,
+    ]);
+    assert_eq!(
+        message,
+        format!(
+            "error: signature: --x509-chain {}: the key of the first certificate is not the key \
+             of an spki secret key of this run\n",
+            foreign.display()
+        )
+    );
+    assert_eq!(server.state().requests.len(), requests);
+    scratch.ok(&[
+        "remote",
+        "summary",
+        "-u",
+        "--sign-type=spki",
+        &keys_file,
+        &format!("--x509-chain={}", fixture("chain-p256.pem").display()),
+        &crl,
+        ADDRESS,
+        &endpoint,
+        CLEARTEXT,
+    ]);
+    let sig = object(&server, "repo/summary.sig").unwrap();
+    let dict = ostrya::from_bytes(&ostrya::Type::parse("a{sv}").unwrap(), &sig).unwrap();
+    let keys: Vec<&str> = dict
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_tuple().unwrap()[0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        ["ostree.sign.spki", "ostrya.x509.chains", "ostrya.x509.crls"]
+    );
 }
 
 #[test]

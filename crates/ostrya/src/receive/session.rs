@@ -382,6 +382,13 @@ impl Repo {
     ///   engines of the build.
     /// - A duplicate blob in the stored list stays. Two byte-equal incoming
     ///   blobs give one blob.
+    /// - Under `ostrya.x509.chains` and `ostrya.x509.crls`, the value is the
+    ///   union of the two lists by the same rule: the stored chains or CRLs,
+    ///   then each incoming element that is not equal to an element already in
+    ///   the list. Two chains are equal when they hold the same certificates in
+    ///   the same order. A union of more than 16 chains or 16 CRLs fails the
+    ///   session as `internal`, before the session publishes an object or
+    ///   writes a ref.
     /// - In a session with hooks, a stored value stays under the key of a host
     ///   entry with [`keep_existing`](super::HostEntry::keep_existing) set. If
     ///   the stored dict does not hold that key, the merge adds the host entry
@@ -396,6 +403,10 @@ impl Repo {
     /// - The dict is not an `a{sv}`.
     /// - The dict holds one key twice.
     /// - The dict holds a signature value that is not an `aay`.
+    /// - The dict holds `ostrya.x509.chains` as a value that is not an `aaay`,
+    ///   or `ostrya.x509.crls` as a value that is not an `aay`.
+    /// - The dict holds more than 16 different chains or more than 16
+    ///   different CRLs.
     ///
     /// A merged dict whose serialized form is over
     /// [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) is `limit-exceeded`.

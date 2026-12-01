@@ -998,6 +998,29 @@ pub(crate) fn append_dict_entry(metadata: &mut Value, key: &str, value: Value) -
     }
 }
 
+/// One signature that an edit of the detached metadata appends, with the
+/// X.509 chains and CRLs that the signature carries.
+pub(crate) struct SignatureAppend {
+    /// The detached-metadata key of the engine.
+    pub(crate) key: String,
+    /// The signature blob.
+    pub(crate) signature: Vec<u8>,
+    /// The chains and the CRLs that the edit appends after the signature.
+    pub(crate) x509: Option<crate::sign::X509Attachments>,
+}
+
+impl SignatureAppend {
+    /// Returns the append of `signature`, which `signer` made, with the
+    /// chains and the CRLs of `signer`.
+    pub(crate) fn of(signer: &dyn crate::sign::Signer, signature: Vec<u8>) -> SignatureAppend {
+        SignatureAppend {
+            key: signer.metadata_key().to_owned(),
+            signature,
+            x509: signer.x509_attachments().cloned(),
+        }
+    }
+}
+
 /// Applies one edit of the detached metadata at the `.commitmeta` loose path
 /// of a commit.
 ///
@@ -1014,8 +1037,8 @@ pub(crate) fn append_dict_entry(metadata: &mut Value, key: &str, value: Value) -
 /// `ostrya.related` entry in one step. The result is the same as one add of
 /// each entry, in order, as [`Repo::add_supplement`] states.
 /// Then each entry of `appends` appends one signature to the `aay` array of
-/// its engine, in order. The result replaces the file atomically. If a step
-/// fails, the file stays as it was.
+/// its engine, and then its X.509 chains and CRLs, in order. The result
+/// replaces the file atomically. If a step fails, the file stays as it was.
 ///
 /// The read, the merge, and the write run as one step under
 /// [`DETACHED_MERGE`], for this edit only. Because the guard covers one edit,
@@ -1030,7 +1053,7 @@ pub(crate) fn merge_detached_blocking(
     replace: Option<Value>,
     merge: Option<(Vec<u8>, Vec<String>)>,
     supplements: Vec<(String, Checksum)>,
-    appends: Vec<(String, Vec<u8>)>,
+    appends: Vec<SignatureAppend>,
     fsync: bool,
     repo_mode: RepoMode,
 ) -> Result<()> {
@@ -1050,8 +1073,13 @@ pub(crate) fn merge_detached_blocking(
             _ => base.unwrap_or_else(|| Value::Array(Vec::new())),
         };
         related::add_supplements(&mut dict, checksum, supplements)?;
-        for (key, signature) in appends {
-            crate::sign::append_signature(&mut dict, &key, signature)?;
+        for append in appends {
+            crate::sign::append_signed(
+                &mut dict,
+                &append.key,
+                append.signature,
+                append.x509.as_ref(),
+            )?;
         }
         Ok((DetachedWrite::Dict(dict), ()))
     })
@@ -1066,8 +1094,12 @@ pub(crate) fn merge_detached_blocking(
 /// update lock.
 ///
 /// Returns the number of blobs removed. If the count is zero, the file stays
-/// as it is. If the removal empties the dict, the call writes the zero-length
-/// "no metadata" marker.
+/// as it is. If `metadata_key` is `ostree.sign.spki` and the build has the
+/// features `sign-spki` and `sign-x509`, the call then removes each chain
+/// whose leaf key verifies no blob left, by the rule of
+/// [`remove_orphan_chains`](crate::sign::remove_orphan_chains). If the
+/// removal empties the dict, the call writes the zero-length "no metadata"
+/// marker.
 pub(crate) fn prune_detached_signatures_blocking(
     objects: &RepoDir,
     checksum: &Checksum,
@@ -1085,6 +1117,10 @@ pub(crate) fn prune_detached_signatures_blocking(
         let removed = crate::sign::remove_signatures(&mut dict, metadata_key, payload, remove)?;
         if removed == 0 {
             return Ok((DetachedWrite::Keep, 0));
+        }
+        #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+        if metadata_key == "ostree.sign.spki" {
+            crate::sign::remove_orphan_chains(&mut dict, payload);
         }
         let empty = matches!(&dict, Value::Array(entries) if entries.is_empty());
         let write = if empty {

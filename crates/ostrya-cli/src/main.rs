@@ -75,7 +75,10 @@ use ostrya::{
 #[cfg(feature = "gpg")]
 use ostrya::{FromOstreeKeyrings, GpgSigner, GpgVerifier, SignatureInfo, valid_remote_name};
 #[cfg(feature = "spki")]
-use ostrya::{SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys};
+use ostrya::{
+    SpkiSigner, SpkiVerifier, X509Chain, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
+    x509_crls,
+};
 
 use pcre2::bytes::{CaptureLocations, RegexBuilder};
 
@@ -1453,6 +1456,39 @@ struct CommitArgs {
     /// The engine of each key, from the --sign-type values.
     #[arg(skip)]
     key_types: KeyTypes,
+    /// Attach the X.509 certificate chain of FILE to the spki signatures of
+    /// the run.
+    ///
+    /// FILE holds the PEM `CERTIFICATE` blocks of one chain: the leaf
+    /// certificate first, then the intermediate certificates. The key of the
+    /// leaf certificate must be the key of an spki secret key of the run.
+    /// Each signature of that key carries the chain in the detached-metadata
+    /// key `ostrya.x509.chains`. The command does not append a chain that the
+    /// array already holds. The option can occur more than once, and does not
+    /// take the engine of a --sign-type. FILE is a regular file of at most 1
+    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// holds at most 16 chains. The command validates no chain. It refuses a
+    /// chain whose leaf key is not the key of an spki secret key of the run,
+    /// and it then writes nothing. A build without the spki engine refuses
+    /// the option. The command reads FILE after it stages the tree, and
+    /// before it publishes the objects. This option is an extension of
+    /// ostrya.
+    #[arg(long = "x509-chain", value_name = "FILE")]
+    x509_chain: Vec<PathBuf>,
+    /// Attach the X.509 CRLs of FILE to the spki signatures of the run.
+    ///
+    /// FILE holds PEM `X509 CRL` blocks. Each spki signature of the run
+    /// carries the CRLs in the detached-metadata key `ostrya.x509.crls`. The
+    /// command does not append a CRL that the array already holds. The option
+    /// can occur more than once. FILE is a regular file of at most 1.5 MiB,
+    /// with CRLs of at most 1 MiB each, and the array holds at most 16 CRLs.
+    /// The command checks no signature of a CRL. It refuses the option in a
+    /// run with no spki secret key. A build without the spki engine refuses
+    /// the option. The command reads FILE after it stages the tree, and
+    /// before it publishes the objects. This option is an extension of
+    /// ostrya.
+    #[arg(long = "x509-crl", value_name = "FILE")]
+    x509_crl: Vec<PathBuf>,
     /// The directory to commit.
     ///
     /// If a --tree option is present, the command ignores this argument. It
@@ -2655,6 +2691,40 @@ struct RemoteSummaryArgs {
     #[cfg(feature = "s3")]
     #[arg(long, value_name = "PATH", requires = "update")]
     keys_file: Vec<std::ffi::OsString>,
+    /// With -u, attach the X.509 certificate chain of FILE to the spki
+    /// signatures of the run.
+    ///
+    /// FILE holds the PEM `CERTIFICATE` blocks of one chain: the leaf
+    /// certificate first, then the intermediate certificates. The key of the
+    /// leaf certificate must be the key of an spki secret key of the run.
+    /// Each signature of that key carries the chain in the detached-metadata
+    /// key `ostrya.x509.chains`. The command does not append a chain that the
+    /// array already holds. The option can occur more than once, and does not
+    /// take the engine of a --sign-type. FILE is a regular file of at most 1
+    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// holds at most 16 chains. The command validates no chain. It refuses a
+    /// chain whose leaf key is not the key of an spki secret key of the run,
+    /// and it then writes nothing. A build without the spki engine refuses
+    /// the option. The option needs -u. This option is an extension of
+    /// ostrya.
+    #[cfg(feature = "s3")]
+    #[arg(long = "x509-chain", value_name = "FILE", requires = "update")]
+    x509_chain: Vec<PathBuf>,
+    /// With -u, attach the X.509 CRLs of FILE to the spki signatures of the
+    /// run.
+    ///
+    /// FILE holds PEM `X509 CRL` blocks. Each spki signature of the run
+    /// carries the CRLs in the detached-metadata key `ostrya.x509.crls`. The
+    /// command does not append a CRL that the array already holds. The option
+    /// can occur more than once. FILE is a regular file of at most 1.5 MiB,
+    /// with CRLs of at most 1 MiB each, and the array holds at most 16 CRLs.
+    /// The command checks no signature of a CRL. It refuses the option in a
+    /// run with no spki secret key. A build without the spki engine refuses
+    /// the option. The option needs -u. This option is an extension of
+    /// ostrya.
+    #[cfg(feature = "s3")]
+    #[arg(long = "x509-crl", value_name = "FILE", requires = "update")]
+    x509_crl: Vec<PathBuf>,
     /// The engine of each key, from the --sign-type values.
     #[cfg(feature = "s3")]
     #[arg(skip)]
@@ -3316,6 +3386,37 @@ struct SignArgs {
     /// names the gpg engine.
     #[arg(long)]
     gpg_homedir: Option<PathBuf>,
+    /// Attach the X.509 certificate chain of FILE to the spki signatures of
+    /// the run.
+    ///
+    /// FILE holds the PEM `CERTIFICATE` blocks of one chain: the leaf
+    /// certificate first, then the intermediate certificates. The key of the
+    /// leaf certificate must be the key of an spki secret key of the run.
+    /// Each signature of that key carries the chain in the detached-metadata
+    /// key `ostrya.x509.chains`. The command does not append a chain that the
+    /// array already holds. The option can occur more than once, and does not
+    /// take the engine of a --sign-type. FILE is a regular file of at most 1
+    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// holds at most 16 chains. The command validates no chain. It refuses a
+    /// chain whose leaf key is not the key of an spki secret key of the run,
+    /// and it then writes nothing. A build without the spki engine refuses
+    /// the option. The command refuses the option with --verify. This option
+    /// is an extension of ostrya.
+    #[arg(long = "x509-chain", value_name = "FILE")]
+    x509_chain: Vec<PathBuf>,
+    /// Attach the X.509 CRLs of FILE to the spki signatures of the run.
+    ///
+    /// FILE holds PEM `X509 CRL` blocks. Each spki signature of the run
+    /// carries the CRLs in the detached-metadata key `ostrya.x509.crls`. The
+    /// command does not append a CRL that the array already holds. The option
+    /// can occur more than once. FILE is a regular file of at most 1.5 MiB,
+    /// with CRLs of at most 1 MiB each, and the array holds at most 16 CRLs.
+    /// The command checks no signature of a CRL. It refuses the option in a
+    /// run with no spki secret key. A build without the spki engine refuses
+    /// the option. The command refuses the option with --verify. This option
+    /// is an extension of ostrya.
+    #[arg(long = "x509-crl", value_name = "FILE")]
+    x509_crl: Vec<PathBuf>,
     /// Verify with the keys of this remote.
     ///
     /// The engines are the engines that the config of the remote turns on for
@@ -3502,6 +3603,41 @@ struct SummaryArgs {
     /// Without -u and --verify, the keys sign the existing summary.
     #[arg(long, value_name = "PATH")]
     keys_file: Vec<std::ffi::OsString>,
+    /// Attach the X.509 certificate chain of FILE to the spki signatures of
+    /// the run.
+    ///
+    /// FILE holds the PEM `CERTIFICATE` blocks of one chain: the leaf
+    /// certificate first, then the intermediate certificates. The key of the
+    /// leaf certificate must be the key of an spki secret key of the run.
+    /// Each signature of that key carries the chain in the detached-metadata
+    /// key `ostrya.x509.chains`. The command does not append a chain that the
+    /// array already holds. The option can occur more than once, and does not
+    /// take the engine of a --sign-type. FILE is a regular file of at most 1
+    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// holds at most 16 chains. The command validates no chain. It refuses a
+    /// chain whose leaf key is not the key of an spki secret key of the run,
+    /// and it then writes nothing. A build without the spki engine refuses
+    /// the option. The option applies to -u and to a run that signs the
+    /// existing summary with a KEY-ID or a --keys-file. The command refuses
+    /// it with --verify and with a read option alone. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-chain", value_name = "FILE")]
+    x509_chain: Vec<PathBuf>,
+    /// Attach the X.509 CRLs of FILE to the spki signatures of the run.
+    ///
+    /// FILE holds PEM `X509 CRL` blocks. Each spki signature of the run
+    /// carries the CRLs in the detached-metadata key `ostrya.x509.crls`. The
+    /// command does not append a CRL that the array already holds. The option
+    /// can occur more than once. FILE is a regular file of at most 1.5 MiB,
+    /// with CRLs of at most 1 MiB each, and the array holds at most 16 CRLs.
+    /// The command checks no signature of a CRL. It refuses the option in a
+    /// run with no spki secret key. A build without the spki engine refuses
+    /// the option. The option applies to -u and to a run that signs the
+    /// existing summary with a KEY-ID or a --keys-file. The command refuses
+    /// it with --verify and with a read option alone. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-crl", value_name = "FILE")]
+    x509_crl: Vec<PathBuf>,
     /// Add a directory to the key directories of a verify.
     ///
     /// The key directories are `/etc/ostree`, `/usr/share/ostree`, and each
@@ -3588,6 +3724,11 @@ struct DeltaReindexArgs {
 }
 
 #[derive(Subcommand)]
+// `generate` has the largest option set of the `static-delta` subcommands, so
+// its variant is the largest. The `Subcommand` derive of `clap` reads the
+// field type as the argument group, so a `Box` is not possible, as for
+// `Command`.
+#[allow(clippy::large_enum_variant)]
 enum StaticDeltaCommand {
     /// List the static deltas of the repository.
     ///
@@ -3885,6 +4026,35 @@ struct DeltaGenerateArgs {
     /// every file. The gpg engine refuses this option.
     #[arg(long)]
     keys_file: Vec<PathBuf>,
+    /// Attach the X.509 certificate chain of FILE to the spki signatures of
+    /// the run.
+    ///
+    /// FILE holds the PEM `CERTIFICATE` blocks of one chain: the leaf
+    /// certificate first, then the intermediate certificates. The key of the
+    /// leaf certificate must be the key of an spki secret key of the run.
+    /// Each signature of that key carries the chain in the detached-metadata
+    /// key `ostrya.x509.chains`. The command does not append a chain that the
+    /// array already holds. The option can occur more than once, and does not
+    /// take the engine of a --sign-type. FILE is a regular file of at most 1
+    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// holds at most 16 chains. The command validates no chain. It refuses a
+    /// chain whose leaf key is not the key of an spki secret key of the run,
+    /// and it then writes nothing. A build without the spki engine refuses
+    /// the option. This option is an extension of ostrya.
+    #[arg(long = "x509-chain", value_name = "FILE")]
+    x509_chain: Vec<PathBuf>,
+    /// Attach the X.509 CRLs of FILE to the spki signatures of the run.
+    ///
+    /// FILE holds PEM `X509 CRL` blocks. Each spki signature of the run
+    /// carries the CRLs in the detached-metadata key `ostrya.x509.crls`. The
+    /// command does not append a CRL that the array already holds. The option
+    /// can occur more than once. FILE is a regular file of at most 1.5 MiB,
+    /// with CRLs of at most 1 MiB each, and the array holds at most 16 CRLs.
+    /// The command checks no signature of a CRL. It refuses the option in a
+    /// run with no spki secret key. A build without the spki engine refuses
+    /// the option. This option is an extension of ostrya.
+    #[arg(long = "x509-crl", value_name = "FILE")]
+    x509_crl: Vec<PathBuf>,
     /// The GnuPG home directory where gpg resolves signing keys.
     ///
     /// Only the gpg engine reads it.
@@ -9619,19 +9789,24 @@ async fn delta_signers(
         /// The signers of an spki file.
         Spki(Vec<Arc<dyn Signer>>),
     }
+    let mut x509 = X509Run::read(&args.x509_chain, &args.x509_crl)?;
     let mut files = Vec::with_capacity(args.keys_file.len());
     for (path, engine) in args.keys_file.iter().zip(file_engines) {
         files.push(match engine {
-            SignType::Spki => FileKeys::Spki(delta_spki_signers(path)?),
+            SignType::Spki => FileKeys::Spki(delta_spki_signers(path, &mut x509)?),
             _ => FileKeys::Ed25519(read_key_lines(path)?),
         });
     }
     let homedir = args.gpg_homedir.as_deref();
-    let decode =
-        |engine: SignType, key: &str| match sign_api_signer(engine, key.as_bytes(), homedir) {
-            Ok(signer) => Arc::from(signer),
-            Err(message) => exit_error(&message),
-        };
+    let mut decode = |engine: SignType, key: &str| match sign_api_signer(
+        engine,
+        key.as_bytes(),
+        homedir,
+        &mut x509,
+    ) {
+        Ok(signer) => Arc::from(signer),
+        Err(message) => exit_error(&message),
+    };
     let mut signers: Vec<Arc<dyn Signer>> = Vec::with_capacity(args.sign.len());
     for (key, engine) in args.sign.iter().zip(engines.of("sign")) {
         if engine == SignType::Gpg {
@@ -9657,22 +9832,24 @@ async fn delta_signers(
             "no signing key given; pass --sign or --keys-file".into(),
         ));
     }
+    x509.finish()?;
     Ok(signers)
 }
 
 /// Returns one spki signer for each line of the `static-delta generate`
-/// `--keys-file` at `path`, as [`delta_spki_key_lines`] reads the file.
+/// `--keys-file` at `path`, as [`delta_spki_key_lines`] reads the file, with
+/// the chains and the CRLs of `x509` that it takes.
 #[cfg(feature = "spki")]
-fn delta_spki_signers(path: &Path) -> Result<Vec<Arc<dyn Signer>>> {
-    Ok(delta_spki_key_lines(path)?
+fn delta_spki_signers(path: &Path, x509: &mut X509Run) -> Result<Vec<Arc<dyn Signer>>> {
+    delta_spki_key_lines(path)?
         .into_iter()
-        .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
-        .collect())
+        .map(|signer| x509.attach(signer).map(Arc::from))
+        .collect()
 }
 
 /// Returns an error, because this build has no spki engine.
 #[cfg(not(feature = "spki"))]
-fn delta_spki_signers(_: &Path) -> Result<Vec<Arc<dyn Signer>>> {
+fn delta_spki_signers(_: &Path, _: &mut X509Run) -> Result<Vec<Arc<dyn Signer>>> {
     Err(unsupported_type("spki"))
 }
 
@@ -10105,13 +10282,16 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     // the dict is queued before the signatures. A run with both writes the user
     // keys first and the signature keys after them. It also drops each
     // signature that an earlier run left on the same checksum.
+    // The check of the X.509 chains of the signers reads the dict that the
+    // signatures append to: this dict, or else the stored dict.
+    let replaced = detached.clone();
     if let Some(detached) = detached {
         txn.set_commit_detached_metadata(&checksum, detached);
     }
     // The signatures are made before the ref is written and before the
     // transaction publishes. If a key cannot sign, `objects/` then gets no
     // object and the ref does not move.
-    refuse!(sign_staged_commit(&txn, &checksum, &args).await?);
+    refuse!(sign_staged_commit(&repo, &txn, &checksum, &args, replaced).await?);
     // A ref can appear at the path of a tag while the command reads the tree.
     // The second check refuses it, and the abort publishes no staged object.
     // Each tag is queued with the expectation of no ref. So `txn.commit` also
@@ -10365,15 +10545,29 @@ const SIGN_KEY_FILE_LIMIT: u64 = 64 * 1024;
 /// commit object is staged, and before the ref write and the publication. A
 /// refusal at this step leaves no object in `objects/` and does not move the
 /// ref. A run with several keys is all or nothing.
+///
+/// `replaced` is the dict of `--add-detached-metadata-string`, if the run has
+/// one. Before the first signature, [`check_x509_appends`] checks the X.509
+/// chains and CRLs of the signers against that dict, or else against the
+/// dict that the repository stores for the commit.
 async fn sign_staged_commit(
+    repo: &Repo,
     txn: &Transaction,
     checksum: &Checksum,
     args: &CommitArgs,
+    replaced: Option<Value>,
 ) -> Result<std::result::Result<(), String>> {
     let signers = match collect_signers(args).await? {
         Ok(signers) => signers,
         Err(message) => return Ok(Err(message)),
     };
+    if carries_x509(&signers) {
+        let base = match replaced {
+            Some(dict) => Some(dict),
+            None => repo.read_commit_detached_metadata(checksum).await?,
+        };
+        check_x509_appends(base, &signers)?;
+    }
     for signer in &signers {
         txn.sign_commit(checksum, signer.as_ref()).await?;
     }
@@ -10407,6 +10601,7 @@ async fn sign_staged_commit(
 /// - a key file that does not read
 /// - an spki key file of more than one `PRIVATE KEY` block
 /// - a gpg selector that does not name exactly one secret key
+/// - a `--x509-chain` or `--x509-crl` file that [`X509Run`] refuses
 ///
 /// A gpg selector is a `--gpg-sign` key, or a `--sign` or `--sign-from-file`
 /// key under the gpg engine.
@@ -10426,6 +10621,7 @@ async fn collect_signers(
     }
     let homedir = args.gpg_homedir.as_deref();
     let engines = refuse!(args.key_types.engines(sign_type_from_name, false));
+    let mut x509 = X509Run::read(&args.x509_chain, &args.x509_crl)?;
     let mut signers =
         Vec::with_capacity(args.sign.len() + args.sign_from_file.len() + args.gpg_sign.len());
     for (key, engine) in args.sign.iter().zip(engines.of("sign")) {
@@ -10433,13 +10629,18 @@ async fn collect_signers(
             let key = std::slice::from_ref(key);
             signers.extend(refuse!(resolve_gpg_selectors(key, homedir).await?));
         } else {
-            signers.push(refuse!(sign_api_signer(engine, key.as_bytes(), homedir)));
+            signers.push(refuse!(sign_api_signer(
+                engine,
+                key.as_bytes(),
+                homedir,
+                &mut x509
+            )));
         }
     }
     for (path, engine) in args.sign_from_file.iter().zip(engines.of("sign_from_file")) {
         let path = Path::new(path);
         match engine {
-            SignType::Spki => signers.push(refuse!(sign_from_file_spki(path))),
+            SignType::Spki => signers.push(refuse!(sign_from_file_spki(path, &mut x509))),
             SignType::Gpg => {
                 let key = refuse!(read_sign_key_file(path));
                 let key = [String::from_utf8_lossy(&key).into_owned()];
@@ -10447,13 +10648,14 @@ async fn collect_signers(
             }
             SignType::Ed25519 => {
                 let key = refuse!(read_sign_key_file(path));
-                signers.push(refuse!(sign_api_signer(engine, &key, homedir)));
+                signers.push(refuse!(sign_api_signer(engine, &key, homedir, &mut x509)));
             }
         }
     }
     signers.extend(refuse!(
         resolve_gpg_selectors(&args.gpg_sign, homedir).await?
     ));
+    x509.finish()?;
     Ok(Ok(signers))
 }
 
@@ -10571,11 +10773,13 @@ fn sign_type_from_name(name: &str) -> std::result::Result<SignType, String> {
 /// ed25519 engine reads the bytes directly. The engines whose key is a text
 /// selector read the same bytes, with each invalid UTF-8 sequence replaced.
 ///
-/// `gpg_homedir` applies to the gpg engine alone.
+/// `gpg_homedir` applies to the gpg engine alone. An spki signer goes through
+/// [`X509Run::attach`].
 fn sign_api_signer(
     engine: SignType,
     key: &[u8],
     gpg_homedir: Option<&Path>,
+    x509: &mut X509Run,
 ) -> std::result::Result<Box<dyn Signer>, String> {
     match engine {
         SignType::Ed25519 => {
@@ -10584,22 +10788,25 @@ fn sign_api_signer(
                 .map(|signer| Box::new(signer) as Box<dyn Signer>)
                 .map_err(|err| err.to_string())
         }
-        SignType::Spki => sign_api_signer_spki(&String::from_utf8_lossy(key)),
+        SignType::Spki => sign_api_signer_spki(&String::from_utf8_lossy(key), x509),
         SignType::Gpg => sign_api_signer_gpg(&String::from_utf8_lossy(key), gpg_homedir),
     }
 }
 
-/// Returns the spki signer of one base64 secret key.
+/// Returns the spki signer of one base64 secret key, with the chains and the
+/// CRLs of `x509` that it takes.
 #[cfg(feature = "spki")]
-fn sign_api_signer_spki(key: &str) -> std::result::Result<Box<dyn Signer>, String> {
-    SpkiSigner::from_base64(key)
-        .map(|signer| Box::new(signer) as Box<dyn Signer>)
-        .map_err(|err| err.to_string())
+fn sign_api_signer_spki(
+    key: &str,
+    x509: &mut X509Run,
+) -> std::result::Result<Box<dyn Signer>, String> {
+    let signer = SpkiSigner::from_base64(key).map_err(|err| err.to_string())?;
+    x509.attach(signer).map_err(|err| err.to_string())
 }
 
 /// Returns an error, because this build has no spki engine.
 #[cfg(not(feature = "spki"))]
-fn sign_api_signer_spki(_: &str) -> std::result::Result<Box<dyn Signer>, String> {
+fn sign_api_signer_spki(_: &str, _: &mut X509Run) -> std::result::Result<Box<dyn Signer>, String> {
     Err("Requested signature type is not implemented".to_owned())
 }
 
@@ -10610,7 +10817,10 @@ fn sign_api_signer_spki(_: &str) -> std::result::Result<Box<dyn Signer>, String>
 /// An empty path, and a missing file, give the refusals of
 /// [`read_sign_key_file`]. A file of more than one block is refused.
 #[cfg(feature = "spki")]
-fn sign_from_file_spki(path: &Path) -> std::result::Result<Box<dyn Signer>, String> {
+fn sign_from_file_spki(
+    path: &Path,
+    x509: &mut X509Run,
+) -> std::result::Result<Box<dyn Signer>, String> {
     if path.as_os_str().is_empty() {
         return Err("Operation not supported".to_owned());
     }
@@ -10626,7 +10836,7 @@ fn sign_from_file_spki(path: &Path) -> std::result::Result<Box<dyn Signer>, Stri
         Err(err) => return Err(err.to_string()),
     };
     match (signers.pop(), signers.is_empty()) {
-        (Some(signer), true) => Ok(Box::new(signer)),
+        (Some(signer), true) => x509.attach(signer).map_err(|err| err.to_string()),
         _ => Err(Error::Signature(format!(
             "{} holds more than one PEM PRIVATE KEY block",
             key_file_subject(path)
@@ -10637,7 +10847,7 @@ fn sign_from_file_spki(path: &Path) -> std::result::Result<Box<dyn Signer>, Stri
 
 /// Returns an error, because this build has no spki engine.
 #[cfg(not(feature = "spki"))]
-fn sign_from_file_spki(_: &Path) -> std::result::Result<Box<dyn Signer>, String> {
+fn sign_from_file_spki(_: &Path, _: &mut X509Run) -> std::result::Result<Box<dyn Signer>, String> {
     Err("Requested signature type is not implemented".to_owned())
 }
 
@@ -15516,6 +15726,8 @@ async fn remote_summary_update(
         keys_file: &args.keys_file,
         key_id: &[],
         gpg_homedir: args.gpg_homedir.as_deref(),
+        x509_chain: &args.x509_chain,
+        x509_crl: &args.x509_crl,
         remote: true,
     })
     .await?;
@@ -16570,6 +16782,9 @@ async fn sign(repo: Repo, name: &str, args: SignArgs) -> Result<()> {
     if args.verify && args.gpg_homedir.is_some() {
         return Err(gpg_homedir_with_verify());
     }
+    if args.verify && (!args.x509_chain.is_empty() || !args.x509_crl.is_empty()) {
+        return Err(x509_without_signing());
+    }
     if args.gpg_homedir.is_some() && !engines.names(SignType::Gpg) {
         return Err(Error::Signature(
             "--gpg-homedir applies only to the gpg engine".into(),
@@ -16645,8 +16860,14 @@ async fn summary(repo: Repo, args: SummaryArgs) -> Result<()> {
     // an ostrya extension. Signing comes before each read option. Each signer
     // is built before the first signature is written.
     if !args.key_id.is_empty() || !args.keys_file.is_empty() {
-        let signers = summary_extension_signers(&args.signing(), &engines).await?;
+        let signing = args.signing();
+        let mut x509 = X509Run::read(signing.x509_chain, signing.x509_crl)?;
+        let signers = summary_extension_signers(&signing, &engines, &mut x509).await?;
+        x509.finish()?;
         return repo.sign_summary_all(&signer_refs(&signers)).await;
+    }
+    if !args.x509_chain.is_empty() || !args.x509_crl.is_empty() {
+        return Err(x509_without_signing());
     }
     if !reading {
         return Err(summary_nothing_to_do());
@@ -16662,6 +16883,9 @@ async fn summary(repo: Repo, args: SummaryArgs) -> Result<()> {
 /// no signature. If an engine that it reports has no valid signature, the
 /// process exits 1.
 async fn summary_verify(repo: &Repo, args: &SummaryArgs) -> Result<()> {
+    if !args.x509_chain.is_empty() || !args.x509_crl.is_empty() {
+        return Err(x509_without_signing());
+    }
     if !args.sign.is_empty() || !args.gpg_sign.is_empty() {
         return Err(Error::Signature(
             "--verify takes no --sign or --gpg-sign key; give the trusted keys as KEY-ID \
@@ -16780,6 +17004,10 @@ struct SummarySigning<'a> {
     key_id: &'a [String],
     /// The `--gpg-homedir` directory.
     gpg_homedir: Option<&'a Path>,
+    /// The `--x509-chain` files.
+    x509_chain: &'a [PathBuf],
+    /// The `--x509-crl` files.
+    x509_crl: &'a [PathBuf],
     /// `true` for `ostrya remote summary -u`, whose refusals name its own
     /// options.
     remote: bool,
@@ -16795,6 +17023,8 @@ impl SummaryArgs {
             keys_file: &self.keys_file,
             key_id: &self.key_id,
             gpg_homedir: self.gpg_homedir.as_deref(),
+            x509_chain: &self.x509_chain,
+            x509_crl: &self.x509_crl,
             remote: false,
         }
     }
@@ -16896,6 +17126,7 @@ fn summary_lists(name: &Ref) -> bool {
 /// up as a `--gpg-sign` selector is.
 async fn summary_signers(args: &SummarySigning<'_>) -> Result<Vec<Box<dyn Signer>>> {
     let homedir = args.gpg_homedir;
+    let mut x509 = X509Run::read(args.x509_chain, args.x509_crl)?;
     let mut signers = match resolve_gpg_selectors(args.gpg_sign, homedir).await? {
         Ok(signers) => signers,
         Err(message) => exit_error(&message),
@@ -16911,15 +17142,16 @@ async fn summary_signers(args: &SummarySigning<'_>) -> Result<Vec<Box<dyn Signer
                 Err(message) => exit_error(&message),
             }
         } else {
-            match sign_api_signer(engine, key.as_bytes(), homedir) {
+            match sign_api_signer(engine, key.as_bytes(), homedir, &mut x509) {
                 Ok(signer) => signers.push(signer),
                 Err(message) => exit_error(&message),
             }
         }
     }
     if !args.key_id.is_empty() || !args.keys_file.is_empty() {
-        signers.extend(summary_extension_signers(args, &engines).await?);
+        signers.extend(summary_extension_signers(args, &engines, &mut x509).await?);
     }
+    x509.finish()?;
     Ok(signers)
 }
 
@@ -16975,6 +17207,7 @@ async fn summary_read(
 async fn summary_extension_signers(
     args: &SummarySigning<'_>,
     engines: &KeyEngines,
+    x509: &mut X509Run,
 ) -> Result<Vec<Box<dyn Signer>>> {
     let file_engines = engines.of("keys_file");
     if file_engines.contains(&SignType::Gpg) {
@@ -16990,7 +17223,7 @@ async fn summary_extension_signers(
     for (key, engine) in args.key_id.iter().zip(engines.of("key_id")) {
         match engine {
             SignType::Ed25519 => signers.push(Box::new(Ed25519Signer::from_base64(key)?)),
-            SignType::Spki => signers.push(spki_signer(key)?),
+            SignType::Spki => signers.push(spki_signer(key, x509)?),
             SignType::Gpg => {
                 match resolve_gpg_selectors(std::slice::from_ref(key), args.gpg_homedir).await? {
                     Ok(resolved) => signers.extend(resolved),
@@ -17000,7 +17233,7 @@ async fn summary_extension_signers(
         }
     }
     for (path, engine) in args.keys_file.iter().zip(file_engines) {
-        signers.extend(file_signers(Path::new(path), engine)?);
+        signers.extend(file_signers(Path::new(path), engine, x509)?);
     }
     if signers.is_empty() {
         return Err(Error::Signature(no_summary_key(args.remote).into()));
@@ -17020,15 +17253,16 @@ fn no_summary_key(remote: bool) -> &'static str {
     }
 }
 
-/// Returns the spki signer of one base64 secret key.
+/// Returns the spki signer of one base64 secret key, with the chains and the
+/// CRLs of `x509` that it takes.
 #[cfg(feature = "spki")]
-fn spki_signer(key: &str) -> Result<Box<dyn Signer>> {
-    Ok(Box::new(SpkiSigner::from_base64(key)?))
+fn spki_signer(key: &str, x509: &mut X509Run) -> Result<Box<dyn Signer>> {
+    x509.attach(SpkiSigner::from_base64(key)?)
 }
 
 /// Returns an error, because this build has no spki engine.
 #[cfg(not(feature = "spki"))]
-fn spki_signer(_: &str) -> Result<Box<dyn Signer>> {
+fn spki_signer(_: &str, _: &mut X509Run) -> Result<Box<dyn Signer>> {
     Err(unsupported_type("spki"))
 }
 
@@ -17037,8 +17271,9 @@ fn spki_signer(_: &str) -> Result<Box<dyn Signer>> {
 ///
 /// An ed25519 file holds one base64 key on each line. An spki file holds PEM
 /// `PRIVATE KEY` blocks. The caller refuses a gpg file before this call, and
-/// a gpg file gives no signer.
-fn file_signers(path: &Path, engine: SignType) -> Result<Vec<Box<dyn Signer>>> {
+/// a gpg file gives no signer. Each spki signer goes through
+/// [`X509Run::attach`].
+fn file_signers(path: &Path, engine: SignType, x509: &mut X509Run) -> Result<Vec<Box<dyn Signer>>> {
     match engine {
         SignType::Ed25519 => read_key_lines(path)?
             .iter()
@@ -17048,7 +17283,7 @@ fn file_signers(path: &Path, engine: SignType) -> Result<Vec<Box<dyn Signer>>> {
                     .map_err(Error::from)
             })
             .collect(),
-        SignType::Spki => spki_file_signers(path),
+        SignType::Spki => spki_file_signers(path, x509),
         SignType::Gpg => Ok(Vec::new()),
     }
 }
@@ -17056,17 +17291,214 @@ fn file_signers(path: &Path, engine: SignType) -> Result<Vec<Box<dyn Signer>>> {
 /// Returns one spki signer for each `PRIVATE KEY` block of the key file at
 /// `path`, in the order of the file.
 #[cfg(feature = "spki")]
-fn spki_file_signers(path: &Path) -> Result<Vec<Box<dyn Signer>>> {
-    Ok(spki_key_file_signers(path)?
+fn spki_file_signers(path: &Path, x509: &mut X509Run) -> Result<Vec<Box<dyn Signer>>> {
+    spki_key_file_signers(path)?
         .into_iter()
-        .map(|signer| Box::new(signer) as Box<dyn Signer>)
-        .collect())
+        .map(|signer| x509.attach(signer))
+        .collect()
 }
 
 /// Returns an error, because this build has no spki engine.
 #[cfg(not(feature = "spki"))]
-fn spki_file_signers(_: &Path) -> Result<Vec<Box<dyn Signer>>> {
+fn spki_file_signers(_: &Path, _: &mut X509Run) -> Result<Vec<Box<dyn Signer>>> {
     Err(unsupported_type("spki"))
+}
+
+/// The `--x509-chain` and `--x509-crl` files of a signing run.
+///
+/// [`read`](Self::read) reads each file before the first signer is built. Each
+/// place that builds an spki signer of a secret key gives the signer to
+/// [`attach`](Self::attach). The run calls [`finish`](Self::finish) after the
+/// last signer is built and before the first signature, so a refusal writes
+/// nothing. A key of another engine takes no chain and no CRL.
+#[derive(Default)]
+struct X509Run {
+    /// Each `--x509-chain`: its path, its chain, and `true` once a signer of
+    /// the key of its leaf took it.
+    #[cfg(feature = "spki")]
+    chains: Vec<(PathBuf, X509Chain, bool)>,
+    /// The CRLs of each `--x509-crl`, in command-line order.
+    #[cfg(feature = "spki")]
+    crls: Vec<Vec<u8>>,
+    /// `true` if the run has a `--x509-crl`.
+    #[cfg(feature = "spki")]
+    crl_given: bool,
+    /// `true` once a signer of the spki engine took the chains and the CRLs.
+    #[cfg(feature = "spki")]
+    spki: bool,
+}
+
+impl X509Run {
+    /// Reads each `--x509-chain` file in `chains` and each `--x509-crl` file
+    /// in `crls`.
+    ///
+    /// A chain file is a regular file of at most 1 MiB, and `X509Chain::from_pem`
+    /// reads it. A CRL file is a regular file of at most 1.5 MiB, and
+    /// `x509_crls` reads it. Each message names the file as
+    /// `--x509-chain PATH` or `--x509-crl PATH`.
+    ///
+    /// The run keeps the first of two equal chains and the first of two
+    /// byte-equal CRLs. After each file, it refuses more than 16 chains or
+    /// more than 16 CRLs, so the chains and the CRLs of all signers of the
+    /// run fit in one dict.
+    #[cfg(feature = "spki")]
+    fn read(chains: &[PathBuf], crls: &[PathBuf]) -> Result<X509Run> {
+        let mut run = X509Run::default();
+        for path in chains {
+            let subject = format!("--x509-chain {}", path.display());
+            let bytes = read_x509_file(path, &subject, ostrya::sign::MAX_KEY_FILE)?;
+            let chain = X509Chain::from_pem(&bytes, &subject)?;
+            if run.chains.iter().any(|(_, held, _)| *held == chain) {
+                continue;
+            }
+            run.chains.push((path.clone(), chain, false));
+            if run.chains.len() > ostrya::sign::MAX_X509_CHAINS {
+                return Err(Error::Signature(format!(
+                    "{subject}: the run holds more than {} different chains",
+                    ostrya::sign::MAX_X509_CHAINS
+                )));
+            }
+        }
+        for path in crls {
+            let subject = format!("--x509-crl {}", path.display());
+            let bytes = read_x509_file(path, &subject, ostrya::sign::MAX_X509_CRL_FILE)?;
+            for crl in x509_crls(&bytes, &subject)? {
+                if !run.crls.contains(&crl) {
+                    run.crls.push(crl);
+                }
+            }
+            if run.crls.len() > ostrya::sign::MAX_X509_CRLS {
+                return Err(Error::Signature(format!(
+                    "{subject}: the run holds more than {} different CRLs",
+                    ostrya::sign::MAX_X509_CRLS
+                )));
+            }
+        }
+        run.crl_given = !crls.is_empty();
+        Ok(run)
+    }
+
+    /// Refuses a `--x509-chain` or a `--x509-crl`, because this build has no
+    /// spki engine.
+    #[cfg(not(feature = "spki"))]
+    fn read(chains: &[PathBuf], crls: &[PathBuf]) -> Result<X509Run> {
+        if chains.is_empty() && crls.is_empty() {
+            return Ok(X509Run::default());
+        }
+        Err(x509_unsupported())
+    }
+
+    /// Returns `signer` with each chain whose leaf key is its key, and with
+    /// each CRL of the run.
+    ///
+    /// With no such chain and no CRL, the signer stays as it is.
+    #[cfg(feature = "spki")]
+    fn attach(&mut self, signer: SpkiSigner) -> Result<Box<dyn Signer>> {
+        self.spki = true;
+        let mut chains = Vec::new();
+        for (_, chain, used) in &mut self.chains {
+            if chain.is_key_of(&signer) {
+                *used = true;
+                chains.push(chain.clone());
+            }
+        }
+        if chains.is_empty() && self.crls.is_empty() {
+            return Ok(Box::new(signer));
+        }
+        Ok(Box::new(signer.with_x509(chains, self.crls.clone())?))
+    }
+
+    /// Refuses a chain that no spki signer of the run took, and a
+    /// `--x509-crl` in a run with no spki signer.
+    fn finish(&self) -> Result<()> {
+        #[cfg(feature = "spki")]
+        {
+            if let Some((path, _, _)) = self.chains.iter().find(|(_, _, used)| !used) {
+                return Err(Error::Signature(format!(
+                    "--x509-chain {}: the key of the first certificate is not the key of an spki \
+                     secret key of this run",
+                    path.display()
+                )));
+            }
+            if self.crl_given && !self.spki {
+                return Err(Error::Signature(
+                    "--x509-crl applies to a run with an spki secret key".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads the whole `--x509-chain` or `--x509-crl` file at `path`, up to
+/// `ceiling` bytes, by the rules of `read_key_file` of the `ostrya` crate.
+/// `subject` names the file in a message.
+#[cfg(feature = "spki")]
+fn read_x509_file(path: &Path, subject: &str, ceiling: u64) -> Result<Vec<u8>> {
+    match ostrya::sign::read_key_file(path, subject, ceiling)? {
+        Some(bytes) => Ok(bytes),
+        None => Err(Error::Signature(format!("{subject} does not exist"))),
+    }
+}
+
+/// Returns the refusal of `--x509-chain` and `--x509-crl` in a run that
+/// signs nothing.
+///
+/// A build without the feature `spki` refuses the two options in each run
+/// with the refusal of [`x509_unsupported`].
+fn x509_without_signing() -> Error {
+    if cfg!(feature = "spki") {
+        Error::Signature("--x509-chain and --x509-crl apply to a signing run alone".into())
+    } else {
+        x509_unsupported()
+    }
+}
+
+/// Returns the refusal of `--x509-chain` and `--x509-crl` in a build without
+/// the feature `spki`.
+fn x509_unsupported() -> Error {
+    Error::Unsupported(
+        "--x509-chain and --x509-crl require building ostrya-cli with the 'spki' feature".into(),
+    )
+}
+
+/// Refuses the chains and the CRLs of `signers` if their append to the
+/// detached-metadata dict `dict` fails, so a run with several keys writes
+/// nothing.
+///
+/// The check appends the attachments of each signer, in order, to a dict of
+/// the two keys `ostrya.x509.chains` and `ostrya.x509.crls` of `dict`, with
+/// the rules of `append_x509`: the type of each key, and at most 16 chains and
+/// 16 CRLs. With no attachment, the check does nothing.
+fn check_x509_appends(dict: Option<Value>, signers: &[Box<dyn Signer>]) -> Result<()> {
+    let keys = [ostrya::sign::X509_CHAINS_KEY, ostrya::sign::X509_CRLS_KEY];
+    let mut probe = match dict {
+        Some(Value::Array(entries)) => Value::Array(
+            entries
+                .into_iter()
+                .filter(|entry| {
+                    matches!(entry.as_tuple(), Some([key, _])
+                        if key.as_str().is_some_and(|key| keys.contains(&key)))
+                })
+                .collect(),
+        ),
+        Some(other) => other,
+        None => Value::Array(Vec::new()),
+    };
+    for attachments in signers
+        .iter()
+        .filter_map(|signer| signer.x509_attachments())
+    {
+        ostrya::sign::append_x509(&mut probe, attachments)?;
+    }
+    Ok(())
+}
+
+/// Returns `true` if a signer of `signers` carries X.509 chains or CRLs.
+fn carries_x509(signers: &[Box<dyn Signer>]) -> bool {
+    signers
+        .iter()
+        .any(|signer| signer.x509_attachments().is_some())
 }
 
 /// Signs the commit once for each key: each KEY-ID, then each key of each
@@ -17089,11 +17521,12 @@ async fn add_signatures(
         ));
     }
     let homedir = args.gpg_homedir.as_deref();
+    let mut x509 = X509Run::read(&args.x509_chain, &args.x509_crl)?;
     let mut signers: Vec<Box<dyn Signer>> = Vec::with_capacity(args.key_id.len());
     for (key, engine) in args.key_id.iter().zip(engines.of("key_id")) {
         signers.push(match engine {
             SignType::Ed25519 => Box::new(Ed25519Signer::from_base64(key)?),
-            SignType::Spki => spki_signer(key)?,
+            SignType::Spki => spki_signer(key, &mut x509)?,
             SignType::Gpg => {
                 let key = std::slice::from_ref(key);
                 signers.extend(
@@ -17106,12 +17539,17 @@ async fn add_signatures(
         });
     }
     for (path, engine) in args.keys_file.iter().zip(file_engines) {
-        signers.extend(file_signers(Path::new(path), engine)?);
+        signers.extend(file_signers(Path::new(path), engine, &mut x509)?);
     }
     if signers.is_empty() {
         return Err(Error::Signature(
             "no signing key given; pass a key argument or --keys-file".into(),
         ));
+    }
+    x509.finish()?;
+    if carries_x509(&signers) {
+        let stored = repo.read_commit_detached_metadata(commit).await?;
+        check_x509_appends(stored, &signers)?;
     }
     for signer in &signers {
         repo.sign_commit(commit, signer.as_ref()).await?;
@@ -18036,6 +18474,20 @@ fn stdout_file() -> Result<ostrya_rt::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a run that signs nothing, `--x509-chain` and `--x509-crl` get the
+    /// refusal of a signing run alone. A build without the feature `spki`
+    /// refuses them first as unsupported.
+    #[test]
+    fn x509_options_in_a_run_that_signs_nothing_follow_the_build() {
+        let err = x509_without_signing();
+        if cfg!(feature = "spki") {
+            assert!(matches!(err, Error::Signature(_)), "{err}");
+        } else {
+            assert!(matches!(err, Error::Unsupported(_)), "{err}");
+            assert_eq!(err.to_string(), x509_unsupported().to_string());
+        }
+    }
 
     /// With --collection, a local ref takes the collection, a ref of the
     /// collection and a remote ref stay, and a ref of another collection is

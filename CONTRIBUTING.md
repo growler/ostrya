@@ -256,6 +256,9 @@ and the tests that read them do not need the `ostree` tool.
 - `spki/keys/` -- the key files of the tests of the spki engine.
   `spki/keys/generate.sh` writes them with OpenSSL 3, separately from the
   other generators. `spki/keys/` is not a key type of `spki/generate.sh`.
+- `x509/` -- the X.509 certificates, keys, and CRLs of the tests of the X.509
+  chains. `x509/generate.sh` writes them with OpenSSL 3, separately from the
+  other generators.
 
 ### The fixture generator
 
@@ -473,6 +476,42 @@ not verify the test vector. The tests pin the fingerprint of
 `crates/ostrya-sign/src/spki/rsa.rs` and in
 `crates/ostrya/tests/sign_spki_rsa.rs`. After a run, set the two constants to
 the new fingerprint.
+
+### The X.509 fixtures
+
+`x509/` holds the certificate authority of the tests of the X.509 chains that
+an spki signature carries. The tests do not make certificates. The directory
+holds these files:
+
+- `root.pem` and `root.key.pem` -- a self-signed root, ECDSA P-256.
+- `intermediate.pem` and `intermediate.key.pem` -- an intermediate that the
+  root signs, ECDSA P-256, with `pathLenConstraint` 0.
+- `leaf-<type>.pem`, `leaf-<type>.key.pem`, and `leaf-<type>.pub.pem` -- a
+  leaf that the intermediate signs, its PKCS#8 `PRIVATE KEY`, and its
+  `PUBLIC KEY`, for each key type of the spki engine: `p256`, `p384`,
+  `ed25519`, and `rsa` (2048 bits). Each leaf has the EKU codeSigning, the
+  `keyUsage` digitalSignature, and the URI SAN
+  `https://example.org/leaf-<type>`.
+- `chain-<type>.pem` -- the chain of the leaf: the leaf, then the
+  intermediate.
+- `root.crl.pem` -- a CRL that the root signs, with `cRLNumber` 1 and no
+  entry.
+- `intermediate.crl.pem` -- a CRL that the intermediate signs, with
+  `cRLNumber` 1, that revokes the serial 0x7f. No fixture certificate has
+  that serial.
+
+Each certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
+keys, so the files are committed. Run the script only to replace them. It
+needs OpenSSL 3. The `OPENSSL` variable names the `openssl` command:
+
+```sh
+OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh
+```
+
+The script stops if `$OPENSSL version` does not start with `OpenSSL 3`, or
+if `openssl` does not verify a leaf or a CRL. The tests are in
+`crates/ostrya/tests/sign_x509.rs`, `crates/ostrya-cli/tests/cli.rs`, and
+`crates/ostrya-cli/tests/s3.rs`.
 
 ### Fixtures that the tool cannot write
 

@@ -817,7 +817,10 @@ dependency graph.
 optional dependency behind the feature `x509`. It decodes the
 certificates of `SpkiSigner::with_certificates` and
 `SpkiVerifier::from_certificates`, which read the SubjectPublicKeyInfo of a
-certificate. The unit tests build test certificates with its types.
+certificate. It also decodes the chains of `X509Chain::from_pem` and the
+CRLs of `x509_crls`, each CRL as a `CertificateList`. These are the X.509
+chains and the CRLs that an spki signature carries in the detached
+metadata. The unit tests build test certificates with its types.
 
 - `default-features = false` is mandatory, and no feature is turned on.
 - In a build of `ostrya-sign`, the crate turns on the features `derive` and
@@ -838,8 +841,21 @@ certificate. The unit tests build test certificates with its types.
   conversion of its macro.
 - No package enters `Cargo.lock`. The one change to the lock file is the
   entry `x509-cert` in the dependency list of `ostrya-sign`.
-- `ostrya-cli` does not turn on `sign-x509`, so the size of the `ostrya`
-  binary does not change.
+- The feature `spki` of `ostrya-cli` turns on `sign-x509` of `ostrya`. The
+  `ostrya` command reads the chain files and the CRL files of
+  `--x509-chain`, `--x509-crl`, and a key group with `X509Chain::from_pem`
+  and `x509_crls`, and checks the leaf key of each chain. The read costs
+  about 137 KiB of the stripped `target/release/ostrya`, the binary
+  `cargo build --release -p ostrya-cli` writes with its default feature
+  set. Two builds of one tree under one toolchain are compared. The second
+  build stubs the read in `crates/ostrya-cli/src/main.rs` to read no file
+  and attach no chain, and drops `ostrya/sign-x509` from the feature `spki`
+  of `crates/ostrya-cli/Cargo.toml`. `cargo tree -p ostrya-cli -e features
+  -i ostrya-sign` confirms that the second build turns on no feature `x509`
+  of `ostrya-sign`. `x509-cert` stays in the graph of the second build
+  through `ostrya-server`. The first binary measures 27,331,512 bytes and
+  the second 27,191,352, a difference of 140,160 bytes. A rebuild of the
+  first tree gives the same byte count.
 
 ### Authorized: the `hmac` crate
 

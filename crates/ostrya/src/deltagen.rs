@@ -56,7 +56,7 @@ use crate::repo_fs::{
     FsError, FsResultExt, Publish, Reason, RepoDir, RepoLayout, TempFile, stat_fd,
 };
 use crate::rollsum::{self, Run};
-use crate::sign::{Signer, append_signature};
+use crate::sign::{Signer, append_signed};
 use crate::summary::{AdvertisedDelta, check_delta_map_type, parse_delta_map};
 
 /// The format version of a delta part that the meta-entry records.
@@ -188,7 +188,10 @@ pub struct DeltaOptions {
     ///
     /// Each engine signs once, in order. Empty by default, which writes an
     /// unsigned superblock. If a signer fails, the generation fails and writes
-    /// no superblock.
+    /// no superblock. The X.509 chains and CRLs that
+    /// [`Signer::x509_attachments`] of a signer gives go into the signature
+    /// dict of the envelope after its signature, with
+    /// [`append_x509`](crate::sign::append_x509).
     pub signers: Vec<Arc<dyn Signer>>,
     /// The switch that puts the parts into the superblock.
     ///
@@ -1982,7 +1985,12 @@ async fn sign_superblock(
 ) -> Result<Vec<u8>> {
     for signer in signers {
         let signature = signer.sign(&payload).await?;
-        append_signature(&mut signatures, signer.metadata_key(), signature)?;
+        append_signed(
+            &mut signatures,
+            signer.metadata_key(),
+            signature,
+            signer.x509_attachments(),
+        )?;
     }
     let envelope = Value::Tuple(vec![
         Value::U64(u64::from_le_bytes(*SIGNED_MAGIC)),

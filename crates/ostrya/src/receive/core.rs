@@ -358,8 +358,9 @@ impl<P: Deref<Target: SessionPolicy + Sized>> SessionCore<P> {
     /// - A second object for the same commit, also while another stream
     ///   reads the first.
     /// - A dict that the merge into the stored dict refuses. This is a dict
-    ///   that holds a key twice, or a dict with a signature key whose value
-    ///   is not `aay`.
+    ///   that holds a key twice, a dict with a signature key whose value is
+    ///   not `aay`, or a dict with chains or CRLs of another type or over
+    ///   their limit.
     ///
     /// The bytes of each dict of the session count against one cap of
     /// [`MAX_METADATA_SIZE`] as they arrive. The read that takes the session

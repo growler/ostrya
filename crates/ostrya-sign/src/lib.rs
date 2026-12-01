@@ -18,6 +18,10 @@
 //! - [`Ed25519Signer`] and [`Ed25519Verifier`] are the ed25519 engine.
 //! - [`DummySigner`] and [`DummyVerifier`] are the dummy engine for tests.
 //! - [`append_signature`] adds a signature to a detached-metadata dict.
+//! - [`append_x509`] adds the X.509 certificate chains and the CRLs of an
+//!   [`X509Attachments`] after a signature, under [`X509_CHAINS_KEY`] and
+//!   [`X509_CRLS_KEY`]. [`Signer::x509_attachments`] gives the
+//!   attachments of a signer.
 //! - [`read_key_file`] reads a key file, and [`SignKeys`] holds the keys.
 //! - `X509Signer`, with the feature `x509`, is the trait of a signer
 //!   with an X.509 certificate chain, for a CMS signature.
@@ -44,10 +48,13 @@
 //!   not turn on `gpg`. With `gpg`, `GpgSigner::export_public` gives the
 //!   minimal public certificate of a signing key.
 //! - `x509`: the trait `X509Signer`. With `spki`, also `X509SpkiSigner`, the
-//!   spki signer with an X.509 certificate chain, which
-//!   `SpkiSigner::with_certificates` makes, and
-//!   `SpkiVerifier::from_certificates`, which trusts the keys of X.509
-//!   certificates. The feature validates no certificate chain.
+//!   spki signer with an X.509 certificate chain for a CMS signature, which
+//!   `SpkiSigner::with_certificates` makes, `SpkiVerifier::from_certificates`,
+//!   which trusts the keys of X.509 certificates, `X509Chain::from_pem` and
+//!   `x509_crls`, which read a PEM file of a chain and of CRLs, and
+//!   `X509ChainSigner`, the spki signer that carries chains and CRLs in the
+//!   detached metadata, which `SpkiSigner::with_x509` makes. The feature
+//!   validates no certificate chain.
 //!
 //! # Examples
 //!
@@ -83,12 +90,12 @@ mod spki;
 #[cfg(feature = "x509")]
 mod x509;
 
-#[cfg(all(feature = "x509", feature = "spki"))]
-pub use self::spki::X509SpkiSigner;
 #[cfg(feature = "spki")]
 pub use self::spki::{
     SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
 };
+#[cfg(all(feature = "x509", feature = "spki"))]
+pub use self::spki::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
 pub use dummy::{DummySigner, DummyVerifier};
 pub use ed25519::{Ed25519Signer, Ed25519Verifier};
 pub use engine::{SignFuture, SignatureInfo, Signer, Verifier, VerifyOutcome};
@@ -101,7 +108,11 @@ pub use gpg::{
     gpg_offered_keys,
 };
 pub use keys::{MAX_KEY_FILE, SignKeys, key_text, read_key_file, read_key_source};
-pub use metadata::append_signature;
+pub use metadata::{
+    MAX_X509_CERTIFICATE, MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, MAX_X509_CRL,
+    MAX_X509_CRL_FILE, MAX_X509_CRLS, X509_CHAINS_KEY, X509_CRLS_KEY, X509Attachments,
+    append_signature, append_x509,
+};
 #[cfg(feature = "x509")]
 pub use x509::X509Signer;
 
@@ -121,6 +132,7 @@ const _: fn() = || {
     assert_send_sync::<VerifyOutcome>();
     assert_send_sync::<SignatureInfo>();
     assert_send_sync::<SignKeys>();
+    assert_send_sync::<X509Attachments>();
     assert_send_sync::<Error>();
     #[cfg(feature = "spki")]
     assert_send_sync::<SpkiSigner>();
@@ -128,6 +140,10 @@ const _: fn() = || {
     assert_send_sync::<SpkiVerifier>();
     #[cfg(all(feature = "x509", feature = "spki"))]
     assert_send_sync::<X509SpkiSigner>();
+    #[cfg(all(feature = "x509", feature = "spki"))]
+    assert_send_sync::<X509ChainSigner>();
+    #[cfg(all(feature = "x509", feature = "spki"))]
+    assert_send_sync::<X509Chain>();
     #[cfg(feature = "gpg-sign")]
     assert_send_sync::<GpgSigner>();
     #[cfg(feature = "gpg")]

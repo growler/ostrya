@@ -18,7 +18,8 @@ use ostrya_core::{
 use super::ancestry::{Parents, Walks};
 use super::hooks::{self, HookRefusal, HostEntry, ReceiveHooks, ReceiveRefUpdate, UpdatePlan};
 use super::merge::{
-    SIGNATURE_KEYS, check_stored, merge_detached, replace_entries, signature_keys_in,
+    SIGNATURE_KEYS, check_stored, check_stored_x509, merge_detached, replace_entries,
+    signature_keys_in,
 };
 use super::policy::{SessionPolicy, UpdateRule};
 use super::session::{
@@ -2046,6 +2047,9 @@ async fn check_edit(
                 *touched |= key;
             }
             check_stored(stored, touched)?;
+            if let Some(incoming) = incoming {
+                check_stored_x509(stored, incoming)?;
+            }
         }
         if !build {
             return Ok(None);

@@ -23,8 +23,21 @@ pub(crate) const SIGNATURE_KEYS: [&str; 4] = [
     "ostree.sign.dummy",
 ];
 
+/// The detached-metadata keys of the X.509 chains and CRLs, each with the
+/// GVariant type of its value.
+///
+/// Under these keys, the merge appends each incoming element that the stored
+/// list does not hold, the append rule of `append_x509` of `ostrya-sign`. The
+/// list is the same in each build.
+pub(crate) const X509_KEYS: [(&str, &str); 2] = [
+    (crate::sign::X509_CHAINS_KEY, "aaay"),
+    (crate::sign::X509_CRLS_KEY, "aay"),
+];
+
 /// The GVariant type of a signature list.
 const SIGNATURE_ARRAY: &str = "aay";
+/// The name of the merge of the two dicts in an error message.
+const MERGED: &str = "the merged detached metadata";
 /// The name of the incoming dict in an error message.
 const INCOMING: &str = "the incoming detached metadata";
 /// The name of the stored dict in an error message.
@@ -47,6 +60,12 @@ const HOST: &str = "a detached-metadata entry of the host";
 ///   lists. The union holds the stored blobs in the stored order. Then it
 ///   holds each incoming blob that is not byte-equal to a blob already in the
 ///   list. A duplicate in the stored list stays.
+/// - Under a key of [`X509_KEYS`], the value is the union of the two lists
+///   by the same rule: the stored chains or CRLs, then each incoming element
+///   that is not equal to an element already in the list. Two chains are
+///   equal when they hold the same certificates in the same order. The union
+///   holds at most [`MAX_X509_CHAINS`](crate::sign::MAX_X509_CHAINS) chains
+///   and [`MAX_X509_CRLS`](crate::sign::MAX_X509_CRLS) CRLs.
 /// - Under a key of `keep` that the stored dict holds, the stored value stays
 ///   and the merge drops the incoming value. If the stored dict does not hold
 ///   a key of `keep`, the merge adds the incoming entry as for each other new
@@ -76,6 +95,9 @@ const HOST: &str = "a detached-metadata entry of the host";
 /// - an input that is not an array of `{sv}` entries
 /// - an incoming dict that holds one key twice
 /// - a value under a signature key that is not an `aay`, in either dict
+/// - a value under a key of [`X509_KEYS`] that is not of the type of the key,
+///   in either dict
+/// - a union of the chains or the CRLs over its limit
 ///
 /// The merge checks the type of a stored signature value too. It refuses a
 /// stored list that it cannot extend, and does not replace it.
@@ -108,6 +130,26 @@ pub(crate) fn merge_detached(
     let keep: HashSet<&str> = keep.iter().map(String::as_str).collect();
     for (key, value) in incoming {
         let signatures = SIGNATURE_KEYS.contains(&key.as_str());
+        if let Some(&(_, ty)) = X509_KEYS.iter().find(|(k, _)| *k == key) {
+            let fresh = x509_list(value, &key, ty, INCOMING)?;
+            match positions.get(&key) {
+                Some(&position) => {
+                    // The merged dict is a local value that an error drops,
+                    // so the stored list moves out with no copy.
+                    let value = &mut merged[position].1;
+                    let stored = std::mem::replace(value, Value::Array(Vec::new()));
+                    let mut list = x509_list(stored, &key, ty, STORED)?;
+                    x509_union(&mut list, fresh, &key)?;
+                    *value = x509_value(list, ty)?;
+                }
+                None => {
+                    let mut list = Vec::new();
+                    x509_union(&mut list, fresh, &key)?;
+                    merged.push((key, x509_value(list, ty)?));
+                }
+            }
+            continue;
+        }
         match positions.get(&key) {
             Some(&position) if signatures => {
                 let list = signature_list(&mut merged[position].1, &key, STORED)?;
@@ -204,8 +246,11 @@ fn entry_count(bytes: &[u8]) -> usize {
 /// incoming dict.
 ///
 /// The dict must be an `a{sv}` in normal form that holds each key once, with
-/// an `aay` under each key of [`SIGNATURE_KEYS`]. If a check fails, the
-/// function returns [`Error::InvalidFormat`].
+/// an `aay` under each key of [`SIGNATURE_KEYS`]. Under each key of
+/// [`X509_KEYS`], the value must be of the type of the key and hold at most
+/// [`MAX_X509_CHAINS`](crate::sign::MAX_X509_CHAINS) different chains or
+/// [`MAX_X509_CRLS`](crate::sign::MAX_X509_CRLS) different CRLs. If a check
+/// fails, the function returns [`Error::InvalidFormat`].
 ///
 /// The check builds no value. It applies the limits of the parser. Its memory
 /// grows with the number of keys only.
@@ -221,8 +266,92 @@ pub(crate) fn check_incoming(bytes: &[u8]) -> Result<()> {
         if SIGNATURE_KEYS.contains(&key) && value.signature() != SIGNATURE_ARRAY {
             return Err(not_aay(key, INCOMING));
         }
+        if let Some(&(_, ty)) = X509_KEYS.iter().find(|(k, _)| *k == key) {
+            if value.signature() != ty {
+                return Err(not_of_type(key, ty, INCOMING));
+            }
+            check_x509_count(key, &[value.child()], INCOMING)?;
+        }
     }
     Ok(())
+}
+
+/// Checks that the merge of the serialized dict `incoming` accepts `stored`,
+/// the serialized dict that the repository holds, under the keys of
+/// [`X509_KEYS`].
+///
+/// For each key of [`X509_KEYS`] that `incoming` holds, the first entry of
+/// `stored` under the key must hold the type of the key, and the union of the
+/// two lists must hold at most the limit of the key. The check builds no
+/// value. If a check fails, the function returns [`Error::InvalidFormat`].
+pub(crate) fn check_stored_x509(stored: &[u8], incoming: &[u8]) -> Result<()> {
+    let mut touched: [Option<&[u8]>; X509_KEYS.len()] = [None; X509_KEYS.len()];
+    for entry in entries_in_place(incoming, INCOMING)? {
+        let (key, value) = entry.map_err(|e| not_a_dict(INCOMING, e))?;
+        if let Some(i) = X509_KEYS.iter().position(|(k, _)| *k == key) {
+            touched[i] = Some(value.child());
+        }
+    }
+    let mut checked = [false; X509_KEYS.len()];
+    for entry in entries_in_place(stored, STORED)? {
+        let (key, value) = entry.map_err(|e| not_a_dict(STORED, e))?;
+        if let Some(i) = X509_KEYS.iter().position(|(k, _)| *k == key)
+            && let Some(incoming) = touched[i]
+            && !std::mem::replace(&mut checked[i], true)
+        {
+            if value.signature() != X509_KEYS[i].1 {
+                return Err(not_of_type(key, X509_KEYS[i].1, STORED));
+            }
+            check_x509_count(key, &[value.child(), incoming], MERGED)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `lists`, each the serialized list of a value under the key `key`
+/// of [`X509_KEYS`], if the lists together hold more different elements than
+/// the limit of the key.
+///
+/// The caller validated each dict in normal form, so two elements are equal
+/// when their serialized bytes are equal. The count stops at the first
+/// element over the limit, so its work is bounded by the size of the lists.
+/// `subject` names the dict in an error message.
+fn check_x509_count(key: &str, lists: &[&[u8]], subject: &str) -> Result<()> {
+    let limit = x509_limit(key);
+    let mut seen: Vec<&[u8]> = Vec::with_capacity(limit);
+    for list in lists {
+        for element in ArrayIter::<&[u8]>::decode(list).map_err(|e| not_a_dict(subject, e))? {
+            let element = element.map_err(|e| not_a_dict(subject, e))?;
+            if !seen.contains(&element) {
+                if seen.len() == limit {
+                    return Err(over_x509_limit(key, subject));
+                }
+                seen.push(element);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns the number of elements that a dict holds at most under `key`, a
+/// key of [`X509_KEYS`].
+fn x509_limit(key: &str) -> usize {
+    if key == crate::sign::X509_CHAINS_KEY {
+        crate::sign::MAX_X509_CHAINS
+    } else {
+        crate::sign::MAX_X509_CRLS
+    }
+}
+
+/// Returns the error for more different elements under `key`, a key of
+/// [`X509_KEYS`], than its limit.
+///
+/// `subject` names the dict in an error message.
+fn over_x509_limit(key: &str, subject: &str) -> Error {
+    Error::InvalidFormat(format!(
+        "{subject} holds more than {} different elements under '{key}'",
+        x509_limit(key)
+    ))
 }
 
 /// Returns the keys of [`SIGNATURE_KEYS`] that the serialized incoming dict
@@ -319,6 +448,64 @@ fn not_aay(key: &str, subject: &str) -> Error {
     Error::InvalidFormat(format!(
         "{subject} holds '{key}' as a value that is not `aay`"
     ))
+}
+
+/// Returns the error for a value under `key` that is not of the type `ty`.
+///
+/// `subject` names the dict that holds the value.
+fn not_of_type(key: &str, ty: &str, subject: &str) -> Error {
+    Error::InvalidFormat(format!(
+        "{subject} holds '{key}' as a value that is not `{ty}`"
+    ))
+}
+
+/// Moves the elements out of the value under a key of [`X509_KEYS`], a
+/// variant of the type `ty`: an array of arrays of byte strings for `aaay`,
+/// and an array of byte strings for `aay`.
+fn x509_list(value: Value, key: &str, ty: &str, subject: &str) -> Result<Vec<Value>> {
+    if let Value::Variant(inner) = value
+        && let (vty, Value::Array(elements)) = *inner
+        && vty.signature() == ty
+    {
+        let blobs = |v: &Value| matches!(v, Value::Bytes(_));
+        let fits = elements.iter().all(|element| match element {
+            Value::Array(certificates) if ty == "aaay" => certificates.iter().all(blobs),
+            other => ty == "aay" && blobs(other),
+        });
+        if fits {
+            return Ok(elements);
+        }
+    }
+    Err(not_of_type(key, ty, subject))
+}
+
+/// Appends to `list` each element of `incoming` that is not equal to an
+/// element of `list`, in the incoming order, and refuses a list over the
+/// limit of `key`.
+///
+/// The call stops at the first element over the limit, so it compares each
+/// element with at most the limit of elements.
+fn x509_union(list: &mut Vec<Value>, incoming: Vec<Value>, key: &str) -> Result<()> {
+    let limit = x509_limit(key);
+    if list.len() > limit {
+        return Err(over_x509_limit(key, MERGED));
+    }
+    for element in incoming {
+        if !list.contains(&element) {
+            if list.len() == limit {
+                return Err(over_x509_limit(key, MERGED));
+            }
+            list.push(element);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the list of a key of [`X509_KEYS`] as the variant of the type
+/// `ty` that a dict entry holds.
+fn x509_value(list: Vec<Value>, ty: &str) -> Result<Value> {
+    let ty = Type::parse(ty).map_err(ostrya_core::Error::from)?;
+    Ok(Value::variant(ty, Value::Array(list)))
 }
 
 /// Returns the blobs of one signature list, for the merge to extend in place.
@@ -488,6 +675,123 @@ mod tests {
             .unwrap();
             assert_eq!(blobs(&merged, key), [b"A".to_vec(), b"B".to_vec()], "{key}");
         }
+    }
+
+    /// A list of chains, each chain a list of certificates.
+    fn chains(list: &[&[&[u8]]]) -> Value {
+        x509_value(
+            list.iter()
+                .map(|chain| Value::Array(chain.iter().map(|c| Value::Bytes(c.to_vec())).collect()))
+                .collect(),
+            "aaay",
+        )
+        .unwrap()
+    }
+
+    const CHAINS: &str = crate::sign::X509_CHAINS_KEY;
+    const CRLS: &str = crate::sign::X509_CRLS_KEY;
+
+    /// The chains and the CRLs take the union of the stored and the incoming
+    /// lists, by the append rule.
+    #[test]
+    fn the_chains_and_the_crls_take_the_union() {
+        let stored = dict(vec![
+            (CHAINS, chains(&[&[b"leaf", b"ca"]])),
+            (CRLS, sigs(&[b"C1"])),
+        ]);
+        let incoming = dict(vec![
+            (CRLS, sigs(&[b"C2", b"C1", b"C2"])),
+            (CHAINS, chains(&[&[b"leaf"], &[b"leaf", b"ca"], &[b"leaf"]])),
+        ]);
+        let merged = merge_detached(Some(stored), incoming.clone(), &[]).unwrap();
+        assert_eq!(keys(&merged), [CHAINS, CRLS]);
+        assert_eq!(
+            merged.dict_get(CHAINS),
+            Some(&chains(&[&[b"leaf", b"ca"], &[b"leaf"]]))
+        );
+        assert_eq!(blobs(&merged, CRLS), [b"C1".to_vec(), b"C2".to_vec()]);
+        // With no stored dict, the incoming duplicates go.
+        let merged = merge_detached(None, incoming.clone(), &[]).unwrap();
+        assert_eq!(
+            merged.dict_get(CHAINS),
+            Some(&chains(&[&[b"leaf"], &[b"leaf", b"ca"]]))
+        );
+        assert_eq!(blobs(&merged, CRLS), [b"C2".to_vec(), b"C1".to_vec()]);
+        check_incoming(&bytes(&incoming)).unwrap();
+    }
+
+    /// A chain or a CRL value of another type is refused in each dict, and a
+    /// union over the limit is refused.
+    #[test]
+    fn a_chain_value_of_another_type_or_over_the_limit_is_refused() {
+        let wrong = dict(vec![(CHAINS, sigs(&[b"A"]))]);
+        let good = dict(vec![(CHAINS, chains(&[&[b"A"]]))]);
+        let err = merge_detached(None, wrong.clone(), &[]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the incoming detached metadata holds 'ostrya.x509.chains' as a \
+             value that is not `aaay`"
+        );
+        let err = merge_detached(Some(wrong.clone()), good.clone(), &[]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the stored detached metadata holds 'ostrya.x509.chains' as a \
+             value that is not `aaay`"
+        );
+        let err = check_incoming(&bytes(&wrong)).unwrap_err();
+        assert!(err.to_string().contains("is not `aaay`"), "{err}");
+        let err = check_stored_x509(&bytes(&wrong), &bytes(&good)).unwrap_err();
+        assert!(
+            err.to_string().contains("the stored detached metadata"),
+            "{err}"
+        );
+        check_stored_x509(&bytes(&wrong), &bytes(&dict(vec![("x", number(1))]))).unwrap();
+        let crls = dict(vec![(CRLS, chains(&[&[b"A"]]))]);
+        assert!(check_incoming(&bytes(&crls)).is_err());
+
+        let names: Vec<Vec<u8>> = (0..17u8).map(|i| vec![i]).collect();
+        let stored = dict(vec![(
+            CRLS,
+            sigs(&names[..16].iter().map(Vec::as_slice).collect::<Vec<_>>()),
+        )]);
+        let incoming = dict(vec![(CRLS, sigs(&[&names[16]]))]);
+        let err = merge_detached(Some(stored.clone()), incoming, &[]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the merged detached metadata holds more than 16 different \
+             elements under 'ostrya.x509.crls'"
+        );
+        let incoming = dict(vec![(CRLS, sigs(&[&names[3]]))]);
+        merge_detached(Some(stored.clone()), incoming.clone(), &[]).unwrap();
+        check_stored_x509(&bytes(&stored), &bytes(&incoming)).unwrap();
+
+        // The check of an incoming dict counts the different elements.
+        let all: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+        let seventeen = dict(vec![(CRLS, sigs(&all))]);
+        let err = check_incoming(&bytes(&seventeen)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the incoming detached metadata holds more than 16 different \
+             elements under 'ostrya.x509.crls'"
+        );
+        let mut repeated = all[..16].to_vec();
+        repeated.push(all[0]);
+        check_incoming(&bytes(&dict(vec![(CRLS, sigs(&repeated))]))).unwrap();
+        let many: Vec<Vec<&[u8]>> = all.iter().map(|c| vec![*c]).collect();
+        let many: Vec<&[&[u8]]> = many.iter().map(Vec::as_slice).collect();
+        let err = check_incoming(&bytes(&dict(vec![(CHAINS, chains(&many))]))).unwrap_err();
+        assert!(err.to_string().contains("'ostrya.x509.chains'"), "{err}");
+        // The check of the stored dict counts the union with the incoming dict.
+        let err = check_stored_x509(
+            &bytes(&stored),
+            &bytes(&dict(vec![(CRLS, sigs(&[&names[16]]))])),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the merged detached metadata holds more than 16 different \
+             elements under 'ostrya.x509.crls'"
+        );
     }
 
     /// Another key takes the incoming value at the stored position. A key that

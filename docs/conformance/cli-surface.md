@@ -920,8 +920,8 @@ of the readers stay out of `config set` and `config unset`:
   `gpgkeypath`, and a verification key of an engine that `sign-verify` does
   not select;
 - the rules of a key group: a group with no `type`, a key that the type does
-  not take, and an absent or empty `secret-key-file` or `gpg-key` that the
-  type needs;
+  not take, an absent or empty `secret-key-file` or `gpg-key` that the type
+  needs, and an empty `certificate-chain-file` or `crl-file`;
 - the refusals of a trust group or a key group whose engine the build does
   not have, for example an `spki` key group in a build with no SPKI support.
 
@@ -1152,7 +1152,9 @@ The command exists and the matrix exercises an option it does not accept.
 `--tar-autocreate-parents`, `--tar-pathname-filter=REGEX,REPLACEMENT`,
 `--gpg-sign=KEY-ID`, `--gpg-homedir=HOMEDIR`, `--sign=KEY_ID`,
 `--sign-from-file=PATH`, `--sign-type=NAME`, and the port extensions
-`--tag=NAME`, `--generate-composefs`, and `--related=NAME=CHECKSUM`.
+`--tag=NAME`, `--generate-composefs`, `--related=NAME=CHECKSUM`,
+`--x509-chain=FILE`, and `--x509-crl=FILE` ("X.509 chains" in "Port
+extensions").
 Missing:
 `--selinux-policy=PATH`, `-P/--selinux-policy-from-base`,
 `--selinux-labeling-epoch`.
@@ -3430,7 +3432,8 @@ inventory is the oracle and the port writes the bytes the tool writes.
 `--gpg-sign=KEY-ID`, `--gpg-homedir`, `--sign=KEY-ID`, `--sign-type`, and the
 port extensions `-s` (the short form of `--sign-type`), `--verify`,
 `--last-modified`, `--metadata-commit-timestamp`, `--keys-file`, `--keys-dir`,
-`--remote`, `--auth-group=NAME`, `-c/--client-groups`, and a positional
+`--remote`, `--auth-group=NAME`, `-c/--client-groups`, `--x509-chain=FILE`,
+`--x509-crl=FILE` ("X.509 chains" in "Port extensions"), and a positional
 `KEY_ID...`. Nothing is missing. `--auth-group=NAME` reads the summary of the
 auth item of the client group `NAME` with `-v`, `--raw`,
 `--list-metadata-keys`, and `--print-metadata-key` (`../format-reference.md`,
@@ -4037,7 +4040,9 @@ refusal writes no object.
 
 `static-delta generate` accepts `--inline`, `--set-endianness=l|B`, and
 `--swap-endianness`, which take the tool's rules (`cli-behavior.md`,
-"CLI output formats", `static-delta`). The byte order starts from the host
+"CLI output formats", `static-delta`). It also accepts the port extensions
+`--x509-chain=FILE` and `--x509-crl=FILE` ("X.509 chains" in "Port
+extensions"). The byte order starts from the host
 order, as in the tool. Only a little-endian host is observed.
 
 `static-delta generate` carries twenty-three differences. Two of them are open.
@@ -5315,7 +5320,8 @@ no delta by default. Ten differences stand:
   refuses the refspec.
 
 `sign` accepts the tool option set except `-d/--delete`, and adds
-`--gpg-homedir`, `--remote`, and the `gpg` engine. The `ostree` 2026.1 build
+`--gpg-homedir`, `--remote`, the `gpg` engine, and `--x509-chain=FILE` and
+`--x509-crl=FILE` ("X.509 chains" in "Port extensions"). The `ostree` 2026.1 build
 with OpenSSL on the NixOS development host carries `-s spki` in signing and
 `--verify`. A tool build without the features `openssl` and `sign-spki`
 refuses `-s spki` in each with `error: Requested signature type is not
@@ -6567,6 +6573,78 @@ repository: the tool reads it, checks it with `ostree fsck`, and pulls from
 it with `ostree pull-local`. The tool pulls from `serve` with `ostree
 pull`.
 
+### X.509 chains
+
+```text
+ostrya commit ... [--x509-chain=FILE]... [--x509-crl=FILE]...
+ostrya sign ... [--x509-chain=FILE]... [--x509-crl=FILE]...
+ostrya summary ... [--x509-chain=FILE]... [--x509-crl=FILE]...
+ostrya remote summary -u ... [--x509-chain=FILE]... [--x509-crl=FILE]...
+ostrya static-delta generate ... [--x509-chain=FILE]... [--x509-crl=FILE]...
+```
+
+The two options attach X.509 certificate chains and CRLs to the spki
+signatures of a run (`../format-reference.md`, "X.509 chains"). The tool has
+no such option, so no matrix cell compares them with the tool.
+
+- `--x509-chain=FILE` names a file of the PEM `CERTIFICATE` blocks of one
+  chain, the leaf first. `--x509-crl=FILE` names a file of PEM `X509 CRL`
+  blocks. Each option can occur more than once, and takes no engine from its
+  position among the `--sign-type` options.
+- Each spki signature of the run carries the chain of its key and each CRL of
+  the run, by the append rule of `../format-reference.md`. A signature of
+  another engine carries none.
+- The key of the leaf certificate of each chain is the key of an spki secret
+  key of the run. Otherwise the port refuses the run at exit 1 with `error:
+  signature: --x509-chain FILE: the key of the first certificate is not the
+  key of an spki secret key of this run`, and writes nothing: `commit` writes
+  no object and moves no ref, `sign` leaves the `.commitmeta`, `summary`
+  leaves `summary` and `summary.sig`, `remote summary -u` sends no request,
+  and `static-delta generate` writes no superblock.
+- A run with `--x509-crl` and no spki secret key is refused at exit 1 with
+  `error: signature: --x509-crl applies to a run with an spki secret key`.
+- The run keeps the first of two equal chains and the first of two
+  byte-equal CRLs. A run with more than 16 different chains or 16 different
+  CRLs is refused at exit 1 with `error: signature: --x509-chain FILE: the
+  run holds more than 16 different chains`, or the same text for
+  `--x509-crl FILE` and CRLs. `FILE` is the file that passes the limit.
+- `sign` and `commit` check the append rule for all signatures of the run
+  against the dict that the signatures append to, before the first write.
+  The dict is the stored `.commitmeta`, or the dict of
+  `--add-detached-metadata-string` in a `commit`. A run whose chains or CRLs,
+  with those of the dict, come to more than 16 is refused at exit 1 with
+  `error: invalid format: detached-metadata value 'ostrya.x509.chains' would
+  hold N elements, more than 16`, or the same text for `ostrya.x509.crls`.
+  `sign` then leaves the `.commitmeta`, and `commit` writes no object and
+  moves no ref.
+- `sign --verify`, `summary --verify`, and a `summary` run with no `-u` and
+  no key refuse the two options at exit 1 with `error: signature: --x509-chain
+  and --x509-crl apply to a signing run alone`. `summary KEY-ID` without
+  `-u` signs the summary and takes them.
+- `commit` reads the files after it stages the tree, and before it publishes
+  the objects. Each other command reads them before its first write.
+- A chain file is a regular file of at most 1 MiB, with at most 8
+  certificates of at most 16 KiB each. A CRL file is a regular file of at
+  most 1.5 MiB, with at most 16 CRLs of at most 1 MiB each. The port refuses
+  each block with another label, a body that is not one strict DER
+  certificate or CRL, and a leaf key of a key type that the spki engine does
+  not have. Each message names the file as `--x509-chain FILE` or
+  `--x509-crl FILE`.
+- A build of `ostrya-cli` without the feature `spki` refuses the two options
+  in each run, `sign --verify`, `summary --verify`, and the read modes of
+  `summary` too, at exit 1
+  with `error: unsupported: --x509-chain and --x509-crl require building
+  ostrya-cli with the 'spki' feature`.
+
+Observed behavior with `ostree` 2026.1: each of `commit`, `sign`,
+`summary -u`, `static-delta generate`, and `remote summary` refuses
+`--x509-chain=FILE` and `--x509-crl=FILE` at exit 1. It writes the usage
+text and `error: Unknown option --x509-chain=FILE` to standard error, and
+writes no object and no ref (`cli-behavior.md`, "X.509 chains of the port").
+
+A key group of type `spki` takes `certificate-chain-file` and `crl-file`
+(`ostrya-config(1)`, "Signing key keys"). The tool reads no key group.
+
 ### `receive`
 
 ```text
@@ -7113,7 +7191,8 @@ ostrya remote prune [--repo=PATH] NAME|s3://BUCKET[/PREFIX]
 ostrya remote summary -u [--repo=PATH] NAME|s3://BUCKET[/PREFIX]
                       [--gpg-sign=KEY-ID] [--gpg-homedir=DIR]
                       [--sign=KEY-ID] [-s|--sign-type=NAME]
-                      [--keys-file=PATH] [--break-lock]
+                      [--keys-file=PATH] [--x509-chain=FILE]
+                      [--x509-crl=FILE] [--break-lock]
                       [--last-modified=SECONDS]
                       [the S3 options] [--allow-cleartext-credentials]
 ```
@@ -7250,7 +7329,9 @@ allow-cleartext-credentials`.
   with no key gives `error: signature: no signing key given; pass --sign or
   --keys-file`. An spki `--keys-file` holds PEM `PRIVATE KEY` blocks, the
   form of a `sign --keys-file`, and each block adds one signature. The
-  command reads each key file before the first request. The option parser refuses each signing option and
+  command takes `--x509-chain` and `--x509-crl` ("X.509 chains"). It reads
+  each key file, each chain file, and each CRL file before the first
+  request. The option parser refuses each signing option and
   `--break-lock` without `-u`, and refuses `-u` with `--raw`,
   `--list-metadata-keys`, and `--print-metadata-key`. A bucket repository
   that holds a `summary.sig` refuses an update with no key: `error: invalid
@@ -8855,7 +8936,8 @@ Observed by running the tool (2026.1).
   of a `.conf` file. The keys are `gpgkeypath`, `verification-ENGINE-file`,
   `tls-ca-path`, `tls-client-cert-path`, `tls-client-key-path`, and
   `push-token-file` of a remote, `gpgkeypath` and `verification-ENGINE-file`
-  of a trust group, and `secret-key-file` of a key group. The port refuses a
+  of a trust group, and `secret-key-file`, `certificate-chain-file`, and
+  `crl-file` of a key group. The port refuses a
   relative path with a `..` component at the read of the key, with ``invalid
   format: [GROUP] KEY VALUE has a `..` component, which a relative path in a
   config cannot have``. It opens an absolute path with a `..` component. It
@@ -8870,7 +8952,7 @@ Observed by running the tool (2026.1).
   writer the tool reads the keyring of `gpgkeypath` from the FIFO. A FIFO at
   `verification-ed25519-file` fails the pull of the tool at once
   (`cli-behavior.md`, "HTTP pull surface", "Paths of the remote keys"). The
-  tool reads no `push-token-file`, no `secret-key-file`, and no remotes
+  tool reads no `push-token-file`, no key of a key group, and no remotes
   directory that a repository names. The options `--push-token-file`,
   `--tls-ca-path`, `--tls-client-cert-path`, and `--tls-client-key-path` of
   `ostrya push` and `ostrya push-tree` are relative to the current directory:

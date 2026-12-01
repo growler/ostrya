@@ -7534,6 +7534,63 @@ nothing, fails each of the three verifies at exit 1. Standard error holds
 trusted P-256 or P-384 key, the tool also verifies at exit 0 an ECDSA
 signature blob that it cannot parse (`cli-surface.md`, "P2", `sign`).
 
+#### X.509 chains of the port
+
+An spki signature of the port can carry X.509 chains and CRLs in the
+detached-metadata keys `ostrya.x509.chains` and `ostrya.x509.crls`
+(`../format-reference.md`, "X.509 chains"). The `ostree` 2026.1 build with
+OpenSSL on the NixOS development host treats them as follows. Observed on
+2026-12-01. The port signs the commit of a copy of the `archive` fixture with
+the P-256 leaf key of `tests/fixtures/x509/`, with the chain of that leaf and
+the CRL of the intermediate. It also writes a static delta from scratch to the
+commit and a summary, each signed with the same key, chain, and CRL.
+
+- `sign -s spki --keys-file=<path>` with the P-384 leaf key exits 0. It
+  appends its signature to the `ostree.sign.spki` array, and keeps
+  `ostrya.x509.chains` and `ostrya.x509.crls` with the same values, in the
+  stored order.
+- `sign --verify -s spki --keys-file=<path>` with the PEM `PUBLIC KEY` of the
+  P-256 leaf or of the P-384 leaf exits 0. With the key of another leaf, which
+  signed nothing, it exits 1.
+- `fsck` exits 0 and writes `object fsck of 1 commits completed successfully
+  - no errors found.`
+- `static-delta verify --sign-type=spki --keys-file=<path>` with the P-256
+  leaf prints `Verification OK` at exit 0. With the P-384 leaf, it prints
+  `Verification fails`, and standard error holds `spki: Signature couldn't
+  be verified with:`, at exit 1.
+- `remote summary` exits 0 in a client repository whose `file://` remote sets
+  `sign-verify-summary=true` and `verification-spki-file` to the P-256 leaf.
+  With the P-384 leaf, it exits 1.
+- `pull --disable-static-deltas` from a `file://` remote with
+  `sign-verify=spki` and `verification-spki-file` to the P-256 leaf or the
+  P-384 leaf exits 0. The `.commitmeta` in the client is byte-identical to
+  the `.commitmeta` of the source. With the key of another leaf, the pull
+  reports `error: Can't verify commit <hex>: spki: Signature couldn't be
+  verified with: key '<hex>'; key '<hex>'` at exit 1. A pull through the
+  signed static delta exits 0.
+- `summary -u` with no key, in a repository whose `summary.sig` holds the
+  two keys, removes `summary.sig`. `summary -u --sign-type=spki --sign=<key>`
+  writes a `summary.sig` that holds `ostree.sign.spki` alone.
+- `commit`, `sign`, `summary -u`, `static-delta generate`, and
+  `remote summary` refuse `--x509-chain=<path>` and `--x509-crl=<path>` at
+  exit 1. Standard error holds the usage text and `error: Unknown option
+  --x509-chain=<path>`, and the run writes no object and no ref.
+
+The chains and the CRLs make the `.commitmeta` of a commit larger. The size
+of a `.commitmeta` that `pull` accepts, observed with a dict of one key whose
+value is a variant of an `ay`, from a remote with `gpg-verify=false` and no
+`sign-verify`:
+
+- Over HTTP, the pull accepts a `.commitmeta` of 134217728 bytes (128 MiB).
+  It refuses 134217729 bytes with `error: URI <url> exceeded maximum size of
+  134217728 bytes` at exit 1, and writes no `.commitmeta`.
+- From a `file://` remote, the pull accepts each size up to 268435456 bytes
+  (256 MiB), the largest size of the run.
+
+The test `the_tool_verifies_a_signature_with_a_chain_by_its_leaf_key` in
+`crates/ostrya/tests/sign_x509.rs` makes the checks of `sign --verify`,
+`static-delta verify`, `fsck`, `remote summary`, `pull`, and `sign`.
+
 #### `apply-offline`
 
 `apply-offline PATH [KEY-ID...]` applies one delta into the repository. The

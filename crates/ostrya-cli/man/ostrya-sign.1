@@ -49,6 +49,16 @@ The GnuPG home directory where gpg resolves signing keys.
 .IP
 Without this option, gpg uses its own resolution. The command refuses it with \%\-\-verify, and in a signing run where no key and no \%\-\-sign\-type names the gpg engine.
 .TP
+\fB\-\-x509\-chain\fR \fIFILE\fR
+Attach the \%X.509 certificate chain of FILE to the spki signatures of the run.
+.IP
+FILE holds the PEM \fB\%CERTIFICATE\fR blocks of one chain: the leaf certificate first, then the intermediate certificates. The key of the leaf certificate must be the key of an spki secret key of the run. Each signature of that key carries the chain in the \%detached\-metadata key \fB\%ostrya.x509.chains\fR\&. The command does not append a chain that the array already holds. The option can occur more than once, and does not take the engine of a \%\-\-sign\-type. FILE is a regular file of at most \%1 MiB, with at most \%8 certificates of at most \%16 KiB each, and the array holds at most \%16 chains. The command validates no chain. It refuses a chain whose leaf key is not the key of an spki secret key of the run, and it then writes nothing. A build without the spki engine refuses the option. The command refuses the option with \%\-\-verify. This option is an extension of ostrya.
+.TP
+\fB\-\-x509\-crl\fR \fIFILE\fR
+Attach the \%X.509 CRLs of FILE to the spki signatures of the run.
+.IP
+FILE holds PEM \fB\%X509 CRL\fR blocks. Each spki signature of the run carries the CRLs in the \%detached\-metadata key \fB\%ostrya.x509.crls\fR\&. The command does not append a CRL that the array already holds. The option can occur more than once. FILE is a regular file of at most \%1.5 MiB, with CRLs of at most \%1 MiB each, and the array holds at most \%16 CRLs. The command checks no signature of a CRL. It refuses the option in a run with no spki secret key. A build without the spki engine refuses the option. The command refuses the option with \%\-\-verify. This option is an extension of ostrya.
+.TP
 \fB\-\-remote\fR \fIREMOTE\fR
 Verify with the keys of this remote.
 .IP

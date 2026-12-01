@@ -2453,6 +2453,10 @@ signature blobs:
   OpenSSL.
 - `ostree.sign.dummy` -- the test engine.
 
+An spki signature of the port can carry X.509 certificate chains and CRLs in
+the keys `ostrya.x509.chains` and `ostrya.x509.crls` of the same dict. "X.509
+chains" in "Port extensions" states the two keys.
+
 The port verifies at most 64 blobs under the key of one engine in one dict,
 and refuses a dict with more. `cli-surface.md`, "The signature limit of one
 engine", states the rule.
@@ -2477,6 +2481,13 @@ line: the detached-metadata keys of the caller in command-line order, then
 `ostree.sign.<type>`, then `ostree.gpgsigs`. The stored order carries no
 meaning, because each reader looks up keys by name. The order the tool stores
 is in `conformance/cli-surface.md`, "P2", `commit`.
+
+The keys `ostrya.x509.chains` and `ostrya.x509.crls` go after the signature
+append that carries them. A writer of the port appends the signature, then
+the chains, then the CRLs. A key that the dict does not hold goes at the end
+of the dict, so a first spki signature with a chain gives the order
+`ostree.sign.spki`, `ostrya.x509.chains`, `ostrya.x509.crls` after the keys
+that the dict holds. A key that the dict holds keeps its position.
 
 A detached-metadata key replaces the whole dict stored for a commit checksum. A
 signature appends to the dict that stands at that moment. Two commits of one
@@ -3400,6 +3411,7 @@ the bytes on the wire or on disk can verify each fact.
 The part holds these items:
 
 - the config keys of the port;
+- the X.509 chains and CRLs that an spki signature carries;
 - the related commits of a commit and the rules of the local prune;
 - the ref patterns of the client groups and of the ref listing;
 - the push protocol and the pull protocol, over HTTP and over a byte stream;
@@ -3554,8 +3566,9 @@ at a remote with no `url`.
 These keys name a file: `gpgkeypath`, `verification-ENGINE-file`,
 `tls-ca-path`, `tls-client-cert-path`, `tls-client-key-path`, and
 `push-token-file` of a remote, `gpgkeypath` and `verification-ENGINE-file` of
-a trust group, `secret-key-file` of a key group, and `tls-cert`, `tls-key`,
-and `tls-client-ca` of `[ex-ostrya server]`. A path is absolute, or relative
+a trust group, `secret-key-file`, `certificate-chain-file`, and `crl-file` of
+a key group, and `tls-cert`, `tls-key`, and `tls-client-ca` of
+`[ex-ostrya server]`. A path is absolute, or relative
 to a base:
 
 - A relative path in `<repo>/config` is relative to the repository root.
@@ -3585,6 +3598,129 @@ The `ostree` tool resolves a relative path of the keys of a remote against
 its working directory, and accepts a `..` component
 (`conformance/cli-behavior.md`, "Paths of the remote keys").
 `conformance/cli-surface.md` records the divergence.
+
+## X.509 chains
+
+A signature of the spki engine can carry the X.509 certificate chain of its
+key and X.509 CRLs. The chains and the CRLs go into two detached-metadata keys
+of the port:
+
+- `ostrya.x509.chains`: a variant that holds an `aaay`. Each element is one
+  chain: the DER of each certificate, the leaf certificate first, then the
+  intermediate certificates. The chain can hold the anchor.
+- `ostrya.x509.crls`: a variant that holds an `aay`. Each element is the DER
+  of one CRL.
+
+The detached-metadata keys of the port take the prefix `ostrya.`: the two keys
+of this section, and `ostrya.related` ("Related commits").
+
+The two keys go into each dict that holds spki signatures: the `.commitmeta`
+of a commit, `summary.sig`, the `HEX.sig` of the summary of each auth item
+("Summaries of auth items"), and the `a{sv}` of the signed envelope of a
+static delta ("Static delta wire format").
+
+A signature with a chain is an ordinary spki signature under
+`ostree.sign.spki`. The leaf key signs with the parameters of "spki" in
+"Signing details", and a verifier that trusts the leaf key verifies the
+signature with no read of the chain. A chain belongs to a signature through
+the key of its leaf certificate. Other writers append to `ostree.sign.spki`
+with no knowledge of the chains, so the position of a chain in the array has
+no meaning. One key can have more than one chain.
+
+### The append rule
+
+A writer appends the signature first, and then the chains and the CRLs that
+the signature carries:
+
+- It uses the first entry of each key. If the dict holds no entry of a key,
+  the writer adds a new entry at the end of the dict, the chains before the
+  CRLs ("Detached-metadata key order").
+- It appends each chain that is not equal to a chain of the array. Two chains
+  are equal when they hold the same number of certificates and each
+  certificate is byte-equal. A prefix or a superset of a chain is another
+  chain.
+- It appends each CRL that is not byte-equal to a CRL of the array.
+- It refuses an existing value that is not a variant of type `aaay` (chains)
+  or `aay` (CRLs), and writes nothing.
+- It refuses an array of more than 16 chains or more than 16 CRLs after the
+  append, and writes nothing.
+
+### The writers
+
+These writers attach chains and CRLs: `ostrya commit`, `ostrya sign`,
+`ostrya summary` with a key, `ostrya remote summary -u`, and
+`ostrya static-delta generate` with `--x509-chain` and `--x509-crl`, and the
+summaries that the key groups of `sign-summary` sign, with
+`certificate-chain-file` and `crl-file` of the key group. A commit signature
+that the receive endpoint makes with a key group of `sign` of a client group,
+for a pushed commit or a server commit, carries no chain and no CRL. In the
+library, `Repo::sign_commit`, `Transaction::sign_commit`,
+`Repo::sign_summary_all`, `Repo::regenerate_summaries`, and
+`Repo::generate_static_delta` append the chains and the CRLs that
+`Signer::x509_attachments` of a signer gives.
+
+The key of the leaf certificate of each chain is the key of an spki secret key
+of the run. Otherwise the port refuses the run with a non-zero exit and writes
+nothing, by the rule of "Signing sequence". The port compares the decoded
+keys, so a leaf certificate that holds the key as a compressed EC point holds
+the key. A secret key of another engine takes no chain and no CRL. Each spki
+signature of the run carries each CRL of the run. A command checks the append
+rule for all signatures of the run before its first write, so a run whose
+chains or CRLs, with those of the dict, come to more than 16 writes nothing.
+
+The writer checks the form of each chain and each CRL. It validates no path,
+no signature of a certificate or of a CRL, no order, no issuer, and no
+validity period, so it needs no anchor:
+
+- A chain file holds the PEM `CERTIFICATE` blocks of one chain, the leaf
+  first. Each block holds one strict DER `Certificate`. The key of the leaf
+  certificate is of a key type of the spki engine.
+- A CRL file holds PEM `X509 CRL` blocks. Each block holds one strict DER
+  `CertificateList`.
+
+The limits:
+
+- 16 chains in a dict, 8 certificates in a chain, and 16 KiB in a
+  certificate;
+- 16 CRLs in a dict, and 1 MiB in a CRL;
+- a chain file of at most 1 MiB, and a CRL file of at most 1.5 MiB.
+
+### The removal and the merge
+
+`Repo::delete_signatures` with the metadata key `ostree.sign.spki` removes the
+chain of each signature that it removes. After the removal of the blobs, it
+removes each chain whose leaf key verifies no blob left. If the array of the
+chains becomes empty, it removes the key. A call that removes no blob writes
+nothing. The call keeps `ostrya.x509.crls`. A chain stays, as an element of
+another writer stays, if it holds no certificate, if its first certificate is
+not one strict DER certificate, or if the spki engine refuses the key of that
+certificate. A build without the feature `sign-spki` or `sign-x509` of the
+library keeps each chain.
+
+The merge of an incoming dict into the stored dict of a push or a one-way
+stream joins the stored and the incoming chains and CRLs by the append rule.
+An incoming dict with more than 16 different chains or 16 different CRLs is
+`protocol` ("Object streams"). A union with the stored dict of more
+than 16 chains or 16 CRLs fails the receive as `internal`. Both refusals come
+before the server publishes an object or writes a ref.
+
+A writer that replaces the whole dict replaces the chains and the CRLs, as it
+replaces the signatures: `commit --add-detached-metadata-string`,
+`Repo::write_commit_detached_metadata`,
+`Transaction::set_commit_detached_metadata`, and a pull, which copies the
+`.commitmeta` of its source. A summary update writes a new `summary.sig` with
+the signatures and the attachments of its own signers alone.
+
+### The `ostree` tool
+
+Observed behavior (`conformance/cli-behavior.md`, "X.509 chains of the
+port"): the tool verifies an spki signature with a chain when its key file
+holds the leaf key, in `sign --verify`, `static-delta verify`, a pull, and the
+summary check of a remote. `fsck` passes. `sign` appends its signature to the
+`ostree.sign.spki` array and keeps the two keys of the chains and the CRLs. A
+pull copies the `.commitmeta` byte for byte. `summary -u` writes a
+`summary.sig` with no chain and no CRL. The tool refuses `--x509-chain` and
+`--x509-crl` as unknown options.
 
 ## Related commits
 
@@ -4814,7 +4950,10 @@ A detached metadata object (type 6) follows these rules:
   from the budget of the other metadata objects.
 - The dict is an `a{sv}` in normal form that holds each key once. The value
   under `ostree.gpgsigs`, `ostree.sign.ed25519`, `ostree.sign.spki`, and
-  `ostree.sign.dummy` is an `aay`. Each other dict is `protocol`.
+  `ostree.sign.dummy` is an `aay`. The value under `ostrya.x509.chains` is an
+  `aaay` of at most 16 different chains, and the value under
+  `ostrya.x509.crls` is an `aay` of at most 16 different CRLs ("X.509
+  chains"). Each other dict is `protocol`.
 
 The server writes no object and no dict to `objects/` before `Commit`.
 

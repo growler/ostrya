@@ -1071,6 +1071,113 @@ fn detached_metadata_the_merge_refuses_is_protocol_at_ingest() {
     }
 }
 
+/// A dict that holds `chains` under `ostrya.x509.chains`, each chain of one
+/// certificate whose DER is the one byte of the chain.
+fn x509_chains_dict(chains: &[u8]) -> Value {
+    let list = chains
+        .iter()
+        .map(|&byte| Value::Array(vec![Value::Bytes(vec![byte])]))
+        .collect();
+    Value::Array(vec![Value::Tuple(vec![
+        Value::Str(ostrya::sign::X509_CHAINS_KEY.into()),
+        Value::variant(Type::parse("aaay").unwrap(), Value::Array(list)),
+    ])])
+}
+
+/// An incoming dict with more than 16 different chains is `protocol`, and
+/// the session publishes no object and writes no ref. A dict of 17 chains
+/// with one duplicate holds 16 different chains, and the push stores 16.
+#[test]
+fn detached_metadata_over_the_chain_limit_is_protocol_before_a_write() {
+    let updates = || {
+        vec![update(
+            "test/main",
+            Expected::Absent,
+            Some(fixture_commit()),
+        )]
+    };
+    let tmp = TmpDir::new("recv-meta-x509-limit");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let before = snapshot(&repo);
+    let seventeen: Vec<u8> = (0..17).collect();
+    let dict = dict_bytes(&x509_chains_dict(&seventeen));
+    let (result, error) = session(&repo, &policy(), |mut c| async move {
+        c.hello_reply(&["test/main"]).await;
+        let _ = c
+            .object(
+                ObjectType::CommitMeta,
+                fixture_commit(),
+                Encoding::Raw,
+                &dict,
+            )
+            .await;
+        c.error().await
+    });
+    assert_eq!(error.code, ErrorCode::Protocol, "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("more than 16 different elements under 'ostrya.x509.chains'"),
+        "{error:?}"
+    );
+    assert_eq!(returned_code(&result), Some(ErrorCode::Protocol));
+    assert_unchanged(&repo, &before);
+
+    let mut duplicate: Vec<u8> = (0..16).collect();
+    duplicate.push(3);
+    committed(push(
+        &repo,
+        &policy(),
+        &fixture_objects(Encoding::Raw),
+        &[(fixture_commit(), dict_bytes(&x509_chains_dict(&duplicate)))],
+        updates(),
+        false,
+    ));
+    let stored = block_on(repo.read_commit_detached_metadata(&fixture_commit()))
+        .unwrap()
+        .unwrap();
+    let (_, chains) = stored
+        .dict_get(ostrya::sign::X509_CHAINS_KEY)
+        .unwrap()
+        .as_variant()
+        .unwrap();
+    assert_eq!(chains.as_array().unwrap().len(), 16);
+}
+
+/// A union of the stored and the incoming chains of more than 16 chains
+/// fails the session as `internal`, before the session publishes an object
+/// or writes a ref. The stored dict stays.
+#[test]
+fn a_chain_union_over_the_limit_fails_before_a_write() {
+    let tmp = TmpDir::new("recv-meta-x509-union");
+    let repo = repo_with_fixture(&tmp, RepoMode::Archive, "");
+    let stored: Vec<u8> = (0..10).collect();
+    block_on(
+        repo.write_commit_detached_metadata(&fixture_commit(), Some(&x509_chains_dict(&stored))),
+    )
+    .unwrap();
+    let meta = std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap();
+    let before = snapshot(&repo);
+    // Three chains that the stored dict holds, and seven new chains.
+    let incoming: Vec<u8> = (7..17).collect();
+    refused(
+        push(
+            &repo,
+            &policy(),
+            &[],
+            &[(fixture_commit(), dict_bytes(&x509_chains_dict(&incoming)))],
+            vec![update("test/main", Expected::Any, Some(fixture_commit()))],
+            false,
+        ),
+        ErrorCode::Internal,
+    );
+    assert_unchanged(&repo, &before);
+    assert_eq!(
+        std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap(),
+        meta
+    );
+}
+
 /// The repository holds a commit, and the session neither stages it nor names
 /// it as a new ref value. Detached metadata for this commit is `protocol`.
 /// With this check, a session cannot edit the detached metadata of a commit

@@ -175,8 +175,9 @@ struct DetachedEdit {
     /// The supplements to add after the merge, each a name and the checksum
     /// of a commit.
     supplements: Vec<(String, Checksum)>,
-    /// The signatures to append, each an engine metadata key and one signature.
-    appends: Vec<(String, Vec<u8>)>,
+    /// The signatures to append, each with its engine metadata key and the
+    /// X.509 chains and CRLs that it carries.
+    appends: Vec<crate::commit::SignatureAppend>,
 }
 
 /// The queued detached-metadata edits of a transaction.
@@ -930,7 +931,11 @@ impl Transaction {
         let mut queue = self.detached.lock().unwrap();
         Self::edit_for(&mut queue, checksum)
             .appends
-            .push((key.to_owned(), signature));
+            .push(crate::commit::SignatureAppend {
+                key: key.to_owned(),
+                signature,
+                x509: None,
+            });
     }
 
     /// Signs a commit that this transaction wrote and queues the signature.
@@ -948,6 +953,14 @@ impl Transaction {
     ///    queued.
     /// 2. The dict that the repository stores at the time of the write.
     /// 3. An empty dict.
+    ///
+    /// If [`Signer::x509_attachments`](crate::Signer::x509_attachments) of
+    /// `signer` gives chains or CRLs, the write appends them after the
+    /// signature, with [`append_x509`](crate::sign::append_x509), each one
+    /// that the dict does not hold. If the dict refuses them, for example for
+    /// a value of another type or for an array over its limit, the commit
+    /// fails after it publishes the staged objects, writes no ref, and leaves
+    /// the `.commitmeta` file as it was.
     ///
     /// The call writes nothing to the file system. The signing step comes
     /// before the object publication and the ref writes. So a signer failure
@@ -981,7 +994,7 @@ impl Transaction {
         let mut queue = self.detached.lock().unwrap();
         Self::edit_for(&mut queue, checksum)
             .appends
-            .push((signer.metadata_key().to_owned(), signature));
+            .push(crate::commit::SignatureAppend::of(signer, signature));
         Ok(())
     }
 
@@ -2294,7 +2307,11 @@ mod tests {
                 .unwrap();
             Transaction::edit_for(&mut txn.detached.lock().unwrap(), &commit)
                 .appends
-                .push((KEY.to_owned(), vec![9; 64]));
+                .push(crate::commit::SignatureAppend {
+                    key: KEY.to_owned(),
+                    signature: vec![9; 64],
+                    x509: None,
+                });
             txn.commit().await.unwrap();
             let stored = repo
                 .read_commit_detached_metadata(&commit)

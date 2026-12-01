@@ -77,6 +77,9 @@ feature set and its graph.
 - `getrandom` -- in `ostrya-server`.
 - `x509-cert` -- in `ostrya-server`, and in `ostrya-sign` under the feature
   `x509`.
+- `rustls-webpki` and `rustls-pki-types` -- the path check of the X.509
+  chains of the spki engine, in `ostrya-sign` under the feature `x509`.
+  See "X.509 certificate chains".
 - `thiserror` -- the error types.
 - `libc` -- in `ostrya-sys`, `ostrya-remote` and `ostrya-sign`.
 - `clap` -- command-line parsing, in `ostrya-cli` and `ostrya-mountd`.
@@ -2022,17 +2025,113 @@ keyring limit plus one byte, through the capped output read of `ostrya-rt`, so
 feature `gpg` with `gpg-sign`. A `gpg-sign` that turns on `gpg` was rejected,
 so a build with the signer and no OpenPGP parser stays possible.
 
+## X.509 certificate chains
+
+A verifier of the spki engine can trust X.509 anchors in place of each
+signing key. A signature is valid when the key of the leaf certificate of a
+chain in `ostrya.x509.chains` verifies it, and the chain passes the path
+check. `format-reference.md`, "X.509 chains", gives the format, the limits,
+and the check. The chains serve a vendor that holds a root offline and signs
+an intermediate for each customer, where a CI system issues a short-lived
+leaf for each build and the hosts hold the root alone.
+
+`rustls-webpki` builds the paths. The crate has the path build, the name
+constraints, the `basicConstraints` check, and the CRL check that a later
+step uses. It gives its own signature algorithms through the features
+`ring` and `aws-lc-rs`, which build C code. So the port takes it with the
+feature `alloc` alone, and gives it the certificate signature algorithms over
+the crates of the spki engine: `p256`, `p384`, `rsa`, `ed25519-dalek`, and `sha2`. A certificate
+with another algorithm ends its path. The port reads the EKU, the `keyUsage`,
+and the identity of the leaf with `x509-cert` before webpki builds a path,
+because webpki gives one EKU rule to each certificate of the path and reads
+`keyUsage` for the issuer of a CRL alone.
+
+The operation selects the check kind, and no config key selects it:
+
+- Admission brings an object into a repository from outside: each pull, a
+  local pull with a remote or a trust group, `media import`,
+  `static-delta apply-offline` with a key source, the receive endpoint, a
+  one-way receive, and `remote fsck` of a bucket repository. The check time
+  is the system clock, and the anchors that are not valid at that time take
+  no part, because a webpki anchor holds no validity period. An expired
+  certificate stops the update, and a host whose clock is wrong cannot
+  update. The refusal names the certificate and the system time.
+- The existing check verifies an object that is in a repository:
+  `sign --verify`, `static-delta verify`, `summary --verify`, and
+  `Repo::verify_commit` in the boot and deploy paths of a library user. The
+  check time is the `notBefore` of the leaf, because the chain was valid when
+  the leaf was issued, and a publisher can sign an old commit again with a
+  new key. An expired certificate gives a warning and passes, so a stale host
+  keeps the commits that it has, and a boot with a lost real-time clock gets
+  the verdict of the deploy.
+
+`X509Check` names the kind. `SpkiVerifier::with_x509` takes it with the
+`X509Trust` of the anchors. The policy of a pull, of a local pull, of
+`media import`, and of a trust group takes admission. `RemoteKeys` takes
+the existing check, so `sign --verify --remote=NAME` reports what the
+existing check gives for the keys that a pull of `NAME` trusts. The
+`ostrya` command selects the kind for the verifiers of its own commands.
+
+The verify runs in the synchronous verifier, on the thread or the pool job
+where the verifiers run, and adds no pool job. `Verifier::verify_metadata`
+takes the whole detached-metadata dict, so the verifier reads the chains
+beside its blobs. Its default reads the blobs and calls `Verifier::verify`,
+so a verifier of another crate does not break. `sign::verify_all` and the
+policy check call it. The policy check gives the pool job a copy of the
+entries of the dict that its verifiers read: their blobs and the chains.
+`Verifier::verify` takes no dict, so the X.509 verifier verifies with its
+raw keys alone there.
+
+`SignatureInfo` gets `warnings` and `detail`, and `SignatureInfo` and
+`VerifyOutcome` get `#[non_exhaustive]`, so a later field is not a break.
+`detail` states why a blob with a chain did not verify. The refusal of an
+admission adds the details of the first 4 blobs, because the blobs are
+unsigned input. The admission paths report no warning. The `ostrya` command
+writes each warning to standard error as `warning: TEXT`, and each detail in
+its report.
+
+An anchor counts as a trusted key of the spki engine, so a remote with an
+anchor and no raw key passes `sign-verify=spki`. A key in `revoked.spki`
+removes each anchor and each intermediate certificate of the config that
+holds it, and fails a leaf that holds it, also with a valid chain. A
+certificate of the chain below the leaf that holds it fails the chain and
+sets `revoked`, so the refusal names the revoked certificate, and not a
+missing path. The leaf checks run first, so a failed leaf gives its own
+detail.
+
+The system key store holds the anchors in `trusted.x509` and the files of
+`trusted.x509.d/`, in `/etc/ostree` and `/usr/share/ostree`, as it holds
+`trusted.spki`. The OS image is the normal place of the anchors, so the
+anchors change with the OS. A remote reads them only when it sets
+`verification-spki-identity`, so a remote that trusts raw keys alone does
+not start to accept the chains of a system CA. A trust group reads none.
+`RemoteKeys` reads them by the same rule, and they are the one system source
+that it reads. The system `revoked.spki` then applies to the X.509 trust
+alone, and the raw keys of the remote keep the rule of `RemoteKeys`. The
+trust keeps the first copy of a byte-equal anchor, so a certificate that is
+in the CA file and in both system directories is one anchor, and the report
+names it one time.
+
+An anchor source needs `verification-spki-identity`. Without an identity, an
+anchor trusts each certificate that it signs. The identity is an exact match
+against the SANs of the leaf, with no case rule, and `*` turns it off. A
+third party that holds the key of an intermediate gets a `dNSName` name
+constraint, which webpki applies, and its hosts use `dns:` identities.
+
 ## The signature limit of one engine
 
 A verification reads at most 64 signature blobs under the metadata key of one
-engine in one signature dict. `sign::signatures_for` reads the blobs, and
-each path that verifies reads them through it: the commit, the summary, the
+engine in one signature dict. `ostrya_sign::signatures_in` reads the blobs,
+and so do `sign::signatures_for` and the default of
+`Verifier::verify_metadata`, which call it. Each path that verifies reads
+them through it: the commit, the summary, the
 static delta, the pull, the receive endpoint, the `ostrya` command, and the
 search for the signature of a signing key (`SigningKey::has_signed`). Only
 the byte strings under the key count. A dict with more blobs under the key is
 refused with `Error::Signature`, and the message is
 `the signature dict holds more than 64 signatures under '<key>'`. The
-constant is `sign::MAX_SIGNATURES_PER_ENGINE`.
+constant is `ostrya_sign::MAX_SIGNATURES_PER_ENGINE`, which
+`sign::MAX_SIGNATURES_PER_ENGINE` re-exports.
 
 The refusal comes before any verifier of that engine runs, also when the dict
 holds a valid blob. `sign::verify_all` reads and counts the blobs of all its

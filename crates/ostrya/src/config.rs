@@ -169,10 +169,10 @@ pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
-    AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems,
+    AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems, DottedOid,
     FreeSpacePercent, HeaderName, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
     PositiveInt, RemotesConfigPath, SigningKeyType, TrustGroupName, TrustRef, TrustedNets,
-    UploadStreams, Value, ValueError, decode_bool, decode_integer, decode_string,
+    UploadStreams, Value, ValueError, X509Identities, decode_bool, decode_integer, decode_string,
     decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
 };
 
@@ -804,9 +804,10 @@ crate::__config_group! {
     ///
     /// # Paths
     ///
-    /// The keys `gpgkeypath`, `verification-ENGINE-file`, `tls-ca-path`,
-    /// `tls-client-cert-path`, `tls-client-key-path`, and `push-token-file`
-    /// name files. A path is absolute, or relative to a base:
+    /// The keys `gpgkeypath`, `verification-ENGINE-file`,
+    /// `verification-spki-ca-file`, `verification-spki-intermediates-file`,
+    /// `tls-ca-path`, `tls-client-cert-path`, `tls-client-key-path`, and
+    /// `push-token-file` name files. A path is absolute, or relative to a base:
     ///
     /// - A relative path in `config` is relative to the repository root. This
     ///   applies to a remote and to a trust group.
@@ -970,6 +971,57 @@ crate::__config_group! {
         /// `..` component, and [`Error::Core`] if the value holds a malformed
         /// escape sequence.
         VerificationSpkiFile: Option<ConfigPath> = "verification-spki-file";
+        /// The path of a file of X.509 trust anchors of the `spki` engine.
+        ///
+        /// The file holds PEM `CERTIFICATE` blocks. The key of each
+        /// certificate is of a key type of the engine. A pull reads the path
+        /// by the rules of the [paths](self#paths) of a remote. A signature
+        /// whose X.509 certificate chain reaches an anchor is from a trusted
+        /// key, as `SpkiVerifier::with_x509` states. The key needs
+        /// [`VerificationSpkiIdentity`]. The key is an ostrya extension.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is a relative path with a `..` component, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        VerificationSpkiCaFile: Option<ConfigPath> = "verification-spki-ca-file";
+        /// The path of a file of X.509 intermediate certificates of the
+        /// `spki` engine.
+        ///
+        /// The file holds PEM `CERTIFICATE` blocks. The path check builds a
+        /// path through them and through the intermediate certificates of
+        /// each chain. The key needs an anchor source:
+        /// [`VerificationSpkiCaFile`] or [`VerificationSpkiIdentity`]. The
+        /// key is an ostrya extension.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is a relative path with a `..` component, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        VerificationSpkiIntermediatesFile: Option<ConfigPath> =
+            "verification-spki-intermediates-file";
+        /// The EKU that the leaf certificate of an X.509 chain holds, an OID
+        /// in dotted form.
+        ///
+        /// The default is codeSigning, `1.3.6.1.5.5.7.3.3`. The key needs an
+        /// anchor source: [`VerificationSpkiCaFile`] or
+        /// [`VerificationSpkiIdentity`]. The key is an ostrya extension.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is not an OID
+        /// in dotted form, and [`Error::Core`] if the value holds a malformed
+        /// escape sequence.
+        VerificationSpkiEku: Option<DottedOid> = "verification-spki-eku";
+        /// The identities that the leaf certificate of an X.509 chain
+        /// matches, as [`X509Identities`] states.
+        ///
+        /// The key is necessary with [`VerificationSpkiCaFile`]. With the
+        /// key, a pull also trusts the anchors of the system key store,
+        /// `trusted.x509` and the files of `trusted.x509.d/` in
+        /// `/etc/ostree` and `/usr/share/ostree`. The key is an ostrya
+        /// extension.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is not a list of identities, and [`Error::Core`] if the
+        /// value holds a malformed escape sequence.
+        VerificationSpkiIdentity: Option<X509Identities> = "verification-spki-identity";
         /// The name of the trust group `[ex-ostrya trust "NAME"]` whose keys
         /// check the commits of each pull from this remote.
         ///
@@ -3003,6 +3055,65 @@ pub(crate) mod tests {
         }
     }
 
+    /// The X.509 keys of the spki engine of a remote: the check refuses a CA
+    /// file with no identity, and an intermediates file or an EKU with no
+    /// anchor source. It checks the form of the EKU and of the identities.
+    #[test]
+    fn the_x509_keys_of_a_remote_need_an_anchor_source() {
+        let check = |keys: &str| {
+            RepoConfig::parse(&format!(
+                "[core]\nrepo_version=1\nmode=archive-z2\n[remote \"o\"]\nurl=x\n{keys}"
+            ))
+            .unwrap()
+            .check()
+            .map_err(|e| e.to_string())
+        };
+        for keys in [
+            "verification-spki-identity=*\n",
+            "verification-spki-ca-file=ca.pem\nverification-spki-identity=dns:a.example\n",
+            "verification-spki-identity=uri:x\nverification-spki-eku=1.3.6.1.5.5.7.3.1\n\
+             verification-spki-intermediates-file=i.pem\n",
+        ] {
+            assert_eq!(check(keys), Ok(()), "{keys}");
+        }
+        for (keys, text) in [
+            (
+                "verification-spki-ca-file=ca.pem\n",
+                "invalid format: [remote \"o\"] holds 'verification-spki-ca-file', and no \
+                 verification-spki-identity: an anchor needs an identity",
+            ),
+            (
+                "verification-spki-eku=1.3.6.1.5.5.7.3.3\n",
+                "invalid format: [remote \"o\"] holds 'verification-spki-eku', and no anchor \
+                 source: set verification-spki-ca-file or verification-spki-identity",
+            ),
+            (
+                "verification-spki-intermediates-file=i.pem\n",
+                "invalid format: [remote \"o\"] holds 'verification-spki-intermediates-file', \
+                 and no anchor source: set verification-spki-ca-file or \
+                 verification-spki-identity",
+            ),
+            (
+                "verification-spki-identity=*\nverification-spki-eku=codeSigning\n",
+                "invalid format: malformed [remote \"o\"] verification-spki-eku value \
+                 'codeSigning': the value is an OID in dotted form, for example \
+                 1.3.6.1.5.5.7.3.3",
+            ),
+            (
+                "verification-spki-identity=*;dns:a\n",
+                "invalid format: malformed [remote \"o\"] verification-spki-identity item '*': \
+                 * is valid as the only identity",
+            ),
+            (
+                "verification-spki-identity=host.example\n",
+                "invalid format: malformed [remote \"o\"] verification-spki-identity item \
+                 'host.example': an identity is uri:VALUE, email:VALUE, dns:VALUE, or *",
+            ),
+        ] {
+            assert_eq!(check(keys), Err(text.to_owned()), "{keys}");
+        }
+    }
+
     /// The verification keys a pull reads its policy from: the two sign-api
     /// switches, the per-engine key sources, and the GPG keyring list.
     #[test]
@@ -3680,6 +3791,10 @@ mod typed_key_tests {
                 "verification-ed25519-file",
                 "verification-spki-key",
                 "verification-spki-file",
+                "verification-spki-ca-file",
+                "verification-spki-intermediates-file",
+                "verification-spki-eku",
+                "verification-spki-identity",
                 "trust",
                 "tls-ca-path",
                 "tls-client-cert-path",

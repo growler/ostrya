@@ -11,6 +11,8 @@
 //!
 //! A [`Verifier`] verifies in the call to [`Verifier::verify`], so a program
 //! with no async runtime can verify. A [`Signer`] returns a future.
+//! [`Verifier::verify_metadata`] verifies against a whole detached-metadata
+//! dict, so a verifier also reads the X.509 certificate chains of the dict.
 //!
 //! # Entry points
 //!
@@ -22,6 +24,11 @@
 //!   [`X509Attachments`] after a signature, under [`X509_CHAINS_KEY`] and
 //!   [`X509_CRLS_KEY`]. [`Signer::x509_attachments`] gives the
 //!   attachments of a signer.
+//! - [`signatures_in`] reads the signature blobs of one engine from a
+//!   detached-metadata dict, at most [`MAX_SIGNATURES_PER_ENGINE`].
+//! - [`X509Check`] selects the check of an X.509 certificate chain: the
+//!   admission of an object into a repository, or the check of an object that
+//!   is in a repository.
 //! - [`read_key_file`] reads a key file, and [`SignKeys`] holds the keys.
 //! - `X509Signer`, with the feature `x509`, is the trait of a signer
 //!   with an X.509 certificate chain, for a CMS signature.
@@ -53,8 +60,13 @@
 //!   which trusts the keys of X.509 certificates, `X509Chain::from_pem` and
 //!   `x509_crls`, which read a PEM file of a chain and of CRLs, and
 //!   `X509ChainSigner`, the spki signer that carries chains and CRLs in the
-//!   detached metadata, which `SpkiSigner::with_x509` makes. The feature
-//!   validates no certificate chain.
+//!   detached metadata, which `SpkiSigner::with_x509` makes. With `spki`, the
+//!   feature also holds the path check: `X509Trust` holds the trust anchors and
+//!   the policy of the chains, `x509_certificates` reads a PEM file of
+//!   anchors or of intermediate certificates, and `SpkiVerifier::with_x509`
+//!   gives the trust to a verifier, which then trusts the key of a chain that
+//!   passes the check. `x509_chains_in` gives the chains of a dict that the
+//!   verifier reads.
 //!
 //! # Examples
 //!
@@ -95,10 +107,16 @@ pub use self::spki::{
     SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
 };
 #[cfg(all(feature = "x509", feature = "spki"))]
-pub use self::spki::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
+pub use self::spki::{
+    X509Chain, X509ChainSigner, X509SpkiSigner, X509Trust, x509_certificates, x509_chains_in,
+    x509_crls,
+};
 pub use dummy::{DummySigner, DummyVerifier};
 pub use ed25519::{Ed25519Signer, Ed25519Verifier};
-pub use engine::{SignFuture, SignatureInfo, Signer, Verifier, VerifyOutcome};
+pub use engine::{
+    MAX_SIGNATURES_PER_ENGINE, SignFuture, SignatureInfo, Signer, Verifier, VerifyOutcome,
+    X509Check, signatures_in,
+};
 pub use error::{Error, Result};
 #[cfg(feature = "gpg-sign")]
 pub use gpg::GpgSigner;
@@ -144,6 +162,8 @@ const _: fn() = || {
     assert_send_sync::<X509ChainSigner>();
     #[cfg(all(feature = "x509", feature = "spki"))]
     assert_send_sync::<X509Chain>();
+    #[cfg(all(feature = "x509", feature = "spki"))]
+    assert_send_sync::<X509Trust>();
     #[cfg(feature = "gpg-sign")]
     assert_send_sync::<GpgSigner>();
     #[cfg(feature = "gpg")]

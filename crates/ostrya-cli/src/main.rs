@@ -57,6 +57,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use ostrya::config::{Section, TextInEffect, remote, repo};
 #[cfg(feature = "gpg")]
 use ostrya::gpg::MAX_KEYRING;
+use ostrya::sign::X509Check;
 use ostrya::{
     BootableMetadata, BootableRefusal, COMPOSEFS_DIGEST_KEY, COMPOSEFS_RELATION, CheckoutFilterFn,
     CheckoutMode, CheckoutOptions, Checksum, CollectionPullOptions, CollectionRefEntry,
@@ -76,8 +77,8 @@ use ostrya::{
 use ostrya::{FromOstreeKeyrings, GpgSigner, GpgVerifier, SignatureInfo, valid_remote_name};
 #[cfg(feature = "spki")]
 use ostrya::{
-    SpkiSigner, SpkiVerifier, X509Chain, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
-    x509_crls,
+    SpkiSigner, SpkiVerifier, X509Chain, X509Trust, spki_public_keys, spki_secret_key_lines,
+    spki_secret_keys, x509_certificates, x509_crls,
 };
 
 use pcre2::bytes::{CaptureLocations, RegexBuilder};
@@ -3272,10 +3273,11 @@ fn attach_key_types(command: &mut Command, matches: &clap::ArgMatches) {
             args.key_types = KeyTypes::capture(matches, &["sign", "sign_from_file"]);
         }
         Command::Sign(args) => {
-            args.key_types = KeyTypes::capture(matches, &["key_id", "keys_file"]);
+            args.key_types = KeyTypes::capture(matches, &["key_id", "keys_file", "x509_ca_file"]);
         }
         Command::Summary(args) => {
-            args.key_types = KeyTypes::capture(matches, &["sign", "key_id", "keys_file"]);
+            args.key_types =
+                KeyTypes::capture(matches, &["sign", "key_id", "keys_file", "x509_ca_file"]);
         }
         Command::StaticDelta(args) => {
             let (Some(command), Some((_, sub))) = (args.command.as_mut(), matches.subcommand())
@@ -3287,10 +3289,12 @@ fn attach_key_types(command: &mut Command, matches: &clap::ArgMatches) {
                     args.key_types = KeyTypes::capture(sub, &["sign", "keys_file"]);
                 }
                 StaticDeltaCommand::Verify(args) => {
-                    args.key_types = KeyTypes::capture(sub, &["key_id", "keys_file"]);
+                    args.key_types =
+                        KeyTypes::capture(sub, &["key_id", "keys_file", "x509_ca_file"]);
                 }
                 StaticDeltaCommand::ApplyOffline(args) => {
-                    args.key_types = KeyTypes::capture(sub, &["key_id", "keys_file"]);
+                    args.key_types =
+                        KeyTypes::capture(sub, &["key_id", "keys_file", "x509_ca_file"]);
                 }
                 _ => {}
             }
@@ -3417,6 +3421,55 @@ struct SignArgs {
     /// is an extension of ostrya.
     #[arg(long = "x509-crl", value_name = "FILE")]
     x509_crl: Vec<PathBuf>,
+    /// Trust the X.509 anchors of FILE for the spki signatures that carry a
+    /// certificate chain.
+    ///
+    /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
+    /// The check time is the `notBefore` of the leaf certificate, and each
+    /// anchor takes part, an expired anchor too. A certificate of the path that
+    /// the system clock finds expired or not valid yet gives a warning on
+    /// standard error. The
+    /// option is a key of the spki engine: it takes its engine from the
+    /// nearest --sign-type before it, which must be `spki`, and it puts the
+    /// run in the mode of a KEY-ID, so the run reads no key directory. The
+    /// option needs --x509-identity, and can occur more than once. FILE is a
+    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an extension of ostrya.
+    #[arg(long = "x509-ca-file", value_name = "FILE")]
+    x509_ca_file: Vec<PathBuf>,
+    /// An identity that the leaf certificate of an X.509 chain matches.
+    ///
+    /// The forms are `uri:VALUE`, `email:VALUE`, and `dns:VALUE`, which match
+    /// a SAN of the leaf certificate byte for byte, and `*`, which turns the
+    /// identity check off and is valid alone. The option can occur more than
+    /// once, and a chain passes when one identity matches. In a run with no
+    /// key, the option makes the run read the X.509 anchors of the key
+    /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// the command refuses it when no directory holds an anchor, or when the
+    /// run has --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-identity", value_name = "IDENTITY")]
+    x509_identity: Vec<String>,
+    /// The EKU that the leaf certificate of an X.509 chain holds, an OID in
+    /// dotted form.
+    ///
+    /// The default is codeSigning, `1.3.6.1.5.5.7.3.3`. Each intermediate
+    /// certificate with an EKU extension also holds it. The command refuses
+    /// the option with no --x509-ca-file and no --x509-identity.
+    /// In a run with no key, the command refuses the option if the run has
+    /// --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-eku", value_name = "OID")]
+    x509_eku: Option<String>,
     /// Verify with the keys of this remote.
     ///
     /// The engines are the engines that the config of the remote turns on for
@@ -3638,6 +3691,55 @@ struct SummaryArgs {
     /// extension of ostrya.
     #[arg(long = "x509-crl", value_name = "FILE")]
     x509_crl: Vec<PathBuf>,
+    /// Trust the X.509 anchors of FILE for the spki signatures that carry a
+    /// certificate chain.
+    ///
+    /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
+    /// The check time is the `notBefore` of the leaf certificate, and each
+    /// anchor takes part, an expired anchor too. A certificate of the path that
+    /// the system clock finds expired or not valid yet gives a warning on
+    /// standard error. The
+    /// option is a key of the spki engine: it takes its engine from the
+    /// nearest --sign-type before it, which must be `spki`, and it puts the
+    /// run in the mode of a KEY-ID, so the run reads no key directory. The
+    /// option needs --x509-identity, and can occur more than once. FILE is a
+    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an extension of ostrya.
+    #[arg(long = "x509-ca-file", value_name = "FILE")]
+    x509_ca_file: Vec<PathBuf>,
+    /// An identity that the leaf certificate of an X.509 chain matches.
+    ///
+    /// The forms are `uri:VALUE`, `email:VALUE`, and `dns:VALUE`, which match
+    /// a SAN of the leaf certificate byte for byte, and `*`, which turns the
+    /// identity check off and is valid alone. The option can occur more than
+    /// once, and a chain passes when one identity matches. In a run with no
+    /// key, the option makes the run read the X.509 anchors of the key
+    /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// the command refuses it when no directory holds an anchor, or when the
+    /// run has --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-identity", value_name = "IDENTITY")]
+    x509_identity: Vec<String>,
+    /// The EKU that the leaf certificate of an X.509 chain holds, an OID in
+    /// dotted form.
+    ///
+    /// The default is codeSigning, `1.3.6.1.5.5.7.3.3`. Each intermediate
+    /// certificate with an EKU extension also holds it. The command refuses
+    /// the option with no --x509-ca-file and no --x509-identity.
+    /// In a run with no key, the command refuses the option if the run has
+    /// --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. The command refuses the option without --verify, and with
+    /// --remote. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-eku", value_name = "OID")]
+    x509_eku: Option<String>,
     /// Add a directory to the key directories of a verify.
     ///
     /// The key directories are `/etc/ostree`, `/usr/share/ostree`, and each
@@ -3849,6 +3951,52 @@ struct DeltaVerifyArgs {
     /// this option with a KEY-ID or a --keys-file.
     #[arg(long, value_name = "PATH")]
     keys_dir: Vec<std::ffi::OsString>,
+    /// Trust the X.509 anchors of FILE for the spki signatures that carry a
+    /// certificate chain.
+    ///
+    /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
+    /// The check time is the `notBefore` of the leaf certificate, and each
+    /// anchor takes part, an expired anchor too. A certificate of the path that
+    /// the system clock finds expired or not valid yet gives a warning on
+    /// standard error. The
+    /// option is a key of the spki engine: it takes its engine from the
+    /// nearest --sign-type before it, which must be `spki`, and it puts the
+    /// run in the mode of a KEY-ID, so the run reads no key directory. The
+    /// option needs --x509-identity, and can occur more than once. FILE is a
+    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// the option. This option is an extension of ostrya.
+    #[arg(long = "x509-ca-file", value_name = "FILE")]
+    x509_ca_file: Vec<PathBuf>,
+    /// An identity that the leaf certificate of an X.509 chain matches.
+    ///
+    /// The forms are `uri:VALUE`, `email:VALUE`, and `dns:VALUE`, which match
+    /// a SAN of the leaf certificate byte for byte, and `*`, which turns the
+    /// identity check off and is valid alone. The option can occur more than
+    /// once, and a chain passes when one identity matches. In a run with no
+    /// key, the option makes the run read the X.509 anchors of the key
+    /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// the command refuses it when no directory holds an anchor, or when the
+    /// run has --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-identity", value_name = "IDENTITY")]
+    x509_identity: Vec<String>,
+    /// The EKU that the leaf certificate of an X.509 chain holds, an OID in
+    /// dotted form.
+    ///
+    /// The default is codeSigning, `1.3.6.1.5.5.7.3.3`. Each intermediate
+    /// certificate with an EKU extension also holds it. The command refuses
+    /// the option with no --x509-ca-file and no --x509-identity.
+    /// In a run with no key, the command refuses the option if the run has
+    /// --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-eku", value_name = "OID")]
+    x509_eku: Option<String>,
     // ostrya checks this operand after the repository resolves.
     /// A delta name, or the path of a superblock file. Required.
     ///
@@ -3903,6 +4051,52 @@ struct DeltaApplyArgs {
     /// option with a KEY-ID or a --keys-file.
     #[arg(long, value_name = "PATH")]
     keys_dir: Vec<std::ffi::OsString>,
+    /// Trust the X.509 anchors of FILE for the spki signatures that carry a
+    /// certificate chain.
+    ///
+    /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
+    /// The option is a key source. A signed superblock must then verify with
+    /// the admission check: each certificate of the path is valid at the
+    /// system time, and only the anchors that are valid at that time take
+    /// part. The
+    /// option is a key of the spki engine: it takes its engine from the
+    /// nearest --sign-type before it, which must be `spki`, and it puts the
+    /// run in the mode of a KEY-ID, so the run reads no key directory. The
+    /// option needs --x509-identity, and can occur more than once. FILE is a
+    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// the option. This option is an extension of ostrya.
+    #[arg(long = "x509-ca-file", value_name = "FILE")]
+    x509_ca_file: Vec<PathBuf>,
+    /// An identity that the leaf certificate of an X.509 chain matches.
+    ///
+    /// The forms are `uri:VALUE`, `email:VALUE`, and `dns:VALUE`, which match
+    /// a SAN of the leaf certificate byte for byte, and `*`, which turns the
+    /// identity check off and is valid alone. The option can occur more than
+    /// once, and a chain passes when one identity matches. In a run with no
+    /// key, the option makes the run read the X.509 anchors of the key
+    /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// the command refuses it when no directory holds an anchor, or when the
+    /// run has --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-identity", value_name = "IDENTITY")]
+    x509_identity: Vec<String>,
+    /// The EKU that the leaf certificate of an X.509 chain holds, an OID in
+    /// dotted form.
+    ///
+    /// The default is codeSigning, `1.3.6.1.5.5.7.3.3`. Each intermediate
+    /// certificate with an EKU extension also holds it. The command refuses
+    /// the option with no --x509-ca-file and no --x509-identity.
+    /// In a run with no key, the command refuses the option if the run has
+    /// --sign-type and no --sign-type selects spki. A build
+    /// without the spki engine refuses the option. This option is an
+    /// extension of ostrya.
+    #[arg(long = "x509-eku", value_name = "OID")]
+    x509_eku: Option<String>,
     // ostrya checks this operand after the repository resolves.
     /// A superblock file, or a directory with `superblock` and the parts.
     ///
@@ -8984,6 +9178,8 @@ struct VerifyKeys {
     verifier: Arc<dyn Verifier>,
     trusted: Vec<Vec<u8>>,
     revoked: Vec<Vec<u8>>,
+    /// The subject of each X.509 anchor of an spki verifier, in load order.
+    anchors: Vec<String>,
     /// `true` if the run found the engine with no key on the command line,
     /// no `--sign-type`, and no `--remote`. [`skip_unsigned_engines`] can
     /// skip such an engine.
@@ -8998,6 +9194,7 @@ impl VerifyKeys {
             verifier,
             trusted: Vec::new(),
             revoked: Vec::new(),
+            anchors: Vec::new(),
             discovered: false,
         }
     }
@@ -9049,6 +9246,10 @@ async fn delta_verify(repo: &Repo, args: DeltaVerifyArgs) -> Result<()> {
         remote: None,
         summary: false,
         gpg: false,
+        x509_ca_file: &args.x509_ca_file,
+        x509_identity: &args.x509_identity,
+        x509_eku: args.x509_eku.as_deref(),
+        check: X509Check::Existing,
     })?;
     let files = resolve_delta_arg(&arg).unwrap_or_else(|text| verification_fails(&text));
     let sb = match files.read(repo).await {
@@ -9071,6 +9272,9 @@ async fn delta_verify(repo: &Repo, args: DeltaVerifyArgs) -> Result<()> {
             return Err(err);
         }
     };
+    for (_, _, outcome) in &outcomes {
+        report_warnings(outcome);
+    }
     for (engine, keys, outcome) in &outcomes {
         if let Some(text) = delta_verify_failure(*engine, keys, outcome) {
             verification_fails(&text);
@@ -9099,7 +9303,8 @@ fn delta_verify_failure(
         ));
     }
     // The failure line names each trusted key that is not revoked once, at
-    // its first place, in reverse order.
+    // its first place, in reverse order, then each X.509 anchor by its
+    // subject.
     let revoked: HashSet<&[u8]> = keys.revoked.iter().map(Vec::as_slice).collect();
     let mut seen = HashSet::new();
     let effective: Vec<&[u8]> = keys
@@ -9108,7 +9313,7 @@ fn delta_verify_failure(
         .map(Vec::as_slice)
         .filter(|key| !revoked.contains(key) && seen.insert(*key))
         .collect();
-    if effective.is_empty() {
+    if effective.is_empty() && keys.anchors.is_empty() {
         return Some(format!("{name}: no signatures found"));
     }
     let listed: Vec<String> = effective
@@ -9118,11 +9323,41 @@ fn delta_verify_failure(
             let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             format!("key '{hex}'")
         })
+        .chain(
+            keys.anchors
+                .iter()
+                .map(|subject| format!("anchor \"{subject}\"")),
+        )
         .collect();
-    Some(format!(
+    // The details of the blobs with an X.509 chain, at most 4, follow.
+    let details: Vec<&str> = outcome
+        .signatures
+        .iter()
+        .filter_map(|info| info.detail.as_deref())
+        .take(MAX_REPORTED_DETAILS)
+        .collect();
+    let mut line = format!(
         "{name}: Signature couldn't be verified with: {}",
         listed.join("; ")
-    ))
+    );
+    if !details.is_empty() {
+        line.push_str(&format!(": {}", details.join("; ")));
+    }
+    Some(line)
+}
+
+/// The number of details of blobs with an X.509 chain that the failure line
+/// of a static-delta verify holds at most. The blobs are unsigned input, so
+/// the cap limits the length of the line.
+const MAX_REPORTED_DETAILS: usize = 4;
+
+/// Writes each warning of `outcome` to standard error as `warning: TEXT`.
+fn report_warnings(outcome: &VerifyOutcome) {
+    for info in &outcome.signatures {
+        for warning in &info.warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
 }
 
 /// Reads the sign type of `static-delta verify` and `apply-offline`.
@@ -9179,7 +9414,11 @@ async fn delta_apply_offline(repo: &Repo, args: DeltaApplyArgs) -> Result<()> {
         Ok(engines) => engines,
         Err(message) => exit_error(&message),
     };
-    let keys = if engines.has_key() || !args.keys_dir.is_empty() {
+    let key_source = engines.has_key()
+        || !args.keys_dir.is_empty()
+        || !args.x509_identity.is_empty()
+        || args.x509_eku.is_some();
+    let keys = if key_source {
         local_verify_keys(&VerifySources {
             engines: &engines,
             key_id: &args.key_id,
@@ -9188,6 +9427,10 @@ async fn delta_apply_offline(repo: &Repo, args: DeltaApplyArgs) -> Result<()> {
             remote: None,
             summary: false,
             gpg: false,
+            x509_ca_file: &args.x509_ca_file,
+            x509_identity: &args.x509_identity,
+            x509_eku: args.x509_eku.as_deref(),
+            check: X509Check::Admission,
         })?
     } else {
         Vec::new()
@@ -9279,6 +9522,22 @@ struct VerifySources<'a> {
     summary: bool,
     /// `true` if the command has the gpg engine.
     gpg: bool,
+    /// The `--x509-ca-file` paths.
+    x509_ca_file: &'a [PathBuf],
+    /// The `--x509-identity` values.
+    x509_identity: &'a [String],
+    /// The `--x509-eku` value.
+    x509_eku: Option<&'a str>,
+    /// The check of the X.509 chains: existing for a verify, and admission
+    /// for `static-delta apply-offline`.
+    check: X509Check,
+}
+
+impl VerifySources<'_> {
+    /// Returns `true` if the run has an X.509 option of a verify.
+    fn has_x509(&self) -> bool {
+        !self.x509_ca_file.is_empty() || !self.x509_identity.is_empty() || self.x509_eku.is_some()
+    }
 }
 
 /// Loads the keys of each engine of a verify run, in the order of the
@@ -9296,10 +9555,10 @@ async fn verify_keys(
     let Some(remote) = sources.remote else {
         return local_verify_keys(sources);
     };
-    if sources.engines.has_key() {
+    if sources.engines.has_key() || sources.has_x509() {
         return Err(Error::Signature(
-            "--remote verifies with the keys of the remote; it takes no KEY-ID and no \
-             --keys-file"
+            "--remote verifies with the keys of the remote; it takes no KEY-ID, no \
+             --keys-file, and no --x509-* option"
                 .into(),
         ));
     }
@@ -9375,7 +9634,8 @@ async fn remote_verify_keys(
 /// The call refuses a `--keys-dir`, because the run reads no key directory.
 ///
 /// With no key, the engines are the engines of the `--sign-type` values, or
-/// else ed25519, spki, and gpg. An ed25519 or spki engine reads the system
+/// else ed25519, spki, and gpg. The call refuses `--x509-identity` and
+/// `--x509-eku` if the `--sign-type` values do not select spki. An ed25519 or spki engine reads the system
 /// key directories and then each `--keys-dir`, and the revoked keys of each
 /// directory apply to the trusted keys of each directory. The gpg engine
 /// reads the system trust. An engine is found if it has a trusted key before
@@ -9388,6 +9648,9 @@ async fn remote_verify_keys(
 /// an engine does not read keys for it.
 fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, VerifyKeys)>> {
     let engines = sources.engines;
+    if sources.has_x509() && !cfg!(feature = "spki") {
+        return Err(x509_verify_unsupported());
+    }
     if engines.has_key() {
         if !sources.keys_dir.is_empty() {
             return Err(Error::Signature(
@@ -9397,6 +9660,15 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
         }
         let key_engines = engines.of("key_id");
         let file_engines = engines.of("keys_file");
+        if engines
+            .of("x509_ca_file")
+            .iter()
+            .any(|engine| *engine != SignType::Spki)
+        {
+            return Err(Error::Signature(
+                "--x509-ca-file is a key of the spki engine; it follows --sign-type=spki".into(),
+            ));
+        }
         if key_engines.contains(&SignType::Gpg) {
             return Err(Error::Signature(
                 "a gpg verify takes its keyrings from --keys-file, --remote, or the system \
@@ -9404,6 +9676,8 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
                     .into(),
             ));
         }
+        // A run with a key reads the anchors of --x509-ca-file alone.
+        let anchors = read_x509_anchor_files(sources.x509_ca_file)?;
         let mut loaded = Vec::new();
         for engine in engines.order() {
             let mut files = sources
@@ -9427,19 +9701,28 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
             if let Some(path) = last_file {
                 trusted.extend(read_verify_keys_file(engine, path)?);
             }
-            if trusted.is_empty() {
+            let x509 = if engine == SignType::Spki {
+                VerifyX509::of(sources, anchors.clone())?
+            } else {
+                VerifyX509::default()
+            };
+            if trusted.is_empty() && x509.is_empty() {
                 return Err(no_keys_loaded(engine));
             }
-            let verifier = build_sign_api_verifier(engine, &trusted, &[])?;
+            let verifier = build_sign_api_verifier(engine, &trusted, &[], &x509, sources.check)?;
             loaded.push((
                 engine,
                 VerifyKeys {
                     verifier,
                     trusted,
                     revoked: Vec::new(),
+                    anchors: x509.subjects(&[])?,
                     discovered: false,
                 },
             ));
+        }
+        if !engines.order().contains(&SignType::Spki) {
+            VerifyX509::of(sources, anchors)?;
         }
         return Ok(loaded);
     }
@@ -9455,9 +9738,24 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
     }
     let filtered = !engines.filter.is_empty();
     if filtered {
+        if sources.has_x509() && !engines.filter.contains(&SignType::Spki) {
+            return Err(Error::Signature(
+                "--x509-identity and --x509-eku are options of the spki engine; no --sign-type \
+                 selects spki"
+                    .into(),
+            ));
+        }
         candidates = engines.filter.clone();
     }
     let dirs: Vec<&Path> = sources.keys_dir.iter().map(Path::new).collect();
+    // A run with no key reads the anchors of the key directories with
+    // --x509-identity alone.
+    let anchors = if sources.x509_identity.is_empty() {
+        Vec::new()
+    } else {
+        read_x509_anchor_dirs(&dirs)?
+    };
+    let x509 = VerifyX509::of(sources, anchors)?;
     let mut loaded = Vec::new();
     for engine in candidates {
         let keys = if engine == SignType::Gpg {
@@ -9470,11 +9768,23 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
                 keys.trusted.extend(more.trusted);
                 keys.revoked.extend(more.revoked);
             }
-            if keys.trusted.is_empty() {
+            let x509 = if engine == SignType::Spki {
+                x509.clone()
+            } else {
+                VerifyX509::default()
+            };
+            if keys.trusted.is_empty() && x509.is_empty() {
                 None
             } else {
                 Some(VerifyKeys {
-                    verifier: build_sign_api_verifier(engine, &keys.trusted, &keys.revoked)?,
+                    verifier: build_sign_api_verifier(
+                        engine,
+                        &keys.trusted,
+                        &keys.revoked,
+                        &x509,
+                        sources.check,
+                    )?,
+                    anchors: x509.subjects(&keys.revoked)?,
                     trusted: keys.trusted,
                     revoked: keys.revoked,
                     discovered: false,
@@ -9506,6 +9816,150 @@ fn local_verify_keys(sources: &VerifySources<'_>) -> Result<Vec<(SignType, Verif
         )));
     }
     Ok(loaded)
+}
+
+/// The X.509 trust of the spki engine of a verify run: the anchors of the
+/// run with `--x509-identity` and `--x509-eku`, or no trust.
+#[derive(Clone, Default)]
+struct VerifyX509 {
+    /// The trust, if the run has an anchor.
+    #[cfg(feature = "spki")]
+    trust: Option<X509Trust>,
+}
+
+impl VerifyX509 {
+    /// Returns the trust of the anchors `anchors` and the X.509 options of
+    /// `sources`.
+    ///
+    /// The call refuses `--x509-ca-file` with no `--x509-identity`,
+    /// `--x509-eku` with no anchor source, and `--x509-identity` with no
+    /// anchor.
+    #[cfg(feature = "spki")]
+    fn of(sources: &VerifySources<'_>, anchors: Vec<Vec<u8>>) -> Result<VerifyX509> {
+        if !sources.x509_ca_file.is_empty() && sources.x509_identity.is_empty() {
+            return Err(Error::Signature(
+                "--x509-ca-file needs --x509-identity: an anchor needs an identity".into(),
+            ));
+        }
+        if sources.x509_eku.is_some()
+            && sources.x509_ca_file.is_empty()
+            && sources.x509_identity.is_empty()
+        {
+            return Err(Error::Signature(
+                "--x509-eku needs an anchor source: --x509-ca-file or --x509-identity".into(),
+            ));
+        }
+        if sources.x509_identity.is_empty() {
+            return Ok(VerifyX509::default());
+        }
+        if anchors.is_empty() {
+            let sources_text = if sources.engines.has_key() {
+                "a run with a key reads the anchors of --x509-ca-file alone, and it has none"
+            } else {
+                "no key directory holds a trusted.x509 anchor"
+            };
+            return Err(Error::Signature(format!(
+                "--x509-identity needs an anchor: {sources_text}"
+            )));
+        }
+        let mut trust = X509Trust::new(anchors, sources.x509_identity)?;
+        if let Some(eku) = sources.x509_eku {
+            trust = trust.with_eku(eku)?;
+        }
+        Ok(VerifyX509 { trust: Some(trust) })
+    }
+
+    /// Returns no trust, because this build has no spki engine. The caller
+    /// refuses each X.509 option first.
+    #[cfg(not(feature = "spki"))]
+    fn of(_sources: &VerifySources<'_>, _anchors: Vec<Vec<u8>>) -> Result<VerifyX509> {
+        Ok(VerifyX509::default())
+    }
+
+    /// Returns `true` if the run has no anchor.
+    fn is_empty(&self) -> bool {
+        #[cfg(feature = "spki")]
+        return self.trust.is_none();
+        #[cfg(not(feature = "spki"))]
+        true
+    }
+
+    /// Returns the subject of each anchor that no key of `revoked` removes.
+    fn subjects(&self, revoked: &[Vec<u8>]) -> Result<Vec<String>> {
+        #[cfg(feature = "spki")]
+        if let Some(trust) = &self.trust {
+            let verifier = SpkiVerifier::new(Vec::<Vec<u8>>::new(), revoked)?
+                .with_x509(trust.clone(), X509Check::Existing);
+            return Ok(verifier.anchor_subjects().map(str::to_owned).collect());
+        }
+        #[cfg(not(feature = "spki"))]
+        let _ = revoked;
+        Ok(Vec::new())
+    }
+}
+
+/// Reads the anchors of each `--x509-ca-file` of `paths`.
+///
+/// Each file is a regular file of at most 1 MiB, which
+/// `x509_certificates` reads. A message names the file as
+/// `--x509-ca-file PATH`.
+#[cfg(feature = "spki")]
+fn read_x509_anchor_files(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>> {
+    let mut anchors = Vec::new();
+    for path in paths {
+        let subject = format!("--x509-ca-file {}", path.display());
+        let bytes = read_x509_file(path, &subject, ostrya::sign::MAX_KEY_FILE)?;
+        anchors.extend(x509_certificates(&bytes, &subject)?);
+    }
+    Ok(anchors)
+}
+
+/// Reads no anchor, because this build has no spki engine. The caller
+/// refuses each X.509 option first.
+#[cfg(not(feature = "spki"))]
+fn read_x509_anchor_files(_paths: &[PathBuf]) -> Result<Vec<Vec<u8>>> {
+    Ok(Vec::new())
+}
+
+/// Reads the anchors of the system key directories and of the key
+/// directories `dirs`: `trusted.x509` and the files of `trusted.x509.d/`.
+#[cfg(feature = "spki")]
+fn read_x509_anchor_dirs(dirs: &[&Path]) -> Result<Vec<Vec<u8>>> {
+    let mut anchors = ostrya::sign::load_x509_anchors()?;
+    anchors.extend(ostrya::sign::load_x509_anchors_from(dirs)?);
+    Ok(anchors)
+}
+
+/// Reads no anchor, because this build has no spki engine. The caller
+/// refuses each X.509 option first.
+#[cfg(not(feature = "spki"))]
+fn read_x509_anchor_dirs(_dirs: &[&Path]) -> Result<Vec<Vec<u8>>> {
+    Ok(Vec::new())
+}
+
+/// Returns the refusal of the X.509 options of a verify in a build without
+/// the feature `spki`.
+fn x509_verify_unsupported() -> Error {
+    Error::Unsupported(
+        "--x509-ca-file, --x509-identity, and --x509-eku require building ostrya-cli with the \
+         'spki' feature"
+            .into(),
+    )
+}
+
+/// Returns the refusal of the X.509 options of a verify in a run that does
+/// not verify.
+///
+/// A build without the feature `spki` refuses the options in each run with
+/// the refusal of [`x509_verify_unsupported`].
+fn x509_verify_without_verify() -> Error {
+    if cfg!(feature = "spki") {
+        Error::Signature(
+            "--x509-ca-file, --x509-identity, and --x509-eku apply to a verify run alone".into(),
+        )
+    } else {
+        x509_verify_unsupported()
+    }
 }
 
 /// Returns the refusal of an engine of a verify run that has no trusted key.
@@ -16785,6 +17239,11 @@ async fn sign(repo: Repo, name: &str, args: SignArgs) -> Result<()> {
     if args.verify && (!args.x509_chain.is_empty() || !args.x509_crl.is_empty()) {
         return Err(x509_without_signing());
     }
+    let x509_verify =
+        !args.x509_ca_file.is_empty() || !args.x509_identity.is_empty() || args.x509_eku.is_some();
+    if !args.verify && x509_verify {
+        return Err(x509_verify_without_verify());
+    }
     if args.gpg_homedir.is_some() && !engines.names(SignType::Gpg) {
         return Err(Error::Signature(
             "--gpg-homedir applies only to the gpg engine".into(),
@@ -16828,6 +17287,9 @@ async fn summary(repo: Repo, args: SummaryArgs) -> Result<()> {
     };
     if args.verify {
         return summary_verify(&repo, &args).await;
+    }
+    if !args.x509_ca_file.is_empty() || !args.x509_identity.is_empty() || args.x509_eku.is_some() {
+        return Err(x509_verify_without_verify());
     }
     if args.remote.is_some() {
         return Err(remote_without_verify());
@@ -16910,6 +17372,10 @@ async fn summary_verify(repo: &Repo, args: &SummaryArgs) -> Result<()> {
             remote: args.remote.as_deref(),
             summary: true,
             gpg: true,
+            x509_ca_file: &args.x509_ca_file,
+            x509_identity: &args.x509_identity,
+            x509_eku: args.x509_eku.as_deref(),
+            check: X509Check::Existing,
         },
     )
     .await?;
@@ -17589,6 +18055,10 @@ async fn verify_signatures(
             remote: args.remote.as_deref(),
             summary: false,
             gpg: true,
+            x509_ca_file: &args.x509_ca_file,
+            x509_identity: &args.x509_identity,
+            x509_eku: args.x509_eku.as_deref(),
+            check: X509Check::Existing,
         },
     )
     .await?;
@@ -17672,16 +18142,27 @@ async fn stored_signatures(repo: &Repo, commit: &Checksum, key: &str) -> Result<
 }
 
 /// Returns an ed25519 or spki verifier for the trusted and revoked public
-/// keys.
+/// keys. An spki verifier also takes the X.509 trust `x509` with the check
+/// `check`.
 fn build_sign_api_verifier(
     engine: SignType,
     trusted: &[Vec<u8>],
     revoked: &[Vec<u8>],
+    x509: &VerifyX509,
+    check: X509Check,
 ) -> Result<Arc<dyn Verifier>> {
+    #[cfg(not(feature = "spki"))]
+    let _ = (x509, check);
     match engine {
         SignType::Ed25519 => Ok(Arc::new(Ed25519Verifier::new(trusted, revoked)?)),
         #[cfg(feature = "spki")]
-        SignType::Spki => Ok(Arc::new(SpkiVerifier::new(trusted, revoked)?)),
+        SignType::Spki => {
+            let verifier = SpkiVerifier::new(trusted, revoked)?;
+            Ok(Arc::new(match &x509.trust {
+                Some(trust) => verifier.with_x509(trust.clone(), check),
+                None => verifier,
+            }))
+        }
         #[cfg(not(feature = "spki"))]
         SignType::Spki => Err(unsupported_type("spki")),
         SignType::Gpg => Err(Error::Signature("gpg is not a sign-api engine".into())),
@@ -17788,6 +18269,12 @@ fn report_verify(outcome: &VerifyOutcome, engine: SignType) {
             (None, None) => {}
         }
         println!("{line}");
+        if let Some(detail) = sig.detail.as_ref().filter(|_| !sig.valid) {
+            println!("  {detail}");
+        }
+        for warning in &sig.warnings {
+            eprintln!("warning: {warning}");
+        }
     }
     println!(
         "{}",

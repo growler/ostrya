@@ -660,7 +660,7 @@ A signature check and \fB\%ostrya remote gpg\-list\-keys\fR read it.
 A signature check takes it only as a binary OpenPGP keyring, as it takes \fB\%<remote>.trustedkeys.gpg\fR in the repository, and refuses an armored keyring by its path.
 .TP
 \fB\%<path in a key>\fR
-The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR of a remote, \fB\%gpgkeypath\fR and \fB\%verification\-ENGINE\-file\fR of a trust group, and \fB\%secret\-key\-file\fR of a key group name files.
+The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR of a remote, \fB\%gpgkeypath\fR and \fB\%verification\-ENGINE\-file\fR of a trust group, and \fB\%secret\-key\-file\fR of a key group name files.
 A relative path in \fB\%config\fR is relative to the repository root, and a relative path in a \fB\%.conf\fR file is relative to the remotes directory.
 A relative path with a \fB\%..\fR component is refused.
 A read follows a symbolic link at each component of the path, also to a file outside the repository, and refuses each file that is not a regular file.
@@ -691,6 +691,19 @@ An empty file, or a file of white space only, adds no keys.
 In an \fB\%spki\fR file, white space is space, horizontal tab, line feed, form feed, and carriage return.
 ostrya refuses an \fB\%spki\fR file with a block of another label, a block that does not decode, or no block.
 A refused file fails the verify, also a file of the revoked keys.
+.TP
+\fB\%/etc/ostree/trusted.x509\fR, \fB\%/etc/ostree/trusted.x509.d/\fR
+.TQ
+\fB\%/usr/share/ostree/trusted.x509\fR, \fB\%/usr/share/ostree/trusted.x509.d/\fR
+The system \%X.509 trust anchors of the \fB\%spki\fR engine, in PEM \fB\%CERTIFICATE\fR blocks.
+A remote with \fB\%verification\-spki\-identity\fR trusts them, and a remote without it reads none.
+\fB\%ostrya sign \-\-verify\fR, \fB\%ostrya summary \-\-verify\fR, \fB\%ostrya static\-delta verify\fR, and \fB\%ostrya static\-delta apply\-offline\fR with \fB\%\-\-x509\-identity\fR and no key read them too, and the files of the same names in each \fB\%\-\-keys\-dir\fR.
+ostrya reads the file, then each regular file of the directory in name order, and skips a symlink of the directory.
+The key of each certificate is of a key type of the engine.
+An empty file, or a file of white space only, adds no anchor.
+ostrya refuses a file with a block of another label, a block that does not decode, a certificate of another key type, or no block.
+A key in \fBrevoked.spki\fR removes each anchor that holds it.
+A certificate that more than one file gives, byte for byte, is one anchor.
 .TP
 \fB\%/proc/self/mountinfo\fR
 The mount table of the process.

@@ -7,13 +7,13 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use ostrya_core::base64;
+use ostrya_core::{Value, base64};
 use pgp::composed::{Deserializable, SignedPublicKey};
 use pgp::packet::PacketHeader;
 use pgp::types::{KeyDetails, PacketLength, Tag};
 
 use super::GPG_METADATA_KEY;
-use crate::{Error, Result, Verifier, VerifyOutcome, read_key_file};
+use crate::{Error, Result, Verifier, VerifyOutcome, read_key_file, signatures_in};
 
 mod verify;
 
@@ -880,6 +880,25 @@ impl Verifier for GpgVerifier {
             &self.certs,
             data,
             signatures,
+            verify::TimeRule::clock(self.ignore_time),
+        )
+    }
+
+    fn verify_metadata(
+        &self,
+        data: &[u8],
+        metadata: Option<&Value>,
+        context: &[&Value],
+    ) -> Result<VerifyOutcome> {
+        let _ = context;
+        let blobs = match metadata {
+            Some(dict) => signatures_in(dict, GPG_METADATA_KEY)?,
+            None => Vec::new(),
+        };
+        verify::verify_signatures(
+            &self.certs,
+            data,
+            &blobs,
             verify::TimeRule::clock(self.ignore_time),
         )
     }

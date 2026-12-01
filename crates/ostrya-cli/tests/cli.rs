@@ -5298,7 +5298,7 @@ fn verify_with_the_keys_of_a_remote() {
     );
 
     let with_keys = "error: signature: --remote verifies with the keys of the remote; it takes \
-                     no KEY-ID and no --keys-file\n";
+                     no KEY-ID, no --keys-file, and no --x509-* option\n";
     let keys_file = format!("--keys-file={}", keyring.display());
     refused(
         &[
@@ -57490,4 +57490,747 @@ fn x509_options_are_refused_where_nothing_signs_with_spki() {
     );
     assert_eq!(x509_tree(&repo), before);
     assert_eq!(resolve(&repo, BRANCH).as_deref(), Some(COMMIT));
+}
+
+/// Signs the commit of `repo` with the X.509 fixture leaf `leaf` and its
+/// chain.
+#[cfg(feature = "spki")]
+fn x509_sign_commit(repo: &Path, leaf: &str) {
+    ostrya(
+        &[
+            "sign",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "--sign-type=spki",
+            &format!(
+                "--keys-file={}",
+                x509_fixture(&format!("leaf-{leaf}.key.pem"))
+            ),
+            &format!(
+                "--x509-chain={}",
+                x509_fixture(&format!("chain-{leaf}.pem"))
+            ),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+}
+
+/// Generates the static delta of the commit of `repo` from nothing, signed
+/// with the X.509 fixture leaf `leaf` and its chain, and returns its
+/// directory.
+#[cfg(feature = "spki")]
+fn x509_signed_delta(repo: &Path, leaf: &str) -> PathBuf {
+    ostrya(
+        &[
+            "static-delta",
+            "generate",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--empty",
+            &format!("--to={COMMIT}"),
+            "--sign-type=spki",
+            &format!("--sign={}", x509_leaf_secret(leaf)),
+            &format!(
+                "--x509-chain={}",
+                x509_fixture(&format!("chain-{leaf}.pem"))
+            ),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    repo.join(ostrya::static_delta_relative_dir(
+        None,
+        &Checksum::from_hex(COMMIT).unwrap(),
+    ))
+}
+
+/// Returns the text of `bytes`.
+#[cfg(feature = "spki")]
+fn x509_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Returns `true` if a system key directory holds an X.509 anchor file. A
+/// test that expects no system anchor skips its check on such a host.
+#[cfg(feature = "spki")]
+fn x509_system_anchors() -> bool {
+    ["/etc/ostree", "/usr/share/ostree"].iter().any(|root| {
+        let root = Path::new(root);
+        root.join("trusted.x509").exists() || root.join("trusted.x509.d").exists()
+    })
+}
+
+/// The detail of the expired fixture leaf, up to the system time.
+#[cfg(feature = "spki")]
+const X509_EXPIRED: &str = "certificate \"CN=ostrya test leaf expired\" expired at \
+                            2001-01-01T00:00:00Z; system time ";
+
+/// `sign --verify` with `--x509-ca-file` trusts the key of a chain to the
+/// anchor for a matching identity. A chain that matches no identity is `no
+/// public key`, and its detail follows on the next line. An expired leaf
+/// passes with a warning on standard error.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_sign_verify_trusts_a_chain_to_an_anchor() {
+    let tmp = TmpDir::new("x509-verify");
+    let repo = commit_fixture(tmp.path());
+    let r = repo.to_str().unwrap();
+    x509_sign_commit(&repo, "p256");
+    let ca = format!("--x509-ca-file={}", x509_fixture("root.pem"));
+    let verify = |identity: &str| {
+        ostrya(
+            &[
+                "sign",
+                "--verify",
+                "--repo",
+                r,
+                COMMIT,
+                "-s",
+                "spki",
+                &ca,
+                &format!("--x509-identity={identity}"),
+            ],
+            None,
+            &[],
+        )
+    };
+    let run = verify("uri:https://example.org/leaf-p256");
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    assert!(run.stderr.is_empty(), "{}", x509_text(&run.stderr));
+    let run = verify("dns:other.example.org");
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stdout),
+        "signature 1: no public key\n  certificate \"CN=ostrya test leaf p256\" matches no \
+         identity of the verifier\nverification FAILED\n"
+    );
+
+    let tmp = TmpDir::new("x509-verify-expired");
+    let repo = commit_fixture(tmp.path());
+    x509_sign_commit(&repo, "expired");
+    let run = ostrya(
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "-s",
+            "spki",
+            &ca,
+            "--x509-identity=*",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    let stderr = x509_text(&run.stderr);
+    assert!(
+        stderr.starts_with(&format!("warning: {X509_EXPIRED}")),
+        "{stderr}"
+    );
+}
+
+/// `--x509-ca-file` is a key of the spki engine: it follows
+/// `--sign-type=spki`, puts the run in keyed mode, and needs
+/// `--x509-identity`. `--x509-eku` and `--x509-identity` need an anchor
+/// source, and in a run with no key, a `--sign-type` that selects spki. A
+/// signing run and `--remote` refuse the options.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_options_follow_the_key_source_rules() {
+    let tmp = TmpDir::new("x509-rules");
+    let repo = commit_fixture(tmp.path());
+    let r = repo.to_str().unwrap();
+    let ca = format!("--x509-ca-file={}", x509_fixture("root.pem"));
+    let keys_dir = format!("--keys-dir={}", tmp.path().display());
+    let refused = |args: &[&str], text: &str| {
+        let mut argv = vec!["sign", "--repo", r, COMMIT];
+        argv.extend_from_slice(args);
+        let run = ostrya(&argv, None, &[]);
+        assert_eq!(run.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            x509_text(&run.stderr),
+            format!("error: {text}\n"),
+            "{args:?}"
+        );
+    };
+    let position = "signature: --x509-ca-file is a key of the spki engine; it follows \
+                    --sign-type=spki";
+    refused(&["--verify", &ca, "--x509-identity=*"], position);
+    refused(
+        &["--verify", "-s", "ed25519", &ca, "--x509-identity=*"],
+        position,
+    );
+    refused(
+        &["--verify", "-s", "spki", &ca],
+        "signature: --x509-ca-file needs --x509-identity: an anchor needs an identity",
+    );
+    refused(
+        &[
+            "--verify",
+            "-s",
+            "spki",
+            &ca,
+            "--x509-identity=*",
+            &keys_dir,
+        ],
+        "signature: a KEY-ID or a --keys-file gives the keys of the verify; it reads no \
+         --keys-dir",
+    );
+    refused(
+        &["--verify", "--x509-eku=1.3.6.1.5.5.7.3.3"],
+        "signature: --x509-eku needs an anchor source: --x509-ca-file or --x509-identity",
+    );
+    // The refusal comes before the run reads the anchors of the key
+    // directories, so the malformed anchor file gives no error.
+    let bad_dir = tmp.path().join("bad-keys");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("trusted.x509"), "not a certificate\n").unwrap();
+    let bad_keys_dir = format!("--keys-dir={}", bad_dir.display());
+    let engine = "signature: --x509-identity and --x509-eku are options of the spki engine; no \
+                  --sign-type selects spki";
+    refused(
+        &[
+            "--verify",
+            "-s",
+            "ed25519",
+            "--x509-identity=*",
+            &bad_keys_dir,
+        ],
+        engine,
+    );
+    refused(
+        &[
+            "--verify",
+            "-s",
+            "ed25519",
+            "--x509-identity=*",
+            "--x509-eku=1.3.6.1.5.5.7.3.3",
+            &bad_keys_dir,
+        ],
+        engine,
+    );
+    let run = ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "--verify",
+            "-s",
+            "ed25519",
+            "--x509-identity=*",
+            &bad_keys_dir,
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(x509_text(&run.stderr), format!("error: {engine}\n"));
+    let public = format!("--keys-file={}", x509_fixture("leaf-p256.pub.pem"));
+    refused(
+        &["--verify", "-s", "spki", &public, "--x509-identity=*"],
+        "signature: --x509-identity needs an anchor: a run with a key reads the anchors of \
+         --x509-ca-file alone, and it has none",
+    );
+    refused(
+        &["--verify", "--remote=origin", "--x509-identity=*"],
+        "signature: --remote verifies with the keys of the remote; it takes no KEY-ID, no \
+         --keys-file, and no --x509-* option",
+    );
+    refused(
+        &[
+            "--verify",
+            "--remote=origin",
+            "-s",
+            "spki",
+            &ca,
+            "--x509-identity=*",
+        ],
+        "signature: --remote verifies with the keys of the remote; it takes no KEY-ID, no \
+         --keys-file, and no --x509-* option",
+    );
+    let secret = format!("--keys-file={}", x509_fixture("leaf-p256.key.pem"));
+    refused(
+        &["-s", "spki", &secret, "--x509-identity=*"],
+        "signature: --x509-ca-file, --x509-identity, and --x509-eku apply to a verify run alone",
+    );
+    let run = ostrya(
+        &[
+            "summary",
+            "--repo",
+            r,
+            "-s",
+            "spki",
+            &secret,
+            "--x509-eku=1.3.6.1.5.5.7.3.3",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        "error: signature: --x509-ca-file, --x509-identity, and --x509-eku apply to a verify \
+         run alone\n"
+    );
+}
+
+/// A build without the spki engine refuses `--x509-ca-file`,
+/// `--x509-identity`, and `--x509-eku` in each command that takes them, and
+/// reads no file of the options.
+#[cfg(not(feature = "spki"))]
+#[test]
+fn x509_verify_options_are_unsupported_without_the_spki_engine() {
+    let tmp = TmpDir::new("x509-no-spki");
+    let repo = commit_fixture(tmp.path());
+    let r = repo.to_str().unwrap();
+    let missing = tmp.path().join("missing.pem");
+    let ca = format!("--x509-ca-file={}", missing.display());
+    let text = "error: unsupported: --x509-ca-file, --x509-identity, and --x509-eku require \
+                building ostrya-cli with the 'spki' feature\n";
+    for option in [
+        ca.as_str(),
+        "--x509-identity=*",
+        "--x509-eku=1.3.6.1.5.5.7.3.3",
+    ] {
+        for args in [
+            vec!["sign", "--repo", r, "--verify", COMMIT, option],
+            vec!["summary", "--repo", r, "--verify", option],
+            vec!["static-delta", "verify", "--repo", r, COMMIT, option],
+            vec!["static-delta", "--repo", r, "apply-offline", r, option],
+        ] {
+            let run = ostrya(&args, None, &[]);
+            assert_eq!(run.status.code(), Some(1), "{args:?}");
+            assert_eq!(String::from_utf8_lossy(&run.stderr), text, "{args:?}");
+        }
+    }
+}
+
+/// In a run with no key, `--x509-identity` makes the run read the anchors of
+/// the key directories. Without it, the run reads no anchor. With it, a run
+/// whose directories hold no anchor is refused.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_identity_reads_the_anchors_of_the_key_directories() {
+    let tmp = TmpDir::new("x509-keys-dir");
+    let repo = commit_fixture(tmp.path());
+    let r = repo.to_str().unwrap();
+    x509_sign_commit(&repo, "p256");
+    let dir = tmp.path().join("keys");
+    std::fs::create_dir_all(dir.join("trusted.x509.d")).unwrap();
+    std::fs::copy(
+        x509_fixture("root.pem"),
+        dir.join("trusted.x509.d/root.pem"),
+    )
+    .unwrap();
+    let keys_dir = format!("--keys-dir={}", dir.display());
+    let run = ostrya(
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            r,
+            COMMIT,
+            "-s",
+            "spki",
+            &keys_dir,
+            "--x509-identity=uri:https://example.org/leaf-p256",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    if x509_system_anchors() || !load_spki_system_keys_empty() {
+        eprintln!("skipped the checks with no anchor: the host has a system key store");
+        return;
+    }
+    let run = ostrya(
+        &[
+            "sign", "--verify", "--repo", r, COMMIT, "-s", "spki", &keys_dir,
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        "error: signature: spki: no keys loaded\n"
+    );
+    let empty = format!("--keys-dir={}", tmp.path().join("src").display());
+    let run = ostrya(
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            r,
+            COMMIT,
+            &empty,
+            "--x509-identity=*",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        "error: signature: --x509-identity needs an anchor: no key directory holds a \
+         trusted.x509 anchor\n"
+    );
+}
+
+/// Returns `true` if the system key store holds no spki key.
+#[cfg(feature = "spki")]
+fn load_spki_system_keys_empty() -> bool {
+    ostrya::load_sign_keys("spki").is_ok_and(|keys| keys.trusted.is_empty())
+}
+
+/// `static-delta verify` with an anchor passes a delta with an expired leaf
+/// and writes a warning. `static-delta apply-offline` with the same anchor
+/// refuses it, and the error line names the anchor, the certificate, and
+/// the system time. The error line names no anchor that a key of
+/// `revoked.spki` removes. A delta with a valid chain applies.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_static_delta_verify_warns_and_apply_offline_refuses() {
+    let tmp = TmpDir::new("x509-delta");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let delta = x509_signed_delta(&repo, "expired");
+    let ca = format!("--x509-ca-file={}", x509_fixture("root.pem"));
+    let run = ostrya(
+        &[
+            "static-delta",
+            "verify",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "--sign-type=spki",
+            &ca,
+            "--x509-identity=*",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.ok().stdout_trimmed(), "Verification OK");
+    assert!(
+        x509_text(&run.stderr).starts_with(&format!("warning: {X509_EXPIRED}")),
+        "{}",
+        x509_text(&run.stderr)
+    );
+
+    let dest = build_dest(base, "dest");
+    let apply = |delta: &Path, keys: &[&str]| {
+        let mut argv = vec![
+            "static-delta",
+            "--repo",
+            dest.to_str().unwrap(),
+            "apply-offline",
+            delta.to_str().unwrap(),
+        ];
+        argv.extend_from_slice(keys);
+        ostrya(&argv, None, &[])
+    };
+    let refused = format!(
+        "error: spki: Signature couldn't be verified with: anchor \"CN=ostrya test root\": \
+         {X509_EXPIRED}"
+    );
+    let run = apply(&delta, &["--sign-type=spki", &ca, "--x509-identity=*"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        x509_text(&run.stderr).starts_with(&refused),
+        "{}",
+        x509_text(&run.stderr)
+    );
+    assert!(
+        loose_objects(&dest).is_empty(),
+        "apply-offline wrote objects"
+    );
+
+    let keys = base.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::copy(x509_fixture("root.pem"), keys.join("trusted.x509")).unwrap();
+    let keys_dir = format!("--keys-dir={}", keys.display());
+    if !x509_system_anchors() {
+        let run = apply(&delta, &[&keys_dir, "--x509-identity=*"]);
+        assert_eq!(run.status.code(), Some(1));
+        assert!(
+            x509_text(&run.stderr).starts_with(&refused),
+            "{}",
+            x509_text(&run.stderr)
+        );
+
+        // A key of revoked.spki removes the anchor that holds it, and the
+        // error line does not name that anchor.
+        let revoked = base.join("keys-revoked");
+        std::fs::create_dir_all(&revoked).unwrap();
+        let anchors = [x509_fixture("root.pem"), x509_fixture("leaf-p384.pem")]
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .concat();
+        std::fs::write(revoked.join("trusted.x509"), anchors).unwrap();
+        std::fs::copy(
+            x509_fixture("leaf-p384.pub.pem"),
+            revoked.join("revoked.spki"),
+        )
+        .unwrap();
+        let revoked_dir = format!("--keys-dir={}", revoked.display());
+        let run = apply(&delta, &[&revoked_dir, "--x509-identity=*"]);
+        assert_eq!(run.status.code(), Some(1));
+        assert!(
+            x509_text(&run.stderr).starts_with(&refused),
+            "{}",
+            x509_text(&run.stderr)
+        );
+    }
+
+    let tmp = TmpDir::new("x509-delta-valid");
+    let repo = commit_fixture(tmp.path());
+    let delta = x509_signed_delta(&repo, "p256");
+    apply(
+        &delta,
+        &[
+            &keys_dir,
+            "--x509-identity=uri:https://example.org/leaf-p256",
+        ],
+    )
+    .ok();
+    assert!(!loose_objects(&dest).is_empty());
+}
+
+/// `config set` refuses the X.509 keys of a remote with no anchor source,
+/// and a value of another form.
+#[cfg(feature = "spki")]
+#[test]
+fn config_set_refuses_the_x509_keys_with_no_anchor_source() {
+    let tmp = TmpDir::new("config-set-x509");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[remote \"o\"]\nurl=https://o\n");
+    assert_config_refused(
+        &repo,
+        &["set", "remote \"o\".verification-spki-ca-file", "ca.pem"],
+        "invalid format: [remote \"o\"] holds 'verification-spki-ca-file', and no \
+         verification-spki-identity: an anchor needs an identity",
+    );
+    for key in [
+        "verification-spki-eku",
+        "verification-spki-intermediates-file",
+    ] {
+        let value = if key.ends_with("eku") {
+            "1.3.6.1.5.5.7.3.3"
+        } else {
+            "i.pem"
+        };
+        assert_config_refused(
+            &repo,
+            &["set", &format!("remote \"o\".{key}"), value],
+            &format!(
+                "invalid format: [remote \"o\"] holds '{key}', and no anchor source: set \
+                 verification-spki-ca-file or verification-spki-identity"
+            ),
+        );
+    }
+    assert_config_refused(
+        &repo,
+        &[
+            "set",
+            "remote \"o\".verification-spki-identity",
+            "host.example",
+        ],
+        "invalid format: malformed [remote \"o\"] verification-spki-identity item \
+         'host.example': an identity is uri:VALUE, email:VALUE, dns:VALUE, or *",
+    );
+    assert_config_written(
+        &repo,
+        &[
+            "set",
+            "remote \"o\".verification-spki-identity",
+            "dns:a.example",
+        ],
+    );
+    assert_config_written(
+        &repo,
+        &["set", "remote \"o\".verification-spki-ca-file", "ca.pem"],
+    );
+    assert_config_refused(
+        &repo,
+        &["set", "remote \"o\".verification-spki-eku", "codeSigning"],
+        "invalid format: malformed [remote \"o\"] verification-spki-eku value 'codeSigning': \
+         the value is an OID in dotted form, for example 1.3.6.1.5.5.7.3.3",
+    );
+    for oid in ["1.3.6.1.4.1.4294967296", "2.999.1", "1.2.128"] {
+        assert_config_refused(
+            &repo,
+            &["set", "remote \"o\".verification-spki-eku", oid],
+            &format!(
+                "invalid format: malformed [remote \"o\"] verification-spki-eku value '{oid}': \
+                 the value is an OID in dotted form, for example 1.3.6.1.5.5.7.3.3"
+            ),
+        );
+    }
+}
+
+/// The variable that turns the skip of a test that needs a user namespace,
+/// a mount namespace, and an overlay mount into a failure.
+#[cfg(feature = "spki")]
+const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
+
+/// Runs the `ostrya` binary with `args` in a user namespace and a mount
+/// namespace, where `/etc` is an overlay with `upper` as its upper
+/// directory. `upper` holds the files that the run sees in `/etc`.
+///
+/// Returns `None` if the host cannot make the namespaces or the overlay
+/// mount. The test then skips. If `OSTRYA_REQUIRE_USERNS` is set, the test
+/// fails.
+#[cfg(feature = "spki")]
+fn ostrya_with_etc(scratch: &Path, upper: &Path, args: &[&str]) -> Option<Run> {
+    let work = scratch.join("overlay-work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = "mount -t overlay overlay -o \"lowerdir=/etc,upperdir=$1,workdir=$2\" /etc \
+                  || exit 97; shift 2; exec \"$@\"";
+    let mut cmd = Command::new("unshare");
+    cmd.args(["-Ur", "-m", "sh", "-c", script, "sh"])
+        .arg(upper)
+        .arg(&work)
+        .arg(env!("CARGO_BIN_EXE_ostrya"))
+        .args(args)
+        .env("OSTREE_GPG_HOME", empty_gpg_home())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = match cmd.output() {
+        Ok(out) if out.status.code() != Some(97) && out.status.code().is_some() => out,
+        other => {
+            assert!(
+                std::env::var_os(REQUIRE_USERNS).is_none(),
+                "{REQUIRE_USERNS} is set and the host cannot make a user namespace with an \
+                 overlay on /etc: {other:?}"
+            );
+            eprintln!("skipped: the test needs unshare, a user namespace, and an overlay mount");
+            return None;
+        }
+    };
+    // `unshare` itself fails with a status of 1 when the kernel refuses the
+    // namespaces, and then writes `unshare:` to standard error.
+    if String::from_utf8_lossy(&out.stderr).starts_with("unshare:") {
+        assert!(
+            std::env::var_os(REQUIRE_USERNS).is_none(),
+            "{REQUIRE_USERNS} is set and unshare failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!("skipped: the test needs a user namespace");
+        return None;
+    }
+    Some(Run {
+        status: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+    })
+}
+
+/// `sign --verify --remote` trusts the system anchors of a remote that sets
+/// `verification-spki-identity`, and reads none for a remote without it.
+/// `static-delta apply-offline` with `--x509-identity` and no other key
+/// source reads the system anchors: it applies a delta whose chain reaches
+/// the anchor, and refuses a delta whose leaf is expired. The system
+/// directory `/etc/ostree` is an overlay in a user namespace.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_system_anchors_serve_a_remote_with_an_identity_and_apply_offline() {
+    let tmp = TmpDir::new("x509-system-anchors");
+    let base = tmp.path();
+    let upper = base.join("etc-upper");
+    std::fs::create_dir_all(upper.join("ostree")).unwrap();
+    std::fs::copy(x509_fixture("root.pem"), upper.join("ostree/trusted.x509")).unwrap();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    x509_sign_commit(&repo, "p256");
+    let p384 = std::fs::read_to_string(x509_fixture("leaf-p384.pub.pem"))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    append_config(
+        &repo,
+        &format!(
+            "\n[remote \"named\"]\nurl=https://example.org/\ngpg-verify=false\n\
+             sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+             [remote \"raw\"]\nurl=https://example.org/\ngpg-verify=false\n\
+             sign-verify=spki\nverification-spki-key={p384}\n"
+        ),
+    );
+    let verify = |remote: &str| {
+        ostrya_with_etc(
+            base,
+            &upper,
+            &[
+                "sign",
+                "--verify",
+                "--repo",
+                r,
+                COMMIT,
+                &format!("--remote={remote}"),
+            ],
+        )
+    };
+    let Some(named) = verify("named") else {
+        return;
+    };
+    assert_eq!(
+        named.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    let raw = verify("raw").unwrap();
+    assert_eq!(raw.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&raw.stdout),
+        "signature 1: no public key\nverification FAILED\n"
+    );
+
+    let dest = build_dest(base, "dest");
+    let apply = |delta: &Path| {
+        ostrya_with_etc(
+            base,
+            &upper,
+            &[
+                "static-delta",
+                "--repo",
+                dest.to_str().unwrap(),
+                "apply-offline",
+                delta.to_str().unwrap(),
+                "--x509-identity=*",
+            ],
+        )
+        .unwrap()
+    };
+    let expired_tmp = TmpDir::new("x509-system-anchors-expired");
+    let expired_repo = commit_fixture(expired_tmp.path());
+    let run = apply(&x509_signed_delta(&expired_repo, "expired"));
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        x509_text(&run.stderr).starts_with(&format!(
+            "error: spki: Signature couldn't be verified with: anchor \"CN=ostrya test root\": \
+             {X509_EXPIRED}"
+        )),
+        "{}",
+        x509_text(&run.stderr)
+    );
+    assert!(
+        loose_objects(&dest).is_empty(),
+        "apply-offline wrote objects"
+    );
+    apply(&x509_signed_delta(&repo, "p256")).ok();
+    assert!(!loose_objects(&dest).is_empty());
 }

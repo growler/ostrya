@@ -16,14 +16,14 @@ smol = ["ostrya-rt?/smol"]
 tokio = ["ostrya-rt?/tokio"]
 # The spki engine with each of its key types: ECDSA P-256, ECDSA P-384,
 # Ed25519, and RSA.
-spki = ["dep:p256", "dep:p384", "ed25519-dalek/pkcs8", "dep:rsa", "dep:der", "dep:spki", "dep:pkcs8", "dep:pem-rfc7468"]
+spki = ["dep:p256", "dep:p384", "ed25519-dalek/pkcs8", "dep:rsa", "dep:der", "dep:spki", "dep:pkcs8", "dep:pem-rfc7468", "dep:sha2"]
 # The GPG verifier and the keyring functions, over rPGP. The feature holds
 # no runtime.
 gpg = ["dep:pgp"]
 gpg-sign = ["dep:ostrya-rt"]
-# The trait `X509Signer`. With `spki`, also the X.509 signer and the X.509
-# verifier of the spki engine.
-x509 = ["dep:x509-cert"]
+# The trait `X509Signer`. With `spki`, also the X.509 signer, the X.509
+# verifier, and the path check of the spki engine.
+x509 = ["dep:x509-cert", "dep:rustls-webpki", "dep:rustls-pki-types"]
 
 # docs.rs adds these four features to the default set, so the pages show the
 # items that a feature gates, with a feature badge on each.
@@ -65,6 +65,18 @@ rsa = { version = "0.9.10", default-features = false, features = [
     "getrandom",
 ], optional = true }
 x509-cert = { version = "0.2.5", default-features = false, optional = true }
+# webpki builds the certification paths of the X.509 chains. The engine gives
+# it the signature algorithms over the crates above, so no feature of webpki
+# turns on a cryptographic backend.
+rustls-webpki = { version = "0.103.13", default-features = false, features = [
+    "alloc",
+], optional = true }
+rustls-pki-types = { version = "1.15.1", default-features = false, features = [
+    "alloc",
+], optional = true }
+# SHA-384 and SHA-512 of the certificate signatures that the path check
+# verifies.
+sha2 = { version = "0.10", default-features = false, optional = true }
 # rPGP reads OpenPGP keyrings and signatures in the process. `default-features
 # = false` is mandatory: the `default` feature reaches `bzip2` and the C
 # library behind it, and the `asm` feature turns on assembly paths. A detached

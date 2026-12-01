@@ -3,7 +3,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::{Result, X509Attachments};
+use ostrya_core::Value;
+
+use crate::{Error, Result, X509Attachments};
 
 /// The boxed future that [`Signer::sign`] returns.
 ///
@@ -90,10 +92,187 @@ pub trait Verifier: Send + Sync {
     ///
     /// [`Error::Signature`]: crate::Error::Signature
     fn verify(&self, data: &[u8], signatures: &[Vec<u8>]) -> Result<VerifyOutcome>;
+
+    /// Verifies the blobs of a detached-metadata dict against `data`.
+    ///
+    /// `metadata` is the `a{sv}` dict of the payload: the detached metadata
+    /// of a commit, the `summary.sig` file, or the signatures of a signed
+    /// static delta. `None` means that the payload carries no dict. The
+    /// verifier reads its blobs under its
+    /// [`metadata_key`](Self::metadata_key), with the rules and the cap of
+    /// [`signatures_in`].
+    ///
+    /// `context` holds the dicts of other signed objects of the same
+    /// operation, for example the `summary.sig` of a pull. A verifier reads
+    /// no signature from them.
+    ///
+    /// The default reads the blobs with [`signatures_in`], copies them,
+    /// calls [`verify`](Self::verify) with the copies, and ignores
+    /// `context`. The ed25519, spki, and GPG verifiers of this crate override
+    /// the method. They verify the blobs in the dict with no copy, and give
+    /// the result of the default. The X.509 verifier of the spki engine,
+    /// which `SpkiVerifier::with_x509` makes with the features `x509` and
+    /// `spki`, also reads the X.509 certificate chains of the dict, under
+    /// [`X509_CHAINS_KEY`](crate::X509_CHAINS_KEY).
+    ///
+    /// The call holds its thread for the time of the verification, as
+    /// [`verify`](Self::verify) states.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Signature`] with the message of [`signatures_in`] if
+    ///   `metadata` holds more than [`MAX_SIGNATURES_PER_ENGINE`] blobs under
+    ///   the key of the verifier. The verifier then verifies no blob.
+    /// - The errors of [`verify`](Self::verify).
+    fn verify_metadata(
+        &self,
+        data: &[u8],
+        metadata: Option<&Value>,
+        context: &[&Value],
+    ) -> Result<VerifyOutcome> {
+        let _ = context;
+        let blobs: Vec<Vec<u8>> = match metadata {
+            Some(dict) => signatures_in(dict, self.metadata_key())?
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect(),
+            None => Vec::new(),
+        };
+        self.verify(data, &blobs)
+    }
+}
+
+/// The number of signature blobs that a signature dict holds at most under
+/// the key of one engine.
+///
+/// [`signatures_in`] refuses a dict with more blobs under the key, and so
+/// does the default of [`Verifier::verify_metadata`]. The time of a
+/// verification grows with the number of blobs, the number of trusted keys,
+/// and the size of the payload, and the party that writes the dict sets the
+/// number of blobs.
+///
+/// A GPG blob counts as one blob, also when it holds more than one signature
+/// packet. The GPG verifier also reads at most 64 signature packets in all
+/// blobs of one verification together, and it refuses more before it
+/// verifies a signature.
+pub const MAX_SIGNATURES_PER_ENGINE: usize = 64;
+
+/// Returns the signature blobs under `metadata_key` in the `a{sv}` dict
+/// `dict`, as slices of `dict`.
+///
+/// `dict` is a signature dict: the detached metadata of a commit, the
+/// `summary.sig` file, or the signatures of a signed static delta. Each
+/// engine owns one key of the dict, the
+/// [`metadata_key`](Verifier::metadata_key) of its verifier. The value of the
+/// key is an `aay`, with one `ay` element for each signature blob. If a
+/// variant holds the value, the call reads the value in the variant. The
+/// result holds the blobs in stored order. The call copies no blob.
+///
+/// If the key is absent or its value is not an array, the result is empty.
+/// If `dict` is not an array, the result is also empty. The result skips each
+/// element that is not a byte string. A malformed entry of another writer does
+/// not cause an error, so it cannot fail a verification.
+///
+/// The call reads at most [`MAX_SIGNATURES_PER_ENGINE`] blobs. Only the byte
+/// strings count. The call stops the scan at the first byte string over the
+/// limit.
+///
+/// # Errors
+///
+/// - [`Error::Signature`] with the message
+///   `the signature dict holds more than 64 signatures under '<metadata_key>'`
+///   if the value of the key holds more than [`MAX_SIGNATURES_PER_ENGINE`]
+///   byte strings.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::Value;
+/// use ostrya_sign::{append_signature, signatures_in};
+///
+/// let mut dict = Value::Array(Vec::new());
+/// append_signature(&mut dict, "ostree.sign.dummy", b"one".to_vec())?;
+/// append_signature(&mut dict, "ostree.sign.dummy", b"two".to_vec())?;
+///
+/// let blobs = signatures_in(&dict, "ostree.sign.dummy")?;
+/// assert_eq!(blobs, [&b"one"[..], &b"two"[..]]);
+/// assert!(signatures_in(&dict, "ostree.sign.ed25519")?.is_empty());
+/// # Ok::<(), ostrya_sign::Error>(())
+/// ```
+pub fn signatures_in<'a>(dict: &'a Value, metadata_key: &str) -> Result<Vec<&'a [u8]>> {
+    let Some(value) = dict.dict_get(metadata_key) else {
+        return Ok(Vec::new());
+    };
+    let array = match value.as_variant() {
+        Some((_, inner)) => inner,
+        None => value,
+    };
+    let Some(elements) = array.as_array() else {
+        return Ok(Vec::new());
+    };
+    let blobs: Vec<&[u8]> = elements
+        .iter()
+        .filter_map(Value::as_bytes)
+        .take(MAX_SIGNATURES_PER_ENGINE + 1)
+        .collect();
+    if blobs.len() > MAX_SIGNATURES_PER_ENGINE {
+        return Err(Error::Signature(format!(
+            "the signature dict holds more than {MAX_SIGNATURES_PER_ENGINE} signatures under \
+             '{metadata_key}'"
+        )));
+    }
+    Ok(blobs)
+}
+
+/// The check of an X.509 certificate chain that a verifier applies.
+///
+/// The operation selects the check. A verifier of the spki engine takes the
+/// check when it gets its trust anchors, with `SpkiVerifier::with_x509` and
+/// the features `x509` and `spki`.
+///
+/// # The boot and the deploy of a library user
+///
+/// The library user holds the rule of its boot and deploy paths:
+///
+/// - At the boot of an installed deployment, it verifies with
+///   [`X509Check::Existing`], logs a failed verdict, and boots.
+/// - At a deploy or an upgrade, it verifies with [`X509Check::Existing`],
+///   and refuses a failed verdict.
+///
+/// The verdict of the existing check does not depend on the clock, so a
+/// boot with a lost real-time clock gets the verdict of the deploy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum X509Check {
+    /// The check of an object that comes into a repository from outside: a
+    /// pull, a local pull, a media import, an offline delta apply, and a
+    /// receive.
+    ///
+    /// The check time is the system clock. Only the anchors that are valid
+    /// at the check time take part. An expired certificate of the path, or a
+    /// certificate that is not valid yet, fails the check, and the
+    /// [`detail`](SignatureInfo::detail) of the signature names it with its
+    /// dates and the system time. A host whose clock is wrong cannot admit
+    /// an object.
+    Admission,
+    /// The check of an object that is in a repository: a verify of a commit,
+    /// a summary, or a static delta.
+    ///
+    /// The check time is the `notBefore` of the leaf certificate. Each anchor
+    /// takes part, an expired anchor too. The check takes first a path with
+    /// no certificate that the system clock finds expired. If it finds no
+    /// such path, it takes another path. A certificate of the path that the
+    /// system clock finds expired, or not valid yet, gives a warning in
+    /// [`warnings`](SignatureInfo::warnings), and the check passes. An
+    /// expired certificate also sets [`expired`](SignatureInfo::expired).
+    Existing,
 }
 
 /// The result of the verification of a payload.
+///
+/// The struct is `#[non_exhaustive]`: code outside this crate makes it with
+/// [`Default`] and sets its fields.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct VerifyOutcome {
     /// `true` if at least one signature verified.
     ///
@@ -109,7 +288,11 @@ pub struct VerifyOutcome {
 ///
 /// The fields mirror the documented GPG verify result. If an engine has no
 /// value for a field, it leaves the field unset.
+///
+/// The struct is `#[non_exhaustive]`: code outside this crate makes it with
+/// [`Default`] and sets its fields.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct SignatureInfo {
     /// `true` if this signature verified.
     pub valid: bool,
@@ -138,23 +321,37 @@ pub struct SignatureInfo {
     pub expires: Option<u64>,
     /// The expiry time of the signing key in seconds since the Unix epoch.
     ///
-    /// An engine sets the value only if the key has an expiry time and this time
-    /// is in the past. A verifier that skips the time checks also sets the
-    /// value for a valid signature, as `GpgVerifier::with_ignore_time` states.
+    /// The GPG engine sets the value only if the key has an expiry time and
+    /// this time is in the past. A verifier that skips the time checks also
+    /// sets the value for a valid signature, as
+    /// `GpgVerifier::with_ignore_time` states. The spki engine sets the
+    /// `notAfter` of the leaf certificate for a valid signature of a key that
+    /// an X.509 certificate chain gives.
     pub key_expires: Option<u64>,
     /// `true` if the signing key is expired.
     ///
     /// An expired key makes the signature not valid, except in a verifier that
     /// skips the time checks (`GpgVerifier::with_ignore_time`). There, the
-    /// field can be `true` for a valid signature.
+    /// field can be `true` for a valid signature. In the
+    /// [`X509Check::Existing`] check of the spki engine, a certificate of the
+    /// path that the system clock finds expired sets the field for a valid
+    /// signature.
     pub expired: bool,
     /// `true` if the signing key is revoked.
+    ///
+    /// The spki engine sets the field when a certificate below the leaf
+    /// certificate of an X.509 certificate chain holds a revoked key, and
+    /// that chain gives the [`detail`](Self::detail) of the signature.
     pub revoked: bool,
     /// `true` if the signing key is not in the trusted set.
     ///
     /// The dummy, ed25519, and spki verifiers set this field to the opposite
     /// of [`valid`](Self::valid) for each blob. This also applies to a
-    /// malformed blob.
+    /// malformed blob, and to a blob whose X.509 certificate chain fails the
+    /// path check of the spki engine. In the spki engine, a revoked serial of
+    /// a certificate of the chain, or a revoked key of a certificate below
+    /// the leaf certificate, sets [`revoked`](Self::revoked) and not this
+    /// field. A revoked key of the leaf certificate sets this field.
     pub key_missing: bool,
     /// The name of the public-key algorithm, if the engine gives one.
     ///
@@ -168,4 +365,21 @@ pub struct SignatureInfo {
     pub user_name: Option<String>,
     /// The email address of the signer, if the engine gives one.
     pub user_email: Option<String>,
+    /// The warnings of the verification of this signature, each a message
+    /// for a human.
+    ///
+    /// The [`X509Check::Existing`] check of the spki engine gives a warning
+    /// for each certificate of the path that the system clock finds expired
+    /// or not valid yet, for example `certificate "CN=leaf" expired at
+    /// 2001-01-01T00:00:00Z; system time 2026-12-01T10:00:00Z`.
+    pub warnings: Vec<String>,
+    /// A message for a human that states why a blob with an X.509
+    /// certificate chain did not verify, or `None`.
+    ///
+    /// The spki engine sets it when the key of the leaf certificate of a
+    /// chain verifies the blob and the chain fails the path check, for
+    /// example `certificate "CN=leaf" expired at 2001-01-01T00:00:00Z;
+    /// system time 2026-12-01T10:00:00Z`. A blob with no chain has no
+    /// detail.
+    pub detail: Option<String>,
 }

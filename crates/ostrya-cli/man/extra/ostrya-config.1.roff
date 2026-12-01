@@ -335,7 +335,7 @@ A later remote of the same name trusts that keyring while no file is at \fB\%<re
 \fB\%ostrya config get \-\-effective\fR also reads the remote groups of the directory.
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse a key of the group \fB\%[remote "NAME"]\fR when NAME is a remote of the directory, and write nothing.
 .SS "Paths in keys"
-The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR name files.
+The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR name files.
 The keys \fB\%tls\-cert\fR, \fB\%tls\-key\fR, and \fB\%tls\-client\-ca\fR of \fB\%[ex\-ostrya server]\fR also name files, and these rules apply to them.
 A path is absolute, or relative to a base:
 .IP \(bu 2
@@ -463,6 +463,54 @@ An \fB\%spki\fR file holds PEM \fB\%PUBLIC KEY\fR blocks, and ostrya ignores the
 ostrya refuses an \fB\%spki\fR file with a block of another label, a block that does not decode, or no block.
 An empty file, or a file of white space only, adds no keys.
 In an \fB\%spki\fR file, white space is space, horizontal tab, line feed, form feed, and carriage return.
+.TP
+\fB\%verification\-spki\-ca\-file\fR (string)
+A file of \%X.509 trust anchors of the \fB\%spki\fR engine, a path by the rules of "Paths in keys".
+The file holds PEM \fB\%CERTIFICATE\fR blocks, and the key of each certificate is of a key type of the engine.
+A signature whose certificate chain in the detached metadata reaches an anchor is from a trusted key, when the chain passes the path check of \fB\%verification\-spki\-eku\fR and \fB\%verification\-spki\-identity\fR.
+A pull checks the chain at the system time, with the anchors that are valid at that time, and refuses a commit whose chain holds an expired certificate.
+The refusal names the certificate, its date, and the system time.
+An anchor counts as a trusted key, so a remote with an anchor and no other key passes \fB\%sign\-verify=spki\fR.
+The key needs \fB\%verification\-spki\-identity\fR.
+ostrya refuses a file with a block of another label, or with a certificate of another key type.
+A key in \fB\%revoked.spki\fR of the system key store removes each anchor and each intermediate certificate of the config that holds it, and a leaf certificate that holds it fails the check.
+A certificate of the chain below the leaf certificate that holds it also fails the check, and the refusal names that certificate.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
+.TP
+\fB\%verification\-spki\-intermediates\-file\fR (string)
+A file of \%X.509 intermediate certificates, a path by the rules of "Paths in keys", with PEM \fB\%CERTIFICATE\fR blocks.
+The path check builds a path through them and through the intermediate certificates of each chain.
+The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
+.TP
+\fB\%verification\-spki\-eku\fR (string, default 1.3.6.1.5.5.7.3.3)
+The EKU that the leaf certificate of a chain holds, an OID in dotted form.
+The default is codeSigning.
+The OID has 3 or more arcs, and each arc is a decimal number.
+An arc other than 0 does not start with 0.
+The first arc is 0, 1, or 2, and the second arc is 39 or less.
+Each other arc is less than 268435456 (2^28).
+It is not 128, not in the range 16384 to 16511, and not in the range 2097152 to 2113535.
+The DER content of the OID is 3 to 38 bytes.
+Each intermediate certificate with an EKU extension also holds it, and \fB\%anyExtendedKeyUsage\fR is not the EKU.
+The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
+.TP
+\fB\%verification\-spki\-identity\fR (list)
+The identities that the leaf certificate of a chain matches, split on \fB\%;\fR.
+\fB\%uri:VALUE\fR matches a URI of the subject alternative names of the leaf certificate, \fB\%email:VALUE\fR an email address, and \fB\%dns:VALUE\fR a DNS name.
+The match compares the bytes, with no case rule.
+\fB\%*\fR turns the check off, and is valid as the only item.
+With the key, the remote also trusts the anchors of the system key store, \fB\%trusted.x509\fR and \fB\%trusted.x509.d/\fR of \fBostrya\-repo\fR(5).
+\fB\%ostrya sign \-\-verify \-\-remote=NAME\fR and \fB\%ostrya summary \-\-verify \-\-remote=NAME\fR read them too, and apply the system \fB\%revoked.spki\fR to the anchors, the intermediate certificates, and the leaf certificates alone.
+A remote without the key reads no system anchor.
+A pull refuses the key when no source holds an anchor.
+Where a third party holds the key of an intermediate certificate, give that certificate a permitted \fB\%dNSName\fR name constraint, and use \fB\%dns:\fR identities.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
 .TP
 \fB\%trust\fR (string)
 The name of a trust group \fB\%[ex\-ostrya trust "NAME"]\fR.

@@ -1881,6 +1881,194 @@ impl Value for TrustGroupName {
     }
 }
 
+/// The value of the key `verification-spki-eku`: an OID in dotted form.
+///
+/// The OID follows these rules:
+///
+/// - It has 3 or more arcs, with a `.` between two arcs.
+/// - Each arc is 1 or more ASCII digits. An arc other than `0` does not
+///   start with `0`.
+/// - The first arc is 0, 1, or 2. The second arc is 39 or less.
+/// - Each arc after the second is less than 268435456 (2^28). It is not 128,
+///   not in the range 16384 to 16511, and not in the range 2097152 to
+///   2113535.
+/// - The DER content of the OID is 3 to 38 bytes. The first two arcs take 1
+///   byte. Each other arc takes 1 byte below 128, 2 bytes below 16384, 3
+///   bytes below 2097152, and 4 bytes from 2097152.
+///
+/// The path check of the spki engine accepts the same OIDs.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{DottedOid, Value};
+///
+/// let oid = DottedOid::parse("1.3.6.1.5.5.7.3.3")?;
+/// assert_eq!(oid.as_str(), "1.3.6.1.5.5.7.3.3");
+/// assert!(DottedOid::parse("codeSigning").is_err());
+/// assert!(DottedOid::parse("1.2.3").is_err());
+/// assert!(DottedOid::parse("1.03.6.1").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DottedOid {
+    oid: String,
+}
+
+impl DottedOid {
+    /// Returns the OID in dotted form.
+    pub fn as_str(&self) -> &str {
+        &self.oid
+    }
+}
+
+impl TryFrom<String> for DottedOid {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] of [`ValueError::malformed_value`] if `oid` breaks a
+    /// rule of the type.
+    fn try_from(oid: String) -> Result<DottedOid, ValueError> {
+        let arcs: Option<Vec<u32>> = oid
+            .split('.')
+            .map(|arc| {
+                let canonical = !arc.is_empty()
+                    && arc.bytes().all(|b| b.is_ascii_digit())
+                    && (arc == "0" || !arc.starts_with('0'));
+                canonical.then(|| arc.parse::<u32>().ok()).flatten()
+            })
+            .collect();
+        let valid = match arcs.as_deref() {
+            Some([first, second, rest @ ..]) if *first <= 2 && *second <= 39 => {
+                let encodable =
+                    |arc: u32| arc < 1 << 28 && [0, 7, 14].iter().all(|shift| arc >> shift != 128);
+                let length = 1 + rest
+                    .iter()
+                    .map(|&arc| match arc {
+                        0..0x80 => 1,
+                        0x80..0x4000 => 2,
+                        0x4000..0x20_0000 => 3,
+                        _ => 4,
+                    })
+                    .sum::<usize>();
+                rest.iter().all(|&arc| encodable(arc)) && (3..=38).contains(&length)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(ValueError::malformed_value(
+                oid,
+                "the value is an OID in dotted form, for example 1.3.6.1.5.5.7.3.3",
+            ));
+        }
+        Ok(DottedOid { oid })
+    }
+}
+
+/// The text is decoded, and then checked as [`DottedOid::try_from`] checks
+/// it.
+impl Value for DottedOid {
+    fn parse(raw: &str) -> Result<DottedOid, ValueError> {
+        DottedOid::try_from(decode_string(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string(&self.oid)
+    }
+}
+
+/// The value of the key `verification-spki-identity`: the identities that a
+/// leaf certificate of an X.509 chain matches.
+///
+/// The value is a `;` list. Each item is one of these forms:
+///
+/// - `uri:VALUE`, a `uniformResourceIdentifier` of the leaf certificate;
+/// - `email:VALUE`, an `rfc822Name`;
+/// - `dns:VALUE`, a `dNSName`;
+/// - `*`, which turns the identity check off. It is valid as the only item.
+///
+/// `VALUE` is not empty. A match compares the bytes of `VALUE` and of the
+/// name, with no case rule and no normalization.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::{Value, X509Identities};
+///
+/// let ids = X509Identities::parse("dns:build.example.org;email:ci@example.org")?;
+/// assert_eq!(ids.items(), ["dns:build.example.org", "email:ci@example.org"]);
+/// assert!(X509Identities::parse("*")?.items() == ["*"]);
+/// assert!(X509Identities::parse("*;dns:a").is_err());
+/// assert!(X509Identities::parse("host.example.org").is_err());
+/// assert!(X509Identities::parse("").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct X509Identities {
+    items: Vec<String>,
+}
+
+impl X509Identities {
+    /// Returns the items, in the order of the value.
+    pub fn items(&self) -> &[String] {
+        &self.items
+    }
+
+    /// Returns the items by value.
+    pub fn into_items(self) -> Vec<String> {
+        self.items
+    }
+}
+
+impl TryFrom<Vec<String>> for X509Identities {
+    type Error = ValueError;
+
+    /// # Errors
+    ///
+    /// A [`ValueError`] if `items` is empty, if an item is not in a form of
+    /// the type, or if `*` is with another item.
+    fn try_from(items: Vec<String>) -> Result<X509Identities, ValueError> {
+        if items.is_empty() {
+            return Err(ValueError::new("holds no identity"));
+        }
+        for item in &items {
+            if item == "*" {
+                if items.len() > 1 {
+                    return Err(ValueError::malformed_item(
+                        item.clone(),
+                        "* is valid as the only identity",
+                    ));
+                }
+                continue;
+            }
+            let valid = matches!(
+                item.split_once(':'),
+                Some(("uri" | "email" | "dns", value)) if !value.is_empty()
+            );
+            if !valid {
+                return Err(ValueError::malformed_item(
+                    item.clone(),
+                    "an identity is uri:VALUE, email:VALUE, dns:VALUE, or *",
+                ));
+            }
+        }
+        Ok(X509Identities { items })
+    }
+}
+
+/// The text is a `;` list with the escape sequences of a key file. The list
+/// is decoded, and then checked as [`X509Identities::try_from`] checks it.
+impl Value for X509Identities {
+    fn parse(raw: &str) -> Result<X509Identities, ValueError> {
+        X509Identities::try_from(decode_string_list(raw)?)
+    }
+
+    fn format(&self) -> String {
+        encode_string_list(&self.items)
+    }
+}
+
 /// The value of `[ex-ostrya key "NAME"] type`: the type of a signing key.
 ///
 /// Each variant is in each build. A build with no engine for a type refuses
@@ -2729,5 +2917,99 @@ mod tests {
             TrustRef::parse(r"trust:\q").unwrap_err().to_string(),
             r"invalid escape '\q'"
         );
+    }
+
+    /// The OIDs at the edges of the rules of `DottedOid`: the first item of
+    /// each pair is valid, and the second is not.
+    fn oid_boundaries() -> Vec<(String, bool)> {
+        let ones = |count: usize| vec!["1"; count].join(".");
+        let wide = |count: usize| vec!["268435455"; count].join(".");
+        let mut values: Vec<(String, bool)> = [
+            ("1.3.6.1.5.5.7.3.3", true),
+            ("1.2.840", true),
+            ("1.2.3.4", true),
+            ("0.0.0.0", true),
+            ("2.39.0.0", true),
+            ("1.0.127.0", true),
+            ("1.2.129", true),
+            ("1.2.16383", true),
+            ("1.2.16512", true),
+            ("1.2.2097151", true),
+            ("1.2.2113536", true),
+            ("1.2.268435455", true),
+            ("", false),
+            ("1", false),
+            ("1.2", false),
+            ("1.2.3", false),
+            ("3.1.1.1", false),
+            ("0.40.1.1", false),
+            ("1.40.1.1", false),
+            ("2.40.1.1", false),
+            ("2.999.1", false),
+            ("1.2.128", false),
+            ("1.2.16384", false),
+            ("1.2.16511", false),
+            ("1.2.2097152", false),
+            ("1.2.2113535", false),
+            ("1.2.268435456", false),
+            ("1.3.6.1.4.1.4294967296", false),
+            ("1.3.6.1.4.1.18446744073709551616", false),
+            ("1..2.3", false),
+            ("1.2.3.", false),
+            (".1.2.3", false),
+            ("1.02.3.4", false),
+            ("1.2.00.4", false),
+            ("+1.2.3.4", false),
+            ("1.2.3.-4", false),
+            ("1.2.3.4 ", false),
+            ("1.2.\u{0663}.4", false),
+            ("codeSigning", false),
+        ]
+        .into_iter()
+        .map(|(oid, valid)| (oid.to_owned(), valid))
+        .collect();
+        values.push((format!("1.2.{}", ones(37)), true));
+        values.push((format!("1.2.{}", ones(38)), false));
+        values.push((format!("1.2.{}.1", wide(9)), true));
+        values.push((format!("1.2.{}", wide(10)), false));
+        values
+    }
+
+    #[test]
+    fn dotted_oid_values() {
+        for (oid, valid) in oid_boundaries() {
+            match DottedOid::try_from(oid.clone()) {
+                Ok(read) => {
+                    assert!(valid, "{oid:?} is valid");
+                    assert_eq!(read.as_str(), oid);
+                    round_trips(read);
+                }
+                Err(e) => {
+                    assert!(!valid, "{oid:?} is not valid");
+                    assert_eq!(
+                        e,
+                        ValueError::malformed_value(
+                            oid.as_str(),
+                            "the value is an OID in dotted form, for example 1.3.6.1.5.5.7.3.3"
+                        ),
+                        "{oid:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The config value and the EKU of the path check accept the same OIDs.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn dotted_oid_values_are_the_ekus_of_the_path_check() {
+        let trust = crate::spki::X509Trust::new(Vec::<Vec<u8>>::new(), ["*"]).unwrap();
+        for (oid, _) in oid_boundaries() {
+            assert_eq!(
+                DottedOid::try_from(oid.clone()).is_ok(),
+                trust.clone().with_eku(&oid).is_ok(),
+                "{oid:?}"
+            );
+        }
     }
 }

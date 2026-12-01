@@ -1290,3 +1290,66 @@ fn read_only_media_subprocess() {
         assert_fsck_clean(&c).await;
     });
 }
+
+/// The import checks the X.509 chain of an spki signature with the
+/// admission check. A commit whose leaf certificate is expired is refused,
+/// and the refusal names the certificate and the system time. A commit
+/// whose chain reaches the anchor of the remote is imported.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn an_expired_leaf_of_an_x509_chain_refuses_the_ref() {
+    use ostrya::spki::{X509Chain, spki_secret_keys};
+
+    let x509 = |name: &str| common::fixture_root().join("../x509").join(name);
+    let tmp = TmpDir::new("media-import-x509");
+    let dir = tmp.path();
+    block_on(async {
+        let src = source(dir).await;
+        let mut commits = Vec::new();
+        for (name, leaf) in [("expired", "expired"), ("valid", "p256")] {
+            let target = Ref::collection(X, name);
+            let commit = commit(&src, dir, name, &target, Some(X), 1000, None).await;
+            let signer = spki_secret_keys(
+                std::fs::read(x509(&format!("leaf-{leaf}.key.pem"))).unwrap(),
+                "k",
+            )
+            .unwrap()
+            .remove(0);
+            let chain = X509Chain::from_pem(
+                &std::fs::read(x509(&format!("chain-{leaf}.pem"))).unwrap(),
+                "c",
+            )
+            .unwrap();
+            let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
+            src.sign_commit(&commit, &signer).await.unwrap();
+            commits.push(commit);
+        }
+        let mount = mount_dir(dir, "mnt");
+        export(
+            &src,
+            &mount,
+            &[Ref::collection(X, "expired"), Ref::collection(X, "valid")],
+        )
+        .await;
+        let remotes = format!(
+            "\n[remote \"origin\"]\nurl=file:///dev/null\ncollection-id={X}\ngpg-verify=false\n\
+             sign-verify=spki\nverification-spki-ca-file={}\nverification-spki-identity=*\n",
+            x509("root.pem").display()
+        );
+        let c = client(dir, "client", None, &remotes).await;
+        let report = import(&c, &mount, &[], &[]).await.unwrap();
+        assert_eq!(report.written, [(Ref::collection(X, "valid"), commits[1])]);
+        assert_eq!(
+            names(&report.refused),
+            [Ref::collection(X, "expired").to_string()]
+        );
+        let err = &report.refused[0].1;
+        assert!(
+            matches!(err, Error::Signature(m) if m.contains(
+                "no sign-api signature is from a trusted key: certificate \
+                 \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; system time "
+            )),
+            "{err:?}"
+        );
+    });
+}

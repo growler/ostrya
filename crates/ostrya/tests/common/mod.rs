@@ -1138,9 +1138,8 @@ impl ostrya::Verifier for ThreadRecorder {
             .lock()
             .unwrap()
             .push(std::thread::current().id());
-        Ok(ostrya::VerifyOutcome {
-            valid: !signatures.is_empty(),
-            ..Default::default()
-        })
+        let mut outcome = ostrya::VerifyOutcome::default();
+        outcome.valid = !signatures.is_empty();
+        Ok(outcome)
     }
 }

@@ -467,7 +467,8 @@ impl<'a> Section<'a, remote::Group> {
 
     /// Checks the value of each key of [`remote::Group`] that the section
     /// sets, in the order of the definition, then the rule of
-    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids).
+    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids), then
+    /// the rules of [`check_x509`](Section::check_x509).
     ///
     /// The group is open, so the call does not read a key that the group
     /// does not list.
@@ -475,10 +476,57 @@ impl<'a> Section<'a, remote::Group> {
     /// # Errors
     ///
     /// The error of the first key whose value does not parse, or the error of
-    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids).
+    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids) or of
+    /// [`check_x509`](Section::check_x509).
     pub(crate) fn check(&self) -> Result<()> {
         remote::check_file(self.keyfile, self.header)?;
-        self.mirrored_collection_ids().map(drop)
+        self.mirrored_collection_ids()?;
+        self.check_x509()
+    }
+
+    /// Checks the rules of the X.509 keys of the spki engine that need more
+    /// than the value of one key.
+    ///
+    /// An anchor source is [`remote::VerificationSpkiCaFile`] or
+    /// [`remote::VerificationSpkiIdentity`]. The call reads no file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
+    /// header of the section:
+    ///
+    /// - `[HEADER] holds 'verification-spki-ca-file', and no
+    ///   verification-spki-identity: an anchor needs an identity` if the
+    ///   section sets the CA file and no identity.
+    /// - `[HEADER] holds 'KEY', and no anchor source: set
+    ///   verification-spki-ca-file or verification-spki-identity` if the
+    ///   section sets `verification-spki-intermediates-file` or
+    ///   `verification-spki-eku` and no anchor source.
+    pub(crate) fn check_x509(&self) -> Result<()> {
+        let header = self.header;
+        let ca_file = self.contains::<remote::VerificationSpkiCaFile>();
+        let identity = self.contains::<remote::VerificationSpkiIdentity>();
+        if ca_file && !identity {
+            return Err(Error::InvalidFormat(format!(
+                "[{header}] holds '{}', and no {}: an anchor needs an identity",
+                <remote::VerificationSpkiCaFile as Key<remote::Group>>::NAME,
+                <remote::VerificationSpkiIdentity as Key<remote::Group>>::NAME,
+            )));
+        }
+        if !ca_file && !identity {
+            for key in [
+                <remote::VerificationSpkiIntermediatesFile as Key<remote::Group>>::NAME,
+                <remote::VerificationSpkiEku as Key<remote::Group>>::NAME,
+            ] {
+                if self.keyfile.get_value(header, key).is_some() {
+                    return Err(Error::InvalidFormat(format!(
+                        "[{header}] holds '{key}', and no anchor source: set \
+                         verification-spki-ca-file or verification-spki-identity"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -580,9 +628,22 @@ impl Section<'_, client::Group> {
 /// The sign-api engines that a trust group can name.
 pub(crate) const TRUST_ENGINES: &[&str] = &["ed25519", "spki"];
 
+/// The keys of the X.509 trust of the spki engine.
+const SPKI_X509_KEYS: &[&str] = &[
+    "verification-spki-ca-file",
+    "verification-spki-intermediates-file",
+    "verification-spki-eku",
+    "verification-spki-identity",
+];
+
 /// Returns the engine that a `verification-ENGINE-key` or
-/// `verification-ENGINE-file` key names, or `None` for another key.
+/// `verification-ENGINE-file` key names, or `None` for another key. A key of
+/// the X.509 trust of the spki engine, such as
+/// `verification-spki-ca-file`, names `spki`.
 pub(crate) fn verification_engine(key: &str) -> Option<&str> {
+    if SPKI_X509_KEYS.contains(&key) {
+        return Some("spki");
+    }
     let rest = key.strip_prefix("verification-")?;
     rest.strip_suffix("-key")
         .or_else(|| rest.strip_suffix("-file"))

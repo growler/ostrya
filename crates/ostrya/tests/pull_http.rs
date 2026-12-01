@@ -14475,3 +14475,191 @@ fn a_remote_that_answers_403_for_each_path_fails_the_pull() {
         }
     });
 }
+
+/// The X.509 certificate chains of the spki engine in a pull over HTTP: the
+/// admission check of a commit and of a static delta, and the cap on the
+/// details of a refusal.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+mod x509 {
+    use std::path::PathBuf;
+
+    use ostrya::spki::{X509Chain, spki_secret_keys};
+
+    use super::*;
+
+    /// The detail of the refusal of a signature of the fixture leaf with an
+    /// expired certificate, up to the system time.
+    const EXPIRED: &str = "certificate \"CN=ostrya test leaf expired\" expired at \
+                           2001-01-01T00:00:00Z; system time ";
+
+    /// Returns the path of the X.509 fixture file `name`.
+    fn x509_path(name: &str) -> PathBuf {
+        common::fixture_root().join("../x509").join(name)
+    }
+
+    /// Returns the signer of the fixture leaf `leaf` with its chain.
+    fn chain_signer(leaf: &str) -> ostrya::spki::X509ChainSigner {
+        let key = std::fs::read(x509_path(&format!("leaf-{leaf}.key.pem"))).unwrap();
+        let chain = std::fs::read(x509_path(&format!("chain-{leaf}.pem"))).unwrap();
+        spki_secret_keys(key, "k")
+            .unwrap()
+            .remove(0)
+            .with_x509(vec![X509Chain::from_pem(&chain, "c").unwrap()], Vec::new())
+            .unwrap()
+    }
+
+    /// Returns the `[remote]` keys of a policy that trusts the fixture root
+    /// for the identity `identity`, with no raw key.
+    fn trusting_root(identity: &str) -> String {
+        format!(
+            "sign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity={identity}\n",
+            x509_path("root.pem").display()
+        )
+    }
+
+    /// A pull refuses a commit whose leaf certificate is expired. The refusal
+    /// names the certificate and the system time, and the pull publishes
+    /// nothing.
+    #[test]
+    fn a_pull_refuses_a_commit_with_an_expired_leaf() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-expired");
+            let (remote, commit) = build_remote(dir.path()).await;
+            remote
+                .sign_commit(&commit, &chain_signer("expired"))
+                .await
+                .unwrap();
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &trusting_root("uri:https://example.org/leaf-expired"),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.contains(&format!(
+                    "commit {commit}: no sign-api signature is from a trusted key: {EXPIRED}"
+                )),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+        });
+    }
+
+    /// A pull refuses a static delta whose signer has an expired leaf
+    /// certificate, before it fetches a part. The refusal names the
+    /// certificate and the system time.
+    #[test]
+    fn a_pull_refuses_a_static_delta_with_an_expired_leaf() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-delta");
+            build_tree(&dir.path().join("src"), b"hello\n");
+            let remote_path = dir.path().join("remote");
+            let remote = Repo::create(&remote_path, CreateOptions::new(RepoMode::Archive))
+                .await
+                .unwrap();
+            let tip = commit_tree(&remote, dir.path(), "src", "test/main", None, FIXED_TS).await;
+            remote
+                .sign_commit(&tip, &chain_signer("p256"))
+                .await
+                .unwrap();
+            let delta = remote_path.join(
+                remote
+                    .generate_static_delta(
+                        None,
+                        &tip,
+                        &DeltaOptions {
+                            timestamp: Some(FIXED_TS),
+                            ..DeltaOptions::default()
+                        },
+                    )
+                    .await
+                    .unwrap(),
+            );
+            // The remote serves no summary, so the pull requests the
+            // superblock by name.
+            remote
+                .sign_static_delta(&delta, &chain_signer("expired"))
+                .await
+                .unwrap();
+
+            let server = RepoServer::start(&remote_path, false).await;
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::BareUser,
+                &server.url(),
+                &trusting_root("*"),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.starts_with("static delta ")
+                    && message
+                        .contains(&format!(": no signature is from a trusted key: {EXPIRED}")),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+            assert!(
+                !server.seen().iter().any(|path| path.ends_with("/0")),
+                "no part was fetched: {:?}",
+                server.seen()
+            );
+        });
+    }
+
+    /// The refusal of a commit with 5 signatures whose chains fail holds the
+    /// details of the first 4 signatures alone, in the order of the
+    /// signatures.
+    #[test]
+    fn the_refusal_holds_the_details_of_four_failed_chains() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-details");
+            let (remote, commit) = build_remote(dir.path()).await;
+            let leaves = ["p256", "p384", "ed25519", "rsa", "expired"];
+            for leaf in leaves {
+                remote
+                    .sign_commit(&commit, &chain_signer(leaf))
+                    .await
+                    .unwrap();
+            }
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &trusting_root("uri:https://example.org/no-leaf"),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            let details: Vec<String> = leaves[..4]
+                .iter()
+                .map(|leaf| {
+                    format!(
+                        "certificate \"CN=ostrya test leaf {leaf}\" matches no identity of the \
+                         verifier"
+                    )
+                })
+                .collect();
+            assert!(
+                message.ends_with(&format!(
+                    "commit {commit}: no sign-api signature is from a trusted key: {}",
+                    details.join("; ")
+                )),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+        });
+    }
+}

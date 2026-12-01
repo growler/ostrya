@@ -3,9 +3,12 @@
 use std::collections::HashSet;
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
-use ostrya_core::{Checksum, base64};
+use ostrya_core::{Checksum, Value, base64};
 
-use crate::{Error, Result, SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome};
+use crate::{
+    Error, Result, SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome,
+    signatures_in,
+};
 
 /// The ed25519 sign type. It is the engine name and the base name of the
 /// key-store files (`trusted.ed25519`, `revoked.ed25519`).
@@ -192,9 +195,31 @@ impl Verifier for Ed25519Verifier {
     }
 
     fn verify(&self, data: &[u8], signatures: &[Vec<u8>]) -> Result<VerifyOutcome> {
+        Ok(self.verify_blobs(data, signatures))
+    }
+
+    fn verify_metadata(
+        &self,
+        data: &[u8],
+        metadata: Option<&Value>,
+        context: &[&Value],
+    ) -> Result<VerifyOutcome> {
+        let _ = context;
+        let blobs = match metadata {
+            Some(dict) => signatures_in(dict, ED25519_METADATA_KEY)?,
+            None => Vec::new(),
+        };
+        Ok(self.verify_blobs(data, &blobs))
+    }
+}
+
+impl Ed25519Verifier {
+    /// Verifies the blobs `signatures` against `data` with the trusted keys,
+    /// as [`Verifier::verify`] states.
+    fn verify_blobs<B: AsRef<[u8]>>(&self, data: &[u8], signatures: &[B]) -> VerifyOutcome {
         let mut outcome = VerifyOutcome::default();
         for blob in signatures {
-            let trusted = match <[u8; 64]>::try_from(blob.as_slice()) {
+            let trusted = match <[u8; 64]>::try_from(blob.as_ref()) {
                 Ok(sig_bytes) => {
                     let sig = Signature::from_bytes(&sig_bytes);
                     self.trusted
@@ -213,7 +238,7 @@ impl Verifier for Ed25519Verifier {
                 ..SignatureInfo::default()
             });
         }
-        Ok(outcome)
+        outcome
     }
 }
 

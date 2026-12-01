@@ -15,6 +15,7 @@ use crate::config::{
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
 use crate::repo::Repo;
+use crate::sign::{SYSTEM_KEY_ROOTS, X509Check};
 
 use super::{
     KeySource, Policy, PullTrust, TrustedKeys, Verifiers, build_policy, no_remote, summary_switches,
@@ -43,7 +44,7 @@ pub(crate) async fn trust_group_policy(
     } else {
         SignVerify::Off
     };
-    trust_group_build(repo, name, section, gpg, &sign).await
+    trust_group_build(repo, name, section, gpg, &sign, X509Check::Admission).await
 }
 
 /// Returns the GPG switch and the sign-api switch of the trust group
@@ -57,15 +58,20 @@ pub(crate) fn trust_group_switches(
 }
 
 /// Builds the policy of the trust group `name` from its section `section`,
-/// with the axes that `gpg` and `sign` turn on.
+/// with the axes that `gpg` and `sign` turn on, and the X.509 check `check`.
 pub(crate) async fn trust_group_build(
     repo: &Repo,
     name: &str,
     section: &Section<'_, trust::Group>,
     gpg: bool,
     sign: &SignVerify,
+    check: X509Check,
 ) -> Result<Policy> {
-    let source = KeySource::Trust { name, section };
+    let source = KeySource::Trust {
+        name,
+        section,
+        check,
+    };
     build_policy(repo, &source, &mut Verifiers::default(), gpg, sign).await
 }
 
@@ -87,6 +93,11 @@ impl TrustedKeys {
     /// reads no system key store, no revoked set, no per-remote keyring, and
     /// no global GPG trusted directory. The axes are ANDed: a commit needs a
     /// valid signature on each axis that the group turns on.
+    ///
+    /// The keys check the X.509 certificate chains of the spki engine with
+    /// [`X509Check::Admission`], as a receive admits a commit. The check
+    /// reports no warning. A trust group refuses the X.509 keys of a remote,
+    /// such as `verification-spki-ca-file`, as unknown keys.
     ///
     /// The call reads the group from [`Repo::config`], the config that the
     /// open of `repo` read. Each [`Error::InvalidInput`],
@@ -299,6 +310,8 @@ pub(crate) async fn pull_trust(
                 section,
                 repo_keyring: true,
                 system_keys: true,
+                roots: &SYSTEM_KEY_ROOTS,
+                check: X509Check::Admission,
             };
             build_policy(
                 repo,
@@ -713,10 +726,9 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .push((data.as_ptr() as usize, data.to_vec()));
-            Ok(crate::sign::VerifyOutcome {
-                valid: self.valid && !signatures.is_empty(),
-                ..Default::default()
-            })
+            let mut outcome = crate::sign::VerifyOutcome::default();
+            outcome.valid = self.valid && !signatures.is_empty();
+            Ok(outcome)
         }
     }
 
@@ -1442,5 +1454,155 @@ pub(crate) mod tests {
                 path in a config cannot have"),
             "{err:?}"
         );
+    }
+
+    /// Returns the bytes of the X.509 fixture file `name`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn x509_fixture(name: &str) -> Vec<u8> {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/x509");
+        std::fs::read(root.join(name)).unwrap()
+    }
+
+    /// Returns a dict with the signature of the leaf `leaf` over `PAYLOAD`
+    /// and the chain of the leaf.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn chain_signed(leaf: &str) -> Value {
+        use crate::spki::{X509Chain, spki_secret_keys};
+        let signer = spki_secret_keys(x509_fixture(&format!("leaf-{leaf}.key.pem")), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&x509_fixture(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
+        let mut dict = Value::Array(Vec::new());
+        let blob = ostrya_rt::block_on(signer.sign(PAYLOAD)).unwrap();
+        crate::sign::append_signed(
+            &mut dict,
+            "ostree.sign.spki",
+            blob,
+            signer.x509_attachments(),
+        )
+        .unwrap();
+        dict
+    }
+
+    /// Returns the base64 body of the PEM file `name`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn pem_body(name: &str) -> String {
+        String::from_utf8(x509_fixture(name))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect()
+    }
+
+    /// `RemoteKeys` trusts the anchors of the system key store for a remote
+    /// that sets `verification-spki-identity`, and reads none for a remote
+    /// without it. The system revoked set applies to the X.509 trust alone,
+    /// and not to the raw keys of the remote. A remote with an identity and
+    /// no anchor in any source is refused.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn remote_keys_read_the_system_anchors_with_an_identity() {
+        use crate::verify::RemoteKeys;
+
+        let scratch = Scratch::new("remote-keys-x509");
+        let roots = scratch.dir.join("etc-ostree");
+        std::fs::create_dir_all(roots.join("trusted.x509.d")).unwrap();
+        std::fs::write(
+            roots.join("trusted.x509.d/root.pem"),
+            x509_fixture("root.pem"),
+        )
+        .unwrap();
+        let p384 = pem_body("leaf-p384.pub.pem");
+        let repo = repo_with_remotes(
+            &scratch,
+            &format!(
+                "[remote \"named\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+                 verification-spki-key={p384}\n\
+                 [remote \"raw\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-key={p384}\n"
+            ),
+        );
+        let roots_text = roots.to_str().unwrap();
+        let read = |remote: &str| {
+            ostrya_rt::block_on(RemoteKeys::read_at(
+                &repo,
+                remote,
+                true,
+                None,
+                &[roots_text],
+            ))
+        };
+        let p256 = chain_signed("p256");
+        let valid = |keys: &RemoteKeys, dict: &Value| {
+            keys.sign()[0]
+                .verify_metadata(PAYLOAD, Some(dict), &[])
+                .unwrap()
+                .valid
+        };
+        let named = read("named").unwrap();
+        assert!(valid(&named, &p256), "the system anchor admits the chain");
+        let raw = read("raw").unwrap();
+        assert!(
+            !valid(&raw, &p256),
+            "a remote with no identity reads no anchor"
+        );
+
+        // The system revoked set removes the leaf of the chain, and keeps the
+        // raw key of the remote.
+        std::fs::write(
+            roots.join("revoked.spki"),
+            [
+                x509_fixture("leaf-p256.pub.pem"),
+                x509_fixture("leaf-p384.pub.pem"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let named = read("named").unwrap();
+        let outcome = named.sign()[0]
+            .verify_metadata(PAYLOAD, Some(&p256), &[])
+            .unwrap();
+        assert!(!outcome.valid);
+        assert_eq!(
+            outcome.signatures[0].detail.as_deref(),
+            Some("certificate \"CN=ostrya test leaf p256\" holds a revoked key")
+        );
+        assert!(
+            valid(&named, &chain_signed("p384")),
+            "the raw key stays trusted"
+        );
+
+        // With no anchor in any source, the identity is refused.
+        std::fs::remove_file(roots.join("trusted.x509.d/root.pem")).unwrap();
+        let err = read("named").unwrap_err();
+        assert!(
+            matches!(&err, Error::Signature(m) if m.contains("no anchor source holds an anchor")),
+            "{err}"
+        );
+    }
+
+    /// A trust group refuses each X.509 key of the spki engine as an unknown
+    /// key.
+    #[test]
+    fn a_trust_group_refuses_the_x509_keys_as_unknown_keys() {
+        for key in [
+            "verification-spki-ca-file=ca.pem",
+            "verification-spki-intermediates-file=i.pem",
+            "verification-spki-eku=1.3.6.1.5.5.7.3.3",
+            "verification-spki-identity=dns:a.example.org",
+        ] {
+            let name = key.split('=').next().unwrap();
+            let err = check_group(&format!(
+                "sign-verify=spki\nverification-spki-key=AAAA\n{key}\n"
+            ))
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("invalid format: [ex-ostrya trust \"t\"] holds the unknown key '{name}'")
+            );
+        }
     }
 }

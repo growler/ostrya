@@ -820,17 +820,22 @@ certificates of `SpkiSigner::with_certificates` and
 certificate. It also decodes the chains of `X509Chain::from_pem` and the
 CRLs of `x509_crls`, each CRL as a `CertificateList`. These are the X.509
 chains and the CRLs that an spki signature carries in the detached
-metadata. The unit tests build test certificates with its types.
+metadata. The path check of the spki engine reads the validity period, the
+subject, the SubjectPublicKeyInfo, and the extensions `extKeyUsage`,
+`keyUsage`, and `subjectAltName` of a certificate with it, and
+`x509_certificates` decodes the anchors and the intermediates of a file
+with it. The unit tests build test certificates with its types.
 
 - `default-features = false` is mandatory, and no feature is turned on.
 - In a build of `ostrya-sign`, the crate turns on the features `derive` and
   `flagset` of `der` and the feature `db` of `const-oid`.
-- A build of `ostrya-sign` with `x509` and `spki` holds 69 packages under 69
+- A build of `ostrya-sign` with `x509` and `spki` holds 72 packages under 72
   distinct names on the host target, measured with `cargo tree -p
   ostrya-sign --no-default-features --features x509,spki -e normal,build`.
-  With `--target all` it holds 72. Against a build with `spki` alone, the
-  build adds `x509-cert` 0.2.5, `der_derive` 0.7.3, and `flagset` 0.4.7. A
-  build with `x509` alone also adds `der`, `spki`, and `const-oid`.
+  With `--target all` it holds 75. Against a build with `spki` alone, the
+  build adds `x509-cert` 0.2.5, `der_derive` 0.7.3, and `flagset` 0.4.7, and
+  the three packages of `rustls-webpki` that the record of that crate names.
+  A build with `x509` alone also adds `der`, `spki`, and `const-oid`.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`. The three packages carry no build script.
 - `x509-cert` and `der_derive` state `Apache-2.0 OR MIT`, and `flagset`
@@ -856,6 +861,104 @@ metadata. The unit tests build test certificates with its types.
   through `ostrya-server`. The first binary measures 27,331,512 bytes and
   the second 27,191,352, a difference of 140,160 bytes. A rebuild of the
   first tree gives the same byte count.
+
+### Authorized: the `rustls-webpki` crate
+
+`rustls-webpki` 0.103.13 is authorized for `crates/ostrya-sign` alone, as
+an optional dependency behind the feature `x509`. Its library name is
+`webpki`. It builds the certification paths of the path check of the spki
+engine, with `EndEntityCert::verify_for_usage`, and makes the trust anchors
+with `anchor_from_trusted_cert`. The path check runs with the features `x509`
+and `spki`. Each term below is measured on the resolved dependency graph.
+
+- License `ISC`.
+- `default-features = false` is mandatory, with the feature `alloc` alone.
+  The default feature `std` stays off. The features `ring`, `aws-lc-rs`,
+  `aws-lc-rs-fips`, and `aws-lc-rs-unstable` stay off: each turns on a
+  cryptographic backend, and `aws-lc-rs` links C. Without a backend, the
+  crate supplies no signature algorithm. The spki engine supplies its own
+  algorithms over `p256`, `p384`, `rsa`, `ed25519-dalek`, and `sha2`.
+- The feature `alloc` names the weak feature `ring?/alloc`. So `cargo
+  metadata --format-version 1 --all-features` puts `ring` 0.17.14 in the
+  closure, and no build compiles it: `cargo tree --all-features -i ring`
+  prints nothing. `ring` declares a `links` key, and the CI links guard
+  holds it in its allowlist.
+- The graph holds 9 packages under 9 distinct names, measured with
+  `cargo tree -p rustls-webpki@0.103.13 -e normal,build`, which reads the
+  features the workspace resolves: `rustls-webpki` 0.103.13,
+  `rustls-pki-types` 1.15.1, `untrusted` 0.9.0, `zeroize` 1.9.0,
+  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106, `quote` 1.0.46, `syn`
+  2.0.118, and `unicode-ident` 1.0.24. With `--target all` it holds the same
+  9. `cargo metadata --format-version 1 --all-features` counts 30 packages
+  under 29 distinct names for the closure: the weak feature adds `ring`, its
+  build dependency `cc` with `find-msvc-tools`, `jobserver`, and `shlex`,
+  `getrandom` 0.2.17 and 0.4.3, `libc`, `cfg-if`, `r-efi`, `wasi`, and
+  `windows-sys` 0.52.0 with `windows-targets` and eight `windows_*`
+  packages.
+- A build of `ostrya-sign` with `x509` alone holds 40 packages under 40
+  distinct names on the host target, measured with `cargo tree -p
+  ostrya-sign --no-default-features --features x509 -e normal,build`. With
+  `--target all` it holds 41. A build with `x509` and `spki` holds 72
+  packages under 72 distinct names, and 75 with `--target all`. Against
+  these builds without the crate, `rustls-webpki`, `rustls-pki-types`, and
+  `untrusted` enter.
+- No package in the graph of the build declares a `links` key, and no
+  package name in it ends in `-sys`.
+- Two packages carry a build script: `proc-macro2` and `quote`. Both were
+  already in the graph.
+- Every license in the graph is permissive by the rule in "Requirement:
+  permissive licenses only": `rustls-webpki` and `untrusted` state `ISC`,
+  `rustls-pki-types`, `proc-macro2`, `quote`, and `syn` state `MIT OR
+  Apache-2.0`, `zeroize` and `zeroize_derive` state `Apache-2.0 OR MIT`, and
+  `unicode-ident` states `(MIT OR Apache-2.0) AND Unicode-3.0`. In the
+  closure of `cargo metadata`, `ring` states `Apache-2.0 AND ISC`.
+- The highest minimum supported Rust version in the graph is 1.85, stated
+  by `zeroize` and `zeroize_derive`. `rustls-webpki` states 1.71, and
+  `untrusted` states none. The workspace pins 1.92, so the requirement
+  holds.
+- `rustls-webpki` and `untrusted` hold no `unsafe` code.
+- The crate was in the graph through `rustls` under `ostrya-fetch`, so no
+  package entered `Cargo.lock` with it. The one change to the lock file is
+  the entry `rustls-webpki` in the dependency list of `ostrya-sign`.
+- No binary size is measured for the crate.
+
+`sha2` 0.10, a foundation crate, enters `crates/ostrya-sign` behind the
+feature `spki`, with `default-features = false` and no feature. It supplies
+SHA-256, SHA-384, and SHA-512 to the certificate signature algorithms of the
+path check. It was in the graph through `rsa` and `p256`, so no package
+entered `Cargo.lock` with it. The one change to the lock file is the entry
+`sha2` in the dependency list of `ostrya-sign`.
+
+### Authorized: the `rustls-pki-types` crate
+
+`rustls-pki-types` 1.15.1 is authorized for `crates/ostrya-sign` alone, as
+an optional dependency behind the feature `x509`. It supplies the types of
+the interface of `rustls-webpki`, which that crate does not re-export:
+`SignatureVerificationAlgorithm`, `AlgorithmIdentifier`, `TrustAnchor`,
+`CertificateDer`, and `UnixTime`. Each term below is measured on the
+resolved dependency graph.
+
+- License `MIT OR Apache-2.0`.
+- `default-features = false` is mandatory, with the feature `alloc` alone.
+  The features `std` and `web` stay off. `rustls` under `ostrya-fetch` turns
+  on `std`, so a build of the workspace resolves `alloc`, `default`, and
+  `std`.
+- The graph holds 7 packages under 7 distinct names, measured with
+  `cargo tree -p rustls-pki-types -e normal,build`: `rustls-pki-types`
+  1.15.1, `zeroize` 1.9.0, `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106,
+  `quote` 1.0.46, `syn` 2.0.118, and `unicode-ident` 1.0.24.
+- No package in the graph declares a `links` key, and no package name in it
+  ends in `-sys`. The crate carries no build script. `proc-macro2` and
+  `quote` carry a build script, and both were already in the graph.
+- Every license in the graph is permissive by the rule in "Requirement:
+  permissive licenses only", as the record of `rustls-webpki` states.
+- The crate states the minimum supported Rust version 1.60. The highest in
+  the graph is 1.85, stated by `zeroize`.
+- The crate holds one `unsafe` block, a `transmute` in `server_name.rs`.
+  The path check does not use server names.
+- The crate was in the graph through `rustls`, so no package entered
+  `Cargo.lock` with it. The one change to the lock file is the entry
+  `rustls-pki-types` in the dependency list of `ostrya-sign`.
 
 ### Authorized: the `hmac` crate
 
@@ -1079,8 +1182,8 @@ until the maintainer asks for that step in words.
    ```
 
 7. Run the gates of `.github/workflows/ci.yml`. Run the tests with
-   `OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1`,
-   as CI does.
+   `OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1
+   OSTRYA_REQUIRE_USERNS=1`, as CI does.
 8. Commit as `chore(release): bump the workspace version to <version>`. The
    commit includes the man pages of step 3, the changelog entries of step 4,
    the section of `CHANGELOG.md` of step 5, and the four lock files of step

@@ -6,6 +6,8 @@
 
 mod ed25519;
 mod p384;
+#[cfg(feature = "x509")]
+mod path;
 mod rsa;
 #[cfg(feature = "x509")]
 mod x509;
@@ -25,7 +27,9 @@ use p256::ecdsa::signature::{Signer as _, hazmat::PrehashVerifier as _};
 use p256::pkcs8::EncodePublicKey;
 
 #[cfg(feature = "x509")]
-pub use self::x509::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_crls};
+pub use self::path::{X509Trust, x509_chains_in};
+#[cfg(feature = "x509")]
+pub use self::x509::{X509Chain, X509ChainSigner, X509SpkiSigner, x509_certificates, x509_crls};
 use crate::pem;
 use crate::{Error, Result, SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome};
 
@@ -355,6 +359,11 @@ impl Signer for SpkiSigner {
 /// verifies it. A blob that no trusted key verifies is not valid, and it is
 /// not an error. A store can hold keys of each type together.
 ///
+/// With the feature `x509`, `SpkiVerifier::with_x509` gives the verifier
+/// X.509 trust anchors. Its [`Verifier::verify_metadata`] then also trusts
+/// the key of a certificate chain of the detached metadata that passes the
+/// path check, and [`Verifier::verify`] verifies with the raw keys alone.
+///
 /// For a valid blob, the [`SignatureInfo`] gives these fields of the first
 /// trusted key that verifies it:
 ///
@@ -407,6 +416,14 @@ impl Signer for SpkiSigner {
 #[derive(Clone)]
 pub struct SpkiVerifier {
     trusted: Vec<TrustedKey>,
+    /// The canonical SubjectPublicKeyInfo DER of each revoked key, which
+    /// also applies to the X.509 trust of [`SpkiVerifier::with_x509`].
+    #[cfg(feature = "x509")]
+    revoked: Vec<Vec<u8>>,
+    /// The X.509 trust and its check, if [`SpkiVerifier::with_x509`] gave
+    /// one.
+    #[cfg(feature = "x509")]
+    x509: Option<std::sync::Arc<path::PathCheck>>,
 }
 
 impl SpkiVerifier {
@@ -474,7 +491,21 @@ impl SpkiVerifier {
             }
             keys.push(TrustedKey::new(key, &der));
         }
-        Ok(SpkiVerifier { trusted: keys })
+        Ok(SpkiVerifier::of(keys, revoked.into_iter().collect()))
+    }
+
+    /// Returns the verifier of the trusted keys `trusted` and the canonical
+    /// DER of the revoked keys `revoked`.
+    fn of(trusted: Vec<TrustedKey>, revoked: Vec<Vec<u8>>) -> SpkiVerifier {
+        #[cfg(not(feature = "x509"))]
+        let _ = revoked;
+        SpkiVerifier {
+            trusted,
+            #[cfg(feature = "x509")]
+            revoked,
+            #[cfg(feature = "x509")]
+            x509: None,
+        }
     }
 
     /// Creates a verifier from a loaded [`SignKeys`] set.
@@ -504,22 +535,27 @@ impl SpkiVerifier {
     ///   message starts with `the spki public key text`.
     pub fn from_pem(pem: impl AsRef<[u8]>) -> Result<SpkiVerifier> {
         let keys = public_keys(pem.as_ref(), "the spki public key text")?;
-        Ok(SpkiVerifier {
-            trusted: keys
-                .into_iter()
-                .map(|(_, key)| {
-                    let der = key.canonical_der();
-                    TrustedKey::new(key, &der)
-                })
-                .collect(),
-        })
+        let trusted = keys
+            .into_iter()
+            .map(|(_, key)| {
+                let der = key.canonical_der();
+                TrustedKey::new(key, &der)
+            })
+            .collect();
+        Ok(SpkiVerifier::of(trusted, Vec::new()))
     }
 
     /// Returns `true` if the verifier trusts no key.
     ///
     /// The set is empty if `trusted` is empty, or if `revoked` holds each key
-    /// of `trusted`. An empty verifier refuses each signature.
+    /// of `trusted`, and the verifier has no X.509 trust anchor. An anchor
+    /// that [`with_x509`](Self::with_x509) gives counts as a trusted key. An
+    /// empty verifier refuses each signature.
     pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "x509")]
+        if self.x509.as_ref().is_some_and(|check| !check.is_empty()) {
+            return false;
+        }
         self.trusted.is_empty()
     }
 }
@@ -530,10 +566,36 @@ impl Verifier for SpkiVerifier {
     }
 
     fn verify(&self, data: &[u8], signatures: &[Vec<u8>]) -> Result<VerifyOutcome> {
+        Ok(self.verify_blobs(data, signatures))
+    }
+
+    fn verify_metadata(
+        &self,
+        data: &[u8],
+        metadata: Option<&ostrya_core::Value>,
+        context: &[&ostrya_core::Value],
+    ) -> Result<VerifyOutcome> {
+        let _ = context;
+        #[cfg(feature = "x509")]
+        if let Some(check) = &self.x509 {
+            return check.verify(self, data, metadata, path::system_now());
+        }
+        let blobs = match metadata {
+            Some(dict) => crate::signatures_in(dict, SPKI_METADATA_KEY)?,
+            None => Vec::new(),
+        };
+        Ok(self.verify_blobs(data, &blobs))
+    }
+}
+
+impl SpkiVerifier {
+    /// Verifies the blobs `signatures` against `data` with the trusted keys,
+    /// as [`Verifier::verify`] states.
+    fn verify_blobs<B: AsRef<[u8]>>(&self, data: &[u8], signatures: &[B]) -> VerifyOutcome {
         let mut outcome = VerifyOutcome::default();
         let prehash = Prehash::new(data);
         for blob in signatures {
-            let forms = SignatureForms::parse(blob);
+            let forms = SignatureForms::parse(blob.as_ref());
             let info = match self
                 .trusted
                 .iter()
@@ -553,7 +615,7 @@ impl Verifier for SpkiVerifier {
             outcome.valid |= info.valid;
             outcome.signatures.push(info);
         }
-        Ok(outcome)
+        outcome
     }
 }
 

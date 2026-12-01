@@ -43,6 +43,12 @@
 //! [`Repo::generate_static_delta`]. A commit signature that the receive
 //! endpoint makes with a key group, for a pushed commit or a server commit,
 //! carries no chain and no CRL.
+//!
+//! With the features `sign-spki` and `sign-x509`, `spki::X509Trust` holds
+//! X.509 trust anchors, and `spki::SpkiVerifier::with_x509` gives them to a
+//! verifier with an [`X509Check`]. The verifier then trusts the key of a
+//! chain that passes the path check. `load_x509_anchors` reads the anchors
+//! of the system key store.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,14 +61,19 @@ use crate::repo::Repo;
 pub(crate) mod key_group;
 mod signing_key;
 
+/// [`signatures_for`] applies the limit too. The limit applies to each
+/// verification of this crate: a commit, the summary, a static delta, a
+/// pull, and the receive endpoint. It also applies to the search of
+/// [`SigningKey::has_signed`].
+pub use ostrya_sign::MAX_SIGNATURES_PER_ENGINE;
 #[cfg(feature = "sign-x509")]
 pub use ostrya_sign::X509Signer;
 pub use ostrya_sign::{
     DummySigner, DummyVerifier, Ed25519Signer, Ed25519Verifier, MAX_KEY_FILE, MAX_X509_CERTIFICATE,
     MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, MAX_X509_CRL, MAX_X509_CRL_FILE, MAX_X509_CRLS,
     SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome, X509_CHAINS_KEY,
-    X509_CRLS_KEY, X509Attachments, append_signature, append_x509, key_text, read_key_file,
-    read_key_source,
+    X509_CRLS_KEY, X509Attachments, X509Check, append_signature, append_x509, key_text,
+    read_key_file, read_key_source,
 };
 #[doc(hidden)]
 pub use ostrya_sign::{Error, Result};
@@ -198,6 +209,23 @@ impl Repo {
     /// the commit object comes first. After the read, the verifiers run in one
     /// more call on the blocking pool, because a verifier does its work in the
     /// call.
+    ///
+    /// # X.509 chains
+    ///
+    /// An spki verifier with X.509 trust anchors, from
+    /// `SpkiVerifier::with_x509` with the features `sign-spki` and
+    /// `sign-x509`, also reads the chains of the `.commitmeta`. The
+    /// [`SignatureInfo`] of a blob gives the warnings and the detail of the
+    /// check. A library user holds the rule of its boot and deploy paths, and
+    /// verifies with [`X509Check::Existing`]:
+    ///
+    /// - At the boot of an installed deployment, it logs a failed verdict and
+    ///   boots.
+    /// - At a deploy or an upgrade, it refuses a failed verdict.
+    ///
+    /// The existing check gives a warning for an expired certificate and
+    /// passes, so a host keeps the commits that it has. Its verdict does not
+    /// depend on the clock.
     ///
     /// # Errors
     ///
@@ -414,22 +442,6 @@ impl Repo {
     }
 }
 
-/// The number of signature blobs that a verification reads under the
-/// metadata key of one engine in one signature dict.
-///
-/// [`signatures_for`] refuses a dict with more blobs under the key. The
-/// limit applies to each verification of this crate: a commit, the summary,
-/// a static delta, a pull, and the receive endpoint. It also applies to the
-/// search of [`SigningKey::has_signed`]. The time of a verification grows
-/// with the number of blobs, the number of trusted keys, and the size of the
-/// payload, and the party that writes the dict sets the number of blobs.
-///
-/// A GPG blob counts as one blob, also when it holds more than one signature
-/// packet. The GPG verifier of `ostrya-sign` also reads at most 64 signature
-/// packets in all blobs of one verification together, and it refuses more
-/// before it verifies a signature.
-pub const MAX_SIGNATURES_PER_ENGINE: usize = 64;
-
 /// Returns the signature blobs under `metadata_key` in the `a{sv}` dict `dict`.
 ///
 /// `dict` is a signature dict: the detached metadata of a commit, the
@@ -507,42 +519,24 @@ pub(crate) fn capped_signatures<'a>(
     dict: &'a Value,
     metadata_key: &str,
 ) -> crate::Result<Vec<&'a [u8]>> {
-    let Some(value) = dict.dict_get(metadata_key) else {
-        return Ok(Vec::new());
-    };
-    let array = match value.as_variant() {
-        Some((_, inner)) => inner,
-        None => value,
-    };
-    let Some(elements) = array.as_array() else {
-        return Ok(Vec::new());
-    };
-    let blobs: Vec<&[u8]> = elements
-        .iter()
-        .filter_map(Value::as_bytes)
-        .take(MAX_SIGNATURES_PER_ENGINE + 1)
-        .collect();
-    if blobs.len() > MAX_SIGNATURES_PER_ENGINE {
-        return Err(crate::Error::Signature(format!(
-            "the signature dict holds more than {MAX_SIGNATURES_PER_ENGINE} signatures under \
-             '{metadata_key}'"
-        )));
-    }
-    Ok(blobs)
+    Ok(ostrya_sign::signatures_in(dict, metadata_key)?)
 }
 
 /// Verifies `data` with each verifier of `verifiers` against the signature
 /// dict `dict`.
 ///
-/// Each verifier gets `data` and the blobs under its
-/// [`metadata_key`](Verifier::metadata_key) in `dict`, as [`signatures_for`]
-/// reads them. If `dict` is `None`, each verifier gets no blob. The call also
-/// calls a verifier that gets no blob.
+/// Each verifier gets `data` and `dict` in a call to
+/// [`Verifier::verify_metadata`], with no context dict. A verifier reads its
+/// blobs under its [`metadata_key`](Verifier::metadata_key) in `dict`, as
+/// [`signatures_for`] reads them. If `dict` is `None`, each verifier gets no
+/// blob. The call also calls a verifier that gets no blob. An spki verifier
+/// with X.509 trust anchors also reads the X.509 certificate chains of
+/// `dict`, and gives the warnings and the details of its check in each
+/// [`SignatureInfo`].
 ///
-/// The call reads the blobs of all verifiers before the first verifier runs.
-/// If the dict holds more than [`MAX_SIGNATURES_PER_ENGINE`] blobs under the
-/// key of a verifier, the call fails and no verifier runs. The call copies the
-/// blobs of a verifier just before that verifier runs.
+/// The call counts the blobs of all verifiers before the first verifier
+/// runs. If the dict holds more than [`MAX_SIGNATURES_PER_ENGINE`] blobs
+/// under the key of a verifier, the call fails and no verifier runs.
 ///
 /// If at least one verifier reports a valid signature, the outcome is valid.
 /// The outcome holds the [`SignatureInfo`] records of all verifiers, in the
@@ -600,17 +594,14 @@ pub fn verify_all(
     data: &[u8],
     dict: Option<&Value>,
 ) -> crate::Result<VerifyOutcome> {
-    let blobs = verifiers
-        .iter()
-        .map(|verifier| match dict {
-            Some(dict) => capped_signatures(dict, verifier.metadata_key()),
-            None => Ok(Vec::new()),
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
+    if let Some(dict) = dict {
+        for verifier in verifiers {
+            capped_signatures(dict, verifier.metadata_key())?;
+        }
+    }
     let mut outcome = VerifyOutcome::default();
-    for (verifier, blobs) in verifiers.iter().zip(blobs) {
-        let signatures: Vec<Vec<u8>> = blobs.into_iter().map(<[u8]>::to_vec).collect();
-        let result = verifier.verify(data, &signatures)?;
+    for verifier in verifiers {
+        let result = verifier.verify_metadata(data, dict, &[])?;
         outcome.valid |= result.valid;
         if outcome.signatures.is_empty() {
             outcome.signatures = result.signatures;
@@ -779,7 +770,7 @@ const SPKI_METADATA_KEY: &str = "ostree.sign.spki";
 /// The system directories of the key store, in search order.
 ///
 /// The second directory is `<datadir>/ostree`.
-const SYSTEM_KEY_ROOTS: [&str; 2] = ["/etc/ostree", "/usr/share/ostree"];
+pub(crate) const SYSTEM_KEY_ROOTS: [&str; 2] = ["/etc/ostree", "/usr/share/ostree"];
 
 /// Loads the trusted and revoked keys of `sign_type` from the system key store.
 ///
@@ -939,6 +930,21 @@ pub fn load_sign_keys_from(roots: &[&Path], sign_type: &str) -> crate::Result<Si
     Ok(keys)
 }
 
+/// Loads the revoked keys of `sign_type` from the directories `roots`: the
+/// file `revoked.<type>` and the files of `revoked.<type>.d/` of each root,
+/// by the rules of [`load_sign_keys_from`]. The call reads no trusted key.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub(crate) fn load_revoked_keys_from(
+    roots: &[&Path],
+    sign_type: &str,
+) -> crate::Result<Vec<Vec<u8>>> {
+    let mut revoked = Vec::new();
+    for root in roots {
+        collect_keys(root, sign_type, "revoked", &mut revoked)?;
+    }
+    Ok(revoked)
+}
+
 /// Reads the keys of `<root>/<set>.<sign_type>` and of each regular file in
 /// `<root>/<set>.<sign_type>.d/` into `out`.
 fn collect_keys(
@@ -947,26 +953,97 @@ fn collect_keys(
     set: &str,
     out: &mut Vec<Vec<u8>>,
 ) -> crate::Result<()> {
-    let base = format!("{set}.{sign_type}");
-    read_store_file(&root.join(&base), sign_type, out)?;
-    let dir = root.join(format!("{base}.d"));
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            files.push(entry.path());
-        }
-    }
-    files.sort();
-    for file in files {
+    for file in store_files(root, &format!("{set}.{sign_type}"))? {
         read_store_file(&file, sign_type, out)?;
     }
     Ok(())
+}
+
+/// Returns the path `<root>/<base>`, then the path of each regular file in
+/// the directory `<root>/<base>.d/`, in sorted name order. A missing
+/// directory adds no path. The call does not check that `<root>/<base>`
+/// exists.
+fn store_files(root: &Path, base: &str) -> crate::Result<Vec<PathBuf>> {
+    let mut files = vec![root.join(base)];
+    let dir = root.join(format!("{base}.d"));
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    files.extend(found);
+    Ok(files)
+}
+
+/// Loads the X.509 trust anchors of the system key store.
+///
+/// The call gives the directories `/etc/ostree` and `/usr/share/ostree`, in
+/// this order, to [`load_x509_anchors_from`]. That function states the files
+/// that the call reads.
+///
+/// # Errors
+///
+/// The errors of [`load_x509_anchors_from`].
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub fn load_x509_anchors() -> crate::Result<Vec<Vec<u8>>> {
+    let roots: Vec<&Path> = SYSTEM_KEY_ROOTS.iter().map(Path::new).collect();
+    load_x509_anchors_from(&roots)
+}
+
+/// Loads the X.509 trust anchors of the spki engine from the directories
+/// `roots`.
+///
+/// Under each root, in order, the call reads the file `trusted.x509`, then
+/// each regular file in the directory `trusted.x509.d/`, in sorted name
+/// order. It returns the DER of each certificate, in the order of the files.
+/// A missing file or directory is not an error. In the `.d` directory, the
+/// call reads only regular files, and skips a symlink. The call follows a
+/// symlink at `trusted.x509`.
+///
+/// A file holds PEM `CERTIFICATE` blocks, which `spki::x509_certificates`
+/// reads. The key of each certificate is of a key type of the spki engine.
+/// An empty file, or a file of white space only, adds no anchor. The call
+/// reads each file with [`read_key_source`]: only a regular file, and only
+/// up to [`MAX_KEY_FILE`] bytes.
+///
+/// # Errors
+///
+/// - [`Error::Signature`] with the message
+///   `the anchor file '<path>' cannot be opened: <e>` if the open of a file
+///   fails for a reason other than a missing file.
+/// - [`Error::Signature`] if a file cannot be read, is not a regular file, or
+///   is larger than [`MAX_KEY_FILE`].
+/// - [`Error::Signature`] if `spki::x509_certificates` refuses a file. The
+///   message names the file as `the anchor file '<path>'`.
+/// - [`Error::Io`] if a `.d` directory cannot be read, or if it is not a
+///   directory.
+///
+/// [`Error::Signature`]: crate::Error::Signature
+/// [`Error::Io`]: crate::Error::Io
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub fn load_x509_anchors_from(roots: &[&Path]) -> crate::Result<Vec<Vec<u8>>> {
+    let mut anchors = Vec::new();
+    for root in roots {
+        for file in store_files(root, "trusted.x509")? {
+            let subject = format!("the anchor file '{}'", file.display());
+            let Some(bytes) = read_key_file(&file, &subject, MAX_KEY_FILE)? else {
+                continue;
+            };
+            if bytes.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            anchors.extend(ostrya_sign::x509_certificates(&bytes, &subject)?);
+        }
+    }
+    Ok(anchors)
 }
 
 /// Reads the keys of one key file of the store into `out`.
@@ -1062,16 +1139,18 @@ mod tests {
             }
             let signatures = signatures
                 .iter()
-                .map(|blob| SignatureInfo {
-                    valid: self.valid,
-                    fingerprint: Some(format!("{}:{}", self.key, String::from_utf8_lossy(blob))),
-                    ..SignatureInfo::default()
+                .map(|blob| {
+                    let mut info = SignatureInfo::default();
+                    info.valid = self.valid;
+                    info.fingerprint =
+                        Some(format!("{}:{}", self.key, String::from_utf8_lossy(blob)));
+                    info
                 })
                 .collect();
-            Ok(VerifyOutcome {
-                valid: self.valid,
-                signatures,
-            })
+            let mut outcome = VerifyOutcome::default();
+            outcome.valid = self.valid;
+            outcome.signatures = signatures;
+            Ok(outcome)
         }
     }
 

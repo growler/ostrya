@@ -57,16 +57,20 @@ const MAX_SIGNATURE_PACKETS: usize = 64;
 /// selects the thread.
 ///
 /// `rule` gives the clock, and states if the time checks apply.
-pub(super) fn verify_signatures(
+pub(super) fn verify_signatures<B: AsRef<[u8]>>(
     certs: &[SignedPublicKey],
     payload: &[u8],
-    blobs: &[Vec<u8>],
+    blobs: &[B],
     rule: TimeRule,
 ) -> Result<VerifyOutcome> {
     let mut parsed: Vec<Vec<DetachedSignature>> = Vec::with_capacity(blobs.len());
     let mut total = 0;
     for (index, blob) in blobs.iter().enumerate() {
-        let signatures = parse_blob(blob, &blob_subject(index), MAX_SIGNATURE_PACKETS - total)?;
+        let signatures = parse_blob(
+            blob.as_ref(),
+            &blob_subject(index),
+            MAX_SIGNATURE_PACKETS - total,
+        )?;
         total += signatures.len();
         parsed.push(signatures);
     }

@@ -3433,7 +3433,8 @@ inventory is the oracle and the port writes the bytes the tool writes.
 port extensions `-s` (the short form of `--sign-type`), `--verify`,
 `--last-modified`, `--metadata-commit-timestamp`, `--keys-file`, `--keys-dir`,
 `--remote`, `--auth-group=NAME`, `-c/--client-groups`, `--x509-chain=FILE`,
-`--x509-crl=FILE` ("X.509 chains" in "Port extensions"), and a positional
+`--x509-crl=FILE`, `--x509-ca-file=FILE`, `--x509-identity=IDENTITY`,
+`--x509-eku=OID` ("X.509 chains" in "Port extensions"), and a positional
 `KEY_ID...`. Nothing is missing. `--auth-group=NAME` reads the summary of the
 auth item of the client group `NAME` with `-v`, `--raw`,
 `--list-metadata-keys`, and `--print-metadata-key` (`../format-reference.md`,
@@ -4042,7 +4043,9 @@ refusal writes no object.
 `--swap-endianness`, which take the tool's rules (`cli-behavior.md`,
 "CLI output formats", `static-delta`). It also accepts the port extensions
 `--x509-chain=FILE` and `--x509-crl=FILE` ("X.509 chains" in "Port
-extensions"). The byte order starts from the host
+extensions"). `static-delta verify` and `static-delta apply-offline` accept
+the port extensions `--x509-ca-file=FILE`, `--x509-identity=IDENTITY`, and
+`--x509-eku=OID` (the same section). The byte order starts from the host
 order, as in the tool. Only a little-endian host is observed.
 
 `static-delta generate` carries twenty-three differences. Two of them are open.
@@ -5320,8 +5323,9 @@ no delta by default. Ten differences stand:
   refuses the refspec.
 
 `sign` accepts the tool option set except `-d/--delete`, and adds
-`--gpg-homedir`, `--remote`, the `gpg` engine, and `--x509-chain=FILE` and
-`--x509-crl=FILE` ("X.509 chains" in "Port extensions"). The `ostree` 2026.1 build
+`--gpg-homedir`, `--remote`, the `gpg` engine, and `--x509-chain=FILE`,
+`--x509-crl=FILE`, `--x509-ca-file=FILE`, `--x509-identity=IDENTITY`, and
+`--x509-eku=OID` ("X.509 chains" in "Port extensions"). The `ostree` 2026.1 build
 with OpenSSL on the NixOS development host carries `-s spki` in signing and
 `--verify`. A tool build without the features `openssl` and `sign-spki`
 refuses `-s spki` in each with `error: Requested signature type is not
@@ -5464,8 +5468,10 @@ PKCS#8 DER, and each block adds one signature. Twenty-six differences stand.
   alone, and refuses an engine that the config does not turn on with `error:
   signature: remote '<remote>' turns on no <engine> check of its commits`.
   The port refuses `--remote` at exit 1 in these cases:
-  - with a KEY-ID or a `--keys-file`: `error: signature: --remote verifies
-    with the keys of the remote; it takes no KEY-ID and no --keys-file`;
+  - with a KEY-ID, a `--keys-file`, or an option `--x509-ca-file`,
+    `--x509-identity`, or `--x509-eku`: `error: signature: --remote verifies
+    with the keys of the remote; it takes no KEY-ID, no --keys-file, and no
+    --x509-* option`;
   - with a `--keys-dir`: `error: signature: --remote verifies with the keys
     of the remote; it reads no --keys-dir`;
   - without `--verify`: `error: signature: --remote applies to --verify
@@ -6644,6 +6650,68 @@ writes no object and no ref (`cli-behavior.md`, "X.509 chains of the port").
 
 A key group of type `spki` takes `certificate-chain-file` and `crl-file`
 (`ostrya-config(1)`, "Signing key keys"). The tool reads no key group.
+
+```text
+ostrya sign --verify ... [--x509-ca-file=FILE]... [--x509-identity=IDENTITY]... [--x509-eku=OID]
+ostrya summary --verify ... [--x509-ca-file=FILE]... [--x509-identity=IDENTITY]... [--x509-eku=OID]
+ostrya static-delta verify ... [--x509-ca-file=FILE]... [--x509-identity=IDENTITY]... [--x509-eku=OID]
+ostrya static-delta apply-offline ... [--x509-ca-file=FILE]... [--x509-identity=IDENTITY]... [--x509-eku=OID]
+```
+
+The three options check the chains of the spki signatures against X.509
+anchors, with the meaning of the remote keys `verification-spki-ca-file`,
+`verification-spki-identity`, and `verification-spki-eku`
+(`../format-reference.md`, "The path check"). `static-delta apply-offline`
+takes the admission check, and the three other commands take the existing
+check. The tool has no such option, so no matrix cell compares them with the
+tool.
+
+- `--x509-ca-file=FILE` is a key of the spki engine. It takes its engine
+  from the nearest `--sign-type` before it, and it is the key of its own
+  that a `--sign-type=spki` needs. A `--x509-ca-file` before the first
+  `--sign-type`, or after a `--sign-type` other than `spki`, is refused at
+  exit 1 with `error: signature: --x509-ca-file is a key of the spki engine;
+  it follows --sign-type=spki`. It puts the run in the mode of a KEY-ID: the
+  run reads no key directory and refuses a `--keys-dir`. It needs
+  `--x509-identity`, and is refused without it with `error: signature:
+  --x509-ca-file needs --x509-identity: an anchor needs an identity`. FILE
+  is a regular file of at most 1 MiB, with PEM `CERTIFICATE` blocks of the
+  key types of the spki engine, and a message names it as
+  `--x509-ca-file FILE`.
+- In a run with no key, `--x509-identity` makes the run read `trusted.x509`
+  and the files of `trusted.x509.d/` in `/etc/ostree`, `/usr/share/ostree`,
+  and each `--keys-dir`. The spki engine is then found if it has a raw key or
+  an anchor. A run whose directories hold no anchor is refused at exit 1 with
+  `error: signature: --x509-identity needs an anchor: no key directory holds
+  a trusted.x509 anchor`. In a run with a key and no `--x509-ca-file`, the
+  text ends with `a run with a key reads the anchors of --x509-ca-file alone,
+  and it has none`. Without `--x509-identity`, the run reads no anchor.
+- `--x509-eku` with no `--x509-ca-file` and no `--x509-identity` is refused
+  at exit 1 with `error: signature: --x509-eku needs an anchor source:
+  --x509-ca-file or --x509-identity`.
+- In a run with no key, a run with `--sign-type` values that do not select
+  `spki` refuses `--x509-identity` and `--x509-eku` at exit 1 with `error:
+  signature: --x509-identity and --x509-eku are options of the spki engine;
+  no --sign-type selects spki`. The run reads no key directory before the
+  refusal.
+- In `static-delta apply-offline`, `--x509-identity` and `--x509-ca-file`
+  each count as a key source. A signed superblock must then verify. An
+  unsigned superblock applies with no check, as with each other key source.
+- `sign` with no `--verify`, and `summary` with no `--verify`, refuse the
+  three options at exit 1 with `error: signature: --x509-ca-file,
+  --x509-identity, and --x509-eku apply to a verify run alone`. `--remote`
+  refuses them with the text of `--remote` above.
+- A build of `ostrya-cli` without the feature `spki` refuses the three
+  options at exit 1 with `error: unsupported: --x509-ca-file,
+  --x509-identity, and --x509-eku require building ostrya-cli with the
+  'spki' feature`.
+- The reports: `sign --verify` and `summary --verify` write the detail of a
+  signature whose chain fails on the line after `signature N: no public
+  key`, with two leading spaces. `static-delta verify` and `apply-offline`
+  add the details of at most 4 signatures to the failure line, after `: `,
+  joined by `; `, and the failure line names each anchor as
+  `anchor "SUBJECT"` after the raw keys. The verify commands write each
+  warning of the existing check to standard error as `warning: TEXT`.
 
 ### `receive`
 

@@ -21,11 +21,15 @@
 # - leaf-<type>.pub.pem: the PEM PUBLIC KEY of the leaf key.
 # - chain-<type>.pem: the chain of the leaf, the leaf first, then the
 #   intermediate.
+# - leaf-expired.pem, leaf-expired.key.pem, leaf-expired.pub.pem, and
+#   chain-expired.pem: a P-256 leaf in the form of leaf-p256, with the SAN
+#   URI `https://example.org/leaf-expired`, valid from 2000-01-01 to
+#   2001-01-01.
 # - root.crl.pem: a CRL that the root signs, cRLNumber 1, with no entry.
 # - intermediate.crl.pem: a CRL that the intermediate signs, cRLNumber 1,
 #   that revokes the serial 0x7f.
 #
-# Each certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
+# Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
 # keys, so a run cannot give the same bytes again. The fixtures are
 # committed, and the script runs only to replace them.
 
@@ -92,12 +96,14 @@ CNF
 }
 
 # Signs the request `$WORK/<subject>.csr` with the CA `ca` and the extension
-# section `ext`, with the serial `serial`, into `$OUT/<subject>.pem`.
+# section `ext`, with the serial `serial`, into `$OUT/<subject>.pem`. The
+# optional fifth and sixth arguments replace the start date and the end date.
 issue() {
     local ca=$1 subject=$2 ext=$3 serial=$4
+    local start=${5:-$NOT_BEFORE} end=${6:-$NOT_AFTER}
     echo "$serial" >"$WORK/$ca/serial"
     "$O" ca -batch -notext -config "$WORK/$ca.cnf" -extensions "$ext" \
-        -startdate "$NOT_BEFORE" -enddate "$NOT_AFTER" \
+        -startdate "$start" -enddate "$end" \
         -in "$WORK/$subject.csr" -out "$OUT/$subject.pem"
 }
 
@@ -147,6 +153,18 @@ for type in p256 p384 ed25519 rsa; do
     "$O" verify -CAfile "$OUT/root.pem" -untrusted "$OUT/intermediate.pem" \
         -purpose any "$OUT/leaf-$type.pem" >/dev/null || die "leaf-$type does not verify"
 done
+
+# The expired leaf.
+"$O" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 \
+    -pkeyopt ec_param_enc:named_curve -out "$OUT/leaf-expired.key.pem"
+"$O" pkey -in "$OUT/leaf-expired.key.pem" -pubout -out "$OUT/leaf-expired.pub.pem"
+"$O" req -new -key "$OUT/leaf-expired.key.pem" -subj "/CN=ostrya test leaf expired" \
+    -out "$WORK/leaf-expired.csr"
+LEAF_SAN=URI:https://example.org/leaf-expired issue intermediate leaf-expired v3_leaf \
+    "$(printf '%02X' "$serial")" 20000101000000Z 20010101000000Z
+cat "$OUT/leaf-expired.pem" "$OUT/intermediate.pem" >"$OUT/chain-expired.pem"
+"$O" verify -attime 946771200 -CAfile "$OUT/root.pem" -untrusted "$OUT/intermediate.pem" \
+    -purpose any "$OUT/leaf-expired.pem" >/dev/null || die "leaf-expired does not verify"
 
 # The CRLs. The intermediate CRL revokes the serial 0x7f, which no fixture
 # certificate has.

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use ostrya_core::{Checksum, Value};
 
 use crate::error::{Error, Result};
-use crate::verify::{Found, Payload, Policy, PullTrust, examine};
+use crate::verify::{Found, Payload, Policy, PullTrust, examine, with_details};
 
 /// The signature verification of one pull.
 pub(crate) struct Verification {
@@ -151,8 +151,9 @@ impl Verification {
         };
         match examine(engines, superblock, signatures).await? {
             Found::Valid | Found::Nothing => Ok(()),
-            Found::Untrusted => Err(Error::Signature(format!(
-                "static delta {name}: no signature is from a trusted key"
+            Found::Untrusted(details) => Err(Error::Signature(with_details(
+                format!("static delta {name}: no signature is from a trusted key"),
+                &details,
             ))),
         }
     }

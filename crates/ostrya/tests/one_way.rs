@@ -1767,6 +1767,72 @@ fn trust_group_keys_verify_a_stream() {
     );
 }
 
+/// A rule whose keys trust an X.509 anchor admits a commit whose chain
+/// reaches the anchor, and refuses a commit whose leaf certificate is
+/// expired. The refusal names the certificate and the system time.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn x509_keys_of_a_rule_refuse_an_expired_leaf() {
+    use ostrya::sign::{X509Check, append_signature, append_x509};
+    use ostrya::spki::{SpkiVerifier, X509Chain, X509Trust, spki_secret_keys, x509_certificates};
+    use ostrya::{Signer, Verifier};
+
+    let x509 =
+        |name: &str| std::fs::read(common::fixture_root().join("../x509").join(name)).unwrap();
+    let anchors = x509_certificates(&x509("root.pem"), "root").unwrap();
+    let trust = X509Trust::new(anchors, ["*"]).unwrap();
+    let verifier: Arc<dyn Verifier> = Arc::new(
+        SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, X509Check::Admission),
+    );
+    let policy = StreamPolicy {
+        default_rule: StreamRule {
+            verify: ReceiveVerify::Keys(Arc::new(TrustedKeys::new(vec![verifier]).unwrap())),
+            ..StreamRule::default()
+        },
+        ..StreamPolicy::default()
+    };
+    let chain_signed = |commit: &Obj, leaf: &str| -> (Checksum, Vec<u8>) {
+        let signer = spki_secret_keys(x509(&format!("leaf-{leaf}.key.pem")), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&x509(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
+        let mut dict = Value::Array(Vec::new());
+        let blob = block_on(signer.sign(&commit.bytes)).unwrap();
+        append_signature(&mut dict, "ostree.sign.spki", blob).unwrap();
+        append_x509(&mut dict, signer.attachments()).unwrap();
+        let bytes = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict).unwrap();
+        (commit.checksum, bytes)
+    };
+    let target = commit_naming("target", &[]);
+    let objects = with_tree(&[&target]);
+    let updates = [("main", target.checksum)];
+
+    let tmp = TmpDir::new("one-way-x509-expired");
+    let (repo, before) = empty_repo(&tmp, "");
+    let bytes = attachment_stream(&objects, &[chain_signed(&target, "expired")], &updates);
+    match receive(&repo, &policy, &bytes) {
+        Err(Error::Remote(remote::Error::SignatureRequired(m))) => assert!(
+            m.contains(
+                "no sign-api signature is from a trusted key: certificate \
+                 \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; system time "
+            ),
+            "{m}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_nothing_published(&repo, &before);
+
+    let bytes = attachment_stream(&objects, &[chain_signed(&target, "p256")], &updates);
+    receive_piped(&repo, &policy, bytes).unwrap();
+    assert_eq!(
+        block_on(repo.list_refs(None)).unwrap(),
+        [("main".to_owned(), target.checksum)]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The sender.
 // ---------------------------------------------------------------------------

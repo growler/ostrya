@@ -59,6 +59,21 @@ Attach the \%X.509 CRLs of FILE to the spki signatures of the run.
 .IP
 FILE holds PEM \fB\%X509 CRL\fR blocks. Each spki signature of the run carries the CRLs in the \%detached\-metadata key \fB\%ostrya.x509.crls\fR\&. The command does not append a CRL that the array already holds. The option can occur more than once. FILE is a regular file of at most \%1.5 MiB, with CRLs of at most \%1 MiB each, and the array holds at most \%16 CRLs. The command checks no signature of a CRL. It refuses the option in a run with no spki secret key. A build without the spki engine refuses the option. The command refuses the option with \%\-\-verify. This option is an extension of ostrya.
 .TP
+\fB\-\-x509\-ca\-file\fR \fIFILE\fR
+Trust the \%X.509 anchors of FILE for the spki signatures that carry a certificate chain.
+.IP
+FILE holds PEM \fB\%CERTIFICATE\fR blocks. The key of each certificate is of a key type of the spki engine. A signature is valid when its chain in the \%detached\-metadata key \fB\%ostrya.x509.chains\fR reaches an anchor, the leaf certificate holds the EKU of \%\-\-x509\-eku, and an identity of \%\-\-x509\-identity matches a SAN of the leaf certificate. The check time is the \fB\%notBefore\fR of the leaf certificate, and each anchor takes part, an expired anchor too. A certificate of the path that the system clock finds expired or not valid yet gives a warning on standard error. The option is a key of the spki engine: it takes its engine from the nearest \%\-\-sign\-type before it, which must be \fB\%spki\fR, and it puts the run in the mode of a \%KEY\-ID, so the run reads no key directory. The option needs \%\-\-x509\-identity, and can occur more than once. FILE is a regular file of at most \%1 MiB. A build without the spki engine refuses the option. The command refuses the option without \%\-\-verify, and with \%\-\-remote. This option is an extension of ostrya.
+.TP
+\fB\-\-x509\-identity\fR \fIIDENTITY\fR
+An identity that the leaf certificate of an \%X.509 chain matches.
+.IP
+The forms are \fB\%uri:VALUE\fR, \fB\%email:VALUE\fR, and \fB\%dns:VALUE\fR, which match a SAN of the leaf certificate byte for byte, and \fB\%*\fR, which turns the identity check off and is valid alone. The option can occur more than once, and a chain passes when one identity matches. In a run with no key, the option makes the run read the \%X.509 anchors of the key directories, \fB\%trusted.x509\fR and the files of \fB\%trusted.x509.d/\fR, and the command refuses it when no directory holds an anchor, or when the run has \%\-\-sign\-type and no \%\-\-sign\-type selects spki. A build without the spki engine refuses the option. The command refuses the option without \%\-\-verify, and with \%\-\-remote. This option is an extension of ostrya.
+.TP
+\fB\-\-x509\-eku\fR \fIOID\fR
+The EKU that the leaf certificate of an \%X.509 chain holds, an OID in dotted form.
+.IP
+The default is codeSigning, \fB\%1.3.6.1.5.5.7.3.3\fR\&. Each intermediate certificate with an EKU extension also holds it. The command refuses the option with no \%\-\-x509\-ca\-file and no \%\-\-x509\-identity. In a run with no key, the command refuses the option if the run has \%\-\-sign\-type and no \%\-\-sign\-type selects spki. A build without the spki engine refuses the option. The command refuses the option without \%\-\-verify, and with \%\-\-remote. This option is an extension of ostrya.
+.TP
 \fB\-\-remote\fR \fIREMOTE\fR
 Verify with the keys of this remote.
 .IP

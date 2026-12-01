@@ -12398,3 +12398,131 @@ fn the_summary_gives_the_collection_id_of_a_source_with_none() {
         assert!(dst.has_object(ObjectType::Commit, &unlisted).await.unwrap());
     });
 }
+
+/// The X.509 certificate chains of the spki engine: the admission check of a
+/// local pull, and the existing check of `Repo::verify_commit`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+mod x509 {
+    use std::sync::Arc;
+
+    use ostrya::sign::{Verifier, X509Check};
+    use ostrya::spki::{SpkiVerifier, X509Chain, X509Trust, spki_secret_keys, x509_certificates};
+
+    use super::*;
+
+    /// Returns the bytes of the X.509 fixture file `name`.
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(x509_path(name)).unwrap()
+    }
+
+    /// Returns the path of the X.509 fixture file `name`.
+    fn x509_path(name: &str) -> PathBuf {
+        common::fixture_root().join("../x509").join(name)
+    }
+
+    /// Signs `commit` of `repo` with the leaf `leaf` and its chain.
+    async fn sign_with_chain(repo: &Repo, commit: &Checksum, leaf: &str) {
+        let signer = spki_secret_keys(fixture(&format!("leaf-{leaf}.key.pem")), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&fixture(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
+        repo.sign_commit(commit, &signer).await.unwrap();
+    }
+
+    /// Returns the config of a remote that trusts the fixture root for the
+    /// URI of the leaf `leaf`, with no raw key.
+    fn trusting_root(leaf: &str) -> String {
+        format!(
+            "gpg-verify=false\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=uri:https://example.org/leaf-{leaf}\n",
+            x509_path("root.pem").display()
+        )
+    }
+
+    /// A remote with an anchor and no raw key trusts the key of a chain to
+    /// the anchor.
+    #[test]
+    fn a_remote_with_an_anchor_and_no_raw_key_admits_a_chain() {
+        let tmp = TmpDir::new("pull-local-x509-anchor");
+        let base = tmp.path();
+        block_on(async {
+            let (_src_path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+            sign_with_chain(&src, &c2, "p256").await;
+            let dst = dest_with_remote(base, &trusting_root("p256")).await;
+            pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+                .await
+                .unwrap();
+            assert_eq!(
+                dst.resolve_rev("origin:main", true).await.unwrap(),
+                Some(c2)
+            );
+        });
+    }
+
+    /// A local pull with `--remote` refuses a commit whose leaf certificate
+    /// is expired. The refusal names the certificate and the system time,
+    /// and the pull imports nothing. `Repo::verify_commit` with the existing
+    /// check passes the commit with a warning.
+    #[test]
+    fn an_expired_leaf_fails_admission_and_warns_in_the_existing_check() {
+        let tmp = TmpDir::new("pull-local-x509-expired");
+        let base = tmp.path();
+        block_on(async {
+            let (_src_path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+            sign_with_chain(&src, &c2, "expired").await;
+            let dst = dest_with_remote(base, &trusting_root("expired")).await;
+            let err = pull_main_with(&dst, &src, origin_pull(PullVerify::default()))
+                .await
+                .unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.contains(
+                    "no sign-api signature is from a trusted key: certificate \
+                     \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; \
+                     system time "
+                ),
+                "{message}"
+            );
+            assert_nothing_pulled(&dst, &c2).await;
+
+            let anchors = x509_certificates(&fixture("root.pem"), "root").unwrap();
+            let trust = X509Trust::new(anchors, ["uri:https://example.org/leaf-expired"]).unwrap();
+            let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, X509Check::Existing);
+            let verifier: Arc<dyn Verifier> = Arc::new(verifier);
+            let outcome = src.verify_commit(&c2, &[verifier]).await.unwrap();
+            assert!(outcome.valid);
+            let info = &outcome.signatures[0];
+            assert!(info.expired);
+            assert_eq!(info.warnings.len(), 1);
+            assert!(
+                info.warnings[0].starts_with(
+                    "certificate \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z"
+                ),
+                "{:?}",
+                info.warnings
+            );
+        });
+    }
+
+    /// A local pull that names no remote and no trust group checks no spki
+    /// signature, so it imports a commit with an expired leaf.
+    #[test]
+    fn a_local_pull_with_no_remote_checks_no_chain() {
+        let tmp = TmpDir::new("pull-local-x509-no-remote");
+        let base = tmp.path();
+        block_on(async {
+            let (_src_path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+            sign_with_chain(&src, &c2, "expired").await;
+            let dst = dest_with_remote(base, &trusting_root("expired")).await;
+            pull_main_with(&dst, &src, PullOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(dst.resolve_rev("main", true).await.unwrap(), Some(c2));
+        });
+    }
+}

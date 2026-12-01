@@ -77,12 +77,17 @@ pub(super) fn public_key(
     info: &SubjectPublicKeyInfoRef<'_>,
 ) -> std::result::Result<VerifyingKey<Sha256>, Refusal> {
     let der = info.subject_public_key.as_bytes().ok_or(Refusal::Form)?;
+    Ok(VerifyingKey::new(rsa_public_key(der)?))
+}
+
+/// Decodes the `RSAPublicKey` DER `der`, the `subjectPublicKey` of an
+/// `rsaEncryption` SubjectPublicKeyInfo, with the modulus range of the
+/// engine.
+pub(super) fn rsa_public_key(der: &[u8]) -> std::result::Result<RsaPublicKey, Refusal> {
     let key = pkcs1::RsaPublicKey::from_der(der).map_err(|_| Refusal::Form)?;
     check_size(key.modulus.as_bytes())?;
-    let key =
-        RsaPublicKey::new_with_max_size(uint(key.modulus), uint(key.public_exponent), MAX_BITS)
-            .map_err(not_valid)?;
-    Ok(VerifyingKey::new(key))
+    RsaPublicKey::new_with_max_size(uint(key.modulus), uint(key.public_exponent), MAX_BITS)
+        .map_err(not_valid)
 }
 
 /// Decodes a PKCS#1 `RSAPrivateKey` DER. The key has two primes.

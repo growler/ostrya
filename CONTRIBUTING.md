@@ -480,8 +480,10 @@ the new fingerprint.
 ### The X.509 fixtures
 
 `x509/` holds the certificate authority of the tests of the X.509 chains that
-an spki signature carries. The tests do not make certificates. The directory
-holds these files:
+an spki signature carries. The integration tests and the CLI tests make no
+certificate. The unit tests of `ostrya-sign` make their certificates in the
+test, with the validity periods and the extensions that each case needs. The
+directory holds these files:
 
 - `root.pem` and `root.key.pem` -- a self-signed root, ECDSA P-256.
 - `intermediate.pem` and `intermediate.key.pem` -- an intermediate that the
@@ -494,14 +496,19 @@ holds these files:
   `https://example.org/leaf-<type>`.
 - `chain-<type>.pem` -- the chain of the leaf: the leaf, then the
   intermediate.
+- `leaf-expired.pem`, `leaf-expired.key.pem`, `leaf-expired.pub.pem`, and
+  `chain-expired.pem` -- a P-256 leaf in the form of `leaf-p256`, with the URI
+  SAN `https://example.org/leaf-expired`, valid from 2000-01-01 to
+  2001-01-01, and its chain. The tests of the path check use it as an
+  expired leaf.
 - `root.crl.pem` -- a CRL that the root signs, with `cRLNumber` 1 and no
   entry.
 - `intermediate.crl.pem` -- a CRL that the intermediate signs, with
   `cRLNumber` 1, that revokes the serial 0x7f. No fixture certificate has
   that serial.
 
-Each certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
-keys, so the files are committed. Run the script only to replace them. It
+Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes
+new keys, so the files are committed. Run the script only to replace them. It
 needs OpenSSL 3. The `OPENSSL` variable names the `openssl` command:
 
 ```sh
@@ -509,9 +516,14 @@ OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh
 ```
 
 The script stops if `$OPENSSL version` does not start with `OpenSSL 3`, or
-if `openssl` does not verify a leaf or a CRL. The tests are in
-`crates/ostrya/tests/sign_x509.rs`, `crates/ostrya-cli/tests/cli.rs`, and
-`crates/ostrya-cli/tests/s3.rs`.
+if `openssl` does not verify a leaf or a CRL. The tests that read the files
+are in these places:
+
+- the unit tests of `crates/ostrya/src/sign.rs`, `crates/ostrya/src/verify.rs`,
+  and `crates/ostrya/src/verify/trust.rs`;
+- `sign_x509.rs`, `pull_http.rs`, `pull_local.rs`, `media_import.rs`, and
+  `one_way.rs` in `crates/ostrya/tests/`;
+- `cli.rs` and `s3.rs` in `crates/ostrya-cli/tests/`.
 
 ### Fixtures that the tool cannot write
 
@@ -605,6 +617,9 @@ test:
   ownership gate.
 - `OSTRYA_REQUIRE_MOUNT` -- `CAP_SYS_ADMIN` and fs-verity, for the mount
   tests (see "Tests").
+- `OSTRYA_REQUIRE_USERNS` -- `unshare`, a user namespace, a mount
+  namespace, and an overlay mount on `/etc` in them, for the CLI test of the
+  X.509 anchors of the system key store in `/etc/ostree`.
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").
@@ -619,10 +634,10 @@ test:
   summary update, and the pull of the `ostree` command, through the library
   and through the `ostrya` command (see "Tests").
 
-The CI test job sets `OSTRYA_REQUIRE_GNUPG`, `OSTRYA_REQUIRE_MULTIGROUP`, and
-`OSTRYA_REQUIRE_S3`. It installs `rclone` from the release archive of the
-rclone project, because the `rclone` package of the runner has no
-`serve s3`.
+The CI test job sets `OSTRYA_REQUIRE_GNUPG`, `OSTRYA_REQUIRE_MULTIGROUP`,
+`OSTRYA_REQUIRE_S3`, and `OSTRYA_REQUIRE_USERNS`. It installs `rclone` from
+the release archive of the rclone project, because the `rclone` package of
+the runner has no `serve s3`.
 
 ### GPG verification against `gpgv`
 

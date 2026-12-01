@@ -3711,6 +3711,134 @@ replaces the signatures: `commit --add-detached-metadata-string`,
 `.commitmeta` of its source. A summary update writes a new `summary.sig` with
 the signatures and the attachments of its own signers alone.
 
+### The path check
+
+A verifier with X.509 trust anchors reads the chains of a dict, and trusts the
+key of a leaf certificate whose chain passes the path check. A blob that a raw
+key of the verifier verifies is valid with no read of the chains. For each
+other blob, the verifier tries each chain whose leaf key verifies the blob,
+in the order of the array. The leaf key verifies the blob by the rules of
+"spki" in "Signing details". A blob is valid if one of these chains passes.
+
+The verifier reads the chains with these limits, and does not refuse the
+payload for a chain that it ignores:
+
+- A value that is not a variant of type `aaay`, or an array of more than 16
+  chains, makes the verifier ignore each chain.
+- A chain with no certificate, with more than 8 certificates, or with a
+  certificate larger than 16 KiB is ignored.
+- A chain whose leaf certificate is not one strict DER certificate, or whose
+  leaf key is not of a key type of the spki engine, is ignored.
+
+`rustls-webpki` builds the path from the leaf certificate to an anchor,
+through the intermediate certificates of the chain and of the config of the
+verifier. It checks the signature of each certificate, the validity period
+of each certificate below the anchor at the check time, `basicConstraints`,
+and the name constraints. It refuses a certificate with a duplicate
+extension. The certificate signatures of the check:
+
+- ECDSA P-256 and P-384, each with SHA-256 and SHA-384 (`ecdsa-with-SHA256`,
+  `ecdsa-with-SHA384`);
+- RSA PKCS#1 v1.5 with SHA-256, SHA-384, and SHA-512, with `NULL` parameters,
+  and a modulus of 2048 to 16384 bits;
+- Ed25519.
+
+A certificate with another signature algorithm, RSA-PSS too, ends its path.
+The port also applies the rules below. It reads the leaf certificate for
+them before it builds a path. The path build applies the EKU rule to the
+other certificates below the anchor.
+
+- Each certificate below the anchor that has an `extKeyUsage` extension
+  holds the EKU of the verifier. A certificate with no such extension passes.
+  `anyExtendedKeyUsage` is not the EKU. The leaf certificate has an
+  `extKeyUsage` extension that holds the EKU. The default EKU is codeSigning,
+  `1.3.6.1.5.5.7.3.3`.
+- If the leaf certificate has a `keyUsage` extension, it holds
+  `digitalSignature`.
+- An identity of the verifier matches a `subjectAltName` of the leaf
+  certificate: `uri:VALUE` a `uniformResourceIdentifier`, `email:VALUE` an
+  `rfc822Name`, and `dns:VALUE` a `dNSName`. The match compares the bytes,
+  with no case rule. The identity `*` turns the check off.
+
+A key in `revoked.spki` removes each anchor and each intermediate certificate
+of the config that holds it before the path build. A leaf certificate that
+holds such a key fails the check, with the detail `certificate "SUBJECT"
+holds a revoked key`. A certificate of the chain below the leaf certificate
+that holds such a key also fails the check, with the detail `certificate
+"SUBJECT" of the chain of "LEAF" holds a revoked key`, where `LEAF` is the
+subject of the leaf certificate. The port reads the leaf certificate first,
+so a leaf certificate that fails a check gives its own detail.
+
+The operation selects one of two checks:
+
+- Admission: a pull over each transport, a local pull with a remote or a
+  trust group, `media import`, `static-delta apply-offline` with a key source,
+  a push to the receive endpoint, a one-way receive, and `remote fsck` of a
+  bucket repository. The check time is the system clock. Only the anchors
+  that are valid at that time take part. A certificate of the path that is
+  expired or not valid yet fails the check.
+- Existing: `sign --verify`, `static-delta verify`, `summary --verify`, and
+  `Repo::verify_commit` with `X509Check::Existing`. The check time is the
+  `notBefore` of the leaf certificate, and each anchor takes part, an expired
+  anchor too. The check takes first a path with no certificate that the
+  system clock finds expired, and then another path. A certificate of the
+  path that the system clock finds expired or not valid yet gives a warning,
+  and the check passes. The verdict does not depend on the clock.
+
+A blob whose chain fails the check is not valid, with `key_missing` set, and
+its `detail` states the reason of the first chain that fails. If that chain
+fails because a certificate below the leaf certificate holds a revoked key,
+the blob has `revoked` set and not `key_missing`. A certificate
+that the admission check refuses for its validity period is named in the
+form `certificate "SUBJECT" expired at TIME; system time TIME` or
+`certificate "SUBJECT" is not valid before TIME; system time TIME`. `SUBJECT`
+is the subject in the string form of RFC 4514, and each `TIME` has the form
+`YYYY-MM-DDTHH:MM:SSZ`. The port finds the certificate with a second path
+build at the `notBefore` of the leaf certificate with each anchor. The
+refusal of an admission adds the detail of the first 4 blobs that have one,
+in the order of the verifiers and of the blobs:
+`SUBJECT: no sign-api signature is from a trusted key: DETAIL; DETAIL`. The
+delta check of a pull adds them to `static delta NAME: no signature is from a
+trusted key` in the same form.
+
+### The trust of a remote
+
+A remote group takes these keys beside `sign-verify=spki`,
+`verification-spki-key`, and `verification-spki-file`. Each key is a port
+extension:
+
+- `verification-spki-ca-file`: a file of PEM `CERTIFICATE` blocks, the
+  anchors.
+- `verification-spki-intermediates-file`: a file of PEM `CERTIFICATE`
+  blocks, intermediate certificates of the path build.
+- `verification-spki-eku`: the EKU of the leaf certificate, an OID in dotted
+  form.
+- `verification-spki-identity`: a `;` list of identities. `*` is valid as
+  the only item.
+
+The key of each certificate of a file is of a key type of the spki engine,
+and a file holds `CERTIFICATE` blocks alone. Otherwise the port refuses the
+whole file. A file of the config is a regular file of at most 1 MiB, read by
+the rules of the paths of a remote. An anchor source is
+`verification-spki-ca-file` or `verification-spki-identity`. The port
+refuses `verification-spki-ca-file` with no identity, and
+`verification-spki-intermediates-file` or `verification-spki-eku` with no
+anchor source.
+
+A remote that sets `verification-spki-identity` also trusts the anchors of
+the system key store: `trusted.x509` and the regular files of
+`trusted.x509.d/`, in `/etc/ostree` and then `/usr/share/ostree`, with PEM
+`CERTIFICATE` blocks. An empty file adds no anchor. The trust holds one copy
+of a certificate that more than one source gives: the first copy of the
+byte-equal DER. The port refuses a
+remote whose identity has no anchor in any source. A remote without the key
+reads no system anchor, and a trust group reads none. A verify with
+`--remote` reads the system anchors by the same rule, and the system
+`revoked.spki` then applies to the X.509 trust alone. An anchor counts as a
+trusted key of the spki engine, so a remote with an anchor and no raw key
+passes `sign-verify=spki`. A trust group refuses the four keys as unknown
+keys.
+
 ### The `ostree` tool
 
 Observed behavior (`conformance/cli-behavior.md`, "X.509 chains of the

@@ -371,6 +371,74 @@ pub fn x509_crls(text: &[u8], subject: &str) -> Result<Vec<Vec<u8>>> {
     Ok(crls)
 }
 
+/// Reads the certificates of the PEM text of a file of anchors or of
+/// intermediate certificates.
+///
+/// `text` holds PEM `CERTIFICATE` blocks. The function returns the DER of
+/// each certificate, in the order of the file. Each error message names the
+/// file with `subject`. The PEM rules of [`X509Chain::from_pem`] apply. The
+/// file holds no raw DER.
+///
+/// The function decodes each certificate with a strict DER decode, and
+/// decodes its SubjectPublicKeyInfo as [`SpkiVerifier::new`] decodes a key.
+/// So the key of each certificate is of a key type of the engine. The
+/// function checks no signature, no validity period, and no extension.
+/// [`X509Trust::new`](super::X509Trust::new) takes the result as anchors, and
+/// [`X509Trust::with_intermediates`](super::X509Trust::with_intermediates)
+/// as intermediate certificates.
+///
+/// # Errors
+///
+/// [`Error::Signature`] if the function refuses the file. The function
+/// refuses the whole file, also when other blocks of the file are valid:
+///
+/// - The text holds no block, also an empty text. The message is
+///   `<subject> holds no PEM CERTIFICATE block`.
+/// - A block has a label other than `CERTIFICATE`. The message is
+///   `<subject>, line <n>: unexpected label "<label>"`.
+/// - A block has no END line, or another error of the boundary lines. The
+///   message starts with `<subject>, line <n>: `.
+/// - A block does not decode. The message starts with
+///   `<subject>, line <n>: the CERTIFICATE block does not decode: `.
+/// - The body of a block is not an X.509 certificate DER. The message is
+///   `<subject>, line <n>: expected X.509 certificate DER`.
+/// - The engine refuses the key of a certificate, for example for its key
+///   type. The message is `<subject>, line <n>: <reason>`, with the reason
+///   of [`SpkiVerifier::new`], for example `the key type Ed448 is not
+///   supported`.
+pub fn x509_certificates(text: &[u8], subject: &str) -> Result<Vec<Vec<u8>>> {
+    let blocks = labeled_blocks(text, subject, CERTIFICATE_LABEL)?;
+    let mut certificates = Vec::with_capacity(blocks.len());
+    for block in &blocks {
+        let line = block.line;
+        let mut der = block.decode().map_err(|e| {
+            refuse(
+                subject,
+                format!("line {line}: the CERTIFICATE block does not decode: {e}"),
+            )
+        })?;
+        let der = std::mem::take(&mut *der);
+        let certificate = Certificate::from_der(&der).map_err(|_| {
+            refuse(
+                subject,
+                format!("line {line}: expected X.509 certificate DER"),
+            )
+        })?;
+        let info = certificate
+            .tbs_certificate
+            .subject_public_key_info
+            .owned_to_ref();
+        decode_public_key_info(info).map_err(|refusal| {
+            refusal.into_error(
+                &format!("{subject}, line {line}"),
+                "the certificate holds no valid public key",
+            )
+        })?;
+        certificates.push(der);
+    }
+    Ok(certificates)
+}
+
 /// A signer of the spki engine that carries X.509 certificate chains and
 /// CRLs.
 ///
@@ -520,7 +588,7 @@ impl SpkiVerifier {
             let der = key.canonical_der();
             trusted.push(TrustedKey::new(key, &der));
         }
-        Ok(SpkiVerifier { trusted })
+        Ok(SpkiVerifier::of(trusted, Vec::new()))
     }
 }
 

@@ -130,8 +130,10 @@ jobs:
       # A package that declares a `links` key builds and links a native
       # library, and the tree allows two names. `liblzma-sys` is the xz build
       # for the delta paths (`CLAUDE.md`, goal 1). `ring` is an optional
-      # dependency of `rustls-webpki` that no feature turns on, so it sits in
-      # the resolved graph and nothing builds it: `cargo tree --all-features -i
+      # dependency of `rustls-webpki` that no feature turns on. The feature
+      # `alloc` of `rustls-webpki`, which `ostrya-sign` takes for its path
+      # check, names the weak feature `ring?/alloc`. So `ring` sits in the
+      # resolved graph and nothing builds it: `cargo tree --all-features -i
       # ring` prints nothing and `target/debug/build` holds no `ring` artifact.
       # Remove the `ring` entry when the graph stops resolving it. The step
       # reads `.resolve.nodes`, so a package the lock file names and the
@@ -313,6 +315,13 @@ jobs:
       # These steps build that form, and run its tests of the X.509 chains.
       - name: ostrya with the spki and X.509 features compiles
         run: cargo check -p ostrya --no-default-features --features smol,sign-spki,sign-x509
+      # Without `sign-x509`, the policy build of the spki engine refuses an
+      # X.509 anchor source. These steps build that form with no warning, and
+      # run the unit tests of `ostrya` in it.
+      - name: ostrya with the spki feature and without the X.509 feature compiles
+        run: cargo clippy -p ostrya --no-default-features --features smol,sign-spki --all-targets -- -D warnings
+      - name: The ostrya unit tests pass with the spki feature and without the X.509 feature
+        run: cargo test -p ostrya --no-default-features --features smol,sign-spki --lib
       - name: The X.509 chain tests pass with the spki and X.509 features
         run: cargo test -p ostrya --no-default-features --features smol,sign-spki,sign-x509 --test sign_x509
 
@@ -323,6 +332,11 @@ jobs:
         run: cargo clippy -p ostrya-cli --no-default-features --features smol,spki --all-targets -- -D warnings
       - name: ostrya-cli with the gpg feature alone compiles
         run: cargo clippy -p ostrya-cli --no-default-features --features smol,gpg --all-targets -- -D warnings
+      # Without `spki`, `ostrya-cli` refuses the X.509 options of a verify as
+      # unsupported. This step runs the tests of `ostrya-cli` with its default
+      # set without `spki`.
+      - name: The ostrya-cli tests pass without the spki feature
+        run: cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,lzma-static
 
       # The portable crates compile for macOS and Windows as well as Linux.
       # `cargo check` needs the standard library of each target and no linker,
@@ -406,6 +420,16 @@ jobs:
           sudo install -m 0755 "rclone-$version-linux-amd64/rclone" /usr/local/bin/rclone
           rclone version
 
+      # The AppArmor policy of the Ubuntu runner can refuse a user namespace
+      # to a process without privilege. The CLI test of the X.509 anchors of
+      # the system key store makes one with `unshare`, so this step lifts the
+      # restriction where the kernel has it.
+      - name: Allow user namespaces without privilege
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       # The local-pull ownership-gate tests need the process to belong to more
       # than one group. The GPG cases need `gpg` to build their fixtures, and
       # the agreement gate needs `gpgv` as its reference. Each skips itself
@@ -414,13 +438,17 @@ jobs:
       # coverage rather than accepting a silent skip: OSTRYA_REQUIRE_MULTIGROUP
       # and OSTRYA_REQUIRE_GNUPG turn those skips into a failure. The S3 tests
       # need `rclone`, which the step above installs, and OSTRYA_REQUIRE_S3
-      # turns their skip into a failure.
+      # turns their skip into a failure. The CLI test of the X.509 anchors of
+      # the system key store needs a user namespace, a mount namespace, and an
+      # overlay mount in them, and OSTRYA_REQUIRE_USERNS turns its skip into a
+      # failure.
       - name: Test
         run: cargo test --workspace --all-features
         env:
           OSTRYA_REQUIRE_MULTIGROUP: "1"
           OSTRYA_REQUIRE_GNUPG: "1"
           OSTRYA_REQUIRE_S3: "1"
+          OSTRYA_REQUIRE_USERNS: "1"
 
       # A record carrying `evidence:` cites a library test by name, so a rename
       # would void its cells with no signal. This resolves every citation

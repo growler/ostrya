@@ -476,14 +476,12 @@ mod tests {
             if signatures.iter().any(|blob| *blob != self.good) {
                 return Err(ostrya_sign::Error::Signature("refused".into()));
             }
-            let valid = ostrya_sign::SignatureInfo {
-                valid: true,
-                ..Default::default()
-            };
-            Ok(ostrya_sign::VerifyOutcome {
-                valid: true,
-                signatures: vec![valid; signatures.len()],
-            })
+            let mut valid = ostrya_sign::SignatureInfo::default();
+            valid.valid = true;
+            let mut outcome = ostrya_sign::VerifyOutcome::default();
+            outcome.valid = true;
+            outcome.signatures = vec![valid; signatures.len()];
+            Ok(outcome)
         }
     }
 

@@ -23,7 +23,7 @@ use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::sync::Arc;
 
-use ostrya_core::{Value, base64};
+use ostrya_core::{Type, Value, base64};
 
 use crate::config::{KeyPath, Section, SignVerify, io_of, remote, valid_remote_name};
 use crate::error::{Error, Result};
@@ -31,14 +31,18 @@ use crate::pull::PullVerify;
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, Named, Reason, open_named};
 use crate::sign::{
-    Ed25519Verifier, MAX_KEY_FILE, SignKeys, Verifier, capped_signatures, key_text, load_sign_keys,
-    read_key_source,
+    Ed25519Verifier, MAX_KEY_FILE, SYSTEM_KEY_ROOTS, SignKeys, Verifier, X509Check,
+    capped_signatures, key_text, load_sign_keys_from, read_key_source,
 };
 
 pub(crate) mod trust;
 
 /// The detached-metadata key of the dummy engine.
 const DUMMY_METADATA_KEY: &str = "ostree.sign.dummy";
+
+/// The detached-metadata key of the spki engine.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+const SPKI_METADATA_KEY: &str = "ostree.sign.spki";
 
 /// A set of trusted keys and the signature axes that it requires.
 ///
@@ -254,6 +258,15 @@ impl PullTrust {
     ///   remote exists
     /// - the `verification-*` keys
     /// - the system sign-api key store, minus its revoked set
+    /// - the X.509 anchors of the system key store, `trusted.x509` and the
+    ///   files of `trusted.x509.d/`, when the section sets
+    ///   [`verification-spki-identity`](crate::config::remote::VerificationSpkiIdentity)
+    ///
+    /// The spki engine checks the X.509 certificate chains of a signature
+    /// with [`X509Check::Admission`]: the check time is the system clock, and
+    /// an expired certificate refuses the commit. The refusal of a commit
+    /// names the certificate, its date, and the system time. A pull reports
+    /// no warning.
     ///
     /// Each field of `verify` that is set overrides the config key of the
     /// same name (see [`PullVerify`]). If the config has no section for
@@ -478,6 +491,8 @@ impl PullTrust {
             section,
             repo_keyring: true,
             system_keys: true,
+            roots: &SYSTEM_KEY_ROOTS,
+            check: X509Check::Admission,
         };
         let mut cache = Verifiers::default();
         let commit = build_policy(repo, &source, &mut cache, gpg_commit, &sign_commit).await?;
@@ -525,6 +540,16 @@ impl PullTrust {
 /// With a trust group, the commit keys come from the group alone, as in a
 /// pull. The calls read no global GPG trusted directory and no system sign-api
 /// key store. [`PullTrust::from_remote`] also reads these two sources.
+///
+/// The X.509 trust anchors of the system key store are the one system source
+/// that the calls read. A remote that sets
+/// [`verification-spki-identity`](crate::config::remote::VerificationSpkiIdentity)
+/// trusts them, as in a pull, so a verify trusts the anchors that a pull of
+/// the remote trusts. The system revoked set `revoked.spki` then applies to
+/// the anchors, the intermediate certificates, and the leaf certificates,
+/// and to no raw key of the remote. The verifiers check the X.509 chains with
+/// [`X509Check::Existing`], and a pull checks them with
+/// [`X509Check::Admission`].
 ///
 /// A caller can select engines. The call then builds the selected engines
 /// alone, and reads no key source of an engine that it does not select.
@@ -620,6 +645,19 @@ impl RemoteKeys {
         commits: bool,
         engines: Option<&[&str]>,
     ) -> Result<RemoteKeys> {
+        RemoteKeys::read_at(repo, remote, commits, engines, &SYSTEM_KEY_ROOTS).await
+    }
+
+    /// Reads the verifiers as [`read`](RemoteKeys::read) does, with the
+    /// directories `roots` of the system key store in place of
+    /// `/etc/ostree` and `/usr/share/ostree`.
+    async fn read_at(
+        repo: &Repo,
+        remote: &str,
+        commits: bool,
+        engines: Option<&[&str]>,
+        roots: &[&str],
+    ) -> Result<RemoteKeys> {
         if !valid_remote_name(remote) {
             return Err(Error::InvalidInput(format!(
                 "invalid remote name: {remote}"
@@ -658,7 +696,7 @@ impl RemoteKeys {
         }
         let policy = match &group {
             Some((name, group)) if commits => {
-                trust::trust_group_build(repo, name, group, gpg, &sign).await?
+                trust::trust_group_build(repo, name, group, gpg, &sign, X509Check::Existing).await?
             }
             _ => {
                 let source = KeySource::Remote {
@@ -666,6 +704,8 @@ impl RemoteKeys {
                     section: Some(&section),
                     repo_keyring: true,
                     system_keys: false,
+                    roots,
+                    check: X509Check::Existing,
                 };
                 build_policy(repo, &source, &mut Verifiers::default(), gpg, &sign).await?
             }
@@ -995,13 +1035,16 @@ impl<'a> PoolCopy<'a> {
 }
 
 /// The result of the verification of a payload on one axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
     /// One of the verifiers accepted a signature.
     Valid,
     /// The payload carries signatures that the axis reads, and no verifier
-    /// accepted one.
-    Untrusted,
+    /// accepted one. The value holds the
+    /// [`detail`](crate::sign::SignatureInfo::detail) of each blob that has
+    /// one, at most [`MAX_DETAILS`], in the order of the verifiers and of
+    /// the blobs.
+    Untrusted(Vec<String>),
     /// The payload carries no signature that a verifier of the axis reads.
     Nothing,
 }
@@ -1016,8 +1059,13 @@ pub(crate) enum Found {
 ///
 /// The search reads the blobs of each verifier before the verifiers run. The
 /// verifiers that have a blob then run in one call on the blocking pool, in
-/// order, with the payload that they share. The call stops at the first valid
-/// signature. [`Payload`] states when the check copies the payload.
+/// order, with the payload that they share. Each verifier gets the dict in a
+/// call to [`Verifier::verify_metadata`]. The pool job gets a dict with a
+/// copy of the blobs that each verifier reads. If a verifier reads the key of
+/// the spki engine, and the build has the features `sign-spki` and
+/// `sign-x509`, the dict also holds a copy of the X.509 certificate chains
+/// that `ostrya_sign::x509_chains_in` gives. The call stops at the first
+/// valid signature. [`Payload`] states when the check copies the payload.
 ///
 /// If `signatures` holds more than
 /// [`MAX_SIGNATURES_PER_ENGINE`](crate::sign::MAX_SIGNATURES_PER_ENGINE) blobs
@@ -1050,43 +1098,117 @@ async fn examine_pooled(
         .iter()
         .map(|verifier| capped_signatures(dict, verifier.metadata_key()))
         .collect::<Result<Vec<_>>>()?;
-    let jobs: Vec<Job> = verifiers
-        .iter()
-        .zip(capped)
-        .filter(|(_, blobs)| !blobs.is_empty())
-        .map(|(verifier, blobs)| {
-            let blobs = blobs.into_iter().map(<[u8]>::to_vec).collect();
-            (Arc::clone(verifier), blobs)
-        })
-        .collect();
+    let mut jobs: Vec<Arc<dyn Verifier>> = Vec::new();
+    let mut entries: Vec<Value> = Vec::new();
+    for (verifier, blobs) in verifiers.iter().zip(capped) {
+        if blobs.is_empty() {
+            continue;
+        }
+        jobs.push(Arc::clone(verifier));
+        let key = verifier.metadata_key();
+        if !jobs[..jobs.len() - 1]
+            .iter()
+            .any(|job| job.metadata_key() == key)
+        {
+            let blobs = blobs
+                .iter()
+                .map(|blob| Value::Bytes(blob.to_vec()))
+                .collect();
+            let ty = Type::array(Type::array(Type::Byte));
+            entries.push(entry(key, ty, Value::Array(blobs)));
+        }
+    }
     if jobs.is_empty() {
         return Ok(Found::Nothing);
     }
-    let payload = payload.shared();
-    if ostrya_rt::unblock(move || first_valid(&jobs, &payload)).await? {
-        Ok(Found::Valid)
-    } else {
-        Ok(Found::Untrusted)
-    }
-}
-
-/// A verifier of an axis and the blobs that the search reads for it.
-type Job = (Arc<dyn Verifier>, Vec<Vec<u8>>);
-
-/// Runs each verifier of `jobs` over `payload` with its blobs, in order.
-/// Returns `true` at the first valid signature, and the verifiers after it do
-/// not run. Returns the first error of a verifier.
-fn first_valid(jobs: &[Job], payload: &[u8]) -> ostrya_sign::Result<bool> {
-    for (verifier, blobs) in jobs {
-        if verifier.verify(payload, blobs)?.valid {
-            return Ok(true);
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    if jobs
+        .iter()
+        .any(|job| job.metadata_key() == SPKI_METADATA_KEY)
+    {
+        let chains: Vec<Value> = ostrya_sign::x509_chains_in(dict)
+            .into_iter()
+            .map(|chain| {
+                Value::Array(
+                    chain
+                        .into_iter()
+                        .map(|der| Value::Bytes(der.to_vec()))
+                        .collect(),
+                )
+            })
+            .collect();
+        if !chains.is_empty() {
+            let ty = Type::array(Type::array(Type::array(Type::Byte)));
+            entries.push(entry(
+                crate::sign::X509_CHAINS_KEY,
+                ty,
+                Value::Array(chains),
+            ));
         }
     }
-    Ok(false)
+    let dict = Value::Array(entries);
+    let payload = payload.shared();
+    ostrya_rt::unblock(move || first_valid(&jobs, &payload, &dict))
+        .await
+        .map_err(Error::from)
+}
+
+/// The number of details that the refusal of an axis holds at most.
+///
+/// The blobs and the chains are unsigned input, so the cap limits the length
+/// of the refusal.
+pub(crate) const MAX_DETAILS: usize = 4;
+
+/// Returns the dict entry of the key `key` with a variant of the type `ty`
+/// that holds `value`.
+fn entry(key: &str, ty: Type, value: Value) -> Value {
+    Value::Tuple(vec![Value::Str(key.to_owned()), Value::variant(ty, value)])
+}
+
+/// Runs each verifier of `jobs` over `payload` with the dict `dict`, in
+/// order. Returns [`Found::Valid`] at the first valid signature, and the
+/// verifiers after it do not run. Otherwise returns [`Found::Untrusted`] with
+/// the details of the first [`MAX_DETAILS`] blobs that have one. Returns the
+/// first error of a verifier.
+fn first_valid(
+    jobs: &[Arc<dyn Verifier>],
+    payload: &[u8],
+    dict: &Value,
+) -> ostrya_sign::Result<Found> {
+    let mut details = Vec::new();
+    for verifier in jobs {
+        let outcome = verifier.verify_metadata(payload, Some(dict), &[])?;
+        if outcome.valid {
+            return Ok(Found::Valid);
+        }
+        for info in outcome.signatures {
+            if details.len() < MAX_DETAILS
+                && let Some(detail) = info.detail
+            {
+                details.push(detail);
+            }
+        }
+    }
+    Ok(Found::Untrusted(details))
+}
+
+/// Returns the text `head`, with `: ` and the details `details` joined by
+/// `; ` if `details` is not empty.
+pub(crate) fn with_details(head: String, details: &[String]) -> String {
+    if details.is_empty() {
+        head
+    } else {
+        format!("{head}: {}", details.join("; "))
+    }
 }
 
 /// Verifies `payload` on one axis, and refuses it if no key of the axis signed
 /// it or if it carries no signature. The verifiers run on the blocking pool.
+///
+/// The refusal of a payload whose signatures no key accepts holds the
+/// [`detail`](crate::sign::SignatureInfo::detail) of the first
+/// [`MAX_DETAILS`] blobs that have one, in the order of the verifiers and of
+/// the blobs. The check reports no warning.
 async fn check_axis(
     subject: &str,
     axis: &str,
@@ -1096,8 +1218,9 @@ async fn check_axis(
 ) -> Result<()> {
     match examine_pooled(verifiers, payload, signatures).await? {
         Found::Valid => Ok(()),
-        Found::Untrusted => Err(Error::Signature(format!(
-            "{subject}: no {axis} signature is from a trusted key"
+        Found::Untrusted(details) => Err(Error::Signature(with_details(
+            format!("{subject}: no {axis} signature is from a trusted key"),
+            &details,
         ))),
         Found::Nothing => Err(Error::Signature(format!(
             "{subject}: {axis} verification is enabled, but it carries no signature"
@@ -1127,6 +1250,15 @@ pub(crate) enum KeySource<'a> {
         /// the keys of the remote alone, and a GPG axis whose keyrings hold no
         /// certificate is refused.
         system_keys: bool,
+        /// The directories of the system key store: `/etc/ostree` and
+        /// `/usr/share/ostree`, or the directories of a test.
+        roots: &'a [&'a str],
+        /// The check of the X.509 chains of the spki engine.
+        #[cfg_attr(
+            not(all(feature = "sign-spki", feature = "sign-x509")),
+            allow(dead_code)
+        )]
+        check: X509Check,
     },
     /// A trust group, `[ex-ostrya trust "NAME"]`.
     Trust {
@@ -1134,6 +1266,9 @@ pub(crate) enum KeySource<'a> {
         name: &'a str,
         /// The section of the group.
         section: &'a Section<'a, crate::config::trust::Group>,
+        /// The check of the X.509 chains of the spki engine.
+        #[allow(dead_code)]
+        check: X509Check,
     },
 }
 
@@ -1169,6 +1304,90 @@ impl KeySource<'_> {
             KeySource::Trust { .. } => false,
         }
     }
+
+    /// Returns the directories of the system key store.
+    fn roots(&self) -> Vec<String> {
+        match self {
+            KeySource::Remote { roots, .. } => roots.iter().map(|r| (*r).to_owned()).collect(),
+            KeySource::Trust { .. } => SYSTEM_KEY_ROOTS.iter().map(|r| (*r).to_owned()).collect(),
+        }
+    }
+
+    /// Returns the X.509 keys of the spki engine of this source, or `None`
+    /// if the source sets no such key. A trust group sets none.
+    ///
+    /// The call refuses the rules of
+    /// [`Section::check_x509`](crate::config::Section::check_x509) before it
+    /// reads a value.
+    fn x509_source(&self) -> Result<Option<X509Source>> {
+        let KeySource::Remote {
+            name,
+            section: Some(section),
+            check,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        section.check_x509()?;
+        let source = X509Source {
+            remote: (*name).to_owned(),
+            ca_file: section.key_path::<remote::VerificationSpkiCaFile>()?,
+            intermediates_file: section.key_path::<remote::VerificationSpkiIntermediatesFile>()?,
+            eku: section
+                .get::<remote::VerificationSpkiEku>()?
+                .map(|oid| oid.as_str().to_owned()),
+            identities: section
+                .get::<remote::VerificationSpkiIdentity>()?
+                .map(crate::config::X509Identities::into_items),
+            check: *check,
+        };
+        if source.ca_file.is_none() && source.identities.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(source))
+    }
+}
+
+/// The X.509 keys of the spki engine of a remote.
+struct X509Source {
+    /// The name of the remote, which a refusal names.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    remote: String,
+    /// `verification-spki-ca-file`.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    ca_file: Option<KeyPath>,
+    /// `verification-spki-intermediates-file`.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    intermediates_file: Option<KeyPath>,
+    /// `verification-spki-eku`.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    eku: Option<String>,
+    /// The items of `verification-spki-identity`. With the key, the remote
+    /// also trusts the anchors of the system key store.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    identities: Option<Vec<String>>,
+    /// The check of the chains.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    check: X509Check,
 }
 
 /// The verifiers that one policy build makes, each from one read of its key
@@ -1318,6 +1537,7 @@ async fn gpg_verifier(repo: &Repo, source: &KeySource<'_>) -> Result<Arc<dyn Ver
             section,
             repo_keyring,
             system_keys,
+            ..
         } => {
             let keypath = match section {
                 Some(section) => section.gpgkeypath_paths()?,
@@ -1347,7 +1567,7 @@ async fn gpg_verifier(repo: &Repo, source: &KeySource<'_>) -> Result<Arc<dyn Ver
             }
             verifier
         }
-        KeySource::Trust { name, section } => {
+        KeySource::Trust { name, section, .. } => {
             let keypath = section.gpgkeypath_paths()?;
             let key = format!("[ex-ostrya trust \"{name}\"] gpgkeypath");
             let repo = repo.clone();
@@ -1414,6 +1634,16 @@ async fn sign_verifier(
     build_verifier(kind, keys)
 }
 
+/// The keys of one engine: the trusted and the revoked raw keys, and the
+/// X.509 trust of the spki engine with its check.
+struct EngineKeys {
+    /// The raw keys.
+    keys: SignKeys,
+    /// The X.509 trust and its check, if the source sets an anchor source.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    x509: Option<(crate::spki::X509Trust, X509Check)>,
+}
+
 /// Builds the verifier of one engine over the keys of its sources, or returns
 /// `None` if the engine has no key left.
 ///
@@ -1424,15 +1654,23 @@ async fn sign_verifier(
 /// key, and the function returns `None`. A verifier with no key refuses every
 /// commit with an error about the signature of the commit. That error does not
 /// name the cause, the revocation.
-fn build_verifier(kind: Engine, keys: SignKeys) -> Result<Option<Arc<dyn Verifier>>> {
+///
+/// An X.509 trust anchor of the spki engine counts as a key. The revoked set
+/// removes an anchor as it removes a raw key.
+fn build_verifier(kind: Engine, keys: EngineKeys) -> Result<Option<Arc<dyn Verifier>>> {
     Ok(match kind {
         Engine::Ed25519 => {
-            let verifier = Ed25519Verifier::from_sign_keys(keys)?;
+            let verifier = Ed25519Verifier::from_sign_keys(keys.keys)?;
             (!verifier.is_empty()).then(|| Arc::new(verifier) as Arc<dyn Verifier>)
         }
         #[cfg(feature = "sign-spki")]
         Engine::Spki => {
-            let verifier = crate::spki::SpkiVerifier::from_sign_keys(keys)?;
+            let verifier = crate::spki::SpkiVerifier::from_sign_keys(keys.keys)?;
+            #[cfg(feature = "sign-x509")]
+            let verifier = match keys.x509 {
+                Some((trust, check)) => verifier.with_x509(trust, check),
+                None => verifier,
+            };
             (!verifier.is_empty()).then(|| Arc::new(verifier) as Arc<dyn Verifier>)
         }
     })
@@ -1449,17 +1687,136 @@ fn build_verifier(kind: Engine, keys: SignKeys) -> Result<Option<Arc<dyn Verifie
 /// hold an executor thread. A relative path of the key file resolves against
 /// the base that its source and `repo` give, as [`KeyPath::locate`] states.
 ///
+/// For the spki engine of a remote, the X.509 keys of the remote add an
+/// X.509 trust, as [`read_x509`] states.
+///
 /// `None` means that no source holds a key for the engine.
-async fn sign_keys(repo: &Repo, engine: &str, source: &KeySource<'_>) -> Result<Option<SignKeys>> {
+async fn sign_keys(
+    repo: &Repo,
+    engine: &str,
+    source: &KeySource<'_>,
+) -> Result<Option<EngineKeys>> {
     let inline = source.verification_key(engine)?;
     let path = source.verification_file(engine)?;
     let system = source.system_store();
+    let x509 = if engine == "spki" {
+        source.x509_source()?
+    } else {
+        None
+    };
+    let roots = source.roots();
     let engine = engine.to_owned();
     let repo = repo.clone();
-    ostrya_rt::unblock(move || read_sign_keys(&engine, inline, path, Some(&repo), system)).await
+    ostrya_rt::unblock(move || {
+        let roots: Vec<&Path> = roots.iter().map(Path::new).collect();
+        let keys = read_raw_keys(&engine, inline, path, Some(&repo), system, &roots)?;
+        let x509 = x509
+            .map(|x509| read_x509(x509, &repo, &roots, system))
+            .transpose()?;
+        if keys.trusted.is_empty() && x509.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(engine_keys(keys, x509)))
+    })
+    .await
 }
 
-/// Runs the blocking half of [`sign_keys`].
+/// The X.509 trust of [`read_x509`], or nothing in a build with no path
+/// check.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+type ReadTrust = (crate::spki::X509Trust, X509Check);
+/// The X.509 trust of [`read_x509`], or nothing in a build with no path
+/// check.
+#[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+type ReadTrust = std::convert::Infallible;
+
+/// Returns the keys of an engine with the raw keys `keys` and the X.509
+/// trust `x509`.
+fn engine_keys(keys: SignKeys, x509: Option<ReadTrust>) -> EngineKeys {
+    #[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+    let _ = x509;
+    EngineKeys {
+        keys,
+        #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+        x509,
+    }
+}
+
+/// Reads the X.509 trust of the remote that `source` names.
+///
+/// The anchors are the certificates of `verification-spki-ca-file`. With
+/// `verification-spki-identity`, the anchors of the system key store in
+/// `roots` add to them, as [`load_x509_anchors_from`](crate::sign::load_x509_anchors_from)
+/// reads them. The intermediate certificates are the certificates of
+/// `verification-spki-intermediates-file`. Each file of the config is read
+/// with [`read_key_file_at`].
+///
+/// If `system` is `false`, the revoked set `revoked.spki` of the system key
+/// store applies to the X.509 trust alone. If `system` is `true`, the caller
+/// adds the revoked set to the raw keys, and the verifier applies it to both.
+///
+/// # Errors
+///
+/// - [`Error::Unsupported`] in a build with no `sign-x509` feature.
+/// - [`Error::Signature`] if a file cannot be read, if `x509_certificates`
+///   refuses it, or if no source holds an anchor.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn read_x509(source: X509Source, repo: &Repo, roots: &[&Path], system: bool) -> Result<ReadTrust> {
+    let read = |path: KeyPath, what: &str| -> Result<Vec<Vec<u8>>> {
+        let (base, at, shown) = path.locate(Some(repo));
+        let subject = format!("the 'spki' {what} file '{}'", shown.display());
+        let bytes = read_key_file_at(base, &at, &subject)?;
+        Ok(crate::spki::x509_certificates(&bytes, &subject)?)
+    };
+    let mut anchors = match source.ca_file {
+        Some(path) => read(path, "CA")?,
+        None => Vec::new(),
+    };
+    if source.identities.is_some() {
+        anchors.extend(crate::sign::load_x509_anchors_from(roots)?);
+    }
+    let identities = source.identities.unwrap_or_default();
+    if anchors.is_empty() {
+        return Err(Error::Signature(format!(
+            "remote '{}' sets verification-spki-identity, and no anchor source holds an \
+             anchor: verification-spki-ca-file and the trusted.x509 files of the system key \
+             store hold none",
+            source.remote
+        )));
+    }
+    let mut trust = crate::spki::X509Trust::new(anchors, identities)?;
+    if let Some(path) = source.intermediates_file {
+        trust = trust.with_intermediates(read(path, "intermediates")?)?;
+    }
+    if let Some(eku) = &source.eku {
+        trust = trust.with_eku(eku)?;
+    }
+    if !system {
+        trust = trust.with_revoked(crate::sign::load_revoked_keys_from(roots, "spki")?)?;
+    }
+    Ok((trust, source.check))
+}
+
+/// Refuses the X.509 keys of the spki engine in a build with no path check.
+///
+/// The build refuses, so it never passes a commit that it did not verify.
+#[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+fn read_x509(
+    source: X509Source,
+    _repo: &Repo,
+    _roots: &[&Path],
+    _system: bool,
+) -> Result<ReadTrust> {
+    Err(Error::Unsupported(format!(
+        "remote '{}' sets an X.509 trust of the spki engine, which this build has no path \
+         check for; build with the sign-x509 feature",
+        source.remote
+    )))
+}
+
+/// Reads the raw keys of one engine as [`read_raw_keys`] does, with the
+/// directories `/etc/ostree` and `/usr/share/ostree` of the system key
+/// store. `None` means that no key is trusted.
 ///
 /// The function decodes the inline key and reads the key file. If `system` is
 /// `true`, it adds the keys of the system key store.
@@ -1470,6 +1827,7 @@ async fn sign_keys(repo: &Repo, engine: &str, source: &KeySource<'_>) -> Result<
 /// form feed, and CR. For the other engines, the function removes the leading
 /// and trailing white space alone. Then it decodes the key with
 /// `base64::decode`.
+#[cfg(test)]
 fn read_sign_keys(
     engine: &str,
     inline: Option<String>,
@@ -1477,6 +1835,24 @@ fn read_sign_keys(
     repo: Option<&Repo>,
     system: bool,
 ) -> Result<Option<SignKeys>> {
+    let roots: Vec<&Path> = SYSTEM_KEY_ROOTS.iter().map(Path::new).collect();
+    let keys = read_raw_keys(engine, inline, path, repo, system, &roots)?;
+    Ok((!keys.trusted.is_empty()).then_some(keys))
+}
+
+/// Runs the blocking half of [`sign_keys`] for the raw keys: the inline key,
+/// the key file, and, if `system` is `true`, the keys of the system key store
+/// in the directories `roots`. The call returns the keys also when no key is
+/// trusted, so the revoked set of the system key store reaches the X.509
+/// trust. `read_sign_keys` states the decode of the inline key.
+fn read_raw_keys(
+    engine: &str,
+    inline: Option<String>,
+    path: Option<KeyPath>,
+    repo: Option<&Repo>,
+    system: bool,
+    roots: &[&Path],
+) -> Result<SignKeys> {
     let mut keys = SignKeys::default();
     if let Some(mut inline) = inline {
         if engine == "spki" {
@@ -1490,14 +1866,11 @@ fn read_sign_keys(
             .extend(read_verification_file(engine, base, &at, &shown)?);
     }
     if system {
-        let store = load_sign_keys(engine)?;
+        let store = load_sign_keys_from(roots, engine)?;
         keys.trusted.extend(store.trusted);
         keys.revoked.extend(store.revoked);
     }
-    if keys.trusted.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(keys))
+    Ok(keys)
 }
 
 /// Reads the whole key file at `at` relative to `base`, up to
@@ -1608,6 +1981,8 @@ mod tests {
         section: None,
         repo_keyring: true,
         system_keys: true,
+        roots: &SYSTEM_KEY_ROOTS,
+        check: X509Check::Admission,
     };
 
     /// The base64 of a 64-byte ed25519 secret key (seed, then public key).
@@ -1777,6 +2152,156 @@ mod tests {
         assert!(second.threads().is_empty());
     }
 
+    /// A verifier of the key of the spki engine that keeps the dict of its
+    /// call and refuses each blob.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[derive(Default)]
+    struct Keeping {
+        dict: std::sync::Mutex<Option<Value>>,
+    }
+
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    impl Verifier for Keeping {
+        fn metadata_key(&self) -> &str {
+            SPKI_METADATA_KEY
+        }
+
+        fn verify(
+            &self,
+            _data: &[u8],
+            _signatures: &[Vec<u8>],
+        ) -> ostrya_sign::Result<crate::sign::VerifyOutcome> {
+            unreachable!("the check calls verify_metadata")
+        }
+
+        fn verify_metadata(
+            &self,
+            _data: &[u8],
+            metadata: Option<&Value>,
+            _context: &[&Value],
+        ) -> ostrya_sign::Result<crate::sign::VerifyOutcome> {
+            *self.dict.lock().unwrap() = metadata.cloned();
+            Ok(crate::sign::VerifyOutcome::default())
+        }
+    }
+
+    /// The pool job of an axis gets the blobs of its verifiers and the
+    /// chains that `x509_chains_in` gives, in the types of a signature dict.
+    /// A verifier reads the same blobs and chains from it as from the dict
+    /// of the payload.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn the_dict_of_the_pool_job_holds_the_blobs_and_the_chains_it_reads() {
+        use crate::sign::{X509_CHAINS_KEY, append_signature};
+
+        let keeping = Arc::new(Keeping::default());
+        let policy = Policy::from_axes(None, Some(vec![keeping.clone()]));
+        let mut dict = Value::Array(Vec::new());
+        append_signature(&mut dict, SPKI_METADATA_KEY, vec![9; 64]).unwrap();
+        append_signature(&mut dict, SPKI_METADATA_KEY, vec![8; 64]).unwrap();
+        append_signature(&mut dict, "ostree.sign.other", vec![7; 64]).unwrap();
+        let chain = |n: usize| Value::Array(vec![Value::Bytes(vec![1, 2]); n]);
+        let Value::Array(entries) = &mut dict else {
+            unreachable!()
+        };
+        entries.push(Value::Tuple(vec![
+            Value::Str(X509_CHAINS_KEY.into()),
+            Value::variant(
+                Type::array(Type::array(Type::array(Type::Byte))),
+                Value::Array(vec![chain(1), chain(9), chain(2)]),
+            ),
+        ]));
+        let _ = ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict)));
+        let kept = keeping.dict.lock().unwrap().take().unwrap();
+        assert_eq!(
+            ostrya_sign::signatures_in(&kept, SPKI_METADATA_KEY).unwrap(),
+            [&[9; 64][..], &[8; 64][..]]
+        );
+        assert!(kept.dict_get("ostree.sign.other").is_none());
+        let (ty, _) = kept
+            .dict_get(SPKI_METADATA_KEY)
+            .unwrap()
+            .as_variant()
+            .unwrap();
+        assert_eq!(ty.signature(), "aay");
+        let chains = ostrya_sign::x509_chains_in(&kept);
+        assert_eq!(chains.len(), 2);
+        assert_eq!(chains, ostrya_sign::x509_chains_in(&dict));
+    }
+
+    /// A verifier that refuses each blob, with the detail `<key> <n>` for
+    /// the blob `n`.
+    struct Detailing {
+        key: &'static str,
+    }
+
+    impl Verifier for Detailing {
+        fn metadata_key(&self) -> &str {
+            self.key
+        }
+
+        fn verify(
+            &self,
+            _data: &[u8],
+            signatures: &[Vec<u8>],
+        ) -> ostrya_sign::Result<crate::sign::VerifyOutcome> {
+            let mut outcome = crate::sign::VerifyOutcome::default();
+            for n in 0..signatures.len() {
+                let mut info = crate::sign::SignatureInfo::default();
+                info.key_missing = true;
+                info.detail = Some(format!("{} {n}", self.key));
+                outcome.signatures.push(info);
+            }
+            Ok(outcome)
+        }
+    }
+
+    /// The refusal of an axis holds the details of the first 4 blobs that
+    /// have one, across the verifiers of the axis, in order. A refusal with
+    /// no detail keeps its text.
+    #[test]
+    fn the_refusal_of_an_axis_holds_at_most_four_details() {
+        use crate::sign::append_signature;
+
+        let policy = Policy::from_axes(
+            None,
+            Some(vec![
+                Arc::new(Detailing {
+                    key: "ostree.sign.ed25519",
+                }),
+                Arc::new(Detailing {
+                    key: "ostree.sign.spki",
+                }),
+            ]),
+        );
+        let mut dict = Value::Array(Vec::new());
+        for blob in 0..3 {
+            append_signature(&mut dict, "ostree.sign.ed25519", vec![blob]).unwrap();
+            append_signature(&mut dict, "ostree.sign.spki", vec![blob]).unwrap();
+        }
+        let err = ostrya_rt::block_on(policy.check("commit c", PAYLOAD, Some(&dict))).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "signature: commit c: no sign-api signature is from a trusted key: \
+             ostree.sign.ed25519 0; ostree.sign.ed25519 1; ostree.sign.ed25519 2; \
+             ostree.sign.spki 0"
+        );
+        let policy = Policy::from_axes(
+            None,
+            Some(vec![Arc::new(
+                Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<&[u8]>::new())
+                    .unwrap(),
+            )]),
+        );
+        let mut dict = Value::Array(Vec::new());
+        append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
+        let err = ostrya_rt::block_on(policy.check("commit c", PAYLOAD, Some(&dict))).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "signature: commit c: no sign-api signature is from a trusted key"
+        );
+    }
+
     /// An axis whose verifiers find no blob calls no verifier, and the check
     /// refuses the payload as unsigned.
     #[test]
@@ -1889,7 +2414,11 @@ mod tests {
             );
             // There is no remote section. On a host with no key store of its
             // own, the engine has no key at all.
-            if load_sign_keys("ed25519").unwrap().trusted.is_empty() {
+            if crate::sign::load_sign_keys("ed25519")
+                .unwrap()
+                .trusted
+                .is_empty()
+            {
                 assert!(
                     sign_verifier(repo, "ed25519", &NO_SECTION)
                         .await
@@ -1937,7 +2466,9 @@ mod tests {
             revoked: Vec::new(),
         };
         assert!(
-            build_verifier(Engine::Ed25519, held).unwrap().is_some(),
+            build_verifier(Engine::Ed25519, engine_keys(held, None))
+                .unwrap()
+                .is_some(),
             "a key no source revokes builds a verifier"
         );
 
@@ -1946,8 +2477,66 @@ mod tests {
             revoked: vec![key],
         };
         assert!(
-            build_verifier(Engine::Ed25519, revoked).unwrap().is_none(),
+            build_verifier(Engine::Ed25519, engine_keys(revoked, None))
+                .unwrap()
+                .is_none(),
             "the engine's only key is revoked, so the engine has no key"
+        );
+    }
+
+    /// A build without the path check refuses the X.509 keys of the spki
+    /// engine of a remote, before it reads a file, so it never passes a
+    /// commit that it did not check. A build with the path check builds the
+    /// engine from an anchor alone.
+    #[cfg(feature = "sign-spki")]
+    #[test]
+    fn the_x509_keys_of_a_remote_need_the_path_check() {
+        let dir = std::env::temp_dir().join(format!(
+            "ostrya-verify-x509-build-{}-{}",
+            std::process::id(),
+            crate::write::unique()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/x509/root.pem");
+        let config = crate::config::RepoConfig::parse(&format!(
+            "[core]\nrepo_version=1\nmode=archive\n\
+             [remote \"origin\"]\nurl=http://localhost/\nsign-verify=spki\n\
+             verification-spki-ca-file={}\nverification-spki-identity=*\n",
+            ca.display()
+        ))
+        .unwrap();
+        let section = config.section::<remote::Group>("origin");
+        let roots = [dir.to_str().unwrap()];
+        let result = ostrya_rt::block_on(async {
+            let repo = Repo::create(
+                &dir.join("repo"),
+                crate::CreateOptions::new(crate::RepoMode::Archive),
+            )
+            .await
+            .unwrap();
+            let source = KeySource::Remote {
+                name: "origin",
+                section: section.as_ref(),
+                repo_keyring: true,
+                system_keys: true,
+                roots: &roots,
+                check: X509Check::Admission,
+            };
+            let sign = SignVerify::Engines(vec!["spki".to_owned()]);
+            build_policy(&repo, &source, &mut Verifiers::default(), false, &sign)
+                .await
+                .map(|policy| policy.sign_axis().map(<[_]>::len))
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        #[cfg(feature = "sign-x509")]
+        assert_eq!(result.unwrap(), Some(1));
+        #[cfg(not(feature = "sign-x509"))]
+        assert!(
+            matches!(&result, Err(Error::Unsupported(m))
+                if m == "remote 'origin' sets an X.509 trust of the spki engine, which this \
+                         build has no path check for; build with the sign-x509 feature"),
+            "{result:?}"
         );
     }
 
@@ -1994,6 +2583,8 @@ mod tests {
                 section: section.as_ref(),
                 repo_keyring: true,
                 system_keys: true,
+                roots: &SYSTEM_KEY_ROOTS,
+                check: X509Check::Admission,
             };
             build_policy(&repo, &source, &mut cache, false, &sign).await
         });
@@ -2022,6 +2613,8 @@ mod tests {
                 section: section.as_ref(),
                 repo_keyring: true,
                 system_keys: true,
+                roots: &SYSTEM_KEY_ROOTS,
+                check: X509Check::Admission,
             };
             let mut cache = Verifiers::default();
             let first = cache.sign(repo, "ed25519", &source).await.unwrap();
@@ -2104,6 +2697,8 @@ mod tests {
             section: Some(&section),
             repo_keyring: false,
             system_keys: false,
+            roots: &SYSTEM_KEY_ROOTS,
+            check: X509Check::Admission,
         };
         let (absent, present) = with_repo(async |repo| {
             let absent = sign_keys(repo, "ed25519", &source).await;
@@ -2122,7 +2717,7 @@ mod tests {
             absent.err()
         );
         let keys = present.unwrap().expect("the key file holds a key");
-        assert_eq!(keys.trusted, [base64::decode(PUBLIC_B64).unwrap()]);
+        assert_eq!(keys.keys.trusted, [base64::decode(PUBLIC_B64).unwrap()]);
     }
 
     /// `read_verification_file` refuses a key file over the ceiling by its own
@@ -2394,7 +2989,9 @@ mod tests {
             keys.trusted,
             [inline.public_key_der(), in_file.public_key_der()]
         );
-        let verifier = build_verifier(Engine::Spki, keys).unwrap().unwrap();
+        let verifier = build_verifier(Engine::Spki, engine_keys(keys, None))
+            .unwrap()
+            .unwrap();
         for signer in [&inline, &in_file] {
             let signature = ostrya_rt::block_on(signer.sign(PAYLOAD)).unwrap();
             let outcome = verifier.verify(PAYLOAD, &[signature]).unwrap();
@@ -2426,7 +3023,11 @@ mod tests {
                 .unwrap()
                 .expect("the inline key is a key");
             assert_eq!(keys.trusted, std::slice::from_ref(&der));
-            assert!(build_verifier(Engine::Spki, keys).unwrap().is_some());
+            assert!(
+                build_verifier(Engine::Spki, engine_keys(keys, None))
+                    .unwrap()
+                    .is_some()
+            );
         }
 
         let pem = format!("-----BEGIN PUBLIC KEY-----\n{head}\n{tail}\n-----END PUBLIC KEY-----\n");
@@ -2436,7 +3037,7 @@ mod tests {
             let keys = read_sign_keys("spki", Some(base64::encode(&bytes)), None, None, false)
                 .unwrap()
                 .expect("the inline key decodes");
-            match build_verifier(Engine::Spki, keys) {
+            match build_verifier(Engine::Spki, engine_keys(keys, None)) {
                 Err(Error::Signature(m)) => {
                     assert_eq!(m, "spki public key: expected SubjectPublicKeyInfo DER");
                 }
@@ -2467,6 +3068,7 @@ mod tests {
         let source = KeySource::Trust {
             name: "t",
             section: &section,
+            check: X509Check::Admission,
         };
         assert_eq!(
             source.verification_key("ed25519").unwrap().as_deref(),
@@ -2513,6 +3115,8 @@ mod tests {
                 section: None,
                 repo_keyring: false,
                 system_keys: true,
+                roots: &SYSTEM_KEY_ROOTS,
+                check: X509Check::Admission,
             };
             (
                 gpg_verifier(&repo, &without).await.map(|_| ()),

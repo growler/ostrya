@@ -4084,7 +4084,8 @@ first names the attachment. Each write of a commit checks that its
 attachments are complete, so this refusal occurs in a damaged repository, or
 in a repository that the `ostree` command wrote.
 `Repo::push`, `Repo::push_over_stream`, and `Repo::push_to_bucket` give
-`Error::InvalidRelations` for each of these failures.
+`Error::InvalidRelations` for each of these failures. So do
+`Repo::push_onto` and `Repo::push_onto_over_stream`.
 
 With a depth, the push finds each of these failures before it writes a byte
 or sends a request. With no depth, the push finds the failures of the full
@@ -4096,7 +4097,9 @@ lock. The push reads no attachment of a history commit that it does not
 offer, unless that commit is in the full set of attachments of an offered
 commit.
 
-`ostrya push --onto` and `ostrya push-tree` send no attachment.
+`ostrya push --onto` sends the full set of attachments of its local commit
+by these rules, at depth 0, with no ref, and with no history commit
+("Server commit"). `ostrya push-tree` sends no attachment.
 
 The server checks the attachments of the commits that it stages and of the
 new commits, and the attachments below each attachment that it holds
@@ -5203,8 +5206,9 @@ push-tree` ("The commit of `push-tree`"). Each client follows these rules:
   and the metadata of the server commit must fit in one frame of 1 MiB, and
   so must the reply. These checks come before the first `Have`, so a
   refused server commit sends no object.
-- The client offers the objects of the tree and sends the objects that the
-  server lacks. It sends no commit object and no detached metadata.
+- `ostrya push-tree` offers the objects of the tree and sends the objects
+  that the server lacks. It sends no commit object and no detached metadata.
+  `ostrya push --onto` follows the rules below.
 - A host whose hooks take no server commit answers `ref-denied`. The client
   has no fallback to a commit that it builds.
 - The `CommitReply` must hold the branch, then each tag, in order. Each entry
@@ -5222,13 +5226,40 @@ commit holds these fields of the local commit:
   entries under `ostree.sizes` and `ostree.composefs.digest.v0` pass
   unchanged. The server writes the bindings of the namespace of the branch,
   so the client does not check the bindings of the local commit;
+- each entry of field 2, in the stored order;
 - the timestamp of the local commit, or the value of `--timestamp`.
 
-The client sends no parent, no commit object, and no detached metadata. So
-a signature of the local commit does not reach the server, and the server
-signs the new commit with `sign`. The client refuses a local commit that the
-repository marks partial, and a local commit with related objects, before it
-writes a byte.
+The client sends no parent, and no commit object and no `.commitmeta` of
+the local commit. So a signature of the local commit does not reach the
+server, and the server signs the new commit with `sign`. The client sends no
+supplement of the local commit. The client refuses a local commit that the
+repository marks partial before it writes a byte.
+
+The client sends the full set of attachments of the local commit, by the
+rules of "Attachments in a push":
+
+- Under the repository lock and before `Hello`, the client reads the full
+  set from the local repository, one level at a time. It reads the commit
+  objects alone, and each commit one time.
+- The first `Have` round offers the objects of the tree of the local commit
+  and the commit of each attachment of the full set. If the server lacks an
+  attachment, the client walks the tree of each lacking attachment. A second
+  round runs only if these trees hold objects that the first round did not
+  offer, and it offers these objects alone. The client walks no tree of an
+  attachment that the server holds. With an empty field 2, the client runs
+  one round.
+- The client sends the objects that the server lacks: the objects of the
+  tree, and the commit object and the tree objects of each lacking
+  attachment. It sends the `.commitmeta` of each lacking attachment.
+- The client refuses these cases with `Error::InvalidRelations` before it
+  writes a byte: an attachment that the local repository does not hold or
+  marks partial, at each level; an entry with an empty name or with a
+  checksum that is not 32 bytes, in field 2 of the local commit or of an
+  attachment; and two entries of field 2 of the local commit with one name,
+  or entries that are not sorted by name in byte order.
+- If the server holds an attachment and marks it partial, the client sends
+  nothing for it. The server then refuses the server commit with
+  `missing-objects` (check 6).
 
 Observed behavior: a local commit of `ostrya commit --no-xattrs` in a
 repository with a collection id, with a `--bind-ref` of its own, goes to a

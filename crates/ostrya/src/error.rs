@@ -589,6 +589,14 @@ pub enum Error {
     ///   repository does not hold or marks partial. `commit` is the commit
     ///   that holds the entry. For an absent or a partial attachment, it is
     ///   the commit that first names the attachment.
+    /// - `Repo::push_onto` and `Repo::push_onto_over_stream`, for an entry of
+    ///   field 2 with an empty name or with a checksum that is not 32 bytes,
+    ///   in the local commit or in an attachment at each level, and for two
+    ///   entries of field 2 of the local commit with one name or out of order
+    ///   by name. Also for an attachment, at each level, that the local
+    ///   repository does not hold or marks partial. `commit` is the commit
+    ///   that holds the entry. For an absent or a partial attachment, it is
+    ///   the commit that first names the attachment.
     /// - `Repo::receive`, `Repo::receive_selected`, `Repo::receive_stream`,
     ///   `Repo::receive_stream_to_commit`, and `ReceiveService::commit`, for
     ///   an entry of field 2 with an empty name or with a checksum that is not

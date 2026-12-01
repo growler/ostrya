@@ -698,7 +698,8 @@ enum Command {
     /// The push also sends the full set of attachments of each pushed
     /// commit: each attachment that field 2 of the commit names, and each
     /// attachment of such an attachment, at each depth. It sends each with no
-    /// parent and no ref, unless it takes --onto.
+    /// parent and no ref. With --onto, the new commit names the attachments
+    /// of the local commit, and the push sends their full set.
     ///
     /// With no refspec, the command reads the key `push-branches` of the
     /// section of REMOTE, a list of ref patterns. It lists each local ref and
@@ -5023,15 +5024,21 @@ struct PushArgs {
     /// tree, moves BRANCH to it, and creates each --tag at it, in one
     /// transaction. The parent of the new commit is the commit of BRANCH on
     /// the server. The new commit takes the subject, the body, the metadata,
-    /// and the timestamp of the local commit. The push leaves out the local
+    /// the attachments (field 2), and the timestamp of the local commit. The
+    /// push leaves out the local
     /// `ostree.ref-binding` and `ostree.collection-binding`, and the server
     /// writes the bindings of the namespace of BRANCH: the name parts of
     /// BRANCH and of each --tag, and each --bind-ref. The push does not check
     /// the bindings of the local commit.
     ///
-    /// The push sends no parent, no commit object, and no detached metadata,
-    /// so no signature of the local commit reaches the server. The server
-    /// signs the new commit with the keys of its own client group.
+    /// The push sends no parent, and no commit object and no detached
+    /// metadata of the local commit, so no signature of the local commit
+    /// reaches the server. The server signs the new commit with the keys of
+    /// its own client group.
+    ///
+    /// The push sends each attachment of the full set that the server does
+    /// not have: the commit object, the objects of its tree, and its detached
+    /// metadata. It sends no supplement of the local commit.
     ///
     /// The client group needs `c` on BRANCH, and `t` or `w` on each --tag,
     /// each in its namespace. A server whose receive hooks take no server
@@ -5049,8 +5056,8 @@ struct PushArgs {
     /// collection id to its local refs. The push refuses refs of two
     /// namespaces before it sends an object. With --onto, the command takes
     /// exactly one REF, a revision of this repository, and does not split it
-    /// at `:`. The local commit must not be partial, and must have no related
-    /// objects. --onto conflicts with --depth and --force.
+    /// at `:`. The local commit must not be partial. --onto conflicts with
+    /// --depth and --force.
     #[arg(long, value_name = "BRANCH", conflicts_with_all = ["depth", "force"])]
     onto: Option<String>,
     /// Bind the commit of --onto to NAME, and create no ref.

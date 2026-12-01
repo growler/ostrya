@@ -3013,6 +3013,51 @@ mod cli {
             assert!(!dest.join("refs/mirrors/org.example.Os/u").exists());
         }
 
+        /// `push --onto` of a commit with an attachment that has an
+        /// attachment of its own gives a commit with field 2 of the local
+        /// commit, also with `--orphan` on a branch that exists. The server
+        /// holds each attachment with no ref.
+        #[test]
+        fn push_onto_keeps_the_attachments_of_the_local_commit() {
+            let setup = Setup::new("onto-attachments", "archive");
+            let inner = setup.commit("dep/inner", &[("a", "inner\n")], &[]);
+            let inner_arg = format!("--related=boot/inner={inner}");
+            let outer = setup.commit("dep/outer", &[("a", "outer\n")], &[&inner_arg]);
+            let outer_arg = format!("--related=boot/outer={outer}");
+            let main = setup.commit("main", FILES, &[&outer_arg]);
+            let dest = receiver(&setup.base, RepoMode::Archive);
+            client_group(&dest, "wcd:**");
+
+            let first = pushed(&setup.push_to(&dest, &["--onto=main", "main"]));
+            // The local commit has no parent and binds `main` alone, so the
+            // first server commit has the bytes of the local commit.
+            assert_eq!(first, main);
+            let out = setup.push_to(
+                &dest,
+                &["--onto=main", "--orphan", "--timestamp=@1", "main"],
+            );
+            let root = pushed(&out);
+            assert_ne!(first, root);
+            assert_eq!(server_tip(&dest, "main"), Some(root));
+            let repo = format!("--repo={}", dest.display());
+            for commit in [first, root] {
+                assert_eq!(load(&dest, &commit).parent, None, "{commit}");
+                let hex = commit.to_hex();
+                let out = ostrya(
+                    &setup.base.0,
+                    &[&repo, "show", "--print-related", &hex],
+                    &[],
+                );
+                assert!(out.status.success(), "{}", stderr(&out));
+                assert_eq!(stdout(&out), format!("boot/outer {outer}\n"));
+            }
+            for (attachment, branch) in [(outer, "dep/outer"), (inner, "dep/inner")] {
+                assert!(server_has_commit(&dest, &attachment), "{branch}");
+                assert_eq!(server_tip(&dest, branch), None, "{branch}");
+            }
+            tool_fsck(&dest);
+        }
+
         /// Returns `true` if the test process runs with the effective user
         /// id 0. The value is the second field of the `Uid:` line of
         /// `/proc/self/status`.

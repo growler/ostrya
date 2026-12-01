@@ -4537,6 +4537,31 @@ the rules.
   the stream, also though the stream carries the whole tree of the
   attachment. The sender completes such an attachment with an update that
   takes it as a new commit.
+- A server commit of `Repo::push_onto` and `Repo::push_onto_over_stream`
+  keeps field 2 of the local commit. The client sends the full set of
+  attachments of the local commit as a mirror push does, at depth 0 and
+  with no ref, and it sends the `.commitmeta` of each attachment that the
+  server lacks. The server merges that dict with no signature, under
+  `[ex-ostrya] keep-detached-related`. The client resolves the full set
+  under the repository lock before the session opens, and refuses an
+  attachment that the local repository does not hold or marks partial with
+  `Error::InvalidRelations`. The first `Have` round offers the tree of the
+  server commit and the commit of each attachment. A second round offers
+  the objects of the trees of the attachments that the server lacks, which
+  the first round did not offer. It runs only if there is such an object. The
+  client sends no supplement and no `.commitmeta` of the local commit. A
+  server commit has no commit object of the client, and the server signs it
+  with its own keys. The client also refuses two entries of field 2 of the
+  local commit with one name, or entries out of order by name, because the
+  server sorts field 2 and refuses two entries with one name. Field 2 goes
+  in a new member `a(say)` of the `server-commit` value, before the options
+  dict. A key in the options dict was rejected: a server of 0.16.0 ignores
+  a key that it does not know, so it writes a commit with an empty field 2,
+  which has other bytes than the client asked for. With the new member, a
+  server of 0.16.0 refuses a server commit of 0.17.0 with `protocol`. This
+  was accepted because 0.17.0 was not released when the member changed.
+  `ostrya push-tree` has no local commit, so its server commit has an empty
+  field 2, and it takes no option that names attachments.
 - The receiver of a push session and of a one-way stream checks the
   attachments of each commit that it stages, the staged parents of a new
   commit included. It also checks a new commit that it holds with a

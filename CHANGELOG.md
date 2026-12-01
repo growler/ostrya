@@ -288,11 +288,27 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   merges the dict of a staged attachment with no signature, under
   `[ex-ostrya] keep-detached-related`, and drops the dict of a held
   attachment. It signs the server commit alone.
+- `Repo::push_onto` and `Repo::push_onto_over_stream` accept a commit with
+  attachments. The server commit holds field 2 of the local commit. The
+  push sends the full set of attachments as a mirror push does, at depth 0
+  and with no ref. For each attachment that the server lacks, it sends the
+  commit object, the objects of its tree, and the detached metadata. It
+  sends no supplement of the local commit. The push refuses with
+  `Error::InvalidRelations` before the session opens: an attachment that
+  the local repository does not hold or marks partial, a defective entry
+  of field 2, and two entries of field 2 of the local commit with one name
+  or out of order by name.
 - A tuple of 9 members implements `GvType`, `GvEncode`, and `GvDecode` of
   `ostrya-gvariant`, as a tuple of 2 to 8 members does.
 
 ### CLI
 
+- `push --onto` accepts a commit with attachments. The new commit holds
+  field 2 of the local commit, and the push sends each attachment of the
+  full set that the server lacks, with its detached metadata.
+- Breaking: `push --onto` and `push-tree` need `ostrya receive` or `ostrya
+  serve` of 0.17.0 on the server. A server of 0.16.0 refuses the server
+  commit with `protocol`.
 - Breaking: `ostrya commit`, `refs`, `pull`, `pull-local`, and
   `media import` read `[core] auto-update-summary` alone. With
   `commit-update-summary=true` and no `auto-update-summary`, they write no

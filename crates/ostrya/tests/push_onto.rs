@@ -12,19 +12,24 @@
 mod common;
 
 use std::collections::HashSet;
+use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use common::receive::{PIPE_CAP, collections_policy, new_repo, outcomes, pipe, policy_allowing};
-use common::{Counting, TmpDir, mark_partial};
+use common::{Counting, TmpDir, attachment_error, mark_partial, store_with_field2};
+use futures_io::AsyncWrite;
 use futures_lite::future::zip;
+use ostrya::remote::proto::{FrameReader, Message, ObjectRead};
 use ostrya::remote::{self, PushOutcome};
 use ostrya::{
-    Checksum, Commit, CommitModifier, CommitModifierFlags, CommitOptions, Ed25519Signer, Error,
-    MutableTree, ObjectType, PushOntoOptions, ReceivePolicy, ReceiveReport, Ref, Repo, RepoMode,
-    Type, Value,
+    Checksum, Commit, CommitModifier, CommitModifierFlags, CommitOptions, DictBuilder,
+    Ed25519Signer, Error, MutableTree, ObjectName, ObjectType, PushOntoOptions, ReceivePolicy,
+    ReceiveReport, Ref, Repo, RepoMode, Type, Value,
 };
 use ostrya_rt::block_on;
 
@@ -113,17 +118,19 @@ fn commit(repo: &Repo, branch: &str, content: &str, metadata: Value) -> Checksum
         content,
         metadata,
         CommitModifierFlags::empty(),
+        &[],
     )
 }
 
 /// [`commit`] with the modifier flags `flags` added to the flags of
-/// [`commit`].
+/// [`commit`], and with the attachments `attachments` in field 2.
 fn commit_with(
     repo: &Repo,
     branch: &str,
     content: &str,
     metadata: Value,
     flags: CommitModifierFlags,
+    attachments: &[(&str, Checksum)],
 ) -> Checksum {
     let tree = repo
         .path()
@@ -156,7 +163,10 @@ fn commit_with(
                     body: Some("body".into()),
                     timestamp: Some(TIMESTAMP),
                     metadata: Some(metadata),
-                    attachments: Vec::new(),
+                    attachments: attachments
+                        .iter()
+                        .map(|(name, checksum)| ((*name).to_owned(), *checksum))
+                        .collect(),
                 },
                 &root,
             )
@@ -185,9 +195,10 @@ fn has_object(repo: &Repo, ty: ObjectType, checksum: &Checksum) -> bool {
 /// `parent`, the timestamp `timestamp`, the ref binding `bound`, and the
 /// collection binding `collection`.
 ///
-/// The metadata holds the entries of `local` without the bindings, the
-/// composefs digest, and the sizes. Then come the ref binding, the
-/// collection binding, the digest, and the sizes.
+/// Field 2 holds the entries of field 2 of `local`. The metadata holds the
+/// entries of `local` without the bindings, the composefs digest, and the
+/// sizes. Then come the ref binding, the collection binding, the digest, and
+/// the sizes.
 fn expected(
     local: &Commit,
     parent: Option<Checksum>,
@@ -213,7 +224,7 @@ fn expected(
     Commit {
         metadata: Value::Array(metadata),
         parent,
-        related: Vec::new(),
+        related: local.related.clone(),
         subject: local.subject.clone(),
         body: local.body.clone(),
         timestamp,
@@ -294,6 +305,11 @@ fn a_server_commit_takes_the_fields_of_the_local_commit() {
     let local1 = load(&pair.client, &c1);
     let (s1, outcome) = pushed(&pair, onto("main", "srv/main"));
     assert_eq!(s1, expected(&local1, None, TIMESTAMP, &["srv/main"], None));
+    // The bytes of a server commit of a local commit with no attachment.
+    assert_eq!(
+        s1.to_hex(),
+        "7d1cf272889b99e6ed18d623fdd341d2afeb5e8744a3a4b27c95d3ed49d669a1"
+    );
     assert_eq!(outcome.refs[0].old, None);
     assert_eq!(tip(&pair.server, "srv/main"), Some(s1));
     assert_eq!(load(&pair.server, &s1).timestamp, TIMESTAMP);
@@ -321,6 +337,466 @@ fn a_server_commit_takes_the_fields_of_the_local_commit() {
     }
     let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
     assert!(fsck.is_ok(), "{fsck:?}");
+}
+
+/// A detached metadata dict with one property.
+fn detached_dict() -> Value {
+    let mut builder = DictBuilder::new();
+    builder.insert_str("xa.note", "attachment");
+    builder.build()
+}
+
+/// Asserts that `server` holds `commit` with no marker and each object of
+/// its tree.
+fn assert_complete(client: &Repo, server: &Repo, commit: &Checksum) {
+    assert_eq!(
+        block_on(server.commit_state(commit)).unwrap(),
+        ostrya::CommitState::Normal,
+        "{commit}"
+    );
+    for name in block_on(client.traverse_commit(commit, 0)).unwrap() {
+        assert!(
+            block_on(server.has_object(name.ty, &name.checksum)).unwrap(),
+            "{commit}: {name:?}"
+        );
+    }
+}
+
+/// Removes the root dirtree of `commit` from the store of the bare-user
+/// repository `repo`.
+fn remove_root_dirtree(repo: &Repo, commit: &Checksum) {
+    let root = load(repo, commit).root_dirtree;
+    let path = ostrya::loose_path(&root, ObjectType::DirTree, RepoMode::BareUser);
+    std::fs::remove_file(repo.path().join("objects").join(path)).unwrap();
+}
+
+/// Commits `inner` on `dep/inner` of `repo`, `outer` on `dep/outer` with
+/// field 2 `boot/inner` and a detached metadata dict, and `main` with field 2
+/// `boot/outer` and the content `content`. Returns `main`, `outer`, and
+/// `inner`.
+fn attachment_chain(repo: &Repo, content: &str) -> (Checksum, Checksum, Checksum) {
+    let none = Value::Array(Vec::new());
+    let flags = CommitModifierFlags::empty();
+    let inner = commit(repo, "dep/inner", "inner", none.clone());
+    let outer = commit_with(
+        repo,
+        "dep/outer",
+        "outer",
+        none,
+        flags,
+        &[("boot/inner", inner)],
+    );
+    block_on(repo.write_commit_detached_metadata(&outer, Some(&detached_dict()))).unwrap();
+    let main = commit_with(
+        repo,
+        "main",
+        content,
+        local_metadata(),
+        flags,
+        &[("boot/outer", outer)],
+    );
+    (main, outer, inner)
+}
+
+/// A server commit holds field 2 of the local commit. The first push sends
+/// each attachment of the full set, complete and with its detached metadata,
+/// and the server writes no ref for an attachment. A second push onto the
+/// branch, and a push with `orphan`, send no attachment object and walk no
+/// tree of an attachment.
+#[test]
+fn a_server_commit_takes_the_attachments_of_the_local_commit() {
+    let pair = Pair::new("attachments", "", "");
+    let (c1, outer, inner) = attachment_chain(&pair.client, "one");
+    let local1 = load(&pair.client, &c1);
+    let (s1, outcome) = pushed(&pair, onto("main", "srv/main"));
+    assert_eq!(s1, expected(&local1, None, TIMESTAMP, &["srv/main"], None));
+    let server1 = load(&pair.server, &s1);
+    assert_eq!(server1.related, local1.related);
+    assert_eq!(server1.parent, None);
+    assert_eq!(outcome.stats.objects_sent, outcome.stats.objects_total);
+    assert_complete(&pair.client, &pair.server, &outer);
+    assert_complete(&pair.client, &pair.server, &inner);
+    assert_eq!(
+        block_on(pair.server.read_commit_detached_metadata(&outer)).unwrap(),
+        Some(detached_dict())
+    );
+    assert!(!has_object(&pair.server, ObjectType::Commit, &c1));
+    assert!(!has_object(&pair.server, ObjectType::CommitMeta, &c1));
+    assert!(!has_object(&pair.server, ObjectType::CommitMeta, &s1));
+    assert_eq!(
+        block_on(pair.server.list_refs(None)).unwrap(),
+        [("srv/main".to_owned(), s1)]
+    );
+    let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
+    assert!(fsck.is_ok(), "{fsck:?}");
+
+    // The server holds the attachments. The first round offers the commit of
+    // each attachment, and the push walks no tree of an attachment and sends
+    // no attachment object.
+    remove_root_dirtree(&pair.client, &outer);
+    remove_root_dirtree(&pair.client, &inner);
+    let c2 = commit_with(
+        &pair.client,
+        "main",
+        "two",
+        local_metadata(),
+        CommitModifierFlags::empty(),
+        &[("boot/outer", outer)],
+    );
+    let local2 = load(&pair.client, &c2);
+    let (s2, outcome) = pushed(&pair, onto("main", "srv/main"));
+    assert_eq!(
+        s2,
+        expected(&local2, Some(s1), TIMESTAMP, &["srv/main"], None)
+    );
+    assert_eq!(load(&pair.server, &s2).related, local2.related);
+    // The new file and the dirtree of the root are new.
+    assert_eq!(outcome.stats.objects_needed, 2, "{:?}", outcome.stats);
+    assert_eq!(outcome.stats.objects_sent, 2, "{:?}", outcome.stats);
+
+    let (report, client) = push_under(
+        &pair,
+        &policy_allowing(&["cd:**"]),
+        PushOntoOptions {
+            orphan: true,
+            ..onto("main", "srv/main")
+        },
+    );
+    report.unwrap();
+    let outcome = client.unwrap();
+    let orphan = outcome.commit.unwrap();
+    assert_eq!(
+        orphan,
+        expected(&local2, None, TIMESTAMP, &["srv/main"], None)
+    );
+    assert_eq!(load(&pair.server, &orphan).related, local2.related);
+    assert_eq!(outcome.stats.objects_sent, 0, "{:?}", outcome.stats);
+    assert_eq!(tip(&pair.server, "srv/main"), Some(orphan));
+    assert!(!has_object(&pair.server, ObjectType::Commit, &c2));
+    let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
+    assert!(fsck.is_ok(), "{fsck:?}");
+}
+
+/// An attachment that the local repository does not hold or marks partial,
+/// at each level of the full set, and a field 2 with a defective entry,
+/// with two entries of one name, or with entries out of order, are refused
+/// before the push writes a byte.
+#[test]
+fn an_attachment_the_client_cannot_send_is_refused_before_a_byte() {
+    let pair = Pair::new("attachments-refused", "", "");
+    let (c1, outer, inner) = attachment_chain(&pair.client, "one");
+    let marker = |commit: &Checksum| {
+        pair.client
+            .path()
+            .join(format!("state/{commit}.commitpartial"))
+    };
+
+    for (partial, naming, name) in [(outer, c1, "boot/outer"), (inner, outer, "boot/inner")] {
+        mark_partial(&pair.client, &partial);
+        let (e, written) = refused(&pair.client, onto("main", "main"));
+        assert_eq!(
+            attachment_error(e),
+            (
+                Some(naming),
+                format!("attachment {name} names commit {partial}, which is partial")
+            )
+        );
+        assert_eq!(written, 0, "{name}");
+        std::fs::remove_file(marker(&partial)).unwrap();
+    }
+
+    let a = outer.as_bytes().as_slice();
+    let b = inner.as_bytes().as_slice();
+    for (field, reason) in [
+        (vec![("", a)], "entry 0 has an empty name".to_owned()),
+        (
+            vec![("boot/outer", &a[..31])],
+            "entry 0 (boot/outer) has a checksum of 31 bytes, not 32".to_owned(),
+        ),
+        (
+            vec![("boot/a", a), ("boot/a", b)],
+            "two entries have the name boot/a".to_owned(),
+        ),
+        (
+            vec![("boot/b", a), ("boot/a", b)],
+            "entries are not sorted by name: boot/a follows boot/b".to_owned(),
+        ),
+    ] {
+        let local = block_on(store_with_field2(&pair.client, &c1, &field));
+        let (e, written) = refused(&pair.client, onto(&local.to_hex(), "main"));
+        assert_eq!(attachment_error(e), (Some(local), reason.clone()));
+        assert_eq!(written, 0, "{reason}");
+    }
+
+    // A defective entry in field 2 of an attachment names that attachment.
+    for (field, reason) in [
+        (vec![("", b)], "entry 0 has an empty name".to_owned()),
+        (
+            vec![("boot/inner", &b[..31])],
+            "entry 0 (boot/inner) has a checksum of 31 bytes, not 32".to_owned(),
+        ),
+    ] {
+        let defective = block_on(store_with_field2(&pair.client, &outer, &field));
+        let local = block_on(store_with_field2(
+            &pair.client,
+            &c1,
+            &[("boot/outer", defective.as_bytes())],
+        ));
+        let (e, written) = refused(&pair.client, onto(&local.to_hex(), "main"));
+        assert_eq!(attachment_error(e), (Some(defective), reason.clone()));
+        assert_eq!(written, 0, "{reason}");
+    }
+
+    // An attachment at the second level that the local repository does not
+    // hold names the attachment of the first level.
+    let path = ostrya::loose_path(&inner, ObjectType::Commit, RepoMode::BareUser);
+    std::fs::remove_file(pair.client.path().join("objects").join(path)).unwrap();
+    let (e, written) = refused(&pair.client, onto("main", "main"));
+    assert_eq!(
+        attachment_error(e),
+        (
+            Some(outer),
+            format!(
+                "attachment boot/inner names commit {inner}, which the repository does not hold"
+            )
+        )
+    );
+    assert_eq!(written, 0);
+}
+
+/// A writer that passes each byte to `inner` and keeps a copy in `copy`.
+struct Tee<W> {
+    inner: W,
+    copy: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for Tee<W> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let n = std::task::ready!(Pin::new(&mut me.inner).poll_write(cx, buf))?;
+        me.copy.lock().unwrap().extend_from_slice(&buf[..n]);
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_close(cx)
+    }
+}
+
+/// The messages that the client wrote, without the object bytes.
+struct Wire {
+    messages: Vec<Message>,
+}
+
+impl Wire {
+    /// The names of each `Have` round, in order.
+    fn haves(&self) -> Vec<&[ObjectName]> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Have(names) => Some(names.as_slice()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The name of each object that the client sent, in order. A detached
+    /// metadata object has the type `CommitMeta` and the checksum of its
+    /// commit.
+    fn sent(&self) -> Vec<ObjectName> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::ObjectHeader(header) => Some(header.name),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// [`push_under`] under [`policy`] that also reads back the messages that
+/// the client wrote.
+fn push_on_wire(pair: &Pair, opts: PushOntoOptions) -> (Pushed, Wire) {
+    let copy = Arc::new(Mutex::new(Vec::new()));
+    let (client_out, server_in) = pipe(PIPE_CAP);
+    let (server_out, client_in) = pipe(PIPE_CAP);
+    let output = Tee {
+        inner: client_out,
+        copy: Arc::clone(&copy),
+    };
+    let pushed = block_on(zip(
+        pair.server.receive(server_in, server_out, &policy()),
+        pair.client.push_onto_over_stream(client_in, output, opts),
+    ));
+    let bytes = std::mem::take(&mut *copy.lock().unwrap());
+    let messages = block_on(async {
+        let mut reader = FrameReader::new(futures_lite::io::Cursor::new(bytes));
+        let mut messages = Vec::new();
+        let mut buf = vec![0; 64 * 1024];
+        while let Some(message) = reader.read_message().await.unwrap() {
+            if matches!(message, Message::ObjectHeader(_)) {
+                while let ObjectRead::Data(_) = reader.read_object_data(&mut buf).await.unwrap() {}
+            }
+            messages.push(message);
+        }
+        messages
+    });
+    (pushed, Wire { messages })
+}
+
+/// The objects of the tree of `commit` in `repo`, without the commit.
+fn tree_objects(repo: &Repo, commit: &Checksum) -> HashSet<ObjectName> {
+    block_on(repo.traverse_commit(commit, 0))
+        .unwrap()
+        .into_iter()
+        .filter(|name| name.ty != ObjectType::Commit)
+        .collect()
+}
+
+/// A local commit with no attachment gets one `Have` round, which offers the
+/// objects of its tree alone. The push sends no commit object and no
+/// detached metadata.
+#[test]
+fn a_commit_with_no_attachment_gets_one_have_round() {
+    let pair = Pair::new("one-round", "", "");
+    let c1 = commit(&pair.client, "main", "one", local_metadata());
+    let ((report, outcome), wire) = push_on_wire(&pair, onto("main", "srv/main"));
+    report.unwrap();
+    outcome.unwrap();
+    let haves = wire.haves();
+    assert_eq!(haves.len(), 1, "{haves:?}");
+    let offered: HashSet<ObjectName> = haves[0].iter().copied().collect();
+    assert_eq!(offered.len(), haves[0].len(), "{haves:?}");
+    assert_eq!(offered, tree_objects(&pair.client, &c1));
+    let sent = wire.sent();
+    assert!(!sent.is_empty());
+    for name in &sent {
+        assert!(
+            name.ty != ObjectType::Commit && name.ty != ObjectType::CommitMeta,
+            "{name:?}"
+        );
+    }
+}
+
+/// The server holds the attachment `outer` but lacks `inner`, which `outer`
+/// names. The push sends `inner` complete with its detached metadata, in a
+/// second `Have` round, and sends nothing of `outer`.
+#[test]
+fn a_push_sends_an_attachment_below_an_attachment_the_server_holds() {
+    let pair = Pair::new("attachment-below-held", "", "");
+    let (_, outer, inner) = attachment_chain(&pair.client, "one");
+    block_on(
+        pair.client
+            .write_commit_detached_metadata(&inner, Some(&detached_dict())),
+    )
+    .unwrap();
+    let (s1, _) = pushed(&pair, onto("main", "srv/main"));
+    let inner_root = load(&pair.client, &inner).root_dirtree;
+    for (checksum, ty) in [
+        (inner, ObjectType::Commit),
+        (inner, ObjectType::CommitMeta),
+        (inner_root, ObjectType::DirTree),
+    ] {
+        let path = ostrya::loose_path(&checksum, ty, RepoMode::Archive);
+        std::fs::remove_file(pair.server.path().join("objects").join(path)).unwrap();
+    }
+    assert_eq!(
+        block_on(pair.server.commit_state(&outer)).unwrap(),
+        ostrya::CommitState::Normal
+    );
+    remove_root_dirtree(&pair.client, &outer);
+
+    let c2 = commit_with(
+        &pair.client,
+        "main",
+        "two",
+        local_metadata(),
+        CommitModifierFlags::empty(),
+        &[("boot/outer", outer)],
+    );
+    let ((report, outcome), wire) = push_on_wire(&pair, onto("main", "srv/main"));
+    report.unwrap();
+    let s2 = outcome.unwrap().commit.unwrap();
+    assert_eq!(
+        s2,
+        expected(
+            &load(&pair.client, &c2),
+            Some(s1),
+            TIMESTAMP,
+            &["srv/main"],
+            None
+        )
+    );
+    assert_eq!(tip(&pair.server, "srv/main"), Some(s2));
+    assert_complete(&pair.client, &pair.server, &inner);
+    assert_eq!(
+        block_on(pair.server.read_commit_detached_metadata(&inner)).unwrap(),
+        Some(detached_dict())
+    );
+    assert_eq!(wire.haves().len(), 2, "{:?}", wire.haves());
+    assert!(
+        wire.haves()[1].contains(&ObjectName::new(inner_root, ObjectType::DirTree)),
+        "{:?}",
+        wire.haves()
+    );
+    let sent = wire.sent();
+    for name in [
+        ObjectName::new(inner, ObjectType::Commit),
+        ObjectName::new(inner, ObjectType::CommitMeta),
+        ObjectName::new(inner_root, ObjectType::DirTree),
+    ] {
+        assert!(sent.contains(&name), "{name:?}: {sent:?}");
+    }
+    assert!(
+        sent.iter()
+            .all(|name| name.checksum != outer && name.checksum != c2),
+        "{sent:?}"
+    );
+    let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
+    assert!(fsck.is_ok(), "{fsck:?}");
+}
+
+/// An attachment that the server holds and marks partial gets no object
+/// from the push, and the server refuses the server commit with
+/// `missing-objects`. The branch does not move.
+#[test]
+fn an_attachment_the_server_holds_partial_refuses_the_push() {
+    let pair = Pair::new("attachment-server-partial", "", "");
+    let (_, outer, _) = attachment_chain(&pair.client, "one");
+    let (s1, _) = pushed(&pair, onto("main", "srv/main"));
+    mark_partial(&pair.server, &outer);
+    commit_with(
+        &pair.client,
+        "main",
+        "two",
+        local_metadata(),
+        CommitModifierFlags::empty(),
+        &[("boot/outer", outer)],
+    );
+    let (report, outcome) = push_under(&pair, &policy(), onto("main", "srv/main"));
+    match report {
+        Err(Error::Remote(e)) => {
+            assert_eq!(e.code(), Some(remote::ErrorCode::MissingObjects), "{e}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    match outcome {
+        Err(Error::Remote(remote::Error::MissingObjects { message, missing })) => {
+            assert!(missing.is_empty(), "{missing:?}");
+            assert!(message.contains("partial"), "{message}");
+            assert!(message.contains(&outer.to_string()), "{message}");
+        }
+        other => panic!("expected missing-objects, got {other:?}"),
+    }
+    assert_eq!(tip(&pair.server, "srv/main"), Some(s1));
 }
 
 /// Tags and bound names join the ref binding, the timestamp option replaces
@@ -509,6 +985,7 @@ fn the_metadata_entries_of_a_server_commit_are_the_bytes_of_the_local_object() {
         "one",
         metadata,
         CommitModifierFlags::GENERATE_SIZES,
+        &[],
     );
     let (server, _) = pushed(&pair, onto("main", "srv/main"));
 
@@ -679,25 +1156,21 @@ fn a_bad_name_or_a_bad_local_commit_is_refused_before_a_byte() {
     assert!(invalid_input(&e).contains("partial"), "{e:?}");
     assert_eq!(written, 0);
 
-    // A commit with related objects.
-    let local = load(&pair.client, &c1);
-    let bytes = Commit {
-        related: vec![("related".into(), vec![0x11; 32])],
-        ..local
-    }
-    .serialize()
-    .unwrap();
-    let related = block_on(async {
-        let txn = pair.client.transaction().await.unwrap();
-        let checksum = txn
-            .write_metadata(ObjectType::Commit, None, &bytes)
-            .await
-            .unwrap();
-        txn.commit().await.unwrap();
-        checksum
-    });
+    // A commit with an attachment that the local repository does not hold.
+    let absent = Checksum::from_bytes([0x11; 32]);
+    let related = block_on(store_with_field2(
+        &pair.client,
+        &c1,
+        &[("related", absent.as_bytes())],
+    ));
     let (e, written) = refused(&pair.client, onto(&related.to_hex(), "main"));
-    assert!(invalid_input(&e).contains("related objects"), "{e:?}");
+    assert_eq!(
+        attachment_error(e),
+        (
+            Some(related),
+            format!("attachment related names commit {absent}, which the repository does not hold")
+        )
+    );
     assert_eq!(written, 0);
 }
 

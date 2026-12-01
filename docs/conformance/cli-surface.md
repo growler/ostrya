@@ -6899,13 +6899,17 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
   server then makes a new commit over the tree, moves `BRANCH` to it, and
   creates each `--tag` at it, in one transaction. The parent is the commit
   of `BRANCH` on the server, or none when the server does not hold
-  `BRANCH`. The new commit takes the subject, the body, the metadata, and
-  the timestamp of the local commit. The push drops the local
-  `ostree.ref-binding` and `ostree.collection-binding`, and the server
+  `BRANCH`. The new commit takes the subject, the body, the metadata, the
+  field 2 entries, and the timestamp of the local commit. The push drops the
+  local `ostree.ref-binding` and `ostree.collection-binding`, and the server
   writes the bindings of the namespace of `BRANCH`. The push does not check
-  the bindings of the local commit. The push sends no parent, no commit
-  object, and no detached metadata, so the server signs the new commit with
-  the keys of the client group.
+  the bindings of the local commit. The push sends no parent, and no commit
+  object and no detached metadata of the local commit, so the server signs
+  the new commit with the keys of the client group. The push sends the full
+  set of attachments of the local commit, at depth 0 and with no ref. For
+  each attachment that the server does not hold, it sends the commit
+  object, the objects of its tree, and its detached metadata. It sends no
+  supplement.
 - Under `--onto`:
   - The command takes exactly one `REF`, a revision of the local
     repository, and does not split it at `:`. A second operand is refused
@@ -6946,9 +6950,13 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
     refused with `error: Invalid refspec NAME` after `REMOTE` resolves and
     before the ssh client starts or the first HTTP request. So is a bound
     name that the ref-name rule refuses or that holds `:`.
-  - A local commit that the repository marks partial, and a local commit
-    with related objects, are refused with `error: invalid input: ...` at
-    the same step.
+  - A local commit that the repository marks partial is refused with
+    `error: invalid input: ...` at the same step. At the same step, the push
+    refuses with `error: related commits in field 2 ...`: a field 2 entry
+    of the local commit or of an attachment with an empty name or with a
+    checksum that is not 32 bytes, two field 2 entries of the local commit
+    with one name or out of order by name, and an attachment of the full set
+    that the local repository does not hold or marks partial.
   - A `BRANCH` or a tag `@OWN:NAME`, where `OWN` is the collection id of the
     server and `NAME` is 64 lowercase hex characters, is refused with
     `error: invalid input: branch '@OWN:NAME' is 64 hex characters, which a

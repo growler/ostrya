@@ -1,19 +1,19 @@
 //! The server commit of a local commit: the checks before the session opens,
-//! the tree walk, one `Have` round, and the `ServerCommit`.
+//! the tree walk, the `Have` rounds, and the `ServerCommit`.
 
 use std::collections::HashSet;
 
 use futures_io::{AsyncRead, AsyncWrite};
-use ostrya_core::{Checksum, Commit, ObjectName, ObjectType, Ref};
+use ostrya_core::{Checksum, Commit, CommitLink, ObjectName, ObjectType, Ref};
 
 use super::invalid;
-use super::negotiate::{check_tag_names, collection_id_refusal};
+use super::negotiate::{Commits, Local, check_tag_names, collection_id_refusal, link_of};
 use super::refspec::in_collection;
 use super::source::RepoSource;
 use crate::error::{Error, Result};
 use crate::lock::{LockGuard, LockKind};
 use crate::read::CommitState;
-use crate::related::RelatedRule;
+use crate::related::{self, RelatedRule};
 use crate::remote::proto::ServerCommit;
 use crate::remote::{
     Compression, Endpoint, PushOutcome, PushProgress, PushSession, SessionOptions,
@@ -34,6 +34,10 @@ const BINDING_KEYS: [&str; 2] = ["ostree.ref-binding", "ostree.collection-bindin
 pub struct PushOntoOptions {
     /// The revision of the local commit, as
     /// [`resolve_rev`](Repo::resolve_rev) reads it.
+    ///
+    /// The push also sends the full set of attachments of the commit, as
+    /// [`push_onto_over_stream`](Repo::push_onto_over_stream) states in
+    /// "Attachments".
     pub rev: String,
     /// The branch of the server that the server moves to the new commit: a
     /// local ref `NAME`, or a ref `@ID:NAME` of the collection `ID`.
@@ -101,6 +105,9 @@ struct Onto {
     refs: Vec<String>,
     /// The server commit, with the fields of the local commit.
     commit: ServerCommit,
+    /// The full set of attachments of the local commit, each with the link
+    /// of its commit, in the order of [`Commits::full_set`].
+    attachments: Vec<(Checksum, CommitLink)>,
 }
 
 /// Methods that make a server commit from a local commit.
@@ -165,21 +172,55 @@ impl Repo {
     /// holds it until the push sent the objects that the server lacks.
     /// `Commit` reads no local object. The push resolves
     /// [`rev`](PushOntoOptions::rev) and reads its commit. The commit must not
-    /// be partial, and its related objects must be empty.
+    /// be partial. Then the push reads the full set of attachments of the
+    /// commit, as "Attachments" states.
     ///
     /// The server commit holds these fields of the local commit: the root
-    /// dirtree, the root dirmeta, the subject, the body, and the metadata
-    /// entries in order. The push leaves out each entry under
-    /// `ostree.ref-binding` and `ostree.collection-binding`, because the
-    /// server writes the bindings of its namespace. The entries under
-    /// `ostree.sizes` and `ostree.composefs.digest.v0` pass unchanged. The
-    /// timestamp is [`timestamp`](PushOntoOptions::timestamp), else the
-    /// timestamp of the local commit.
+    /// dirtree, the root dirmeta, the subject, the body, the metadata entries
+    /// in order, and the entries of field 2 in the stored order. The push
+    /// leaves out each metadata entry under `ostree.ref-binding` and
+    /// `ostree.collection-binding`, because the server writes the bindings of
+    /// its namespace. The entries under `ostree.sizes` and
+    /// `ostree.composefs.digest.v0` pass unchanged. The timestamp is
+    /// [`timestamp`](PushOntoOptions::timestamp), else the timestamp of the
+    /// local commit.
     ///
-    /// The push sends no parent, no commit object, and no detached metadata,
-    /// so a signature of the local commit does not reach the server. The
-    /// server takes the tip of the branch as the parent and signs the commit
-    /// with its own keys.
+    /// The push sends no parent, and no commit object and no detached
+    /// metadata of the local commit, so a signature of the local commit does
+    /// not reach the server. The server takes the tip of the branch as the
+    /// parent and signs the commit with its own keys.
+    ///
+    /// # Attachments
+    ///
+    /// Field 2 of the local commit names its attachments. The full set is
+    /// each attachment of the commit, and each attachment of an attachment of
+    /// the full set, at each depth. The push sends the full set as
+    /// [`push`](Repo::push) sends the full set of a source commit:
+    ///
+    /// - Under the lock and before the session opens, the push reads the full
+    ///   set from the local repository, one level at a time, until a level
+    ///   has no new attachment. It reads the commit objects alone, and each
+    ///   commit one time.
+    /// - The push sends each attachment at depth 0 and sets no ref for it.
+    /// - For an attachment that the server lacks, the push sends the commit
+    ///   object, the objects of its tree, and its detached metadata. For an
+    ///   attachment that the server holds, it sends nothing and walks no
+    ///   tree.
+    /// - The push does not send a supplement: a commit that the detached
+    ///   metadata key `ostrya.related` names. The key goes with the detached
+    ///   metadata of its attachment.
+    ///
+    /// These cases refuse the push before it writes a byte:
+    ///
+    /// - An entry of field 2 of the local commit, or of an attachment at each
+    ///   level, has an empty name or a checksum that is not 32 bytes.
+    /// - Two entries of field 2 of the local commit have one name, or the
+    ///   entries are not sorted by name in byte order.
+    /// - The local repository does not hold an attachment, or marks it
+    ///   partial, at each level.
+    ///
+    /// If the server holds an attachment and marks it partial, the push sends
+    /// nothing for it, and the server refuses the server commit.
     ///
     /// # Session
     ///
@@ -196,9 +237,14 @@ impl Repo {
     /// The push does not check the bindings of the local commit. The server
     /// writes the bindings of the namespace of the branch.
     ///
-    /// The push walks the tree of the commit and offers each of its objects
-    /// in one round of `Have`. It sends the objects that the server lacks,
-    /// and then the server commit. [`PushOutcome::commit`] holds the commit
+    /// The push walks the tree of the commit. The first round of `Have`
+    /// offers each object of the tree and the commit of each attachment of
+    /// the full set. If the server lacks an attachment, the push walks the
+    /// tree of each lacking attachment. A second round runs only if these
+    /// trees hold objects that the first round did not offer, and it offers
+    /// these objects alone. A commit with no attachment gets one round. The push sends the objects that the server
+    /// lacks and the detached metadata of each lacking attachment, and then
+    /// the server commit. [`PushOutcome::commit`] holds the commit
     /// that the server wrote, and [`PushOutcome::refs`] holds the outcome of
     /// the branch, then of each tag.
     ///
@@ -224,13 +270,26 @@ impl Repo {
     ///   [`Error::NoParentCommit`], or another error of
     ///   [`resolve_rev`](Repo::resolve_rev) if `rev` does not resolve.
     /// - [`Error::Remote`] with [`InvalidInput`](crate::remote::Error::InvalidInput)
-    ///   if the local repository marks the commit partial, or if the commit
-    ///   has related objects.
+    ///   if the local repository marks the commit partial.
+    /// - [`Error::InvalidRelations`] if an entry of field 2 of the commit or
+    ///   of an attachment has an empty name or a checksum that is not 32
+    ///   bytes, if two entries of field 2 of the commit have one name or are
+    ///   not sorted by name, or if the local repository lacks an attachment
+    ///   of the full set or marks it partial.
     /// - [`Error::ObjectNotFound`] if the local repository lacks the commit,
-    ///   or a dirtree or a dirmeta of its tree.
+    ///   or a dirtree or a dirmeta of its tree. The same error is given for a
+    ///   dirtree or a dirmeta of the tree of an attachment that the server
+    ///   lacks. The push finds that case after `HelloReply`, and ends the
+    ///   session with `Abort`.
     /// - [`Error::LockTimeout`] if the wait for the lock passes
     ///   `[core] lock-timeout-secs`.
-    /// - [`Error::Core`] if a commit or a dirtree object does not parse.
+    /// - [`Error::Core`] if a commit or a dirtree object does not parse. For
+    ///   the commit object of an attachment, the push decodes the tuple frame,
+    ///   the parent and root checksums, and field 2 alone, and gives this
+    ///   error if one of them does not decode.
+    /// - [`Error::InvalidFormat`] if the commit object of an attachment is
+    ///   larger than [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not
+    ///   a regular file, or if a symlink is on its path.
     /// - [`Error::Io`] if a read from the file system fails.
     /// - [`Error::Remote`] with
     ///   [`RefMismatch`](crate::remote::Error::RefMismatch) if `HelloReply`
@@ -300,19 +359,40 @@ impl Repo {
         let bytes = self
             .load_object_bytes(ObjectType::Commit, &checksum)
             .await?;
-        let (commit, metadata) = Commit::parse_with_metadata_entries(&bytes)?;
+        let (mut commit, metadata) = Commit::parse_with_metadata_entries(&bytes)?;
         drop(bytes);
         if self.commit_state(&checksum).await? == CommitState::Partial {
             return Err(invalid(format!(
                 "commit {checksum} is marked partial in the local repository"
             )));
         }
-        if !commit.related.is_empty() {
-            return Err(invalid(format!(
-                "commit {checksum} has related objects, which a server commit cannot carry"
-            )));
-        }
-        let commit = server_commit(commit, metadata, &branch, &tags, opts);
+        let related = related::checked_attachments(&checksum, std::mem::take(&mut commit.related))?;
+        related::check_order(
+            Some(checksum),
+            related.iter().map(|(name, _)| name.as_str()),
+        )?;
+        let attachments = if related.is_empty() {
+            Vec::new()
+        } else {
+            let mut commits = Commits::default();
+            commits
+                .local
+                .insert(checksum, Local::Held(link_of(&commit)));
+            // The server commit takes `related`, so the record takes a copy.
+            commits.record(checksum, Ok(related.clone()));
+            commits.check_attachments(self, [&checksum]).await?;
+            commits
+                .full_set([&checksum], &mut HashSet::new())
+                .into_iter()
+                .map(|attachment| match commits.local[&attachment] {
+                    Local::Held(link) => (attachment, link),
+                    Local::Partial | Local::Absent => {
+                        unreachable!("a resolved attachment is held")
+                    }
+                })
+                .collect()
+        };
+        let commit = server_commit(commit, metadata, related, &branch, &tags, opts);
         Ok(Onto {
             repo: self.clone(),
             lock,
@@ -320,6 +400,7 @@ impl Repo {
                 .chain(commit.tags.iter().cloned())
                 .collect(),
             commit,
+            attachments,
         })
     }
 }
@@ -346,11 +427,13 @@ fn check_one_collection(branch: &Ref, tags: &[Ref]) -> Result<()> {
 ///
 /// `metadata` holds the metadata entries of the local commit as bytes, from
 /// [`Commit::parse_with_metadata_entries`]. The entries keep their order and
-/// their bytes, without the binding keys. The branch and each tag are the
-/// text of their refs, after the collection of `opts` applied.
+/// their bytes, without the binding keys. `related` holds the entries of
+/// field 2 of the local commit, in the stored order. The branch and each tag
+/// are the text of their refs, after the collection of `opts` applied.
 fn server_commit(
     commit: Commit,
     mut metadata: Vec<(String, Vec<u8>)>,
+    related: Vec<(String, Checksum)>,
     branch: &Ref,
     tags: &[Ref],
     opts: &PushOntoOptions,
@@ -373,7 +456,7 @@ fn server_commit(
         subject,
         body,
         metadata,
-        related: Vec::new(),
+        related,
         timestamp: Some(opts.timestamp.unwrap_or(timestamp)),
         orphan: opts.orphan,
     }
@@ -406,8 +489,15 @@ impl Onto {
         }
     }
 
-    /// Runs the checks after `HelloReply`, the walk of the tree, the one
-    /// `Have` round, and the upload.
+    /// Runs the checks after `HelloReply`, the walk of the tree, the `Have`
+    /// rounds, and the upload.
+    ///
+    /// The first round offers the objects of the tree of the server commit
+    /// and the commit of each attachment. If the server lacks an attachment,
+    /// the call walks the tree of each lacking attachment. A second round runs
+    /// only if these trees hold objects that the first round did not offer,
+    /// and it offers these objects alone. The upload sends the detached
+    /// metadata of each lacking attachment.
     async fn upload(&self, session: &PushSession, compression: Compression) -> Result<()> {
         let server = session.server();
         // A tag expects an absent ref, so a tag that the server holds fails
@@ -435,13 +525,54 @@ impl Onto {
                 &mut names,
             )
             .await?;
-        drop(seen);
-        let missing = session.missing(&names).await?;
+        // The walk of the tree of a lacking attachment skips each object
+        // that the first round offered. With no attachment, no walk follows,
+        // so the set goes before the first round.
+        let seen = (!self.attachments.is_empty()).then_some(seen);
+        names.extend(
+            self.attachments
+                .iter()
+                .map(|(attachment, _)| ObjectName::new(*attachment, ObjectType::Commit)),
+        );
+        let mut missing = session.missing(&names).await?;
         drop(names);
+        // The local commit is not offered, so each commit that the server
+        // lacks is an attachment.
+        let lacking_set: HashSet<Checksum> = missing
+            .iter()
+            .filter(|name| name.ty == ObjectType::Commit)
+            .map(|name| name.checksum)
+            .collect();
+        // The lacking attachments, in the order of the full set.
+        let lacking: Vec<Checksum> = self
+            .attachments
+            .iter()
+            .map(|(attachment, _)| *attachment)
+            .filter(|attachment| lacking_set.contains(attachment))
+            .collect();
+        if let Some(mut seen) = seen.filter(|_| !lacking.is_empty()) {
+            let mut tree_names = Vec::new();
+            for (_, link) in self
+                .attachments
+                .iter()
+                .filter(|(attachment, _)| lacking_set.contains(attachment))
+            {
+                self.repo
+                    .collect_tree_strict(
+                        link.root_dirtree,
+                        link.root_dirmeta,
+                        &mut seen,
+                        &mut tree_names,
+                    )
+                    .await?;
+            }
+            drop(seen);
+            // A list with no object sends no `Have`.
+            missing.extend(session.missing(&tree_names).await?);
+        }
         let source = RepoSource::new(self.repo.clone(), RelatedRule::default());
-        let no_commits: &[Checksum] = &[];
         session
-            .send(&source, &missing, no_commits, compression)
+            .send(&source, &missing, &lacking, compression)
             .await?;
         Ok(())
     }
@@ -458,7 +589,9 @@ mod tests {
     fn from_local(local: &Commit, opts: &PushOntoOptions) -> ServerCommit {
         let bytes = local.serialize().unwrap();
         let (commit, metadata) = Commit::parse_with_metadata_entries(&bytes).unwrap();
-        server_commit(commit, metadata, &opts.onto, &opts.tags, opts)
+        let checksum = Checksum::from_bytes([9; 32]);
+        let related = related::checked_attachments(&checksum, commit.related.clone()).unwrap();
+        server_commit(commit, metadata, related, &opts.onto, &opts.tags, opts)
     }
 
     fn string(s: &str) -> Value {
@@ -527,6 +660,30 @@ mod tests {
             ..opts
         };
         assert_eq!(from_local(&commit(Vec::new()), &opts).timestamp, Some(5));
+    }
+
+    /// The server commit holds the entries of field 2 of the local commit, in
+    /// the stored order.
+    #[test]
+    fn the_server_commit_keeps_the_attachments() {
+        let a = Checksum::from_bytes([4; 32]);
+        let b = Checksum::from_bytes([5; 32]);
+        let local = Commit {
+            related: vec![
+                ("boot/a".into(), a.as_bytes().to_vec()),
+                ("boot/b".into(), b.as_bytes().to_vec()),
+            ],
+            ..commit(Vec::new())
+        };
+        let opts = PushOntoOptions {
+            onto: Ref::local("main"),
+            ..Default::default()
+        };
+        assert_eq!(
+            from_local(&local, &opts).related,
+            [("boot/a".to_owned(), a), ("boot/b".to_owned(), b)]
+        );
+        assert!(from_local(&commit(Vec::new()), &opts).related.is_empty());
     }
 
     /// The branch and the tags of two collections are refused before the

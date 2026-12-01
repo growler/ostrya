@@ -1,3 +1,44 @@
+ostrya (0.17.0) unstable; urgency=medium
+
+  * push --onto accepts a commit with attachments. The new commit holds
+    field 2 of the local commit, and the push sends each attachment that
+    the server lacks.
+  * push --onto and push-tree need ostrya receive or ostrya serve of
+    0.17.0 on the server.
+  * commit, refs, pull, pull-local, and media import read
+    [core] auto-update-summary alone. commit-update-summary has no
+    effect.
+  * The refusal of a bad pull-branches, push-branches, or
+    mirrored-collection-ids value names the section and the key.
+  * The remote commands, push, and pull --collection do not see a remote
+    with an empty name or with a name that holds a double quote.
+  * remote add writes the remote into config, unless
+    [core] add-remotes-config-dir=true or the repository is the system
+    repository.
+  * init --collection-id refuses an id that fails the collection-id rule,
+    exits 1, and writes no repository.
+  * config set and config unset check the edited config before the
+    write. A bad value or an unknown key of a group that ostrya defines
+    exits 1 and writes nothing. This includes [ex-ostrya server],
+    [ex-ostrya client], [ex-ostrya trust], and [ex-ostrya key].
+  * config get --effective prints the value that ostrya uses, or the
+    default of the key.
+  * serve, receive, and send refuse verify=remote:NAME of a client group
+    and a bad type of a key group with a new text.
+  * pull, remote refs, and remote summary read a file:// remote as a
+    local repository.
+  * pull and remote commands read a 403 or a 410 for an optional file of
+    an HTTP remote as an absent file. A pull from an s3:// address needs
+    s3:GetObject alone.
+  * remote add writes an ssh address or a path to pull-url and push-url,
+    and writes no url.
+  * Under gpg-verify-summary or sign-verify-summary, pull and pull-local
+    read no ref file.
+  * pull-local SRC NAME reads NAME as a ref name and reads its commit
+    from the summary of SRC first.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 01 Dec 2026 10:21:15 +0100
+
 ostrya (0.16.0) unstable; urgency=medium
 
   * commit --consume removes the dir= sources and PATH after it writes

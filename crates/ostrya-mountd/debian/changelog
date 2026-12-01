@@ -1,3 +1,9 @@
+ostrya-mountd (0.17.0) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 01 Dec 2026 10:21:15 +0100
+
 ostrya-mountd (0.16.0) unstable; urgency=medium
 
   * mount.ostrya and the daemon mount a repository of the mode

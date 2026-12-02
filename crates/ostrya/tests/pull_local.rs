@@ -12525,4 +12525,149 @@ mod x509 {
             assert_eq!(dst.resolve_rev("main", true).await.unwrap(), Some(c2));
         });
     }
+
+    /// Returns the DER of each CRL of the fixture file `name`.
+    fn fixture_crls(name: &str) -> Vec<Vec<u8>> {
+        ostrya::spki::x509_crls(&fixture(name), name).unwrap()
+    }
+
+    /// Signs `commit` of `repo` with the leaf `leaf`, its chain, and the CRLs
+    /// `crls`.
+    async fn sign_with_crls(repo: &Repo, commit: &Checksum, leaf: &str, crls: Vec<Vec<u8>>) {
+        let signer = spki_secret_keys(fixture(&format!("leaf-{leaf}.key.pem")), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&fixture(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], crls).unwrap();
+        repo.sign_commit(commit, &signer).await.unwrap();
+    }
+
+    /// Returns the CRLs of the X.509 CRL cache of the repository at `root`,
+    /// in the order of their paths.
+    fn cached_crls(root: &Path) -> Vec<Vec<u8>> {
+        common::file_inventory(root, "extensions/ostrya/x509-crl")
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect()
+    }
+
+    /// Creates a source repository in `base` as [`source_repo`] does, with
+    /// one more commit on `main` whose tree holds `content`, and returns the
+    /// repository and that commit.
+    async fn source_with(base: &Path, content: &[u8]) -> (Repo, Checksum) {
+        let (_path, repo, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+        build_tree(&base.join("v3"), content);
+        let c3 = commit_tree(&repo, base, "v3", "main", Some(c2)).await;
+        (repo, c3)
+    }
+
+    /// Returns the config of a remote that trusts the fixture root for each
+    /// leaf, with no raw key.
+    fn trusting_any() -> String {
+        format!(
+            "gpg-verify=false\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\n",
+            x509_path("root.pem").display()
+        )
+    }
+
+    /// Returns the CRL `crl` with the last byte of its signature changed, so
+    /// the signature does not verify.
+    fn with_bad_signature(mut crl: Vec<u8>) -> Vec<u8> {
+        let last = crl.len() - 1;
+        crl[last] ^= 0x01;
+        crl
+    }
+
+    /// A local pull caches the CRL that the check selects. A CRL with a
+    /// higher number and a signature that does not verify takes no part and
+    /// is not cached. A later pull of a commit whose payload holds an older
+    /// CRL reads the cache, and its newer CRL revokes the leaf.
+    #[test]
+    fn a_cached_crl_wins_over_an_older_crl_of_a_later_payload() {
+        let tmp = TmpDir::new("pull-local-x509-cache");
+        let base = tmp.path();
+        block_on(async {
+            let newer = fixture_crls("intermediate-2.crl.pem");
+            let forged = with_bad_signature(fixture_crls("intermediate-stale.crl.pem").remove(0));
+            let (first, c3) = source_with(&base.join("one"), b"first\n").await;
+            sign_with_crls(&first, &c3, "p256", [newer.clone(), vec![forged]].concat()).await;
+            let dst = dest_with_remote(base, &trusting_any()).await;
+            pull_main_with(&dst, &first, origin_pull(PullVerify::default()))
+                .await
+                .unwrap();
+            assert_eq!(cached_crls(&base.join("dst")), newer);
+
+            let (second, revoked) = source_with(&base.join("two"), b"second\n").await;
+            sign_with_crls(
+                &second,
+                &revoked,
+                "revoked",
+                fixture_crls("intermediate.crl.pem"),
+            )
+            .await;
+            let err = pull_main_with(&dst, &second, origin_pull(PullVerify::default()))
+                .await
+                .unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.ends_with(
+                    "no sign-api signature is from a trusted key: certificate \
+                     \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                     \"CN=ostrya test intermediate\""
+                ),
+                "{message}"
+            );
+            assert!(!dst.has_object(ObjectType::Commit, &revoked).await.unwrap());
+            assert_eq!(cached_crls(&base.join("dst")), newer);
+        });
+    }
+
+    /// `Repo::verify_commit` reads the CRL cache: a commit that passed its
+    /// admission before the cache held a CRL fails the existing check after
+    /// a later admission caches a CRL that revokes its leaf.
+    #[test]
+    fn verify_commit_reads_the_crls_that_a_later_admission_caches() {
+        let tmp = TmpDir::new("pull-local-x509-deploy");
+        let base = tmp.path();
+        block_on(async {
+            let (first, revoked) = source_with(&base.join("one"), b"first\n").await;
+            sign_with_crls(&first, &revoked, "revoked", Vec::new()).await;
+            let dst = dest_with_remote(base, &trusting_any()).await;
+            pull_main_with(&dst, &first, origin_pull(PullVerify::default()))
+                .await
+                .unwrap();
+
+            let anchors = x509_certificates(&fixture("root.pem"), "root").unwrap();
+            let trust = X509Trust::new(anchors, ["*"]).unwrap();
+            let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, X509Check::Existing);
+            let verifier: Arc<dyn Verifier> = Arc::new(verifier);
+            let outcome = dst
+                .verify_commit(&revoked, std::slice::from_ref(&verifier))
+                .await
+                .unwrap();
+            assert!(outcome.valid);
+
+            let (second, c3) = source_with(&base.join("two"), b"second\n").await;
+            sign_with_crls(&second, &c3, "p256", fixture_crls("intermediate-2.crl.pem")).await;
+            pull_main_with(&dst, &second, origin_pull(PullVerify::default()))
+                .await
+                .unwrap();
+            let outcome = dst.verify_commit(&revoked, &[verifier]).await.unwrap();
+            assert!(!outcome.valid);
+            let info = &outcome.signatures[0];
+            assert!(info.revoked && !info.key_missing, "{info:?}");
+            assert_eq!(
+                info.detail.as_deref(),
+                Some(
+                    "certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                     \"CN=ostrya test intermediate\""
+                )
+            );
+        });
+    }
 }

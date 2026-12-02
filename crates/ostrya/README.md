@@ -96,8 +96,11 @@ API documentation: <https://docs.rs/ostrya>
   chains: `X509Trust`, `x509_certificates`, `SpkiVerifier::with_x509`,
   `sign::load_x509_anchors`, and the remote keys `verification-spki-ca-file`,
   `verification-spki-intermediates-file`, `verification-spki-eku`, and
-  `verification-spki-identity`. A build without the feature refuses these
-  remote keys.
+  `verification-spki-identity`, and the revocation check:
+  `sign::load_x509_crls`, the X.509 CRL cache of `Repo::x509_crl_context`
+  and `Repo::cache_x509_crls`, and the remote keys
+  `verification-spki-crl-file` and `verification-spki-revocation`. A build
+  without the feature refuses these remote keys.
 - `receive`: the `receive` module, the receive side of a push.
 - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push
   from a repository.

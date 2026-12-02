@@ -2269,6 +2269,7 @@ impl Repo {
                 .map(crate::verify::trust::FieldGroup::new)
                 .as_mut(),
             crate::verify::Defaults::Section,
+            false,
         )
         .await?;
         self.pull_local_from(
@@ -2316,7 +2317,7 @@ impl Repo {
         started: Instant,
         record: bool,
     ) -> Result<PullReport> {
-        let verification = verify::Verification::from_trust(trust);
+        let verification = verify::Verification::from_trust(trust).caching_crls(self);
         // A pull that requires static deltas reads the source as a fetch
         // reads a remote: the summary, then the deltas that it advertises. A
         // pull with a list of static deltas reads the deltas of the list and
@@ -2362,11 +2363,16 @@ impl Repo {
         // checked the summary under the trust of this pull, so the pull does
         // not read or check it again.
         let probed = match wanted {
-            LocalWanted::Pinned(pinned) => pinned
-                .summary
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            LocalWanted::Pinned(pinned) => {
+                if let Some(dict) = &pinned.summary_dict {
+                    verification.keep_summary_dict(Arc::clone(dict));
+                }
+                pinned
+                    .summary
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            }
             _ => None,
         };
         let (summary, signature) = if commits_alone {
@@ -4832,6 +4838,11 @@ struct Pinned<'a> {
     /// before the parse. The probe of a local candidate reads the refs from
     /// the summary under a summary policy alone.
     summary: Mutex<Option<Arc<Vec<u8>>>>,
+    /// The dict of the `summary.sig` of [`summary`](Pinned::summary), if
+    /// the probe checked it. The pull from the candidate keeps it as the
+    /// dict of its summary check, so each commit check and delta check gets
+    /// it as a context dict.
+    summary_dict: Option<Arc<Value>>,
 }
 
 /// The refs of a local pull.
@@ -4908,6 +4919,7 @@ impl Repo {
             allow_unbound: false,
             place: RefPlace::of_collection(self, collection),
             summary: Mutex::new(None),
+            summary_dict: None,
         };
         let flags = if trust.checks_signatures() {
             PullFlags::UNTRUSTED

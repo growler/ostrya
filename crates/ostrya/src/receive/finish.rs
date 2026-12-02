@@ -43,7 +43,7 @@ use crate::summary::{
     serialize_signature_dict,
 };
 use crate::transaction::{Transaction, TransactionStats};
-use crate::verify::Payload;
+use crate::verify::{CrlScope, Payload};
 use crate::write::flat_name;
 
 pub(super) type Checked<T> = std::result::Result<T, Failure>;
@@ -453,7 +453,7 @@ pub(super) async fn finish(
         .map(|(commit, bytes)| (commit, Arc::new(bytes)))
         .collect();
     let mut stored = read_stored_for(repo, &rules, &targets, &commit_meta).await?;
-    check_signatures(&rules, &commit_meta, &targets, &stored).await?;
+    check_signatures(repo, &rules, &commit_meta, &targets, &stored).await?;
     let incoming = filter_detached(repo, commit_meta).await?;
     let edits = plan(&rules, &targets, &mut stored, incoming);
     // The dicts that no edit took. The merge of the host entries takes them,
@@ -1707,12 +1707,17 @@ fn empty_dict() -> Value {
 /// the union holds no blob under a signature key. A commit with a blob must
 /// pass the verification on each axis of the set. The message of a failure
 /// names the commit. No other commit gets a verification.
+///
+/// The check reads the X.509 CRL cache of `repo`, and writes to it the CRLs
+/// that the X.509 check selects, also for a commit that it refuses.
 async fn check_signatures(
+    repo: &Repo,
     rules: &[UpdateRule<'_>],
     commit_meta: &HashMap<Checksum, Bytes>,
     targets: &[Target],
     stored: &HashMap<Checksum, Option<Bytes>>,
 ) -> Checked<()> {
+    let crls = CrlScope::caching(repo);
     for target in targets {
         let checksum = target.checksum;
         let keys = target_keys(rules, &target.updates);
@@ -1737,7 +1742,7 @@ async fn check_signatures(
             if allow_unsigned && !signed {
                 continue;
             }
-            held.check(&subject, &target.bytes, dict.as_ref())
+            held.check(&subject, &target.bytes, dict.as_ref(), &crls)
                 .await
                 .map_err(|e| match e {
                     Error::Signature(message) => {

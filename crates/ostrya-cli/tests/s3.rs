@@ -2436,6 +2436,54 @@ fn remote_fsck_of_a_remote_takes_its_address_and_its_summary_keys() {
     assert!(message.starts_with("error: "), "{message}");
 }
 
+/// `remote fsck` of a remote with an X.509 trust checks the chain of
+/// `summary.sig` with the CRLs that it carries, and writes no CRL to the CRL
+/// cache of the local repository: a check brings nothing into it.
+#[cfg(feature = "spki")]
+#[test]
+fn remote_fsck_writes_no_crl_to_the_cache() {
+    let scratch = Scratch::new("fsck-x509-crl");
+    let server = StandIn::start();
+    let fixture = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/x509")
+            .join(name)
+            .display()
+            .to_string()
+    };
+    let (repo, _) = fsck_fixture(
+        &scratch,
+        &server,
+        &[
+            "--sign-type=spki",
+            &format!("--keys-file={}", fixture("leaf-p256.key.pem")),
+            &format!("--x509-chain={}", fixture("chain-p256.pem")),
+            &format!("--x509-crl={}", fixture("intermediate-2.crl.pem")),
+        ],
+    );
+    scratch.append_config(
+        &repo,
+        &format!(
+            "\n[remote \"good\"]\npush-url={ADDRESS}\ns3-endpoint={}\n\
+             sign-verify-summary=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\n",
+            server.endpoint(),
+            fixture("root.pem")
+        ),
+    );
+    let out = scratch.ok(&[&repo, "remote", "fsck", "-q", "good", CLEARTEXT]);
+    assert_eq!(
+        out,
+        format!("fsck of the bucket repository {ADDRESS}: no errors found\n")
+    );
+    assert!(
+        !scratch
+            .path()
+            .join("local/extensions/ostrya/x509-crl")
+            .exists()
+    );
+}
+
 /// `remote fsck` of a remote with `trust=NAME` keeps the summary check of the
 /// remote: the trust group sets the commit keys of a pull alone, and the
 /// command checks no commit signature. The summary has a signature of

@@ -500,8 +500,9 @@ impl<'a> Section<'a, remote::Group> {
     ///   section sets the CA file and no identity.
     /// - `[HEADER] holds 'KEY', and no anchor source: set
     ///   verification-spki-ca-file or verification-spki-identity` if the
-    ///   section sets `verification-spki-intermediates-file` or
-    ///   `verification-spki-eku` and no anchor source.
+    ///   section sets `verification-spki-intermediates-file`,
+    ///   `verification-spki-eku`, `verification-spki-crl-file`, or
+    ///   `verification-spki-revocation` and no anchor source.
     pub(crate) fn check_x509(&self) -> Result<()> {
         let header = self.header;
         let ca_file = self.contains::<remote::VerificationSpkiCaFile>();
@@ -517,6 +518,8 @@ impl<'a> Section<'a, remote::Group> {
             for key in [
                 <remote::VerificationSpkiIntermediatesFile as Key<remote::Group>>::NAME,
                 <remote::VerificationSpkiEku as Key<remote::Group>>::NAME,
+                <remote::VerificationSpkiCrlFile as Key<remote::Group>>::NAME,
+                <remote::VerificationSpkiRevocation as Key<remote::Group>>::NAME,
             ] {
                 if self.keyfile.get_value(header, key).is_some() {
                     return Err(Error::InvalidFormat(format!(
@@ -634,6 +637,8 @@ const SPKI_X509_KEYS: &[&str] = &[
     "verification-spki-intermediates-file",
     "verification-spki-eku",
     "verification-spki-identity",
+    "verification-spki-crl-file",
+    "verification-spki-revocation",
 ];
 
 /// Returns the engine that a `verification-ENGINE-key` or

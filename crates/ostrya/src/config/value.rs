@@ -2069,6 +2069,46 @@ impl Value for X509Identities {
     }
 }
 
+/// The value of the key `verification-spki-revocation`: the use of the
+/// X.509 CRLs at the admission of an object.
+///
+/// The text is decoded, and is `best-effort` or `required`, with no other
+/// bytes. The parse refuses each other text with
+/// [`ValueError::malformed_value`].
+///
+/// # Examples
+///
+/// ```
+/// use ostrya::config::Value;
+/// use ostrya::sign::X509Revocation;
+///
+/// assert_eq!(X509Revocation::parse("required")?, X509Revocation::Required);
+/// assert_eq!(X509Revocation::BestEffort.format(), "best-effort");
+/// assert!(X509Revocation::parse("Required").is_err());
+/// # Ok::<(), ostrya::config::ValueError>(())
+/// ```
+impl Value for crate::sign::X509Revocation {
+    fn parse(raw: &str) -> Result<crate::sign::X509Revocation, ValueError> {
+        let text = decode_string(raw)?;
+        match text.as_str() {
+            "best-effort" => Ok(crate::sign::X509Revocation::BestEffort),
+            "required" => Ok(crate::sign::X509Revocation::Required),
+            _ => Err(ValueError::malformed_value(
+                text,
+                "the value is best-effort or required",
+            )),
+        }
+    }
+
+    fn format(&self) -> String {
+        match self {
+            crate::sign::X509Revocation::BestEffort => "best-effort",
+            crate::sign::X509Revocation::Required => "required",
+        }
+        .to_owned()
+    }
+}
+
 /// The value of `[ex-ostrya key "NAME"] type`: the type of a signing key.
 ///
 /// Each variant is in each build. A build with no engine for a type refuses

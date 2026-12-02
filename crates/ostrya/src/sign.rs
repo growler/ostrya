@@ -48,7 +48,9 @@
 //! X.509 trust anchors, and `spki::SpkiVerifier::with_x509` gives them to a
 //! verifier with an [`X509Check`]. The verifier then trusts the key of a
 //! chain that passes the path check. `load_x509_anchors` reads the anchors
-//! of the system key store.
+//! of the system key store, and `load_x509_crls` adds its CRLs to a trust.
+//! `Repo::x509_crl_context` reads the X.509 CRL cache of a repository, and
+//! `Repo::cache_x509_crls` writes it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,6 +60,8 @@ use ostrya_core::{Checksum, ObjectType, Value, base64};
 use crate::config::repo;
 use crate::repo::Repo;
 
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub(crate) mod crl_cache;
 pub(crate) mod key_group;
 mod signing_key;
 
@@ -72,8 +76,8 @@ pub use ostrya_sign::{
     DummySigner, DummyVerifier, Ed25519Signer, Ed25519Verifier, MAX_KEY_FILE, MAX_X509_CERTIFICATE,
     MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, MAX_X509_CRL, MAX_X509_CRL_FILE, MAX_X509_CRLS,
     SignFuture, SignKeys, SignatureInfo, Signer, Verifier, VerifyOutcome, X509_CHAINS_KEY,
-    X509_CRLS_KEY, X509Attachments, X509Check, append_signature, append_x509, key_text,
-    read_key_file, read_key_source,
+    X509_CRLS_KEY, X509Attachments, X509Check, X509KeptCrl, X509Revocation, append_signature,
+    append_x509, key_text, read_key_file, read_key_source,
 };
 #[doc(hidden)]
 pub use ostrya_sign::{Error, Result};
@@ -227,6 +231,14 @@ impl Repo {
     /// passes, so a host keeps the commits that it has. Its verdict does not
     /// depend on the clock.
     ///
+    /// If the `.commitmeta` holds an X.509 chain, the call also reads the
+    /// X.509 CRL cache of this repository, as
+    /// `Repo::x509_crl_context` reads it, and gives its
+    /// CRLs to each verifier as context dicts. A pull or another admission
+    /// that learns a CRL writes it to the cache, so a deploy after that
+    /// admission refuses a commit whose certificate the CRL revokes. The
+    /// CRL warnings of the check are in [`VerifyOutcome::warnings`].
+    ///
     /// # Errors
     ///
     /// - [`Error::ObjectNotFound`] if the commit object is not in the object
@@ -248,6 +260,8 @@ impl Repo {
     /// - [`Error::InvalidFormat`] if the commit object or the `.commitmeta`
     ///   file is larger than [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE)
     ///   or is not a regular file, or if a symlink is on its path.
+    /// - The errors of `Repo::x509_crl_context` for the
+    ///   read of the CRL cache.
     /// - [`Error::Io`] if a file system operation fails.
     ///
     /// [`Error::ObjectNotFound`]: crate::Error::ObjectNotFound
@@ -262,9 +276,12 @@ impl Repo {
     ) -> crate::Result<VerifyOutcome> {
         let (data, dict) = self.load_commit_and_detached(checksum).await?;
         let verifiers = verifiers.to_vec();
+        let repo = self.clone();
         ostrya_rt::unblock(move || {
             let verifiers: Vec<&dyn Verifier> = verifiers.iter().map(|v| v.as_ref()).collect();
-            verify_all(&verifiers, &data, dict.as_ref())
+            let context = cached_crls_for(&repo, &verifiers, dict.as_ref())?;
+            let context: Vec<&Value> = context.iter().collect();
+            verify_all(&verifiers, &data, dict.as_ref(), &context)
         })
         .await
     }
@@ -523,16 +540,21 @@ pub(crate) fn capped_signatures<'a>(
 }
 
 /// Verifies `data` with each verifier of `verifiers` against the signature
-/// dict `dict`.
+/// dict `dict`, with the context dicts `context`.
 ///
-/// Each verifier gets `data` and `dict` in a call to
-/// [`Verifier::verify_metadata`], with no context dict. A verifier reads its
-/// blobs under its [`metadata_key`](Verifier::metadata_key) in `dict`, as
-/// [`signatures_for`] reads them. If `dict` is `None`, each verifier gets no
-/// blob. The call also calls a verifier that gets no blob. An spki verifier
-/// with X.509 trust anchors also reads the X.509 certificate chains of
-/// `dict`, and gives the warnings and the details of its check in each
-/// [`SignatureInfo`].
+/// Each verifier gets `data`, `dict`, and `context` in a call to
+/// [`Verifier::verify_metadata`]. A verifier reads its blobs under its
+/// [`metadata_key`](Verifier::metadata_key) in `dict`, as [`signatures_for`]
+/// reads them. If `dict` is `None`, each verifier gets no blob. The call also
+/// calls a verifier that gets no blob. An spki verifier with X.509 trust
+/// anchors also reads the X.509 certificate chains and the CRLs of `dict`,
+/// and the CRLs of each dict of `context`, for example the dicts of
+/// `Repo::x509_crl_context`. It gives the warnings and the details of its
+/// check in each [`SignatureInfo`].
+///
+/// The outcome holds the CRLs of [`VerifyOutcome::crls`] and the warnings of
+/// [`VerifyOutcome::warnings`] of each verifier, each one time, in the order
+/// of `verifiers`.
 ///
 /// The call counts the blobs of all verifiers before the first verifier
 /// runs. If the dict holds more than [`MAX_SIGNATURES_PER_ENGINE`] blobs
@@ -580,11 +602,11 @@ pub(crate) fn capped_signatures<'a>(
 /// append_signature(&mut dict, "ostree.sign.dummy", b"trusted".to_vec())?;
 ///
 /// let verifier = DummyVerifier::new([b"trusted".to_vec()]);
-/// let outcome = verify_all(&[&verifier], b"payload", Some(&dict))?;
+/// let outcome = verify_all(&[&verifier], b"payload", Some(&dict), &[])?;
 /// assert!(outcome.valid);
 /// assert_eq!(outcome.signatures.len(), 1);
 ///
-/// let outcome = verify_all(&[&verifier], b"payload", None)?;
+/// let outcome = verify_all(&[&verifier], b"payload", None, &[])?;
 /// assert!(!outcome.valid);
 /// assert!(outcome.signatures.is_empty());
 /// # Ok::<(), ostrya::Error>(())
@@ -593,6 +615,7 @@ pub fn verify_all(
     verifiers: &[&dyn Verifier],
     data: &[u8],
     dict: Option<&Value>,
+    context: &[&Value],
 ) -> crate::Result<VerifyOutcome> {
     if let Some(dict) = dict {
         for verifier in verifiers {
@@ -601,15 +624,47 @@ pub fn verify_all(
     }
     let mut outcome = VerifyOutcome::default();
     for verifier in verifiers {
-        let result = verifier.verify_metadata(data, dict, &[])?;
+        let result = verifier.verify_metadata(data, dict, context)?;
         outcome.valid |= result.valid;
         if outcome.signatures.is_empty() {
             outcome.signatures = result.signatures;
         } else {
             outcome.signatures.extend(result.signatures);
         }
+        for crl in result.crls {
+            if !outcome.crls.contains(&crl) {
+                outcome.crls.push(crl);
+            }
+        }
+        for warning in result.warnings {
+            if !outcome.warnings.contains(&warning) {
+                outcome.warnings.push(warning);
+            }
+        }
     }
     Ok(outcome)
+}
+
+/// Returns the CRLs of the X.509 CRL cache of `repo` for a verify of the
+/// signature dict `dict` with `verifiers` as context dicts, if `dict` holds
+/// an X.509 chain. The call reads the issuer directories of the candidate
+/// CRL signers of `verifiers` alone. Otherwise, or in a build with no X.509
+/// path check, the call reads nothing and gives no dict.
+///
+/// The read blocks: the caller runs it on the blocking pool.
+pub(crate) fn cached_crls_for(
+    repo: &Repo,
+    verifiers: &[&dyn Verifier],
+    dict: Option<&Value>,
+) -> crate::Result<Vec<Value>> {
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    if dict.is_some_and(|dict| !ostrya_sign::x509_chains_in(dict).is_empty()) {
+        let dirs = crl_cache::cache_dirs(verifiers.iter().copied(), dict);
+        return crl_cache::read(repo.root_dir(), &dirs).map(crl_cache::dicts);
+    }
+    #[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+    let _ = (repo, verifiers, dict);
+    Ok(Vec::new())
 }
 
 /// Removes each blob under `metadata_key` in the `a{sv}` dict `dict` for which
@@ -1046,6 +1101,99 @@ pub fn load_x509_anchors_from(roots: &[&Path]) -> crate::Result<Vec<Vec<u8>>> {
     Ok(anchors)
 }
 
+/// Adds the X.509 CRLs of the system key store to the X.509 trust `trust`.
+///
+/// The call gives the directories `/etc/ostree` and `/usr/share/ostree`, in
+/// this order, to [`load_x509_crls_from`]. That function states the files
+/// that the call reads.
+///
+/// # Errors
+///
+/// The errors of [`load_x509_crls_from`].
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub fn load_x509_crls(trust: crate::spki::X509Trust) -> crate::Result<crate::spki::X509Trust> {
+    let roots: Vec<&Path> = SYSTEM_KEY_ROOTS.iter().map(Path::new).collect();
+    load_x509_crls_from(trust, &roots)
+}
+
+/// Adds the X.509 CRLs of the spki engine in the directories `roots` to the
+/// X.509 trust `trust`.
+///
+/// Under each root, in order, the call reads the file `crl.x509`, then each
+/// regular file in the directory `crl.x509.d/`, in sorted name order. It
+/// adds the CRLs to the trust with `spki::X509Trust::with_crls`, in the
+/// order of the files, and returns the trust. A missing file or directory is
+/// not an error. In the `.d` directory, the call reads only regular files,
+/// and skips a symlink. The call follows a symlink at `crl.x509`.
+///
+/// A file holds PEM `X509 CRL` blocks, which `spki::x509_crls` reads. An
+/// empty file, or a file of white space only, adds no CRL. The call reads
+/// each file with [`read_key_source`]: only a regular file, and only up to
+/// [`MAX_X509_CRL_FILE`] bytes. Each CRL of a file is one that the path
+/// check of the spki engine uses, as `spki::X509Trust::with_crls` states,
+/// else the call refuses the file. The call checks no signature of a CRL.
+///
+/// # Errors
+///
+/// - [`Error::Signature`] with the message
+///   `the CRL file '<path>' cannot be opened: <e>` if the open of a file
+///   fails for a reason other than a missing file.
+/// - [`Error::Signature`] if a file cannot be read, is not a regular file, or
+///   is larger than [`MAX_X509_CRL_FILE`].
+/// - [`Error::Signature`] if `spki::x509_crls` refuses a file. The message
+///   names the file as `the CRL file '<path>'`.
+/// - [`Error::Signature`] with the message
+///   `the CRL file '<path>': x509 CRL <n>: <reason>` if the path check does
+///   not use a CRL of the file, with the reason of
+///   `spki::X509Trust::with_crls`.
+/// - [`Error::Io`] if a `.d` directory cannot be read, or if it is not a
+///   directory.
+///
+/// [`Error::Signature`]: crate::Error::Signature
+/// [`Error::Io`]: crate::Error::Io
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub fn load_x509_crls_from(
+    mut trust: crate::spki::X509Trust,
+    roots: &[&Path],
+) -> crate::Result<crate::spki::X509Trust> {
+    for root in roots {
+        for file in store_files(root, "crl.x509")? {
+            let subject = format!("the CRL file '{}'", file.display());
+            let Some(bytes) = read_key_file(&file, &subject, MAX_X509_CRL_FILE)? else {
+                continue;
+            };
+            if bytes.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            trust = with_file_crls(trust, ostrya_sign::x509_crls(&bytes, &subject)?, &subject)?;
+        }
+    }
+    Ok(trust)
+}
+
+/// Adds the CRLs `crls` of the file `subject` to the X.509 trust `trust`,
+/// if the path check of the spki engine uses each of them. Otherwise
+/// refuses the file with the message `<subject>: x509 CRL <n>: <reason>`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+pub(crate) fn with_file_crls(
+    trust: crate::spki::X509Trust,
+    crls: Vec<Vec<u8>>,
+    subject: &str,
+) -> crate::Result<crate::spki::X509Trust> {
+    trust
+        .with_crls(&crls)
+        .map_err(|e| crate::Error::Signature(format!("{subject}: {}", sign_message(e))))
+}
+
+/// Returns the message of the error `e` of the X.509 trust.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn sign_message(e: ostrya_sign::Error) -> String {
+    match e {
+        ostrya_sign::Error::Signature(message) => message,
+        other => other.to_string(),
+    }
+}
+
 /// Reads the keys of one key file of the store into `out`.
 ///
 /// A file of the spki engine holds PEM `PUBLIC KEY` blocks, which
@@ -1174,7 +1322,7 @@ mod tests {
         let first = Recorder::new("test.a", false);
         let second = Recorder::new("test.b", true);
 
-        let outcome = verify_all(&[&first, &second], b"data", Some(&dict)).unwrap();
+        let outcome = verify_all(&[&first, &second], b"data", Some(&dict), &[]).unwrap();
 
         assert!(outcome.valid);
         assert_eq!(
@@ -1186,7 +1334,7 @@ mod tests {
         assert_eq!(first.payloads(), [b"data"]);
         assert_eq!(second.payloads(), [b"data"]);
 
-        let outcome = verify_all(&[&second, &first], b"data", Some(&dict)).unwrap();
+        let outcome = verify_all(&[&second, &first], b"data", Some(&dict), &[]).unwrap();
 
         assert!(outcome.valid);
         assert_eq!(
@@ -1194,7 +1342,7 @@ mod tests {
             ["test.b:b1", "test.a:a1", "test.a:a2"]
         );
 
-        let outcome = verify_all(&[&first], b"data", Some(&dict)).unwrap();
+        let outcome = verify_all(&[&first], b"data", Some(&dict), &[]).unwrap();
         assert!(!outcome.valid);
     }
 
@@ -1207,12 +1355,12 @@ mod tests {
         let signed = Recorder::new("test.a", true);
         let unsigned = Recorder::new("test.b", true);
 
-        let outcome = verify_all(&[&signed, &unsigned], b"data", Some(&dict)).unwrap();
+        let outcome = verify_all(&[&signed, &unsigned], b"data", Some(&dict), &[]).unwrap();
         assert_eq!(fingerprints(&outcome), ["test.a:a1"]);
         assert_eq!(signed.calls(), [1]);
         assert_eq!(unsigned.calls(), [0]);
 
-        let outcome = verify_all(&[&signed, &unsigned], b"data", None).unwrap();
+        let outcome = verify_all(&[&signed, &unsigned], b"data", None, &[]).unwrap();
         assert!(outcome.signatures.is_empty());
         assert_eq!(signed.calls(), [1, 0]);
         assert_eq!(unsigned.calls(), [0, 0]);
@@ -1227,7 +1375,7 @@ mod tests {
         let failing = Recorder::failing("test.a");
         let second = Recorder::new("test.b", true);
 
-        let err = verify_all(&[&failing, &second], b"data", Some(&dict)).unwrap_err();
+        let err = verify_all(&[&failing, &second], b"data", Some(&dict), &[]).unwrap_err();
 
         assert!(
             matches!(&err, crate::Error::Signature(m) if m == "refused"),
@@ -1275,7 +1423,7 @@ mod tests {
         append_signature(&mut dict, "test.a", b"a1".to_vec()).unwrap();
         assert_eq!(signatures_for(&dict, "test.a").unwrap(), [b"a1".to_vec()]);
         let verifier = Recorder::new("test.a", true);
-        let outcome = verify_all(&[&verifier], b"data", Some(&dict)).unwrap();
+        let outcome = verify_all(&[&verifier], b"data", Some(&dict), &[]).unwrap();
         assert!(outcome.valid);
         assert_eq!(verifier.calls(), [1]);
     }
@@ -1305,7 +1453,7 @@ mod tests {
         let first = Recorder::new("test.a", true);
         let second = Recorder::new("test.b", true);
 
-        let err = verify_all(&[&first, &second], b"data", Some(&dict)).unwrap_err();
+        let err = verify_all(&[&first, &second], b"data", Some(&dict), &[]).unwrap_err();
 
         assert!(
             matches!(&err, crate::Error::Signature(m) if *m == limit_error("test.b")),

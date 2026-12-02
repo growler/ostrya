@@ -14662,4 +14662,266 @@ mod x509 {
             assert_nothing_published(&dest).await;
         });
     }
+
+    /// Returns the DER of each CRL of the fixture files `names`, in order.
+    fn crls(names: &[&str]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .flat_map(|name| {
+                ostrya::spki::x509_crls(&std::fs::read(x509_path(name)).unwrap(), name).unwrap()
+            })
+            .collect()
+    }
+
+    /// Returns the signer of the fixture leaf `leaf` with its chain and the
+    /// CRLs of the fixture files `names`.
+    fn crl_signer(leaf: &str, names: &[&str]) -> ostrya::spki::X509ChainSigner {
+        let key = std::fs::read(x509_path(&format!("leaf-{leaf}.key.pem"))).unwrap();
+        let chain = std::fs::read(x509_path(&format!("chain-{leaf}.pem"))).unwrap();
+        spki_secret_keys(key, "k")
+            .unwrap()
+            .remove(0)
+            .with_x509(vec![X509Chain::from_pem(&chain, "c").unwrap()], crls(names))
+            .unwrap()
+    }
+
+    /// Returns the CRLs of the X.509 CRL cache of the repository at `root`,
+    /// in the order of their paths.
+    fn cached_crls(root: &Path) -> Vec<Vec<u8>> {
+        common::file_inventory(root, "extensions/ostrya/x509-crl")
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect()
+    }
+
+    /// The ed25519 signer of the remotes, whose signatures carry X.509 CRLs
+    /// and no chain.
+    struct RawWithCrls {
+        key: Ed25519Signer,
+        crls: ostrya::sign::X509Attachments,
+    }
+
+    impl Signer for RawWithCrls {
+        fn name(&self) -> &str {
+            self.key.name()
+        }
+
+        fn metadata_key(&self) -> &str {
+            self.key.metadata_key()
+        }
+
+        fn sign<'a>(&'a self, data: &'a [u8]) -> ostrya::sign::SignFuture<'a> {
+            self.key.sign(data)
+        }
+
+        fn x509_attachments(&self) -> Option<&ostrya::sign::X509Attachments> {
+            Some(&self.crls)
+        }
+    }
+
+    /// Returns the ed25519 signer of the remotes with the CRLs of the fixture
+    /// files `names`.
+    fn raw_signer(names: &[&str]) -> RawWithCrls {
+        RawWithCrls {
+            key: Ed25519Signer::from_base64(SECRET_B64).unwrap(),
+            crls: ostrya::sign::X509Attachments::new(Vec::new(), crls(names)).unwrap(),
+        }
+    }
+
+    /// Returns the `[remote]` keys of a policy that checks the summary with
+    /// the ed25519 key of the remotes, and the commits with the fixture root.
+    fn raw_summary_policy() -> String {
+        format!(
+            "sign-verify-summary=ed25519\nverification-ed25519-key={PUBLIC_B64}\n{}",
+            trusting_root("*")
+        )
+    }
+
+    /// A pull keeps the dict of `summary.sig` after the summary check, and
+    /// the check of a commit of the same pull reads its CRLs as a context
+    /// dict. A raw key signs the summary, so the summary check reads no CRL,
+    /// and only the context dict brings the CRL to the commit check. The CRL
+    /// revokes the leaf of the commit, so the pull is refused, and the pull
+    /// caches the CRL.
+    #[test]
+    fn a_pull_caches_the_crl_of_the_summary_and_checks_the_commit_with_it() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-summary-crl");
+            let (remote, commit) = build_remote(dir.path()).await;
+            remote
+                .sign_commit(&commit, &chain_signer("revoked"))
+                .await
+                .unwrap();
+            remote
+                .sign_summary(&raw_signer(&["intermediate-2.crl.pem"]))
+                .await
+                .unwrap();
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &raw_summary_policy(),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.ends_with(&format!(
+                    "commit {commit}: no sign-api signature is from a trusted key: certificate \
+                     \"CN=ostrya test leaf revoked\" is revoked by the CRL of \"CN=ostrya test \
+                     intermediate\""
+                )),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+            assert_eq!(
+                cached_crls(&dir.path().join("dest")),
+                crls(&["intermediate-2.crl.pem"])
+            );
+        });
+    }
+
+    /// The check of a static delta of a pull reads the CRLs of `summary.sig`
+    /// as a context dict. A raw key signs the summary, and the leaf of the
+    /// delta signer is revoked by the CRL of the summary alone, so the pull
+    /// refuses the delta before it fetches a part.
+    #[test]
+    fn a_pull_checks_a_static_delta_with_the_crl_of_the_summary() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-delta-crl");
+            build_tree(&dir.path().join("src"), b"hello\n");
+            let remote_path = dir.path().join("remote");
+            let remote = Repo::create(&remote_path, CreateOptions::new(RepoMode::Archive))
+                .await
+                .unwrap();
+            let tip = commit_tree(&remote, dir.path(), "src", "test/main", None, FIXED_TS).await;
+            remote
+                .sign_commit(&tip, &chain_signer("p256"))
+                .await
+                .unwrap();
+            let delta = remote_path.join(
+                remote
+                    .generate_static_delta(
+                        None,
+                        &tip,
+                        &DeltaOptions {
+                            timestamp: Some(FIXED_TS),
+                            ..DeltaOptions::default()
+                        },
+                    )
+                    .await
+                    .unwrap(),
+            );
+            remote
+                .sign_static_delta(&delta, &chain_signer("revoked"))
+                .await
+                .unwrap();
+            remote
+                .regenerate_summary(&SummaryOptions {
+                    last_modified: Some(FIXED_TS),
+                    ..SummaryOptions::default()
+                })
+                .await
+                .unwrap();
+            remote
+                .sign_summary(&raw_signer(&["intermediate-2.crl.pem"]))
+                .await
+                .unwrap();
+            let server = RepoServer::start(&remote_path, false).await;
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::BareUser,
+                &server.url(),
+                &raw_summary_policy(),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.starts_with("static delta ")
+                    && message.ends_with(
+                        ": no signature is from a trusted key: certificate \"CN=ostrya test leaf \
+                         revoked\" is revoked by the CRL of \"CN=ostrya test intermediate\""
+                    ),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+            assert!(
+                !server.seen().iter().any(|path| path.ends_with("/0")),
+                "no part was fetched: {:?}",
+                server.seen()
+            );
+            assert_eq!(
+                cached_crls(&dir.path().join("dest")),
+                crls(&["intermediate-2.crl.pem"])
+            );
+        });
+    }
+
+    /// A remote with `verification-spki-revocation=required` refuses a
+    /// chain whose CRL is past its `nextUpdate`, and admits a chain with a
+    /// fresh CRL for each certificate below the anchor. Each pull writes the
+    /// CRLs that the check selects to the cache, also the refused one.
+    #[test]
+    fn required_revocation_refuses_a_stale_crl_and_the_pull_caches_the_crls() {
+        block_on(async {
+            let dir = TmpDir::new("pull-http-x509-required");
+            let (remote, commit) = build_remote(dir.path()).await;
+            remote
+                .sign_commit(
+                    &commit,
+                    &crl_signer("p256", &["root.crl.pem", "intermediate-stale.crl.pem"]),
+                )
+                .await
+                .unwrap();
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let required = format!(
+                "verification-spki-revocation=required\n{}",
+                trusting_root("*")
+            );
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), &required).await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.contains(
+                    "certificate \"CN=ostrya test leaf p256\" has no valid path to a trusted \
+                     anchor: CrlExpired"
+                ),
+                "{message}"
+            );
+            assert_nothing_published(&dest).await;
+            let mut held = cached_crls(&dir.path().join("dest"));
+            held.sort();
+            let mut expected = crls(&["root.crl.pem", "intermediate-stale.crl.pem"]);
+            expected.sort();
+            assert_eq!(held, expected);
+
+            // A commit with a fresh CRL for each certificate passes, and the
+            // pull caches both CRLs.
+            let dir = TmpDir::new("pull-http-x509-required-fresh");
+            let (remote, commit) = build_remote(dir.path()).await;
+            remote
+                .sign_commit(
+                    &commit,
+                    &crl_signer("p256", &["root.crl.pem", "intermediate.crl.pem"]),
+                )
+                .await
+                .unwrap();
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), &required).await;
+            pull_main(&dest, PullOptions::default()).await.unwrap();
+            let mut held = cached_crls(&dir.path().join("dest"));
+            held.sort();
+            let mut expected = crls(&["root.crl.pem", "intermediate.crl.pem"]);
+            expected.sort();
+            assert_eq!(held, expected);
+        });
+    }
 }

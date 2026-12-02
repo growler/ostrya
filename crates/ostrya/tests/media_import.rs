@@ -1353,3 +1353,95 @@ fn an_expired_leaf_of_an_x509_chain_refuses_the_ref() {
         );
     });
 }
+
+/// The import reads the CRLs as best-effort, also when the remote sets
+/// `verification-spki-revocation=required`: a CRL past its `nextUpdate` does
+/// not refuse the ref. A CRL of the payload that revokes the leaf refuses
+/// the ref. The import writes the CRLs that the check selects to the cache.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn the_import_reads_the_crls_as_best_effort_and_caches_them() {
+    use ostrya::spki::{X509Chain, spki_secret_keys, x509_crls};
+
+    let x509 = |name: &str| common::fixture_root().join("../x509").join(name);
+    let crls = |names: &[&str]| -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .flat_map(|name| x509_crls(&std::fs::read(x509(name)).unwrap(), name).unwrap())
+            .collect()
+    };
+    let tmp = TmpDir::new("media-import-x509-crl");
+    let dir = tmp.path();
+    block_on(async {
+        let src = source(dir).await;
+        let mut commits = Vec::new();
+        for (name, leaf, carried) in [
+            ("stale", "p256", vec!["intermediate-stale.crl.pem"]),
+            ("revoked", "revoked", vec!["intermediate-2.crl.pem"]),
+        ] {
+            let target = Ref::collection(X, name);
+            let commit = commit(&src, dir, name, &target, Some(X), 1000, None).await;
+            let signer = spki_secret_keys(
+                std::fs::read(x509(&format!("leaf-{leaf}.key.pem"))).unwrap(),
+                "k",
+            )
+            .unwrap()
+            .remove(0);
+            let chain = X509Chain::from_pem(
+                &std::fs::read(x509(&format!("chain-{leaf}.pem"))).unwrap(),
+                "c",
+            )
+            .unwrap();
+            let signer = signer.with_x509(vec![chain], crls(&carried)).unwrap();
+            src.sign_commit(&commit, &signer).await.unwrap();
+            commits.push(commit);
+        }
+        let mount = mount_dir(dir, "mnt");
+        export(
+            &src,
+            &mount,
+            &[Ref::collection(X, "stale"), Ref::collection(X, "revoked")],
+        )
+        .await;
+        let remotes = format!(
+            "\n[remote \"origin\"]\nurl=file:///dev/null\ncollection-id={X}\ngpg-verify=false\n\
+             sign-verify=spki\nverification-spki-ca-file={}\nverification-spki-identity=*\n\
+             verification-spki-revocation=required\n",
+            x509("root.pem").display()
+        );
+        // Each ref goes to its own client, so the cache of one import does
+        // not take part in the check of the other.
+        let stale = client(dir, "client", None, &remotes).await;
+        let report = import(&stale, &mount, &[Ref::collection(X, "stale")], &[])
+            .await
+            .unwrap();
+        assert_eq!(report.written, [(Ref::collection(X, "stale"), commits[0])]);
+        assert!(report.refused.is_empty());
+        let revoked = client(dir, "client-two", None, &remotes).await;
+        let report = import(&revoked, &mount, &[Ref::collection(X, "revoked")], &[])
+            .await
+            .unwrap();
+        assert!(report.written.is_empty());
+        assert_eq!(
+            names(&report.refused),
+            [Ref::collection(X, "revoked").to_string()]
+        );
+        let err = &report.refused[0].1;
+        assert!(
+            matches!(err, Error::Signature(m) if m.ends_with(
+                "no sign-api signature is from a trusted key: certificate \
+                 \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                 \"CN=ostrya test intermediate\""
+            )),
+            "{err:?}"
+        );
+        let cached = |repo: &Repo| -> Vec<Vec<u8>> {
+            common::file_inventory(repo.path(), "extensions/ostrya/x509-crl")
+                .into_iter()
+                .map(|(_, bytes)| bytes)
+                .collect()
+        };
+        assert_eq!(cached(&stale), crls(&["intermediate-stale.crl.pem"]));
+        assert_eq!(cached(&revoked), crls(&["intermediate-2.crl.pem"]));
+    });
+}

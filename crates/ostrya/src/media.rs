@@ -704,7 +704,7 @@ impl Repo {
             sign_summary: Some(false),
             ..PullVerify::default()
         };
-        let trust = PullTrust::for_pull(self, remote, &verify, None).await?;
+        let trust = PullTrust::for_media(self, remote, &verify).await?;
         if trust.checks_signatures() {
             return Ok(Some(trust));
         }
@@ -714,9 +714,7 @@ impl Repo {
                 gpg: Some(true),
                 ..verify
             };
-            PullTrust::for_pull(self, remote, &verify, None)
-                .await
-                .map(Some)
+            PullTrust::for_media(self, remote, &verify).await.map(Some)
         }
         #[cfg(not(feature = "verify-gpg"))]
         Ok(None)

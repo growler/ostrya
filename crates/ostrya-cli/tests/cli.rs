@@ -57523,25 +57523,32 @@ fn x509_sign_commit(repo: &Path, leaf: &str) {
 /// directory.
 #[cfg(feature = "spki")]
 fn x509_signed_delta(repo: &Path, leaf: &str) -> PathBuf {
-    ostrya(
-        &[
-            "static-delta",
-            "generate",
-            "--repo",
-            repo.to_str().unwrap(),
-            "--empty",
-            &format!("--to={COMMIT}"),
-            "--sign-type=spki",
-            &format!("--sign={}", x509_leaf_secret(leaf)),
-            &format!(
-                "--x509-chain={}",
-                x509_fixture(&format!("chain-{leaf}.pem"))
-            ),
-        ],
-        None,
-        &[],
-    )
-    .ok();
+    x509_signed_delta_with(repo, leaf, &[])
+}
+
+/// Generates the static delta of [`x509_signed_delta`], with the more
+/// options `extra` of `static-delta generate`, and returns its directory.
+#[cfg(feature = "spki")]
+fn x509_signed_delta_with(repo: &Path, leaf: &str, extra: &[&str]) -> PathBuf {
+    let sign = format!("--sign={}", x509_leaf_secret(leaf));
+    let chain = format!(
+        "--x509-chain={}",
+        x509_fixture(&format!("chain-{leaf}.pem"))
+    );
+    let to = format!("--to={COMMIT}");
+    let mut args = vec![
+        "static-delta",
+        "generate",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--empty",
+        &to,
+        "--sign-type=spki",
+        &sign,
+        &chain,
+    ];
+    args.extend_from_slice(extra);
+    ostrya(&args, None, &[]).ok();
     repo.join(ostrya::static_delta_relative_dir(
         None,
         &Checksum::from_hex(COMMIT).unwrap(),
@@ -58010,6 +58017,172 @@ fn x509_static_delta_verify_warns_and_apply_offline_refuses() {
     assert!(!loose_objects(&dest).is_empty());
 }
 
+/// Returns the DER of each CRL of the X.509 fixture file `name`.
+#[cfg(feature = "spki")]
+fn x509_crl_ders(name: &str) -> Vec<Vec<u8>> {
+    ostrya::spki::x509_crls(&std::fs::read(x509_fixture(name)).unwrap(), name).unwrap()
+}
+
+/// Returns the CRLs of the X.509 CRL cache of the repository at `repo`, in
+/// the order of their paths.
+#[cfg(feature = "spki")]
+fn x509_cached_crls(repo: &Path) -> Vec<Vec<u8>> {
+    x509_tree(&repo.join("extensions/ostrya/x509-crl"))
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect()
+}
+
+/// The detail of the revoked fixture leaf.
+#[cfg(feature = "spki")]
+const X509_REVOKED: &str = "certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                            \"CN=ostrya test intermediate\"";
+
+/// `static-delta apply-offline` reads the CRLs as best-effort: a CRL past
+/// its `nextUpdate` does not refuse the delta. A CRL that revokes the leaf
+/// refuses the delta. Each run writes the CRLs that the check selects to the
+/// CRL cache of the repository, also the run that it refuses.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_apply_offline_reads_the_crls_as_best_effort_and_caches_them() {
+    let tmp = TmpDir::new("x509-delta-crl");
+    let base = tmp.path();
+    let ca = format!("--x509-ca-file={}", x509_fixture("root.pem"));
+    let apply = |dest: &Path, delta: &Path| {
+        ostrya(
+            &[
+                "static-delta",
+                "--repo",
+                dest.to_str().unwrap(),
+                "apply-offline",
+                delta.to_str().unwrap(),
+                "--sign-type=spki",
+                &ca,
+                "--x509-identity=*",
+            ],
+            None,
+            &[],
+        )
+    };
+    let repo = commit_fixture(base);
+    let stale = format!("--x509-crl={}", x509_fixture("intermediate-stale.crl.pem"));
+    let delta = x509_signed_delta_with(&repo, "p256", &[&stale]);
+    let dest = build_dest(base, "dest");
+    let run = apply(&dest, &delta);
+    run.ok();
+    assert!(run.stderr.is_empty(), "{}", x509_text(&run.stderr));
+    assert!(!loose_objects(&dest).is_empty());
+    assert_eq!(
+        x509_cached_crls(&dest),
+        x509_crl_ders("intermediate-stale.crl.pem")
+    );
+
+    let tmp = TmpDir::new("x509-delta-crl-revoked");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let newer = format!("--x509-crl={}", x509_fixture("intermediate-2.crl.pem"));
+    let delta = x509_signed_delta_with(&repo, "revoked", &[&newer]);
+    let dest = build_dest(base, "dest");
+    let run = apply(&dest, &delta);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        format!(
+            "error: spki: Signature couldn't be verified with: anchor \"CN=ostrya test root\": \
+             {X509_REVOKED}\n"
+        )
+    );
+    assert!(
+        loose_objects(&dest).is_empty(),
+        "apply-offline wrote objects"
+    );
+    assert_eq!(
+        x509_cached_crls(&dest),
+        x509_crl_ders("intermediate-2.crl.pem")
+    );
+}
+
+/// `sign --verify` with `--x509-ca-file` reads the CRL cache of the
+/// repository: a commit that passes before the cache holds a CRL fails after
+/// `static-delta apply-offline` caches a CRL that revokes its leaf. A run
+/// with no key and `--x509-identity` reads the CRLs of each `--keys-dir`.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_sign_verify_reads_the_crl_cache_and_the_crls_of_a_keys_dir() {
+    let tmp = TmpDir::new("x509-verify-crl");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let r = repo.to_str().unwrap();
+    x509_sign_commit(&repo, "revoked");
+    let ca = format!("--x509-ca-file={}", x509_fixture("root.pem"));
+    let verify = |extra: &[&str]| {
+        let mut args = vec!["sign", "--verify", "--repo", r, COMMIT];
+        args.extend_from_slice(extra);
+        ostrya(&args, None, &[])
+    };
+    let keyed = ["-s", "spki", ca.as_str(), "--x509-identity=*"];
+    assert_eq!(
+        verify(&keyed).ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    let revoked_report = format!("signature 1: BAD\n  {X509_REVOKED}\nverification FAILED\n");
+
+    // A run with no key reads the CRLs of its key directory.
+    if !x509_system_anchors() {
+        let keys = base.join("keys");
+        std::fs::create_dir_all(keys.join("crl.x509.d")).unwrap();
+        std::fs::copy(x509_fixture("root.pem"), keys.join("trusted.x509")).unwrap();
+        std::fs::copy(
+            x509_fixture("intermediate-2.crl.pem"),
+            keys.join("crl.x509.d/intermediate.pem"),
+        )
+        .unwrap();
+        let keys_dir = format!("--keys-dir={}", keys.display());
+        let run = verify(&["-s", "spki", &keys_dir, "--x509-identity=*"]);
+        assert_eq!(run.status.code(), Some(1));
+        assert_eq!(x509_text(&run.stdout), revoked_report);
+        // A CRL that the check does not use refuses its file.
+        std::fs::copy(x509_fixture("crl-no-number.pem"), keys.join("crl.x509")).unwrap();
+        let run = verify(&["-s", "spki", &keys_dir, "--x509-identity=*"]);
+        assert_eq!(run.status.code(), Some(1));
+        assert_eq!(
+            x509_text(&run.stderr),
+            format!(
+                "error: signature: the CRL file '{}': x509 CRL 1: it has no cRLNumber\n",
+                keys.join("crl.x509").display()
+            )
+        );
+    }
+
+    // The apply of a delta whose superblock carries the CRL fills the cache.
+    let other = TmpDir::new("x509-verify-crl-source");
+    let source = commit_fixture(other.path());
+    let newer = format!("--x509-crl={}", x509_fixture("intermediate-2.crl.pem"));
+    let delta = x509_signed_delta_with(&source, "p256", &[&newer]);
+    ostrya(
+        &[
+            "static-delta",
+            "--repo",
+            r,
+            "apply-offline",
+            delta.to_str().unwrap(),
+            "--sign-type=spki",
+            &ca,
+            "--x509-identity=*",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(
+        x509_cached_crls(&repo),
+        x509_crl_ders("intermediate-2.crl.pem")
+    );
+    let run = verify(&keyed);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(x509_text(&run.stdout), revoked_report);
+}
+
 /// `config set` refuses the X.509 keys of a remote with no anchor source,
 /// and a value of another form.
 #[cfg(feature = "spki")]
@@ -58233,4 +58406,46 @@ fn x509_system_anchors_serve_a_remote_with_an_identity_and_apply_offline() {
     );
     apply(&x509_signed_delta(&repo, "p256")).ok();
     assert!(!loose_objects(&dest).is_empty());
+}
+
+/// A verify with `--x509-ca-file` reads the CRLs of the system key store,
+/// `crl.x509` and the files of `crl.x509.d/` in `/etc/ostree`, in keyed mode
+/// too. The system directory `/etc/ostree` is an overlay in a user
+/// namespace.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_keyed_verify_reads_the_system_crls() {
+    let tmp = TmpDir::new("x509-system-crls");
+    let base = tmp.path();
+    let upper = base.join("etc-upper");
+    std::fs::create_dir_all(upper.join("ostree/crl.x509.d")).unwrap();
+    std::fs::copy(
+        x509_fixture("intermediate-2.crl.pem"),
+        upper.join("ostree/crl.x509.d/intermediate.pem"),
+    )
+    .unwrap();
+    let repo = commit_fixture(base);
+    x509_sign_commit(&repo, "revoked");
+    let Some(run) = ostrya_with_etc(
+        base,
+        &upper,
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "-s",
+            "spki",
+            &format!("--x509-ca-file={}", x509_fixture("root.pem")),
+            "--x509-identity=*",
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stdout),
+        format!("signature 1: BAD\n  {X509_REVOKED}\nverification FAILED\n")
+    );
 }

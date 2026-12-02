@@ -270,6 +270,9 @@ struct Candidate<'a> {
     name: &'a str,
     transport: Transport,
     trust: PullTrust,
+    /// The repository of the pull. A probe reads its X.509 CRL cache, and
+    /// writes nothing to it.
+    repo: Repo,
 }
 
 /// How the pull reaches a remote.
@@ -383,6 +386,8 @@ struct Probed {
     /// The probe of a local candidate reads the refs from the summary under
     /// a summary policy alone.
     summary: Option<Arc<Vec<u8>>>,
+    /// The dict of the `summary.sig` of `summary`, if the probe checked it.
+    summary_dict: Option<Arc<Value>>,
     /// Each commit of the commit operands that the probe asked for and that
     /// the remote serves, with the timestamp of the commit.
     commits: Vec<(Checksum, u64)>,
@@ -1025,7 +1030,7 @@ impl Repo {
                     }
                     answers.push(Some(probed.listed));
                     sessions.push(probed.session);
-                    summaries.push(probed.summary);
+                    summaries.push(probed.summary.map(|bytes| (bytes, probed.summary_dict)));
                 }
                 Err(_) => {
                     answers.push(None);
@@ -1108,7 +1113,7 @@ impl Repo {
                 })
                 .collect();
             targets.extend(bare.iter().map(|commit| (commit.to_hex(), *commit)));
-            let summary = summaries[index].take();
+            let (summary, summary_dict) = summaries[index].take().unzip();
             // The trust and the session hold what these fields gave.
             let run = PullOptions {
                 refs: targets.iter().map(|(name, _)| name.clone()).collect(),
@@ -1127,6 +1132,7 @@ impl Repo {
                 allow_unbound,
                 place,
                 summary: Mutex::new(summary),
+                summary_dict: summary_dict.flatten(),
             };
             let pulled = match session {
                 Session::Remote(connection) => {
@@ -1603,6 +1609,7 @@ async fn resolve_candidate<'a>(
         name,
         transport,
         trust,
+        repo: repo.clone(),
     })
 }
 
@@ -1857,16 +1864,19 @@ async fn probe(
     let connection = match candidate.transport.open().await? {
         Session::Remote(connection) => connection,
         Session::Local(src) => {
-            let (ListedRefs { listed, skipped }, summary) = if read_refs {
-                let verification = Verification::from_trust(candidate.trust.clone());
-                probe_local(&src, &verification, id, names).await?
+            let (ListedRefs { listed, skipped }, summary, summary_dict) = if read_refs {
+                let verification =
+                    Verification::from_trust(candidate.trust.clone()).reading_crls(&candidate.repo);
+                let (refs, summary) = probe_local(&src, &verification, id, names).await?;
+                (refs, summary, verification.summary_dict())
             } else {
-                (ListedRefs::default(), None)
+                (ListedRefs::default(), None, None)
             };
             return Ok(Probed {
                 listed,
                 skipped,
                 summary,
+                summary_dict,
                 commits: local_commits(&src, commits).await?,
                 session: Some(Session::Local(src)),
             });
@@ -1877,21 +1887,24 @@ async fn probe(
     // counts no byte.
     let source = RemoteSource::new(connection, Vec::new());
     let probed = async {
-        let (ListedRefs { listed, skipped }, summary) = if read_refs {
-            let verification = Verification::from_trust(candidate.trust.clone());
-            probe_source(&source, &verification, id, names, http).await?
+        let (ListedRefs { listed, skipped }, summary, summary_dict) = if read_refs {
+            let verification =
+                Verification::from_trust(candidate.trust.clone()).reading_crls(&candidate.repo);
+            let (refs, summary) = probe_source(&source, &verification, id, names, http).await?;
+            (refs, summary, verification.summary_dict())
         } else {
-            (ListedRefs::default(), None)
+            (ListedRefs::default(), None, None)
         };
         let commits = served_commits(&source, commits).await?;
-        Ok((listed, skipped, summary, commits))
+        Ok((listed, skipped, summary, summary_dict, commits))
     }
     .await;
     match probed {
-        Ok((listed, skipped, summary, commits)) => Ok(Probed {
+        Ok((listed, skipped, summary, summary_dict, commits)) => Ok(Probed {
             listed,
             skipped,
             summary,
+            summary_dict,
             commits,
             session: Some(Session::Remote(source.into_connection())),
         }),
@@ -3176,6 +3189,7 @@ mod tests {
             allow_unbound: true,
             place: RefPlace::of_collection(dst, LOCAL_ID),
             summary: Mutex::new(None),
+            summary_dict: None,
         }
     }
 

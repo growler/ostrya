@@ -30,7 +30,7 @@ use crate::pull::http::{
 };
 use crate::related::{self, RelatedEntry};
 use crate::summary::{SUMMARY_READ_CAP, Summary};
-use crate::verify::TrustedKeys;
+use crate::verify::{CrlScope, TrustedKeys};
 use crate::write::{COPY_CHUNK, check_archive_payload};
 
 /// The most ref keys that one summary note names. The note gives the count
@@ -75,6 +75,14 @@ pub struct BucketFsckOptions {
     /// [`PullTrust::summary_keys`](crate::verify::PullTrust::summary_keys)
     /// gives the keys of a remote, as a pull from the remote takes them.
     pub summary_keys: Option<TrustedKeys>,
+    /// The local repository whose X.509 CRL cache the check of the summary
+    /// signature reads, or `None` for a check with the CRLs of the keys and
+    /// of `summary.sig` alone.
+    ///
+    /// The run writes no CRL to the cache: a check brings nothing into the
+    /// local repository. With the repository of the remote, the check gives
+    /// the result that a pull into that repository gets.
+    pub x509_crl_cache: Option<crate::repo::Repo>,
 }
 
 /// The result of [`BucketRepo::fsck`].
@@ -733,7 +741,12 @@ impl BucketRepo {
                 );
             }
         }
-        self.fsck_summary(run, opts.summary_keys.as_ref(), &refs, &listing)
+        let crls = opts
+            .x509_crl_cache
+            .as_ref()
+            .map(CrlScope::reading)
+            .unwrap_or_default();
+        self.fsck_summary(run, opts.summary_keys.as_ref(), &crls, &refs, &listing)
             .await?;
         let Commits {
             roots,
@@ -906,6 +919,7 @@ impl BucketRepo {
         &self,
         run: &mut Run,
         keys: Option<&TrustedKeys>,
+        crls: &CrlScope,
         refs: &BucketRefs,
         listing: &ObjectListing,
     ) -> Result<()> {
@@ -945,7 +959,8 @@ impl BucketRepo {
         // `Arc`, with no copy.
         let summary = Arc::new(summary);
         if let (Some(keys), Some(signature)) = (keys, signature) {
-            self.fsck_signature(run, keys, &summary, signature).await?;
+            self.fsck_signature(run, keys, crls, &summary, signature)
+                .await?;
         }
         // A summary can be as large as `SUMMARY_READ_CAP`, so the parse runs
         // on the blocking pool, as the parse of a pull does.
@@ -1105,11 +1120,13 @@ impl BucketRepo {
     }
 
     /// Verifies the signature `signature` of the summary `summary` against
-    /// `keys`, as a pull that verifies the summary does.
+    /// `keys` with the CRLs of `crls`, as a pull that verifies the summary
+    /// does.
     async fn fsck_signature(
         &self,
         run: &mut Run,
         keys: &TrustedKeys,
+        crls: &CrlScope,
         summary: &Arc<Vec<u8>>,
         signature: Whole,
     ) -> Result<()> {
@@ -1157,7 +1174,7 @@ impl BucketRepo {
         }
         match keys
             .policy()
-            .check("the summary", summary, dict.as_ref())
+            .check("the summary", summary, dict.as_ref(), crls)
             .await
         {
             Ok(()) => Ok(()),

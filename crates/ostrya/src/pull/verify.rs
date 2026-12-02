@@ -9,12 +9,13 @@
 //! path shares that module. [`PullVerify`](crate::PullVerify) states the rules
 //! that a caller sees.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ostrya_core::{Checksum, Value};
 
 use crate::error::{Error, Result};
-use crate::verify::{Found, Payload, Policy, PullTrust, examine, with_details};
+use crate::repo::Repo;
+use crate::verify::{CrlScope, Found, Payload, Policy, PullTrust, examine, with_details};
 
 /// The signature verification of one pull.
 pub(crate) struct Verification {
@@ -23,15 +24,71 @@ pub(crate) struct Verification {
     commit: Policy,
     /// The policy for the summary of the remote.
     summary: Policy,
+    /// The X.509 CRL cache that the checks read, and write if the pull
+    /// brings objects into the repository of the cache.
+    crls: CrlScope,
+    /// The dict of `summary.sig`, after a summary check that passed. Each
+    /// commit check and each delta check gets it as a context dict.
+    summary_dict: OnceLock<Arc<Value>>,
 }
 
 impl Verification {
     /// Creates the verification of a pull from its trust.
     ///
     /// The trust holds its verifiers, so this function reads no key source.
+    /// The verification reads no X.509 CRL cache.
     pub(crate) fn from_trust(trust: PullTrust) -> Verification {
         let (commit, summary) = trust.into_policies();
-        Verification { commit, summary }
+        Verification {
+            commit,
+            summary,
+            crls: CrlScope::default(),
+            summary_dict: OnceLock::new(),
+        }
+    }
+
+    /// Returns this verification with the X.509 CRL cache of `repo`, the
+    /// destination of the pull. Each check reads the cache, and writes to it
+    /// the CRLs that the X.509 check selects.
+    pub(crate) fn caching_crls(self, repo: &Repo) -> Verification {
+        Verification {
+            crls: CrlScope::caching(repo),
+            ..self
+        }
+    }
+
+    /// Returns this verification with the X.509 CRL cache of `repo`, which
+    /// each check reads and does not write: a check that brings nothing into
+    /// `repo`.
+    pub(crate) fn reading_crls(self, repo: &Repo) -> Verification {
+        Verification {
+            crls: CrlScope::reading(repo),
+            ..self
+        }
+    }
+
+    /// Returns the CRL scope of a commit check or a delta check: the cache,
+    /// then the dict of `summary.sig` if a summary check passed.
+    fn commit_crls(&self) -> CrlScope {
+        match self.summary_dict.get() {
+            Some(dict) => self.crls.clone().with_context(Arc::clone(dict)),
+            None => self.crls.clone(),
+        }
+    }
+
+    /// Returns the dict of `summary.sig` of a summary check of this pull that
+    /// passed, if the pull keeps one.
+    pub(crate) fn summary_dict(&self) -> Option<Arc<Value>> {
+        self.summary_dict.get().cloned()
+    }
+
+    /// Keeps `dict` as the dict of `summary.sig` of this pull: the dict of a
+    /// summary check that passed under the trust of this pull in another
+    /// verification, for example in the probe of a collection pull. Each
+    /// later commit check and delta check gets it as a context dict. A dict
+    /// that the pull keeps already stays.
+    pub(crate) fn keep_summary_dict(&self, dict: Arc<Value>) {
+        let _ = self.summary_dict.set(dict);
     }
 
     /// Returns `true` if this pull verifies its commits. An attachment in no
@@ -49,7 +106,8 @@ impl Verification {
     ///
     /// `detached` is the detached metadata of the commit, which holds its
     /// signatures. `bytes` is the serialized commit. Each verifier runs on the
-    /// blocking pool, as [`Policy::check`] states.
+    /// blocking pool, as [`Policy::check`] states. The dict of `summary.sig`
+    /// of a summary check that passed is a context dict of the check.
     pub(crate) async fn check_commit<'p>(
         &self,
         checksum: &Checksum,
@@ -60,7 +118,12 @@ impl Verification {
             return Ok(());
         }
         self.commit
-            .check(&format!("commit {checksum}"), bytes, detached)
+            .check(
+                &format!("commit {checksum}"),
+                bytes,
+                detached,
+                &self.commit_crls(),
+            )
             .await
     }
 
@@ -77,6 +140,10 @@ impl Verification {
     /// because each file can be as large as the read cap of a summary. The
     /// verifiers share the `Arc` of `summary`, so the check makes no copy of
     /// the summary.
+    ///
+    /// After a check that passes, the verification keeps the dict of
+    /// `summary.sig`, and gives it to each later commit check and delta check
+    /// as a context dict.
     pub(crate) async fn check_summary(
         &self,
         summary: Option<&Arc<Vec<u8>>>,
@@ -92,9 +159,13 @@ impl Verification {
             return Err(no_summary_sig());
         };
         let (dict, signature) = super::parse_detached(signature).await;
+        let dict = dict?;
         self.summary
-            .check("the summary", summary, dict?.as_ref())
+            .check("the summary", summary, dict.as_ref(), &self.crls)
             .await?;
+        if let Some(dict) = dict {
+            let _ = self.summary_dict.set(Arc::new(dict));
+        }
         Ok(Some(signature))
     }
 
@@ -139,7 +210,9 @@ impl Verification {
     /// than [`MAX_SIGNATURES_PER_ENGINE`](crate::sign::MAX_SIGNATURES_PER_ENGINE)
     /// signatures under the key of one engine of the axis.
     ///
-    /// Each verifier runs on the blocking pool, as [`examine`] states.
+    /// Each verifier runs on the blocking pool, as [`examine`] states. The
+    /// dict of `summary.sig` of a summary check that passed is a context dict
+    /// of the check.
     pub(crate) async fn check_delta<'p>(
         &self,
         name: &str,
@@ -149,7 +222,7 @@ impl Verification {
         let Some(engines) = self.commit.sign_axis() else {
             return Ok(());
         };
-        match examine(engines, superblock, signatures).await? {
+        match examine(engines, superblock, signatures, &self.commit_crls()).await? {
             Found::Valid | Found::Nothing => Ok(()),
             Found::Untrusted(details) => Err(Error::Signature(with_details(
                 format!("static delta {name}: no signature is from a trusted key"),

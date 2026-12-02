@@ -512,6 +512,32 @@ Where a third party holds the key of an intermediate certificate, give that cert
 A trust group refuses the key as an unknown key.
 The key is an extension of ostrya.
 .TP
+\fB\%verification\-spki\-crl\-file\fR (string)
+A file of \%X.509 CRLs, a path by the rules of "Paths in keys", with PEM \fB\%X509 CRL\fR blocks.
+The file has a cap of 1.5 MiB.
+A serial on a CRL that the check selects fails the chain, whatever the revocation date and the reason code.
+The check knows the CRLs of this file, then the system CRLs \fB\%crl.x509\fR and \fB\%crl.x509.d/\fR of \fBostrya\-repo\fR(5), which a remote with an \%X.509 trust always reads, then the CRL cache of the repository, then the CRLs of \fB\%summary.sig\fR of the pull, then the CRLs of the commit.
+For each issuer, the check uses the CRL with the highest \fB\%cRLNumber\fR whose signature verifies with the key of a certificate of a path to an anchor, or of an anchor, with the subject of the issuer.
+ostrya refuses a file with a block of another label, or with a CRL that it does not use: a CRL with no \fB\%cRLNumber\fR, a \fB\%cRLNumber\fR longer than 20 octets, an issuing distribution point, or a CRL that the parser refuses, for example a delta CRL or a CRL with no \fB\%nextUpdate\fR.
+The error is \fB\%the 'spki' CRL file '<path>': x509 CRL <n>: <reason>\fR.
+A pull ignores such a CRL in the detached metadata.
+The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
+.TP
+\fB\%verification\-spki\-revocation\fR (string, default best\-effort)
+The use of the \%X.509 CRLs at the admission of a commit: \fB\%best\-effort\fR or \fB\%required\fR.
+With \fB\%best\-effort\fR, a certificate with no CRL passes, and a CRL whose \fB\%nextUpdate\fR has passed still counts.
+A host that has no CRL does not learn a revocation, and an attacker can remove the CRLs from the detached metadata.
+With \fB\%required\fR, each certificate of the path below the anchor has a CRL whose \fB\%nextUpdate\fR is after the system time, or the pull refuses the commit, with the reason \fB\%UnknownRevocationStatus\fR or \fB\%CrlExpired\fR.
+A stale CRL then stops the updates, so the publisher attaches a fresh CRL, for example to \fB\%summary.sig\fR each time it writes the summary.
+A remote with \fB\%required\fR needs a signed summary to get a fresh CRL.
+\fB\%ostrya media import\fR, \fB\%ostrya static\-delta apply\-offline\fR, and each verify of a commit, a summary, or a static delta read the CRLs as \fB\%best\-effort\fR with each value.
+\fB\%ostrya pull\-local\fR follows the key of its remote, so set \fB\%best\-effort\fR on the remote of carried media.
+The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
+A trust group refuses the key as an unknown key.
+The key is an extension of ostrya.
+.TP
 \fB\%trust\fR (string)
 The name of a trust group \fB\%[ex\-ostrya trust "NAME"]\fR.
 The keys of the group check the commits of a pull from the remote: \fB\%ostrya pull\fR over each transport, \fB\%ostrya pull \-\-collection\fR, and \fB\%ostrya pull\-local \-\-remote=NAME\fR.
@@ -531,6 +557,30 @@ A switch that turns on a check of the commits is refused.
 A switch that turns off a check of the commits turns off that check of the group.
 \fB\%ostrya remote fsck NAME\fR checks the group and the keys beside this key, and reads no key of the group.
 The key is an extension of ostrya, and the \fB\%ostree\fR tool keeps it and ignores it.
+.SS "The X.509 certificate authority"
+ostrya does not check these rules for the certificate authority of the operator.
+Obey them, or the CRLs do not give the result that the operator expects:
+.IP \(bu 2
+Keep an expired certificate that the CA revoked on its CRLs.
+The verify of a commit in the repository passes an expired certificate, and the CRL with the highest number wins, so a CRL that drops the entry makes the certificate trusted again.
+.IP \(bu 2
+Give each CA key its own subject name, for example \fB\%MNO\-B Signing CA 2026\fR.
+The check matches a CRL by the issuer name and keeps one CRL for each issuer name of the paths of a chain, so with two CA keys of one name on the paths of a chain, the CRL of one key hides the CRL of the other.
+The CRL cache keeps the CRLs of each CA key apart.
+.IP \(bu 2
+Do not revoke a leaf certificate at its routine rotation.
+A revocation makes each commit of the leaf fail, and expiry does not.
+.IP \(bu 2
+Let the CA that issued the certificates on a CRL sign the CRL: the root signs the CRL of the intermediate certificates, and each intermediate certificate signs the CRL of its leaf certificates.
+ostrya does not use an indirect CRL.
+An intermediate certificate with a \fB\%keyUsage\fR extension holds \fB\%cRLSign\fR, or each path that uses a CRL of its key fails.
+.IP \(bu 2
+Give an intermediate certificate whose key a third party holds a permitted \fB\%dNSName\fR name constraint and \fB\%pathLenConstraint\fR 0, and use \fB\%dns:\fR identities on the hosts of that third party.
+The check applies name constraints to DNS names and IP addresses, and refuses each URI and email name constraint.
+A \fB\%dNSName\fR constraint does not limit a URI, so a \fB\%uri:\fR identity cannot be limited.
+.IP \(bu 2
+Sign each media export and each bundle for an air\-gapped site with a leaf certificate whose remaining life is longer than the transit time.
+The admission checks the leaf certificate at the system clock of the site.
 .SS "TLS and proxy"
 A TLS file is a path by the rules of "Paths in keys".
 ostrya refuses a TLS file that is larger than 1 MiB.

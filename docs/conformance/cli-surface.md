@@ -6712,6 +6712,33 @@ tool.
   joined by `; `, and the failure line names each anchor as
   `anchor "SUBJECT"` after the raw keys. The verify commands write each
   warning of the existing check to standard error as `warning: TEXT`.
+- A CRL can only make a check fail, so each run with an anchor reads the
+  CRLs of these sources, in keyed mode too: the payload, the X.509 CRL cache
+  of the repository, and `crl.x509` and the files of `crl.x509.d/` in
+  `/etc/ostree` and `/usr/share/ostree`. A run with no key also reads
+  `crl.x509` and `crl.x509.d/` in each `--keys-dir`. A run with the spki
+  engine reads the cache, also with `--remote`, and a remote reads the
+  system CRLs ("The trust of a remote" of `../format-reference.md`). A run
+  reads only the cache directories of the candidate CRL signers of its
+  verifiers and of the chains of the signature ("The CRL cache" of
+  `../format-reference.md`). `../format-reference.md`, "Revocation", states
+  the selection of the CRLs.
+- A CRL file of a key directory with a CRL that the port does not use is
+  refused at exit 1 with `error: signature: the CRL file 'PATH': x509 CRL N:
+  REASON`.
+- A revoked serial gives `signature N: BAD` in `sign --verify` and
+  `summary --verify`, with the detail `certificate "SUBJECT" is revoked by
+  the CRL of "ISSUER"` on the next line. The verify commands write each CRL
+  warning of the verify to standard error as `warning: TEXT`, one time, after
+  the warnings of the signatures: a CRL of the payload or of a context dict
+  that the port does not use, and two CRLs of one issuer with one number and
+  different bytes.
+- `static-delta apply-offline` reads the CRLs as best-effort: it ignores a
+  passed `nextUpdate`, and passes a certificate with no CRL. It writes the
+  CRLs that the check selects to the CRL cache of the repository, also when
+  the check refuses the delta, before it exits 1.
+- `remote fsck` of a bucket repository reads the CRL cache of the local
+  repository for the check of `summary.sig`, and writes nothing to it.
 
 ### `receive`
 

@@ -1516,13 +1516,13 @@ fn superblock_verify_reads_a_superblock_under_any_name() {
         let trusted =
             Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<Vec<u8>>::new())
                 .unwrap();
-        let outcome = sb.verify(&[&trusted]).unwrap();
+        let outcome = sb.verify(&[&trusted], &[]).unwrap();
         assert!(
             outcome.valid,
             "the trusted key verifies the copied superblock"
         );
         let other = Ed25519Verifier::new([vec![0u8; 32]], Vec::<Vec<u8>>::new()).unwrap();
-        let rejected = sb.verify(&[&other]).unwrap();
+        let rejected = sb.verify(&[&other], &[]).unwrap();
         assert!(!rejected.valid, "an untrusted key verifies the superblock");
         assert_eq!(rejected.signatures.len(), 1);
     });
@@ -1573,7 +1573,7 @@ fn a_delta_with_more_than_64_signatures_of_one_engine_is_refused() {
         let sb = DeltaSuperblock::read(&delta.join("superblock"))
             .await
             .unwrap();
-        assert!(sb.verify(&[trusted.as_ref()]).unwrap().valid);
+        assert!(sb.verify(&[trusted.as_ref()], &[]).unwrap().valid);
 
         repo.sign_static_delta(&delta, &signer).await.unwrap();
         let err = repo
@@ -1584,7 +1584,7 @@ fn a_delta_with_more_than_64_signatures_of_one_engine_is_refused() {
         let sb = DeltaSuperblock::read(&delta.join("superblock"))
             .await
             .unwrap();
-        let err = sb.verify(&[trusted.as_ref()]).unwrap_err();
+        let err = sb.verify(&[trusted.as_ref()], &[]).unwrap_err();
         assert!(matches!(&err, Error::Signature(m) if m == limit), "{err}");
     });
 }
@@ -1597,7 +1597,7 @@ fn superblock_verify_runs_in_the_calling_thread_with_no_runtime() {
     let delta = verify_fixture_delta(tmp.path(), true);
     let sb = DeltaSuperblock::parse(std::fs::read(delta.join("superblock")).unwrap()).unwrap();
     let recorder = ThreadRecorder::new("ostree.sign.ed25519");
-    let outcome = sb.verify(&[&recorder]).unwrap();
+    let outcome = sb.verify(&[&recorder], &[]).unwrap();
     assert!(outcome.valid);
     assert_eq!(recorder.threads(), [std::thread::current().id()]);
 }
@@ -1645,7 +1645,7 @@ fn a_verified_superblock_applies_from_the_same_read() {
         let trusted =
             Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<Vec<u8>>::new())
                 .unwrap();
-        assert!(sb.verify(&[&trusted]).unwrap().valid);
+        assert!(sb.verify(&[&trusted], &[]).unwrap().valid);
         let to = *sb.to_commit();
         assert_eq!(dst.apply_static_delta(sb, &delta).await.unwrap(), to);
         dst.load_commit(&to).await.unwrap();
@@ -2077,7 +2077,7 @@ fn superblock_verify_refuses_an_unsigned_superblock() {
         let trusted =
             Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<Vec<u8>>::new())
                 .unwrap();
-        let err = sb.verify(&[&trusted]).unwrap_err();
+        let err = sb.verify(&[&trusted], &[]).unwrap_err();
         assert!(matches!(err, Error::Signature(_)), "{err}");
     });
 }
@@ -2093,7 +2093,7 @@ fn superblock_verify_reports_no_blob_for_an_absent_engine() {
             .await
             .unwrap();
         let dummy = DummyVerifier::new([b"key".to_vec()]);
-        let outcome = sb.verify(&[&dummy]).unwrap();
+        let outcome = sb.verify(&[&dummy], &[]).unwrap();
         assert!(!outcome.valid);
         assert!(outcome.signatures.is_empty());
     });
@@ -2806,7 +2806,7 @@ fn a_superblock_file_takes_the_superblock_and_its_directory_the_parts() {
         let trusted =
             Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<Vec<u8>>::new())
                 .unwrap();
-        assert!(read.verify(&[&trusted]).unwrap().valid);
+        assert!(read.verify(&[&trusted], &[]).unwrap().valid);
     });
 }
 
@@ -3514,7 +3514,7 @@ fn a_signed_inline_delta_verifies_in_both() {
         let trusted =
             Ed25519Verifier::new([base64::decode(PUBLIC_B64).unwrap()], Vec::<Vec<u8>>::new())
                 .unwrap();
-        assert!(sb.verify(&[&trusted]).unwrap().valid);
+        assert!(sb.verify(&[&trusted], &[]).unwrap().valid);
         let stats = sb.part_stats(0, &delta).await.unwrap();
         assert!(stats.ops.open_splice_close > 0);
     });

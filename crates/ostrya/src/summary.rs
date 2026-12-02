@@ -1964,6 +1964,11 @@ impl Repo {
     /// After the reads, the verifiers run in one call on the blocking pool,
     /// because a verifier does its work in the call.
     ///
+    /// If `summary.sig` holds an X.509 chain, the call also reads the X.509
+    /// CRL cache of this repository, as
+    /// `Repo::x509_crl_context` reads it, and gives its
+    /// CRLs to each verifier as context dicts.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidFormat`] if the repository has no `summary`.
@@ -1975,6 +1980,8 @@ impl Repo {
     ///   blobs under the key of a verifier. No verifier runs.
     /// - [`Error::Signature`], or the variant that the engine error converts
     ///   to, if a verifier fails.
+    /// - The errors of `Repo::x509_crl_context` for the
+    ///   read of the CRL cache.
     /// - [`Error::Io`] if a read fails.
     pub async fn verify_summary(&self, verifiers: &[Arc<dyn Verifier>]) -> Result<VerifyOutcome> {
         let data = self
@@ -1983,9 +1990,12 @@ impl Repo {
             .ok_or_else(|| Error::InvalidFormat("no summary to verify".into()))?;
         let dict = self.read_summary_signature().await?;
         let verifiers = verifiers.to_vec();
+        let repo = self.clone();
         ostrya_rt::unblock(move || {
             let verifiers: Vec<&dyn Verifier> = verifiers.iter().map(|v| v.as_ref()).collect();
-            verify_all(&verifiers, &data, dict.as_ref())
+            let context = crate::sign::cached_crls_for(&repo, &verifiers, dict.as_ref())?;
+            let context: Vec<&Value> = context.iter().collect();
+            verify_all(&verifiers, &data, dict.as_ref(), &context)
         })
         .await
     }

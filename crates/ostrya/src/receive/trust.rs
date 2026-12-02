@@ -4,7 +4,7 @@
 use ostrya_core::Value;
 
 use crate::error::Result;
-use crate::verify::{Payload, TrustedKeys};
+use crate::verify::{CrlScope, Payload, TrustedKeys};
 
 impl TrustedKeys {
     /// Verifies `payload` against every axis of this set.
@@ -23,13 +23,17 @@ impl TrustedKeys {
     /// [`Error::Signature`](crate::Error::Signature) before a verifier of that
     /// axis runs. The axes run in order, so the verifier of the GPG axis can
     /// run before the check reads the blobs of the sign-api axis.
+    ///
+    /// `crls` gives the X.509 CRL cache that the check reads, and writes for
+    /// an admission.
     pub(crate) async fn check<'p>(
         &self,
         subject: &str,
         payload: impl Into<Payload<'p>>,
         detached: Option<&Value>,
+        crls: &CrlScope,
     ) -> Result<()> {
-        self.policy().check(subject, payload, detached).await
+        self.policy().check(subject, payload, detached, crls).await
     }
 }
 
@@ -45,7 +49,8 @@ mod tests {
         let recorder = ThreadRecorder::new("ostree.sign.ed25519");
         let keys = TrustedKeys::new(vec![std::sync::Arc::new(recorder.clone())]).unwrap();
         let dict = dict_with("ostree.sign.ed25519", vec![7; 64]);
-        ostrya_rt::block_on(keys.check("commit", PAYLOAD, Some(&dict))).unwrap();
+        ostrya_rt::block_on(keys.check("commit", PAYLOAD, Some(&dict), &CrlScope::default()))
+            .unwrap();
         recorder.assert_one_foreign_call();
     }
 }

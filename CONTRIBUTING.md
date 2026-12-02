@@ -501,11 +501,25 @@ directory holds these files:
   SAN `https://example.org/leaf-expired`, valid from 2000-01-01 to
   2001-01-01, and its chain. The tests of the path check use it as an
   expired leaf.
+- `leaf-revoked.pem`, `leaf-revoked.key.pem`, `leaf-revoked.pub.pem`, and
+  `chain-revoked.pem` -- a P-256 leaf in the form of `leaf-p256`, with the
+  serial 0x15 and the URI SAN `https://example.org/leaf-revoked`, and its
+  chain. `intermediate-2.crl.pem` revokes it.
 - `root.crl.pem` -- a CRL that the root signs, with `cRLNumber` 1 and no
   entry.
 - `intermediate.crl.pem` -- a CRL that the intermediate signs, with
   `cRLNumber` 1, that revokes the serial 0x7f. No fixture certificate has
-  that serial.
+  that serial. The tests use it as an older CRL.
+- `intermediate-2.crl.pem` -- a CRL that the intermediate signs, with
+  `cRLNumber` 2, that revokes the serial 0x15 of `leaf-revoked`.
+- `intermediate-stale.crl.pem` -- a CRL that the intermediate signs, with
+  `cRLNumber` 3 and no entry, issued at 2000-01-01, with the `nextUpdate`
+  2001-01-01. The tests use it as a CRL past its `nextUpdate`. Its number is
+  the highest of the intermediate, so a test that also reads
+  `intermediate-2.crl.pem` keeps the two CRLs in separate repositories.
+- `crl-no-number.pem` -- a CRL that the intermediate signs, with no entry
+  and no `cRLNumber`. The port does not use it, and refuses a file that
+  holds it.
 
 Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes
 new keys, so the files are committed. Run the script only to replace them. It
@@ -521,8 +535,9 @@ are in these places:
 
 - the unit tests of `crates/ostrya/src/sign.rs`, `crates/ostrya/src/verify.rs`,
   and `crates/ostrya/src/verify/trust.rs`;
-- `sign_x509.rs`, `pull_http.rs`, `pull_local.rs`, `media_import.rs`, and
-  `one_way.rs` in `crates/ostrya/tests/`;
+- the unit tests of `crates/ostrya/src/sign/crl_cache.rs`;
+- `sign_x509.rs`, `pull_http.rs`, `pull_local.rs`, `media_import.rs`,
+  `one_way.rs`, and `receive_commit.rs` in `crates/ostrya/tests/`;
 - `cli.rs` and `s3.rs` in `crates/ostrya-cli/tests/`.
 
 ### Fixtures that the tool cannot write

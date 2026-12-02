@@ -25,9 +25,19 @@
 #   chain-expired.pem: a P-256 leaf in the form of leaf-p256, with the SAN
 #   URI `https://example.org/leaf-expired`, valid from 2000-01-01 to
 #   2001-01-01.
+# - leaf-revoked.pem, leaf-revoked.key.pem, leaf-revoked.pub.pem, and
+#   chain-revoked.pem: a P-256 leaf in the form of leaf-p256, with the serial
+#   0x15 and the SAN URI `https://example.org/leaf-revoked`.
 # - root.crl.pem: a CRL that the root signs, cRLNumber 1, with no entry.
 # - intermediate.crl.pem: a CRL that the intermediate signs, cRLNumber 1,
 #   that revokes the serial 0x7f.
+# - intermediate-2.crl.pem: a CRL that the intermediate signs, cRLNumber 2,
+#   that revokes the serial 0x15 of leaf-revoked.
+# - intermediate-stale.crl.pem: a CRL that the intermediate signs,
+#   cRLNumber 3, with no entry, issued at 2000-01-01, with the nextUpdate
+#   2001-01-01.
+# - crl-no-number.pem: a CRL that the intermediate signs, with no entry and
+#   no cRLNumber. Its one extension is the authority key identifier.
 #
 # Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
 # keys, so a run cannot give the same bytes again. The fixtures are
@@ -165,6 +175,19 @@ LEAF_SAN=URI:https://example.org/leaf-expired issue intermediate leaf-expired v3
 cat "$OUT/leaf-expired.pem" "$OUT/intermediate.pem" >"$OUT/chain-expired.pem"
 "$O" verify -attime 946771200 -CAfile "$OUT/root.pem" -untrusted "$OUT/intermediate.pem" \
     -purpose any "$OUT/leaf-expired.pem" >/dev/null || die "leaf-expired does not verify"
+serial=$((serial + 1))
+
+# The leaf that intermediate-2.crl.pem revokes.
+"$O" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 \
+    -pkeyopt ec_param_enc:named_curve -out "$OUT/leaf-revoked.key.pem"
+"$O" pkey -in "$OUT/leaf-revoked.key.pem" -pubout -out "$OUT/leaf-revoked.pub.pem"
+"$O" req -new -key "$OUT/leaf-revoked.key.pem" -subj "/CN=ostrya test leaf revoked" \
+    -out "$WORK/leaf-revoked.csr"
+LEAF_SAN=URI:https://example.org/leaf-revoked issue intermediate leaf-revoked v3_leaf \
+    "$(printf '%02X' "$serial")"
+cat "$OUT/leaf-revoked.pem" "$OUT/intermediate.pem" >"$OUT/chain-revoked.pem"
+"$O" verify -CAfile "$OUT/root.pem" -untrusted "$OUT/intermediate.pem" \
+    -purpose any "$OUT/leaf-revoked.pem" >/dev/null || die "leaf-revoked does not verify"
 
 # The CRLs. The intermediate CRL revokes the serial 0x7f, which no fixture
 # certificate has.
@@ -174,10 +197,29 @@ printf 'R\t%s\t%s\t7F\tunknown\t/CN=ostrya test revoked\n' \
     21000101000000Z 000102000000Z >"$WORK/intermediate/index.txt"
 LEAF_SAN=URI:https://example.org/unused "$O" ca -config "$WORK/intermediate.cnf" -gencrl \
     -crlexts crl -out "$OUT/intermediate.crl.pem"
+# The newer CRL of the intermediate revokes leaf-revoked.
+printf 'R\t%s\t%s\t%02X\tunknown\t/CN=ostrya test leaf revoked\n' \
+    21000101000000Z 000102000000Z "$serial" >"$WORK/intermediate/index.txt"
+echo 02 >"$WORK/intermediate/crlnumber"
+LEAF_SAN=URI:https://example.org/unused "$O" ca -config "$WORK/intermediate.cnf" -gencrl \
+    -crlexts crl -out "$OUT/intermediate-2.crl.pem"
+# The stale CRL of the intermediate.
+: >"$WORK/intermediate/index.txt"
+echo 03 >"$WORK/intermediate/crlnumber"
+LEAF_SAN=URI:https://example.org/unused "$O" ca -config "$WORK/intermediate.cnf" -gencrl \
+    -crlexts crl -crl_lastupdate 20000101000000Z -crl_nextupdate 20010101000000Z \
+    -out "$OUT/intermediate-stale.crl.pem"
+# A CRL with no cRLNumber: the configuration names no crlnumber file.
+grep -v '^crlnumber' "$WORK/intermediate.cnf" >"$WORK/intermediate-no-number.cnf"
+LEAF_SAN=URI:https://example.org/unused "$O" ca -config "$WORK/intermediate-no-number.cnf" \
+    -gencrl -crlexts crl -out "$OUT/crl-no-number.pem"
 "$O" crl -in "$OUT/root.crl.pem" -CAfile "$OUT/root.pem" -noout 2>/dev/null ||
     die "root.crl.pem does not verify"
-"$O" crl -in "$OUT/intermediate.crl.pem" -CAfile "$OUT/intermediate.pem" -noout \
-    2>/dev/null || die "intermediate.crl.pem does not verify"
+for crl in intermediate.crl.pem intermediate-2.crl.pem intermediate-stale.crl.pem \
+    crl-no-number.pem; do
+    "$O" crl -in "$OUT/$crl" -CAfile "$OUT/intermediate.pem" -noout 2>/dev/null ||
+        die "$crl does not verify"
+done
 
 # The PKCS#8 form that the spki engine reads.
 for key in "$OUT"/*.key.pem; do

@@ -4765,3 +4765,86 @@ fn an_anchor_failure_is_internal() {
     assert_unchanged(&repo, &before);
     assert!(!repo.path().join("summary").exists());
 }
+
+/// The receive check of an X.509 chain writes the CRLs that it selects to
+/// the CRL cache of the repository, also for a commit that it refuses. A CRL
+/// of the incoming dict that revokes the leaf gives `signature-required`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn the_receive_check_caches_the_crls_of_a_chain() {
+    use ostrya::Signer;
+    use ostrya::sign::{X509Check, append_x509};
+    use ostrya::spki::{
+        SpkiVerifier, X509Chain, X509Trust, spki_secret_keys, x509_certificates, x509_crls,
+    };
+    use ostrya::verify::TrustedKeys;
+
+    let x509 =
+        |name: &str| std::fs::read(common::fixture_root().join("../x509").join(name)).unwrap();
+    let trust =
+        X509Trust::new(x509_certificates(&x509("root.pem"), "root").unwrap(), ["*"]).unwrap();
+    let verifier: Arc<dyn ostrya::Verifier> = Arc::new(
+        SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, X509Check::Admission),
+    );
+    let policy = ReceivePolicy {
+        verify: ReceiveVerify::Keys(Arc::new(TrustedKeys::new(vec![verifier]).unwrap())),
+        ..policy()
+    };
+    let objects = fixture_objects(Encoding::Raw);
+    let payload = &objects
+        .iter()
+        .find(|o| o.ty == ObjectType::Commit)
+        .unwrap()
+        .bytes;
+    let crls = x509_crls(&x509("intermediate-2.crl.pem"), "crl").unwrap();
+    let signer = spki_secret_keys(x509("leaf-revoked.key.pem"), "k")
+        .unwrap()
+        .remove(0)
+        .with_x509(
+            vec![X509Chain::from_pem(&x509("chain-revoked.pem"), "c").unwrap()],
+            crls.clone(),
+        )
+        .unwrap();
+    let mut dict = Value::Array(Vec::new());
+    append_signature(
+        &mut dict,
+        "ostree.sign.spki",
+        block_on(signer.sign(payload)).unwrap(),
+    )
+    .unwrap();
+    append_x509(&mut dict, signer.attachments()).unwrap();
+    let dict = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict).unwrap();
+
+    let tmp = TmpDir::new("recv-x509-crl");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let error = refused(
+        push(
+            &repo,
+            &policy,
+            &objects,
+            &[(fixture_commit(), dict)],
+            vec![update(
+                "test/main",
+                Expected::Absent,
+                Some(fixture_commit()),
+            )],
+            false,
+        ),
+        ErrorCode::SignatureRequired,
+    );
+    assert!(
+        error.message.ends_with(
+            "certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+             \"CN=ostrya test intermediate\""
+        ),
+        "{error:?}"
+    );
+    assert_eq!(ref_file(&repo, "refs/heads/test/main"), None);
+    let cached: Vec<Vec<u8>> = file_inventory(repo.path(), "extensions/ostrya/x509-crl")
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(cached, crls);
+}

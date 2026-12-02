@@ -5470,3 +5470,119 @@ mod s3_remote {
         assert_nothing_written(&dest).await;
     }
 }
+
+/// The X.509 CRLs of the spki engine in a pull of collection refs.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+mod x509 {
+    use std::path::PathBuf;
+
+    use ostrya::sign::{SignFuture, X509Attachments};
+    use ostrya::spki::{X509Chain, spki_secret_keys};
+
+    use super::*;
+
+    /// Returns the path of the X.509 fixture file `name`.
+    fn x509_path(name: &str) -> PathBuf {
+        common::fixture_root().join("../x509").join(name)
+    }
+
+    /// Returns the DER of each CRL of the fixture files `names`, in order.
+    fn crls(names: &[&str]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .flat_map(|name| {
+                ostrya::spki::x509_crls(&std::fs::read(x509_path(name)).unwrap(), name).unwrap()
+            })
+            .collect()
+    }
+
+    /// The ed25519 signer of the remotes, whose signatures carry X.509 CRLs
+    /// and no chain.
+    struct RawWithCrls {
+        key: Ed25519Signer,
+        crls: X509Attachments,
+    }
+
+    impl ostrya::Signer for RawWithCrls {
+        fn name(&self) -> &str {
+            self.key.name()
+        }
+
+        fn metadata_key(&self) -> &str {
+            self.key.metadata_key()
+        }
+
+        fn sign<'a>(&'a self, data: &'a [u8]) -> SignFuture<'a> {
+            self.key.sign(data)
+        }
+
+        fn x509_attachments(&self) -> Option<&X509Attachments> {
+            Some(&self.crls)
+        }
+    }
+
+    /// A pull of collection refs checks the commit of the selected remote
+    /// with the CRLs of the `summary.sig` that the probe checked, from an
+    /// HTTP remote and from a local repository. A raw key signs the summary,
+    /// and the fresh CRL is in `summary.sig` alone. It revokes the leaf of
+    /// the commit, so the pull is refused, and the pull caches the CRL.
+    #[test]
+    fn a_collection_pull_checks_the_commit_with_the_crl_of_the_summary() {
+        block_on(async {
+            for local in [false, true] {
+                let dir = TmpDir::new("pull-collection-x509-summary-crl");
+                let a = create(dir.path(), "a", Some(ID)).await;
+                let tip = commit(&a, dir.path(), "a", None, REF, FIXED_TS, BOUND).await;
+                let key = std::fs::read(x509_path("leaf-revoked.key.pem")).unwrap();
+                let chain = std::fs::read(x509_path("chain-revoked.pem")).unwrap();
+                let chain_signer = spki_secret_keys(key, "k")
+                    .unwrap()
+                    .remove(0)
+                    .with_x509(vec![X509Chain::from_pem(&chain, "c").unwrap()], Vec::new())
+                    .unwrap();
+                a.sign_commit(&tip, &chain_signer).await.unwrap();
+                summarize(&a).await;
+                let summary_signer = RawWithCrls {
+                    key: Ed25519Signer::from_base64(SECRET_B64).unwrap(),
+                    crls: X509Attachments::new(Vec::new(), crls(&["intermediate-2.crl.pem"]))
+                        .unwrap(),
+                };
+                a.sign_summary(&summary_signer).await.unwrap();
+                let server = RepoServer::start(&dir.path().join("a"), false).await;
+                let url = if local {
+                    format!("file://{}", dir.path().join("a").display())
+                } else {
+                    server.url()
+                };
+                let policy = format!(
+                    "sign-verify-summary=ed25519\nverification-ed25519-key={PUBLIC_B64}\n\
+                     sign-verify=spki\nverification-spki-ca-file={}\n\
+                     verification-spki-identity=*\n",
+                    x509_path("root.pem").display()
+                );
+                let dest = dest(dir.path(), None, &[("a", &url, &policy)]).await;
+
+                let (opts, _) = options(&[REF]);
+                let err = dest.pull_collection(ID, &["a"], opts).await.unwrap_err();
+                let Error::Signature(message) = &err else {
+                    panic!("{err}");
+                };
+                assert!(
+                    message.ends_with(&format!(
+                        "commit {tip}: no sign-api signature is from a trusted key: \
+                         certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                         \"CN=ostrya test intermediate\""
+                    )),
+                    "local {local}: {message}"
+                );
+                assert_eq!(mirror(&dest, REF).await, None);
+                let cached: Vec<Vec<u8>> =
+                    common::file_inventory(&dir.path().join("dest"), "extensions/ostrya/x509-crl")
+                        .into_iter()
+                        .map(|(_, bytes)| bytes)
+                        .collect();
+                assert_eq!(cached, crls(&["intermediate-2.crl.pem"]), "local {local}");
+            }
+        });
+    }
+}

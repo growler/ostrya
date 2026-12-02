@@ -4,6 +4,8 @@
 //! The algorithm OID of a key selects its key type. The docs of `SpkiSigner`
 //! and `SpkiVerifier` hold the signature and key formats.
 
+#[cfg(feature = "x509")]
+mod crl;
 mod ed25519;
 mod p384;
 #[cfg(feature = "x509")]
@@ -26,6 +28,8 @@ use spki::{AlgorithmIdentifierRef, SubjectPublicKeyInfoRef};
 use p256::ecdsa::signature::{Signer as _, hazmat::PrehashVerifier as _};
 use p256::pkcs8::EncodePublicKey;
 
+#[cfg(feature = "x509")]
+pub use self::crl::{x509_crl_cache_name, x509_crl_usable, x509_crls_in};
 #[cfg(feature = "x509")]
 pub use self::path::{X509Trust, x509_chains_in};
 #[cfg(feature = "x509")]
@@ -575,16 +579,26 @@ impl Verifier for SpkiVerifier {
         metadata: Option<&ostrya_core::Value>,
         context: &[&ostrya_core::Value],
     ) -> Result<VerifyOutcome> {
+        #[cfg(not(feature = "x509"))]
         let _ = context;
         #[cfg(feature = "x509")]
         if let Some(check) = &self.x509 {
-            return check.verify(self, data, metadata, path::system_now());
+            return check.verify(self, data, metadata, context, path::system_now());
         }
         let blobs = match metadata {
             Some(dict) => crate::signatures_in(dict, SPKI_METADATA_KEY)?,
             None => Vec::new(),
         };
         Ok(self.verify_blobs(data, &blobs))
+    }
+
+    fn x509_crl_cache_dirs(&self, metadata: Option<&ostrya_core::Value>) -> Vec<String> {
+        #[cfg(feature = "x509")]
+        if let Some(check) = &self.x509 {
+            return check.crl_cache_dirs(metadata);
+        }
+        let _ = metadata;
+        Vec::new()
     }
 }
 

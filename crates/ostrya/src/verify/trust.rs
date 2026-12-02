@@ -312,6 +312,7 @@ pub(crate) async fn pull_trust(
                 system_keys: true,
                 roots: &SYSTEM_KEY_ROOTS,
                 check: X509Check::Admission,
+                best_effort: false,
             };
             build_policy(
                 repo,
@@ -581,6 +582,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::sign::{Ed25519Signer, Signer, append_signature};
+    use crate::verify::CrlScope;
     use crate::{CreateOptions, RepoMode};
 
     /// The base64 of a 64-byte ed25519 secret key (seed, then public key).
@@ -763,9 +765,15 @@ pub(crate) mod tests {
         let other = ed25519_signed(OTHER_SECRET_B64);
         let (valid, unsigned, untrusted) = ostrya_rt::block_on(async {
             (
-                policy.check("commit", PAYLOAD, Some(&own)).await,
-                policy.check("commit", PAYLOAD, None).await,
-                policy.check("commit", PAYLOAD, Some(&other)).await,
+                policy
+                    .check("commit", PAYLOAD, Some(&own), &CrlScope::default())
+                    .await,
+                policy
+                    .check("commit", PAYLOAD, None, &CrlScope::default())
+                    .await,
+                policy
+                    .check("commit", PAYLOAD, Some(&other), &CrlScope::default())
+                    .await,
             )
         });
         valid.expect("a signature from the named key passes");
@@ -831,7 +839,7 @@ pub(crate) mod tests {
         assert!(!sign.gpg_axis());
         assert_eq!(sign.sign_axis().map(<[_]>::len), Some(1));
         let own = ed25519_signed(SECRET_B64);
-        ostrya_rt::block_on(sign.check("commit", PAYLOAD, Some(&own)))
+        ostrya_rt::block_on(sign.check("commit", PAYLOAD, Some(&own), &CrlScope::default()))
             .expect("the sign-api axis reads the key of the group");
 
         let none = build(false, false).unwrap();
@@ -944,7 +952,7 @@ pub(crate) mod tests {
                 trust_group_policy(&repo, "t", &Section::at(&keyfile, group), true, true)
                     .await
                     .unwrap()
-                    .check("commit", PAYLOAD, Some(&signed))
+                    .check("commit", PAYLOAD, Some(&signed), &CrlScope::default())
                     .await
             })
         };
@@ -1186,11 +1194,12 @@ pub(crate) mod tests {
             &PullVerify::default(),
         ))
         .unwrap();
-        ostrya_rt::block_on(
-            pull.into_policies()
-                .0
-                .check("commit", PAYLOAD, Some(&signed)),
-        )
+        ostrya_rt::block_on(pull.into_policies().0.check(
+            "commit",
+            PAYLOAD,
+            Some(&signed),
+            &CrlScope::default(),
+        ))
         .expect("the trust of a pull reads the global directory");
 
         let keys = ostrya_rt::block_on(RemoteKeys::commits(&repo, "own", None)).unwrap();
@@ -1219,9 +1228,15 @@ pub(crate) mod tests {
         let other = ed25519_signed(OTHER_SECRET_B64);
         let (valid, unsigned, untrusted) = ostrya_rt::block_on(async {
             (
-                policy.check("commit", PAYLOAD, Some(&own)).await,
-                policy.check("commit", PAYLOAD, None).await,
-                policy.check("commit", PAYLOAD, Some(&other)).await,
+                policy
+                    .check("commit", PAYLOAD, Some(&own), &CrlScope::default())
+                    .await,
+                policy
+                    .check("commit", PAYLOAD, None, &CrlScope::default())
+                    .await,
+                policy
+                    .check("commit", PAYLOAD, Some(&other), &CrlScope::default())
+                    .await,
             )
         });
         valid.expect("a signature from the key of the group passes");
@@ -1584,6 +1599,101 @@ pub(crate) mod tests {
         );
     }
 
+    /// The X.509 trust of a remote reads the CRLs of
+    /// `verification-spki-crl-file` and of the system key store, `crl.x509`
+    /// and `crl.x509.d/`. A CRL that the path check does not use refuses its
+    /// file, and the refusal names the file.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn remote_keys_read_the_crls_of_the_config_and_of_the_system_store() {
+        use crate::verify::RemoteKeys;
+
+        let scratch = Scratch::new("remote-keys-crl");
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/x509");
+        let roots = scratch.dir.join("etc-ostree");
+        std::fs::create_dir_all(roots.join("crl.x509.d")).unwrap();
+        let fixture_path = |name: &str| fixtures.join(name).display().to_string();
+        let repo = repo_with_remotes(
+            &scratch,
+            &format!(
+                "[remote \"plain\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=*\n\
+                 verification-spki-ca-file={}\n\
+                 [remote \"crl\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=*\n\
+                 verification-spki-ca-file={}\nverification-spki-crl-file={}\n\
+                 [remote \"bad\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=*\n\
+                 verification-spki-ca-file={}\nverification-spki-crl-file={}\n",
+                fixture_path("root.pem"),
+                fixture_path("root.pem"),
+                fixture_path("intermediate-2.crl.pem"),
+                fixture_path("root.pem"),
+                fixture_path("crl-no-number.pem"),
+            ),
+        );
+        let roots_text = roots.to_str().unwrap();
+        let read = |remote: &str| {
+            ostrya_rt::block_on(RemoteKeys::read_at(
+                &repo,
+                remote,
+                true,
+                None,
+                &[roots_text],
+            ))
+        };
+        let revoked = chain_signed("revoked");
+        let detail = |keys: &RemoteKeys| {
+            let outcome = keys.sign()[0]
+                .verify_metadata(PAYLOAD, Some(&revoked), &[])
+                .unwrap();
+            assert!(!outcome.valid);
+            assert!(outcome.signatures[0].revoked);
+            outcome.signatures[0].detail.clone().unwrap()
+        };
+        let text = "certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                    \"CN=ostrya test intermediate\"";
+        // With no CRL, the leaf passes.
+        let plain = read("plain").unwrap();
+        assert!(
+            plain.sign()[0]
+                .verify_metadata(PAYLOAD, Some(&revoked), &[])
+                .unwrap()
+                .valid
+        );
+        // The CRL file of the config revokes the leaf.
+        assert_eq!(detail(&read("crl").unwrap()), text);
+        // A CRL of the system store revokes the leaf of a remote with no CRL
+        // file.
+        std::fs::copy(
+            fixtures.join("intermediate-2.crl.pem"),
+            roots.join("crl.x509.d/intermediate.pem"),
+        )
+        .unwrap();
+        assert_eq!(detail(&read("plain").unwrap()), text);
+        // A CRL with no cRLNumber refuses its file.
+        let err = read("bad").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "signature: the 'spki' CRL file '{}': x509 CRL 1: it has no \
+                 cRLNumber",
+                fixture_path("crl-no-number.pem")
+            )
+        );
+        std::fs::copy(fixtures.join("crl-no-number.pem"), roots.join("crl.x509")).unwrap();
+        let err = read("plain").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "signature: the CRL file '{}': x509 CRL 1: it has no \
+                 cRLNumber",
+                roots.join("crl.x509").display()
+            )
+        );
+    }
+
     /// A trust group refuses each X.509 key of the spki engine as an unknown
     /// key.
     #[test]
@@ -1593,6 +1703,8 @@ pub(crate) mod tests {
             "verification-spki-intermediates-file=i.pem",
             "verification-spki-eku=1.3.6.1.5.5.7.3.3",
             "verification-spki-identity=dns:a.example.org",
+            "verification-spki-crl-file=crl.pem",
+            "verification-spki-revocation=required",
         ] {
             let name = key.split('=').next().unwrap();
             let err = check_group(&format!(

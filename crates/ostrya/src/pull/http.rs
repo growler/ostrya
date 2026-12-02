@@ -1432,7 +1432,7 @@ impl Repo {
     ) -> Result<PullReport> {
         let counters = PullCounters::new(opts.progress.as_ref());
         let source = RemoteSource::new(connection, counters.transferred_sinks());
-        let verification = Verification::from_trust(trust);
+        let verification = Verification::from_trust(trust).caching_crls(self);
         // The state of `pull_from` is on the heap, which keeps the future of
         // each entry small.
         Box::pin(self.pull_from(
@@ -1594,12 +1594,19 @@ impl Repo {
         // The probe of a collection pull read this summary and checked it
         // under the trust of this pull, so the pull does not fetch it again.
         // The pull takes the bytes, so they drop after the parse.
+        // The commit checks and the delta checks of this pull get the dict
+        // of the `summary.sig` that the probe checked as a context dict.
         let probed = match wanted {
-            Wanted::Pinned(pinned) => pinned
-                .summary
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            Wanted::Pinned(pinned) => {
+                if let Some(dict) = &pinned.summary_dict {
+                    verification.keep_summary_dict(Arc::clone(dict));
+                }
+                pinned
+                    .summary
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            }
             _ => None,
         };
         // A commit operand names its commit, so the pull takes no ref of it

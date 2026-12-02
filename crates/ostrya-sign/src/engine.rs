@@ -113,7 +113,9 @@ pub trait Verifier: Send + Sync {
     /// the result of the default. The X.509 verifier of the spki engine,
     /// which `SpkiVerifier::with_x509` makes with the features `x509` and
     /// `spki`, also reads the X.509 certificate chains of the dict, under
-    /// [`X509_CHAINS_KEY`](crate::X509_CHAINS_KEY).
+    /// [`X509_CHAINS_KEY`](crate::X509_CHAINS_KEY), and the CRLs of the dict
+    /// and of each dict of `context`, under
+    /// [`X509_CRLS_KEY`](crate::X509_CRLS_KEY).
     ///
     /// The call holds its thread for the time of the verification, as
     /// [`verify`](Self::verify) states.
@@ -139,6 +141,25 @@ pub trait Verifier: Send + Sync {
             None => Vec::new(),
         };
         self.verify(data, &blobs)
+    }
+
+    /// Returns the names of the issuer directories in an X.509 CRL cache of
+    /// the CRLs that a [`verify_metadata`](Self::verify_metadata) of
+    /// `metadata` can select, each one time.
+    ///
+    /// Each name is the name of the CRLs of one candidate CRL signer, as
+    /// `x509_crl_cache_name` gives it with the features `x509` and `spki`. A
+    /// caller that keeps a CRL cache reads only these directories for the
+    /// context dicts of the verify.
+    ///
+    /// The default gives no name. The X.509 verifier of the spki engine,
+    /// which `SpkiVerifier::with_x509` makes with the features `x509` and
+    /// `spki`, gives the name of each anchor and of each intermediate
+    /// certificate of its trust, and of each certificate below the leaf
+    /// certificate of each X.509 chain of `metadata`.
+    fn x509_crl_cache_dirs(&self, metadata: Option<&Value>) -> Vec<String> {
+        let _ = metadata;
+        Vec::new()
     }
 }
 
@@ -241,6 +262,11 @@ pub fn signatures_in<'a>(dict: &'a Value, metadata_key: &str) -> Result<Vec<&'a 
 ///
 /// The verdict of the existing check does not depend on the clock, so a
 /// boot with a lost real-time clock gets the verdict of the deploy.
+///
+/// The existing check reads the CRLs that the caller gives. The
+/// `Repo::verify_commit` of the `ostrya` crate gives the CRL cache of the
+/// repository, so a deploy refuses a commit whose certificate a CRL revokes
+/// after an admission learns the CRL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum X509Check {
     /// The check of an object that comes into a repository from outside: a
@@ -267,6 +293,25 @@ pub enum X509Check {
     Existing,
 }
 
+/// The use of the CRLs in the check of an X.509 certificate chain.
+///
+/// A verifier of the spki engine takes it with `X509Trust::with_revocation`
+/// and the features `x509` and `spki`. The default is
+/// [`BestEffort`](Self::BestEffort).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum X509Revocation {
+    /// The check uses each CRL that it knows, and ignores the `nextUpdate`
+    /// of a CRL. A certificate with no known CRL passes this part of the
+    /// check.
+    #[default]
+    BestEffort,
+    /// In the [`X509Check::Admission`] check, each certificate of the path
+    /// below the anchor has a known CRL whose `nextUpdate` is after the
+    /// system time. Otherwise the chain fails. The [`X509Check::Existing`]
+    /// check reads the CRLs as [`BestEffort`](Self::BestEffort).
+    Required,
+}
+
 /// The result of the verification of a payload.
 ///
 /// The struct is `#[non_exhaustive]`: code outside this crate makes it with
@@ -282,6 +327,39 @@ pub struct VerifyOutcome {
     ///
     /// [`Verifier::verify`] states the rule.
     pub signatures: Vec<SignatureInfo>,
+    /// Each X.509 CRL that the check of a certificate chain used, with the
+    /// key of its signer, each one time, in the order of its first use.
+    ///
+    /// The X.509 verifier of the spki engine gives the CRLs that it selects
+    /// for a chain that it checks, also when the chain fails. A caller can
+    /// keep these CRLs for a later check: the `ostrya` crate writes them to
+    /// the CRL cache of a repository at the admission of an object. The
+    /// other verifiers give no CRL.
+    pub crls: Vec<X509KeptCrl>,
+    /// The warnings of the verification that belong to no one signature,
+    /// each a message for a human, each one time.
+    ///
+    /// The X.509 verifier of the spki engine gives a warning for a CRL of the
+    /// payload or of a context dict that it does not use, for example
+    /// `x509 CRL 1 of the payload is not used: it has no cRLNumber`, and for
+    /// two different CRLs of one issuer with the same `cRLNumber`.
+    pub warnings: Vec<String>,
+}
+
+/// An X.509 CRL that the check of a certificate chain used, with the key of
+/// the trusted CRL signer whose key verifies its signature.
+///
+/// The X.509 verifier of the spki engine gives these items in
+/// [`VerifyOutcome::crls`]. The signer is an anchor of the trust, or an
+/// intermediate certificate of a path that reaches an anchor, whose subject
+/// is the issuer of the CRL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct X509KeptCrl {
+    /// The DER of the CRL.
+    pub der: Vec<u8>,
+    /// The DER of the SubjectPublicKeyInfo of the signer, with its outer
+    /// `SEQUENCE` header.
+    pub signer: Vec<u8>,
 }
 
 /// The result of the verification of one signature.
@@ -339,9 +417,11 @@ pub struct SignatureInfo {
     pub expired: bool,
     /// `true` if the signing key is revoked.
     ///
-    /// The spki engine sets the field when a certificate below the leaf
-    /// certificate of an X.509 certificate chain holds a revoked key, and
-    /// that chain gives the [`detail`](Self::detail) of the signature.
+    /// The spki engine sets the field when a known CRL revokes the serial of
+    /// a certificate of an X.509 certificate chain, or a certificate below
+    /// the leaf certificate holds a revoked key, and that chain gives the
+    /// [`detail`](Self::detail) of the signature. A chain that fails for
+    /// another reason on one of its paths does not set the field.
     pub revoked: bool,
     /// `true` if the signing key is not in the trusted set.
     ///

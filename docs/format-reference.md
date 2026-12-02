@@ -3788,7 +3788,8 @@ The operation selects one of two checks:
 A blob whose chain fails the check is not valid, with `key_missing` set, and
 its `detail` states the reason of the first chain that fails. If that chain
 fails because a certificate below the leaf certificate holds a revoked key,
-the blob has `revoked` set and not `key_missing`. A certificate
+or because a CRL revokes a serial ("Revocation"), the blob has `revoked` set
+and not `key_missing`. A certificate
 that the admission check refuses for its validity period is named in the
 form `certificate "SUBJECT" expired at TIME; system time TIME` or
 `certificate "SUBJECT" is not valid before TIME; system time TIME`. `SUBJECT`
@@ -3815,6 +3816,9 @@ extension:
   form.
 - `verification-spki-identity`: a `;` list of identities. `*` is valid as
   the only item.
+- `verification-spki-crl-file`: a file of PEM `X509 CRL` blocks.
+- `verification-spki-revocation`: `best-effort` (the default) or `required`
+  ("Revocation").
 
 The key of each certificate of a file is of a key type of the spki engine,
 and a file holds `CERTIFICATE` blocks alone. Otherwise the port refuses the
@@ -3822,8 +3826,12 @@ whole file. A file of the config is a regular file of at most 1 MiB, read by
 the rules of the paths of a remote. An anchor source is
 `verification-spki-ca-file` or `verification-spki-identity`. The port
 refuses `verification-spki-ca-file` with no identity, and
-`verification-spki-intermediates-file` or `verification-spki-eku` with no
-anchor source.
+`verification-spki-intermediates-file`, `verification-spki-eku`,
+`verification-spki-crl-file`, or `verification-spki-revocation` with no
+anchor source. The CRL file has a cap of 1.5 MiB, and each CRL of the file
+is one that the port uses ("Revocation"). Otherwise the port refuses the
+whole file with the message `the 'spki' CRL file 'PATH': x509 CRL N:
+REASON`.
 
 A remote that sets `verification-spki-identity` also trusts the anchors of
 the system key store: `trusted.x509` and the regular files of
@@ -3836,8 +3844,170 @@ reads no system anchor, and a trust group reads none. A verify with
 `--remote` reads the system anchors by the same rule, and the system
 `revoked.spki` then applies to the X.509 trust alone. An anchor counts as a
 trusted key of the spki engine, so a remote with an anchor and no raw key
-passes `sign-verify=spki`. A trust group refuses the four keys as unknown
+passes `sign-verify=spki`. A trust group refuses the six keys as unknown
 keys.
+
+A remote with an X.509 trust also reads the CRLs of the system key store:
+`crl.x509` and the regular files of `crl.x509.d/`, in `/etc/ostree` and then
+`/usr/share/ostree`, with PEM `X509 CRL` blocks. An empty file adds no CRL.
+A file has a cap of 1.5 MiB. A CRL that the port does not use refuses the
+file with the message `the CRL file 'PATH': x509 CRL N: REASON`. A verify
+with `--remote` reads them by the same rule.
+
+### Revocation
+
+A serial on a CRL that the check selects is revoked, whatever the revocation
+date and the reason code of the entry. A revoked certificate fails both
+checks. The detail is `certificate "SUBJECT" is revoked by the CRL of
+"ISSUER"`. The port names the first certificate whose serial is on the
+selected CRL of its issuer: the leaf certificate, then the intermediate
+certificates of the paths that reach an anchor, in the order of the paths. A
+certificate on no such path is never named. webpki ranks an
+expired certificate above a revoked serial. So a chain that fails on one
+path for its validity period and on another path for a serial gives the
+detail of the validity period, and does not set `revoked`.
+
+The check knows the CRLs of these sources, in this order:
+
+1. the CRL file of the config of the remote (`verification-spki-crl-file`);
+2. the CRL files of the system key store ("The trust of a remote");
+3. the context dicts of the verify, the CRL cache first ("The CRL cache"),
+   then the dict of `summary.sig` of a pull;
+4. the payload: `ostrya.x509.crls` of the dict of the payload.
+
+A context dict is a dict of another signed object of the same operation. The
+port reads its `ostrya.x509.crls` with the limits of the payload, and reads
+no signature from it. A pull keeps the dict of `summary.sig` after a summary
+check that passes, and gives it to each commit check and each static-delta
+check of the pull. A pull that checks no summary has no such dict.
+
+A dict holds at most 16 CRLs of 1 MiB each. A value that is not a variant of
+type `aay`, or an array of more than 16 CRLs, makes the verifier ignore each
+CRL of the dict. A CRL whose bytes are equal to the bytes of a CRL of an
+earlier source, or of an earlier position in the same dict, is skipped.
+
+The port does not use these CRLs:
+
+- a CRL larger than 1 MiB, with the reason `it is larger than 1048576
+  bytes`;
+- a CRL with no `cRLNumber`, with the reason `it has no cRLNumber`;
+- a CRL with a `cRLNumber` longer than 20 octets, with the reason `its
+  cRLNumber is longer than 20 octets`;
+- a CRL with an issuing distribution point extension, with the reason `it has
+  an issuing distribution point`. This covers an indirect CRL and a CRL
+  partitioned by reason;
+- a CRL that webpki does not parse, with each of its entries, with the reason
+  `it does not parse: ERROR`. This covers a delta CRL, a CRL with no
+  `nextUpdate`, a CRL with an unknown critical extension, and a CRL with an
+  entry of an unknown reason code.
+
+In a file of the config or of the system store, such a CRL refuses the file.
+In the payload or a context dict, the port ignores the CRL, and the verify
+gives the warning `x509 CRL N of the payload is not used: REASON` or `x509
+CRL N of context dict K is not used: REASON`. `N` is the position of the CRL
+in the array of the dict, from 1, and `K` counts the context dicts from 1.
+
+The port reads the CRLs only for a chain check. A blob that a raw key
+verifies reads no CRL. The port selects the CRLs of each chain in three
+steps. If no known CRL has an issuer that is the subject of an anchor or of
+an intermediate certificate of the chain or of the config, the port keeps no
+CRL and skips steps 1 and 2.
+
+1. webpki builds the paths of the chain with no CRL, with the anchors and
+   the time of the check. The `verify_path` callback records the
+   intermediate certificates of each path that reaches an anchor, and
+   refuses the path, so webpki tries each path within its limits. The
+   anchors of the build and the recorded intermediate certificates are the
+   trusted CRL signers.
+2. For each issuer that is the subject of a trusted signer, the port tries
+   the CRLs of that issuer from all the sources: the highest `cRLNumber`
+   first, then the order of the sources. It keeps the first CRL whose
+   signature verifies with the key of a trusted signer with that subject,
+   with the key of the first such signer. The signature algorithms are those
+   of the path check. The issuer and the subject compare as DER bytes.
+3. webpki builds the paths again with the kept CRLs, one for each issuer.
+   An intermediate certificate with a `keyUsage` extension that does not
+   hold `cRLSign` fails each path that uses a CRL of its key.
+
+If two CRLs of one issuer have the same `cRLNumber`, different bytes, and a
+signature that verifies, the port keeps the CRL of the first source, and the
+verify gives the warning `x509 CRLs of "ISSUER" with cRLNumber HEX differ;
+the CRL of SOURCE is used`. `SOURCE` is `the verifier` for a file source,
+`context dict K`, or `the payload`.
+
+`verification-spki-revocation` sets the use of the kept CRLs at admission:
+
+- `best-effort`: webpki checks a certificate against the kept CRL of its
+  issuer, and passes a certificate with no CRL. It ignores a passed
+  `nextUpdate`.
+- `required`: each certificate of the path below the anchor has a kept CRL
+  whose `nextUpdate` is after the system time. A path that breaks this rule
+  fails with the detail `certificate "SUBJECT" has no valid path to a trusted
+  anchor: ERROR`, where `ERROR` is `UnknownRevocationStatus` or
+  `CrlExpired`.
+
+The existing check, `media import`, and `static-delta apply-offline` read the
+CRLs as `best-effort` with each value of the key. A local pull follows the
+key of its remote.
+
+The outcome of a verify holds the DER of each CRL that the selection kept,
+with the SubjectPublicKeyInfo DER of the signer whose key verifies it, for a
+chain that passed and for a chain that failed (`VerifyOutcome::crls`). The
+warnings of the CRLs are in `VerifyOutcome::warnings`. An admission path
+reports no warning.
+
+### The CRL cache
+
+The CRL cache is `extensions/ostrya/x509-crl/` in a repository. `ostrya serve`
+serves no path under `extensions/ostrya/`.
+
+- Each CRL is one file `ISSUER/NUMBER`. `ISSUER` is the SHA-256 of the DER of
+  the issuer name of the CRL, with its `SEQUENCE` header, followed by the
+  SubjectPublicKeyInfo DER, with its `SEQUENCE` header, of the trusted signer
+  whose key verifies the CRL, in 64 lowercase hex digits. So the CRLs of two
+  CA keys with one name are in two directories, and the CRL of one key does
+  not replace or block the CRL of the other. `NUMBER` is the `cRLNumber` in
+  lowercase hex, padded with zeros to 40 digits, so the order of the names
+  is the order of the numbers.
+- The directories have the mode 0775 and the files the mode 0644, or 02770
+  and 0644 in a `bare-user-shared` repository. A writer makes its temp file
+  in `tmp/`.
+
+A reader opens only the directories of the candidate CRL signers of the
+verify: each anchor and each intermediate certificate of the trust, and each
+certificate below the leaf certificate of each chain of the signature dict.
+It takes the file with the highest number of each such directory, in the
+order of the directory names, and gives the CRLs to the verifier as context
+dicts of at most 16 CRLs each, before the other context dicts. A verifier
+with no X.509 trust names no directory, so its verify reads no file of the
+cache. The verifier checks the signature of each CRL of the cache again. If a
+writer removes a file after the listing of its directory, the reader lists
+the directory again. A name that is not 64 or 40 lowercase hex digits is
+ignored. A symlink, an entry of another type, a CRL file larger than 1 MiB,
+and an I/O error fail the operation.
+
+A writer caches a CRL that the selection kept and that the port uses, in the
+directory of its issuer and its signer. It skips a CRL whose directory holds
+a file with the same number or a higher number. This check reads the issuer
+and the `cRLNumber` of the CRL alone, and creates no directory. Else it
+writes the file with an atomic link, and keeps a file that exists with the
+same name. Then it removes each file of the directory with a lower number.
+It never removes a file with a higher number, so concurrent
+writers keep the CRL with the highest number with no lock. A lower file can
+stay after two writers at the same time, and a later writer removes it. The
+writes follow `[core] fsync`. A failed write fails the operation.
+
+These operations write the cache with the CRLs of their admission check,
+also when the check fails: a pull, `pull-local`, `media import`,
+`static-delta apply-offline`, a push to the receive endpoint, and a one-way
+receive. `remote fsck` of a bucket repository and the probes of
+`pull --collection` read the cache and write nothing. The existing check
+reads the cache of the repository: `Repo::verify_commit`,
+`Repo::verify_summary`, `Repo::verify_static_delta`, `sign --verify`,
+`summary --verify`, and `static-delta verify`. `Repo::verify_commit`,
+`Repo::verify_summary`, and `Repo::verify_static_delta` read it when the
+signature dict holds a chain. The CLI verify commands read it when the run
+has the spki engine.
 
 ### The `ostree` tool
 

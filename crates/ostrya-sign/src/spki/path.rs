@@ -7,7 +7,8 @@
 //! module gives it the certificate signature algorithms of the key types of
 //! the engine, over the crates that the engine uses.
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use der::Decode;
@@ -22,19 +23,22 @@ use rustls_pki_types::{
 };
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use webpki::{
-    EndEntityCert, ExtendedKeyUsageValidator, KeyPurposeId, KeyPurposeIdIter, VerifiedPath,
+    CertRevocationList, EndEntityCert, ExpirationPolicy, ExtendedKeyUsageValidator, KeyPurposeId,
+    KeyPurposeIdIter, RevocationCheckDepth, RevocationOptions, RevocationOptionsBuilder,
+    UnknownStatusPolicy, VerifiedPath,
 };
 use x509_cert::Certificate;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName};
 
+use super::crl::{Crl, Kept, Known, Memo, Signer, cache_dir, select, sequence};
 use super::{
     Prehash, Public, SPKI_METADATA_KEY, SignatureForms, SpkiVerifier, decode_public_key_info,
     public_key,
 };
 use crate::{
     Error, MAX_X509_CERTIFICATE, MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, Result,
-    SignatureInfo, VerifyOutcome, X509_CHAINS_KEY, X509Check, signatures_in,
+    SignatureInfo, VerifyOutcome, X509_CHAINS_KEY, X509Check, X509Revocation, signatures_in,
 };
 
 /// The default EKU of a leaf certificate: codeSigning, 1.3.6.1.5.5.7.3.3.
@@ -83,7 +87,55 @@ const CHAINS_SIGNATURE: &str = "aaay";
 /// such a key also fails the check, and sets the `revoked` flag of the
 /// result.
 ///
-/// A clone shares the anchors and the intermediate certificates.
+/// # CRLs
+///
+/// A certificate whose serial is on a CRL that the check selects fails the
+/// check, whatever the revocation date and the reason code of the entry. The
+/// check knows the CRLs of these sources, in this order:
+///
+/// 1. the CRLs of [`with_crls`](Self::with_crls), in the order of the calls:
+///    the CRL file of the config, then the CRL files of the system store;
+/// 2. the CRLs of each context dict, in the order of the dicts: the CRL
+///    cache of a repository first, then for example the `summary.sig` of a
+///    pull;
+/// 3. the CRLs of the payload.
+///
+/// The check selects the CRLs of each chain in three steps:
+///
+/// 1. webpki builds the paths of the chain with no CRL. The anchors of the
+///    build and the intermediate certificates of each path that reaches an
+///    anchor are the trusted CRL signers. The anchors and the time of the
+///    build come from the [`X509Check`] of the verifier.
+/// 2. For each issuer that is the subject of a trusted signer, the check
+///    keeps one CRL: the CRL with the highest `cRLNumber` whose signature
+///    verifies with the key of a trusted signer with that subject. For one
+///    number, the CRL of the first source wins. If two CRLs of one issuer
+///    have the same number and different bytes, and each verifies, the
+///    outcome has a warning. If no known CRL has an issuer that is the
+///    subject of an anchor or of an intermediate certificate, the check
+///    keeps no CRL and skips the first two steps.
+/// 3. webpki builds the paths again with the kept CRLs. A certificate of the
+///    path below the anchor whose issuer has a kept CRL is checked against
+///    it. An intermediate certificate with a `keyUsage` extension that does
+///    not hold `cRLSign` fails each path that uses a CRL of its key.
+///
+/// The check does not use a CRL larger than
+/// [`MAX_X509_CRL`](crate::MAX_X509_CRL) bytes, with no `cRLNumber`, with a
+/// `cRLNumber` longer than 20 octets, with an issuing distribution point
+/// extension, or that webpki does not parse: a delta CRL, a CRL with no
+/// `nextUpdate`, a CRL with an unknown critical extension, or a CRL with an
+/// entry of an unknown reason code. [`with_crls`](Self::with_crls) refuses
+/// such a CRL. A verifier ignores such a CRL of the payload or of a context
+/// dict, and gives a warning in [`VerifyOutcome::warnings`] that names the
+/// CRL by its position in the array of its dict. A CRL of the payload or of a
+/// context dict whose bytes are equal to the bytes of a CRL that comes before
+/// it is skipped.
+///
+/// [`with_revocation`](Self::with_revocation) selects the use of a CRL whose
+/// `nextUpdate` has passed, and of a certificate with no CRL.
+///
+/// A clone shares the anchors, the intermediate certificates, and the
+/// CRLs.
 #[derive(Clone)]
 pub struct X509Trust {
     /// The anchors and the intermediates.
@@ -105,6 +157,10 @@ struct TrustInner {
     identities: Option<Vec<Identity>>,
     /// The canonical SubjectPublicKeyInfo DER of each revoked key.
     revoked: Vec<Vec<u8>>,
+    /// The CRLs of [`X509Trust::with_crls`], in the order of the calls.
+    crls: Vec<Arc<Crl>>,
+    /// The use of the CRLs.
+    revocation: X509Revocation,
 }
 
 /// The data of one trust anchor.
@@ -282,6 +338,8 @@ impl X509Trust {
                 eku: CODE_SIGNING,
                 identities: read_identities(identities)?,
                 revoked: Vec::new(),
+                crls: Vec::new(),
+                revocation: X509Revocation::BestEffort,
             }),
         })
     }
@@ -380,6 +438,59 @@ impl X509Trust {
         })
     }
 
+    /// Adds the X.509 CRLs `crls` to the trust.
+    ///
+    /// Each item is the DER of one CRL, for example from
+    /// [`x509_crls`](crate::x509_crls). The CRLs come after the CRLs of each
+    /// earlier call. The [CRLs](Self#crls) part states how the check uses
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Signature`] with the message `x509 CRL <n>: <reason>` if the
+    /// check does not use a CRL, where `<n>` counts the items of this call
+    /// from 1. The call then adds no CRL. The reasons are:
+    ///
+    /// - `it is larger than 1048576 bytes`;
+    /// - `it does not parse: <reason>`, for a CRL that is not an X.509 CRL
+    ///   DER or that webpki does not parse;
+    /// - `it has no cRLNumber`;
+    /// - `its cRLNumber is longer than 20 octets`;
+    /// - `it has an issuing distribution point`.
+    pub fn with_crls<I>(self, crls: I) -> Result<X509Trust>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<[u8]>,
+    {
+        let mut read = Vec::new();
+        for (index, der) in crls.into_iter().enumerate() {
+            let crl = Crl::read(der.as_ref().to_vec())
+                .map_err(|reason| Error::Signature(format!("x509 CRL {}: {reason}", index + 1)))?;
+            read.push(Arc::new(crl));
+        }
+        let mut inner = Arc::unwrap_or_clone(self.inner);
+        inner.crls.extend(read);
+        Ok(X509Trust {
+            inner: Arc::new(inner),
+        })
+    }
+
+    /// Sets the use of the CRLs. The default is
+    /// [`X509Revocation::BestEffort`].
+    ///
+    /// [`X509Revocation::Required`] applies to the [`X509Check::Admission`]
+    /// check alone: there, each certificate of the path below the anchor has
+    /// a kept CRL whose `nextUpdate` is after the system time. A chain that
+    /// has no kept CRL fails with the detail `certificate "<subject>" has no
+    /// valid path to a trusted anchor: UnknownRevocationStatus`.
+    pub fn with_revocation(self, revocation: X509Revocation) -> X509Trust {
+        let mut inner = Arc::unwrap_or_clone(self.inner);
+        inner.revocation = revocation;
+        X509Trust {
+            inner: Arc::new(inner),
+        }
+    }
+
     /// Returns `true` if the trust holds no anchor.
     pub fn is_empty(&self) -> bool {
         self.inner.anchors.is_empty()
@@ -441,6 +552,8 @@ impl std::fmt::Debug for X509Trust {
             .field("intermediates", &self.inner.intermediates.len())
             .field("eku", &self.inner.eku)
             .field("identities", &self.inner.identities)
+            .field("crls", &self.inner.crls.len())
+            .field("revocation", &self.inner.revocation)
             .finish()
     }
 }
@@ -606,10 +719,44 @@ impl SpkiVerifier {
     /// - In the [`X509Check::Existing`] check, a certificate of the path that
     ///   the system clock finds expired gives a warning and sets `expired`,
     ///   and a certificate that is not valid yet gives a warning.
+    /// - A serial on a CRL that the check selects fails the chain, with the
+    ///   detail `certificate "<certificate>" is revoked by the CRL of
+    ///   "<issuer>"`. If this chain gives the detail of the blob, the blob
+    ///   has `revoked` set and not `key_missing`.
+    ///
+    /// # CRLs
+    ///
+    /// The verifier reads the CRLs of the trust, of each context dict of
+    /// [`Verifier::verify_metadata`](crate::Verifier::verify_metadata), and
+    /// of the dict of the payload, under `ostrya.x509.crls`, as
+    /// [`x509_crls_in`](crate::x509_crls_in) gives them. The
+    /// [CRLs](X509Trust#crls) part of [`X509Trust`] states the selection.
+    /// The verifier reads the CRLs only for a chain check: a blob that a raw
+    /// key verifies reads no CRL. The outcome holds the CRLs that the
+    /// selection kept in [`VerifyOutcome::crls`], each with the key of the
+    /// signer that verifies it, and the warnings of the CRLs in
+    /// [`VerifyOutcome::warnings`].
+    ///
+    /// The verifier keeps the CRLs of the payloads and of the context dicts
+    /// that it parsed, by the SHA-256 of their DER, with the reason of each
+    /// CRL that it does not use, up to 32 MiB of DER, and the result of each
+    /// signature check of a CRL with a signer key. A later verify with the
+    /// same CRLs, for example each commit check of one pull, parses no CRL
+    /// again. A clone of the verifier shares these CRLs, and the verifier
+    /// stays `Send` and `Sync`.
+    ///
+    /// [`Verifier::x509_crl_cache_dirs`](crate::Verifier::x509_crl_cache_dirs)
+    /// of the verifier gives the CRL cache directory of each anchor and each
+    /// intermediate certificate of the trust, and of each certificate below
+    /// the leaf certificate of each chain of the dict.
     pub fn with_x509(self, trust: X509Trust, check: X509Check) -> SpkiVerifier {
         let trust = trust.applied(&self.revoked);
         SpkiVerifier {
-            x509: Some(Arc::new(PathCheck { trust, check })),
+            x509: Some(Arc::new(PathCheck {
+                trust,
+                check,
+                memo: Mutex::default(),
+            })),
             ..self
         }
     }
@@ -633,6 +780,9 @@ pub(super) struct PathCheck {
     trust: X509Trust,
     /// The check.
     check: X509Check,
+    /// The CRLs that the checks of the verifier read from the payloads and
+    /// the context dicts. A clone of the verifier shares it.
+    memo: Mutex<Memo>,
 }
 
 impl PathCheck {
@@ -641,14 +791,52 @@ impl PathCheck {
         self.trust.is_empty()
     }
 
+    /// Returns the name of the issuer directory in a CRL cache of each
+    /// candidate CRL signer of a verify of `metadata`, each one time: each
+    /// anchor and each intermediate certificate of the trust, and each
+    /// certificate below the leaf certificate of each chain of `metadata`.
+    pub(super) fn crl_cache_dirs(&self, metadata: Option<&Value>) -> Vec<String> {
+        let trust = &self.trust.inner;
+        let mut dirs: Vec<String> = Vec::new();
+        let mut add = |dir: Option<String>| {
+            if let Some(dir) = dir
+                && !dirs.contains(&dir)
+            {
+                dirs.push(dir);
+            }
+        };
+        for anchor in &trust.anchors {
+            add(sequence(anchor.subject_public_key_info.as_ref())
+                .and_then(|spki| cache_dir(anchor.subject.as_ref(), &spki)));
+        }
+        let chains = metadata.map(x509_chains_in).unwrap_or_default();
+        let certificates = trust.intermediates.iter().map(|i| i.der.as_ref()).chain(
+            chains
+                .iter()
+                .flat_map(|chain| chain.iter().skip(1).copied()),
+        );
+        for der in certificates {
+            let der = CertificateDer::from(der);
+            if let Ok(certificate) = EndEntityCert::try_from(&der) {
+                add(cache_dir(
+                    certificate.subject(),
+                    certificate.subject_public_key_info().as_ref(),
+                ));
+            }
+        }
+        dirs
+    }
+
     /// Verifies the blobs of `metadata` against `data` with the raw keys of
     /// `verifier` and the chains of `metadata`, at the system time `now` in
-    /// seconds since the Unix epoch.
+    /// seconds since the Unix epoch. The CRLs come from the trust, from the
+    /// context dicts `context`, and from `metadata`.
     pub(super) fn verify(
         &self,
         verifier: &SpkiVerifier,
         data: &[u8],
         metadata: Option<&Value>,
+        context: &[&Value],
         now: u64,
     ) -> Result<VerifyOutcome> {
         let blobs = match metadata {
@@ -668,6 +856,9 @@ impl PathCheck {
             vec![None; chains.len()];
         let prehash = Prehash::new(data);
         let mut outcome = VerifyOutcome::default();
+        // The CRLs of the sources, read when a chain check first needs them.
+        let mut known: Option<Known> = None;
+        let mut kept: Vec<Kept> = Vec::new();
         for blob in blobs {
             let forms = SignatureForms::parse(blob);
             let info = if let Some(trusted) = verifier
@@ -703,9 +894,34 @@ impl PathCheck {
                     {
                         continue;
                     }
-                    let verdict = verdicts[index].get_or_insert_with(|| {
-                        self.check_chain(chain, leaf, &verifier.revoked, now)
-                    });
+                    if verdicts[index].is_none() {
+                        let known = known.get_or_insert_with(|| {
+                            let read =
+                                Known::read(&self.trust.inner.crls, context, metadata, &self.memo);
+                            outcome.warnings.extend(read.warnings.iter().cloned());
+                            read
+                        });
+                        let mut selected = Vec::new();
+                        let verdict = self.check_chain(
+                            chain,
+                            leaf,
+                            &verifier.revoked,
+                            now,
+                            known,
+                            &mut selected,
+                            &mut outcome.warnings,
+                        );
+                        for crl in selected {
+                            if !kept
+                                .iter()
+                                .any(|k| Arc::ptr_eq(&k.crl, &crl.crl) && k.signer == crl.signer)
+                            {
+                                kept.push(crl);
+                            }
+                        }
+                        verdicts[index] = Some(verdict);
+                    }
+                    let verdict = verdicts[index].as_ref().expect("the verdict is set");
                     match verdict {
                         Ok(pass) => {
                             info = SignatureInfo {
@@ -733,17 +949,25 @@ impl PathCheck {
             outcome.valid |= info.valid;
             outcome.signatures.push(info);
         }
+        outcome.crls = kept.iter().map(Kept::outcome).collect();
         Ok(outcome)
     }
 
     /// Checks the chain `chain`, whose leaf certificate is `leaf`, at the
-    /// system time `now`. `revoked` holds the revoked keys of the verifier.
+    /// system time `now`. `revoked` holds the revoked keys of the verifier,
+    /// and `known` the CRLs of the verification. The call adds the CRLs that
+    /// it selects to `selected`, and the warnings of the selection to
+    /// `warnings`.
+    #[allow(clippy::too_many_arguments)]
     fn check_chain(
         &self,
         chain: &[&[u8]],
         leaf: &Leaf,
         revoked: &[Vec<u8>],
         now: u64,
+        known: &Known,
+        selected: &mut Vec<Kept>,
+        warnings: &mut Vec<String>,
     ) -> std::result::Result<Pass, Failure> {
         let trust = &self.trust.inner;
         let subject = &leaf.about.subject;
@@ -802,34 +1026,81 @@ impl PathCheck {
         let eku = Eku {
             oid: trust.eku.as_bytes(),
         };
+        let valid: Vec<TrustAnchor<'_>> = trust
+            .anchors
+            .iter()
+            .zip(&trust.anchor_data)
+            .filter(|(_, a)| a.about.not_before <= now && now <= a.about.not_after)
+            .map(|(anchor, _)| TrustAnchor {
+                subject: Der::from(anchor.subject.as_ref()),
+                subject_public_key_info: Der::from(anchor.subject_public_key_info.as_ref()),
+                name_constraints: anchor
+                    .name_constraints
+                    .as_ref()
+                    .map(|n| Der::from(n.as_ref())),
+            })
+            .collect();
+        // The anchors and the time of the check kind.
+        let (anchors, at) = match self.check {
+            X509Check::Admission => (valid.as_slice(), unix_time(now)),
+            X509Check::Existing => (trust.anchors.as_slice(), unix_time(leaf.about.not_before)),
+        };
+        // A CRL signer is an anchor or an intermediate certificate, so the
+        // signer search runs only if the subject of one of them is the issuer
+        // of a known CRL.
+        let subjects: Vec<EndEntityCert<'_>> = intermediates
+            .iter()
+            .filter_map(|der| EndEntityCert::try_from(der).ok())
+            .collect();
+        let issued = |issuer: &[u8]| {
+            anchors.iter().any(|a| a.subject.as_ref() == issuer)
+                || subjects.iter().any(|c| c.subject() == issuer)
+        };
+        let (kept, on_paths) = if known.crls.iter().any(|(crl, _)| issued(crl.list.issuer())) {
+            let (signers, on_paths) = crl_signers(&end_entity, anchors, &intermediates, at, &eku);
+            (select(known, &signers, warnings), on_paths)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        selected.extend(kept.iter().cloned());
+        let lists: Vec<&CertRevocationList<'_>> = kept.iter().map(|k| &k.crl.list).collect();
+        let required =
+            self.check == X509Check::Admission && trust.revocation == X509Revocation::Required;
+        let revocation = revocation_options(&lists, required);
+        let failure = |error: &webpki::Error| -> Failure {
+            if matches!(error, webpki::Error::CertRevoked) {
+                revoked_failure(chain[0], &on_paths, &kept).unwrap_or_else(|| Failure {
+                    detail: no_path(subject, error),
+                    revoked: true,
+                })
+            } else {
+                no_path(subject, error).into()
+            }
+        };
         match self.check {
             X509Check::Admission => {
-                let valid: Vec<TrustAnchor<'_>> = trust
-                    .anchors
-                    .iter()
-                    .zip(&trust.anchor_data)
-                    .filter(|(_, a)| a.about.not_before <= now && now <= a.about.not_after)
-                    .map(|(anchor, _)| TrustAnchor {
-                        subject: Der::from(anchor.subject.as_ref()),
-                        subject_public_key_info: Der::from(anchor.subject_public_key_info.as_ref()),
-                        name_constraints: anchor
-                            .name_constraints
-                            .as_ref()
-                            .map(|n| Der::from(n.as_ref())),
-                    })
-                    .collect();
                 let error = match end_entity.verify_for_usage(
                     ALGORITHMS,
                     &valid,
                     &intermediates,
-                    unix_time(now),
+                    at,
                     &eku,
-                    None,
+                    revocation,
                     None,
                 ) {
+                    // With no kept CRL, webpki takes no revocation option, so
+                    // a required revocation status is unknown.
+                    Ok(_) if required && lists.is_empty() => {
+                        return Err(
+                            no_path(subject, &webpki::Error::UnknownRevocationStatus).into()
+                        );
+                    }
                     Ok(_) => return Ok(Pass::default()),
                     Err(error) => error,
                 };
+                if matches!(error, webpki::Error::CertRevoked) {
+                    return Err(failure(&error));
+                }
                 // webpki does not name the certificate of a time error. A
                 // path at the notBefore of the leaf, with each anchor, names
                 // it. Only a time error and an anchor that is not valid now
@@ -851,10 +1122,9 @@ impl PathCheck {
                 {
                     return Err(message.into());
                 }
-                Err(no_path(subject, &error).into())
+                Err(failure(&error))
             }
             X509Check::Existing => {
-                let at = unix_time(leaf.about.not_before);
                 let unexpired = |path: &VerifiedPath<'_>| {
                     if self.path_expired(path, leaf, &held, now) {
                         Err(webpki::Error::CertExpired {
@@ -871,7 +1141,7 @@ impl PathCheck {
                     &intermediates,
                     at,
                     &eku,
-                    None,
+                    revocation,
                     Some(&unexpired),
                 ) {
                     Ok(path) => path,
@@ -886,11 +1156,11 @@ impl PathCheck {
                             &intermediates,
                             at,
                             &eku,
-                            None,
+                            revocation,
                             None,
                         )
-                        .map_err(|error| no_path(subject, &error))?,
-                    Err(error) => return Err(no_path(subject, &error).into()),
+                        .map_err(|error| failure(&error))?,
+                    Err(error) => return Err(failure(&error)),
                 };
                 let mut pass = Pass::default();
                 for about in self.path_abouts(&path, leaf, &held) {
@@ -1178,6 +1448,132 @@ pub fn x509_chains_in(dict: &Value) -> Vec<Vec<&[u8]>> {
         .collect()
 }
 
+/// Returns the trusted CRL signers of the path build of `end_entity` with
+/// the anchors `anchors`, the intermediate certificates `intermediates`, the
+/// time `at`, and the EKU validator `eku`: each anchor, and each
+/// intermediate certificate of each path that reaches an anchor. Also
+/// returns the DER of each such intermediate certificate, each one time, in
+/// the order of the paths.
+///
+/// The `verify_path` callback records the intermediate certificates of each
+/// path and refuses the path, so webpki tries each path within its limits.
+/// A limit of webpki ends the search, and the signers of the paths before it
+/// count.
+fn crl_signers(
+    end_entity: &EndEntityCert<'_>,
+    anchors: &[TrustAnchor<'_>],
+    intermediates: &[CertificateDer<'_>],
+    at: UnixTime,
+    eku: &Eku<'_>,
+) -> (Vec<Signer>, Vec<Vec<u8>>) {
+    let mut signers: Vec<Signer> = anchors
+        .iter()
+        .map(|anchor| Signer {
+            subject: anchor.subject.as_ref().to_vec(),
+            spki: anchor.subject_public_key_info.as_ref().to_vec(),
+        })
+        .collect();
+    let found: RefCell<Vec<Signer>> = RefCell::new(Vec::new());
+    let on_paths: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    let record = |path: &VerifiedPath<'_>| {
+        let mut found = found.borrow_mut();
+        let mut on_paths = on_paths.borrow_mut();
+        for cert in path.intermediate_certificates() {
+            let der = cert.der();
+            if !on_paths.iter().any(|d| d.as_slice() == der.as_ref()) {
+                on_paths.push(der.to_vec());
+            }
+            let spki = cert.subject_public_key_info();
+            let Some(spki) = der::asn1::AnyRef::from_der(spki.as_ref())
+                .ok()
+                .map(|any| any.value().to_vec())
+            else {
+                continue;
+            };
+            let signer = Signer {
+                subject: cert.subject().to_vec(),
+                spki,
+            };
+            if !found.contains(&signer) {
+                found.push(signer);
+            }
+        }
+        Err(webpki::Error::UnknownIssuer)
+    };
+    let _ = end_entity.verify_for_usage(
+        ALGORITHMS,
+        anchors,
+        intermediates,
+        at,
+        eku,
+        None,
+        Some(&record),
+    );
+    for signer in found.into_inner() {
+        if !signers.contains(&signer) {
+            signers.push(signer);
+        }
+    }
+    (signers, on_paths.into_inner())
+}
+
+/// Returns the revocation options of the path build with the CRLs `lists`,
+/// or `None` if `lists` is empty.
+///
+/// With `required`, a certificate with no CRL and a CRL whose `nextUpdate`
+/// has passed fail the path. Otherwise the build passes a certificate with
+/// no CRL and ignores the `nextUpdate`.
+fn revocation_options<'a>(
+    lists: &'a [&'a CertRevocationList<'a>],
+    required: bool,
+) -> Option<RevocationOptions<'a>> {
+    let (status, expiration) = if required {
+        (UnknownStatusPolicy::Deny, ExpirationPolicy::Enforce)
+    } else {
+        (UnknownStatusPolicy::Allow, ExpirationPolicy::Ignore)
+    };
+    Some(
+        RevocationOptionsBuilder::new(lists)
+            .ok()?
+            .with_depth(RevocationCheckDepth::Chain)
+            .with_status_policy(status)
+            .with_expiration_policy(expiration)
+            .build(),
+    )
+}
+
+/// Returns the failure of a chain that webpki refuses for a revoked serial:
+/// the first certificate whose serial a kept CRL of its issuer holds. The
+/// order is the leaf certificate `leaf`, then the intermediate certificates
+/// `on_paths` of the paths that reach an anchor, so a certificate of the
+/// payload on no such path is never named.
+fn revoked_failure(leaf: &[u8], on_paths: &[Vec<u8>], kept: &[Kept]) -> Option<Failure> {
+    let ders = std::iter::once(leaf).chain(on_paths.iter().map(Vec::as_slice));
+    for der in ders {
+        let certificate = CertificateDer::from(der);
+        let Ok(parsed) = EndEntityCert::try_from(&certificate) else {
+            continue;
+        };
+        let Some(crl) = kept.iter().map(|k| &k.crl).find(|crl| {
+            crl.list.issuer() == parsed.issuer()
+                && matches!(crl.list.find_serial(parsed.serial()), Ok(Some(_)))
+        }) else {
+            continue;
+        };
+        let subject = Certificate::from_der(der)
+            .map(|c| c.tbs_certificate.subject.to_string())
+            .ok()?;
+        return Some(Failure {
+            detail: format!(
+                "certificate \"{subject}\" is revoked by the CRL of \"{}\"",
+                crl.issuer
+            ),
+            revoked: true,
+        });
+    }
+    None
+}
+
 /// Returns the detail of a chain whose leaf `subject` has no path.
 fn no_path(subject: &str, error: &webpki::Error) -> String {
     format!("certificate \"{subject}\" has no valid path to a trusted anchor: {error}")
@@ -1288,7 +1684,7 @@ impl SignatureVerificationAlgorithm for Algorithm {
 }
 
 /// The certificate signature algorithms of the path check.
-static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
+pub(super) static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
     &Algorithm {
         public_key: alg_id::ECDSA_P256,
         signature: alg_id::ECDSA_SHA256,
@@ -1384,8 +1780,10 @@ fn ed25519_verify(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use der::Encode;
-    use der::asn1::{Any, BitString, GeneralizedTime, Ia5String, OctetString, UtcTime};
+    use der::asn1::{Any, BitString, GeneralizedTime, Ia5String, OctetString, Uint, UtcTime};
     use futures_lite::future::block_on;
+    use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
+    use x509_cert::ext::pkix::crl::CrlNumber;
     use x509_cert::ext::pkix::{BasicConstraints, KeyUsages};
     use x509_cert::ext::{Extension, Extensions};
     use x509_cert::name::Name;
@@ -1397,8 +1795,8 @@ mod tests {
     use super::*;
     use crate::spki::Secret;
     use crate::{
-        Ed25519Verifier, Signer, SpkiSigner, Verifier, X509Attachments, append_signature,
-        append_x509,
+        Ed25519Verifier, Signer, SpkiSigner, Verifier, X509Attachments, X509KeptCrl,
+        append_signature, append_x509,
     };
 
     /// 2000-01-01T00:00:00Z.
@@ -1719,7 +2117,7 @@ mod tests {
     /// system time [`NOW`].
     fn info(verifier: &SpkiVerifier, dict: &Value) -> SignatureInfo {
         let check = verifier.x509.as_ref().expect("the verifier has a trust");
-        let outcome = check.verify(verifier, DATA, Some(dict), NOW).unwrap();
+        let outcome = check.verify(verifier, DATA, Some(dict), &[], NOW).unwrap();
         assert_eq!(outcome.signatures.len(), 1);
         assert_eq!(outcome.valid, outcome.signatures[0].valid);
         outcome.signatures.into_iter().next().unwrap()
@@ -2286,11 +2684,17 @@ mod tests {
     fn the_verify_runs_with_no_async_runtime() {
         // A plain test thread: no executor runs the call.
         let pki = Pki::new();
-        let dict = signed(&pki.leaf_key, vec![vec![pki.leaf().der(), pki.int().der()]]);
+        let crl = TestCrl::new(INT, &pki.int_key).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![crl.clone()],
+        );
         let outcome = verifier_of_root(&pki)
             .verify_metadata(DATA, Some(&dict), &[])
             .unwrap();
         assert!(outcome.valid);
+        assert_eq!(ders(&outcome), [crl]);
     }
 
     #[test]
@@ -2657,6 +3061,770 @@ mod tests {
             ["CN=test root", "CN=other root"]
         );
         assert_eq!(trust.inner.anchors.len(), 2);
+    }
+
+    /// The OID of the `reasonCode` entry extension.
+    const REASON_CODE: &str = "2.5.29.21";
+
+    /// A revoked entry of a test CRL.
+    #[derive(Clone)]
+    struct Entry {
+        serial: u8,
+        date: u64,
+        reason: Option<u8>,
+    }
+
+    /// A test CRL, signed with ECDSA P-256 and SHA-256, issued in 2000.
+    #[derive(Clone)]
+    struct TestCrl<'a> {
+        issuer: &'a str,
+        signer: &'a SpkiSigner,
+        /// The `cRLNumber`, or `None` for no extension.
+        number: Option<Vec<u8>>,
+        next_update: Option<u64>,
+        entries: Vec<Entry>,
+        /// More CRL extensions: `(OID, critical, value)`.
+        extensions: Vec<(&'a str, bool, Vec<u8>)>,
+    }
+
+    impl<'a> TestCrl<'a> {
+        /// A CRL of `issuer` that `signer` signs, with the `cRLNumber` 1, the
+        /// `nextUpdate` 2100, and no entry.
+        fn new(issuer: &'a str, signer: &'a SpkiSigner) -> Self {
+            TestCrl {
+                issuer,
+                signer,
+                number: Some(vec![1]),
+                next_update: Some(Y2100),
+                entries: Vec::new(),
+                extensions: Vec::new(),
+            }
+        }
+
+        /// This CRL with the `cRLNumber` `number`.
+        fn number(self, number: u8) -> Self {
+            TestCrl {
+                number: Some(vec![number]),
+                ..self
+            }
+        }
+
+        /// This CRL with an entry for `serial`, revoked in 2001 with no
+        /// reason code.
+        fn revoking(mut self, serial: u8) -> Self {
+            self.entries.push(Entry {
+                serial,
+                date: Y2001,
+                reason: None,
+            });
+            self
+        }
+
+        fn der(&self) -> Vec<u8> {
+            let extension = |oid: &str, critical: bool, value: Vec<u8>| Extension {
+                extn_id: ObjectIdentifier::new_unwrap(oid),
+                critical,
+                extn_value: OctetString::new(value).unwrap(),
+            };
+            let mut extensions: Extensions = Vec::new();
+            if let Some(number) = &self.number {
+                let value = CrlNumber(Uint::new(number).unwrap()).to_der().unwrap();
+                extensions.push(extension("2.5.29.20", false, value));
+            }
+            for (oid, critical, value) in &self.extensions {
+                extensions.push(extension(oid, *critical, value.clone()));
+            }
+            let entries: Vec<RevokedCert> = self
+                .entries
+                .iter()
+                .map(|e| RevokedCert {
+                    serial_number: SerialNumber::new(&[e.serial]).unwrap(),
+                    revocation_date: time(e.date),
+                    crl_entry_extensions: e
+                        .reason
+                        .map(|code| vec![extension(REASON_CODE, false, vec![0x0a, 0x01, code])]),
+                })
+                .collect();
+            let algorithm = Alg::EcdsaSha256.identifier();
+            let tbs = TbsCertList {
+                version: Version::V2,
+                signature: algorithm.clone(),
+                issuer: self.issuer.parse::<Name>().unwrap(),
+                this_update: time(Y2000),
+                next_update: self.next_update.map(time),
+                revoked_certificates: (!entries.is_empty()).then_some(entries),
+                crl_extensions: (!extensions.is_empty()).then_some(extensions),
+            };
+            let signature = Alg::EcdsaSha256.sign(self.signer, &tbs.to_der().unwrap());
+            CertificateList {
+                tbs_cert_list: tbs,
+                signature_algorithm: algorithm,
+                signature: BitString::from_bytes(&signature).unwrap(),
+            }
+            .to_der()
+            .unwrap()
+        }
+    }
+
+    /// Returns a dict with the signature of `key` over `DATA`, the chains
+    /// `chains`, and the CRLs `crls`.
+    fn signed_with(key: &SpkiSigner, chains: Vec<Vec<Vec<u8>>>, crls: Vec<Vec<u8>>) -> Value {
+        let mut dict = signed(key, chains);
+        append_x509(&mut dict, &X509Attachments::new(Vec::new(), crls).unwrap()).unwrap();
+        dict
+    }
+
+    /// Returns a context dict with the CRLs `crls` alone.
+    fn crl_dict(crls: Vec<Vec<u8>>) -> Value {
+        let mut dict = Value::Array(Vec::new());
+        append_x509(&mut dict, &X509Attachments::new(Vec::new(), crls).unwrap()).unwrap();
+        dict
+    }
+
+    /// Returns the DER of each CRL of [`VerifyOutcome::crls`] of `outcome`.
+    fn ders(outcome: &VerifyOutcome) -> Vec<Vec<u8>> {
+        outcome.crls.iter().map(|crl| crl.der.clone()).collect()
+    }
+
+    /// Returns the outcome of `verifier` over `dict` with the context dicts
+    /// `context`, at the system time [`NOW`].
+    fn outcome(verifier: &SpkiVerifier, dict: &Value, context: &[&Value]) -> VerifyOutcome {
+        let check = verifier.x509.as_ref().expect("the verifier has a trust");
+        check
+            .verify(verifier, DATA, Some(dict), context, NOW)
+            .unwrap()
+    }
+
+    /// Returns a verifier with no raw key that trusts the root of `pki`, with
+    /// the CRLs `crls` and the use `revocation`.
+    fn crl_verifier(
+        pki: &Pki,
+        check: X509Check,
+        crls: &[Vec<u8>],
+        revocation: X509Revocation,
+    ) -> SpkiVerifier {
+        let trust = X509Trust::new([pki.root().der()], ["*"])
+            .unwrap()
+            .with_crls(crls)
+            .unwrap()
+            .with_revocation(revocation);
+        SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, check)
+    }
+
+    /// The two checks.
+    const CHECKS: [X509Check; 2] = [X509Check::Admission, X509Check::Existing];
+
+    /// The detail of the revoked leaf of [`Pki`].
+    const LEAF_REVOKED: &str =
+        "certificate \"CN=test leaf\" is revoked by the CRL of \"CN=test intermediate\"";
+
+    /// Asserts that `info` is a chain that fails for a revoked serial, with
+    /// the detail `detail`.
+    fn assert_revoked(info: &SignatureInfo, detail: &str) {
+        assert!(!info.valid && info.revoked && !info.key_missing, "{info:?}");
+        assert_eq!(info.detail.as_deref(), Some(detail));
+    }
+
+    #[test]
+    fn a_revoked_leaf_fails_both_checks() {
+        let pki = Pki::new();
+        let crl = TestCrl::new(INT, &pki.int_key).revoking(2).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![crl.clone()],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert!(!outcome.valid);
+            assert_revoked(&outcome.signatures[0], LEAF_REVOKED);
+            // The CRL of a failed check is in the outcome.
+            assert_eq!(ders(&outcome), std::slice::from_ref(&crl));
+            assert!(outcome.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_revoked_intermediate_fails_both_checks() {
+        let pki = Pki::new();
+        let crl = TestCrl::new(ROOT, &pki.root_key).revoking(1).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![crl],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            assert_revoked(
+                &outcome(&verifier, &dict, &[]).signatures[0],
+                "certificate \"CN=test intermediate\" is revoked by the CRL of \"CN=test root\"",
+            );
+        }
+    }
+
+    #[test]
+    fn a_revocation_date_after_the_signature_still_revokes() {
+        let pki = Pki::new();
+        let mut crl = TestCrl::new(INT, &pki.int_key);
+        crl.entries.push(Entry {
+            serial: 2,
+            date: Y2099,
+            reason: None,
+        });
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![crl.der()],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            assert_revoked(&outcome(&verifier, &dict, &[]).signatures[0], LEAF_REVOKED);
+        }
+    }
+
+    #[test]
+    fn each_reason_code_revokes() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        for reason in [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]
+            .map(Some)
+            .into_iter()
+            .chain([None])
+        {
+            let mut crl = TestCrl::new(INT, &pki.int_key);
+            crl.entries.push(Entry {
+                serial: 2,
+                date: Y2001,
+                reason,
+            });
+            let dict = signed_with(&pki.leaf_key, vec![chain.clone()], vec![crl.der()]);
+            for check in CHECKS {
+                let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+                let outcome = outcome(&verifier, &dict, &[]);
+                assert!(outcome.warnings.is_empty(), "{reason:?}: {outcome:?}");
+                assert_revoked(&outcome.signatures[0], LEAF_REVOKED);
+            }
+        }
+    }
+
+    #[test]
+    fn the_highest_number_wins_in_each_source_order() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        let older = TestCrl::new(INT, &pki.int_key).der();
+        let newer = TestCrl::new(INT, &pki.int_key).number(2).revoking(2).der();
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Place {
+            Trust,
+            Context,
+            Payload,
+        }
+        let places = [Place::Trust, Place::Context, Place::Payload];
+        for newer_at in places {
+            for older_at in places {
+                // Both CRLs in one source, in each order, or in two sources.
+                let orders: &[[&Vec<u8>; 2]] = if newer_at == older_at {
+                    &[[&older, &newer], [&newer, &older]]
+                } else {
+                    &[[&older, &newer]]
+                };
+                for order in orders {
+                    let at = |place: Place| -> Vec<Vec<u8>> {
+                        order
+                            .iter()
+                            .filter(|crl| {
+                                (**crl == &newer && newer_at == place)
+                                    || (**crl == &older && older_at == place)
+                            })
+                            .map(|crl| (*crl).clone())
+                            .collect()
+                    };
+                    let dict = signed_with(&pki.leaf_key, vec![chain.clone()], at(Place::Payload));
+                    let context = crl_dict(at(Place::Context));
+                    for check in CHECKS {
+                        let verifier = crl_verifier(
+                            &pki,
+                            check,
+                            &at(Place::Trust),
+                            X509Revocation::BestEffort,
+                        );
+                        let outcome = outcome(&verifier, &dict, &[&context]);
+                        assert_revoked(&outcome.signatures[0], LEAF_REVOKED);
+                        assert_eq!(
+                            ders(&outcome),
+                            std::slice::from_ref(&newer),
+                            "{newer_at:?} {older_at:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crl_with_a_bad_signature_takes_no_part() {
+        let pki = Pki::new();
+        let other = p256_key(7);
+        let forged = TestCrl::new(INT, &other).number(5).revoking(2).der();
+        let real = TestCrl::new(INT, &pki.int_key).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![forged, real.clone()],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert!(outcome.valid, "{outcome:?}");
+            assert_eq!(ders(&outcome), std::slice::from_ref(&real));
+        }
+    }
+
+    #[test]
+    fn a_crl_of_an_intermediate_without_crl_sign_fails_the_chain() {
+        let pki = Pki::new();
+        let int = Cert {
+            key_usage: Some(KeyUsages::KeyCertSign),
+            ..pki.int()
+        };
+        let crl = TestCrl::new(INT, &pki.int_key).der();
+        let chain = vec![pki.leaf().der(), int.der()];
+        // With no CRL, the intermediate passes.
+        let plain = signed(&pki.leaf_key, vec![chain.clone()]);
+        let dict = signed_with(&pki.leaf_key, vec![chain], vec![crl]);
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            assert!(outcome(&verifier, &plain, &[]).valid);
+            let info = &outcome(&verifier, &dict, &[]).signatures[0];
+            assert!(!info.valid && info.key_missing && !info.revoked, "{info:?}");
+            assert_eq!(
+                info.detail.as_deref(),
+                Some(
+                    "certificate \"CN=test leaf\" has no valid path to a trusted anchor: \
+                     IssuerNotCrlSigner"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_crl_of_a_forged_intermediate_takes_no_part() {
+        let pki = Pki::new();
+        let forged_key = p256_key(8);
+        // The forged intermediate has the name of the real one, and no path
+        // to the anchor.
+        let forged = Cert::ca(INT, &forged_key, ROOT, &forged_key);
+        let high = TestCrl::new(INT, &forged_key).number(9).der();
+        let real = TestCrl::new(INT, &pki.int_key).revoking(2).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der(), forged.der()]],
+            vec![high, real.clone()],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert_revoked(&outcome.signatures[0], LEAF_REVOKED);
+            assert_eq!(ders(&outcome), std::slice::from_ref(&real));
+        }
+    }
+
+    #[test]
+    fn a_crl_of_an_intermediate_on_a_second_path_takes_part() {
+        let pki = Pki::new();
+        let (root_two_key, middle_key) = (p256_key(10), p256_key(11));
+        let root_two = Cert::ca("CN=root two", &root_two_key, "CN=root two", &root_two_key);
+        let middle = Cert::ca("CN=middle", &middle_key, "CN=root two", &root_two_key);
+        // The intermediate key, certified by the root and by the middle CA.
+        let cross = Cert::ca(INT, &pki.int_key, "CN=middle", &middle_key);
+        let crl = TestCrl::new("CN=middle", &middle_key).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![
+                pki.leaf().der(),
+                pki.int().der(),
+                cross.der(),
+                middle.der(),
+            ]],
+            vec![crl.clone()],
+        );
+        for check in CHECKS {
+            let trust = X509Trust::new([pki.root().der(), root_two.der()], ["*"]).unwrap();
+            let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, check);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert!(outcome.valid, "{outcome:?}");
+            assert_eq!(ders(&outcome), std::slice::from_ref(&crl));
+        }
+    }
+
+    /// The CRLs of the "not used" list, each with the reason of the refusal,
+    /// or a prefix of it.
+    fn unused_crls(pki: &Pki) -> Vec<(Vec<u8>, &'static str)> {
+        let crl = || TestCrl::new(INT, &pki.int_key);
+        let with = |oid: &'static str, critical: bool, value: Vec<u8>| {
+            let mut crl = crl();
+            crl.extensions.push((oid, critical, value));
+            crl.der()
+        };
+        let mut unknown_reason = crl();
+        unknown_reason.entries.push(Entry {
+            serial: 0x7f,
+            date: Y2001,
+            reason: Some(7),
+        });
+        vec![
+            (
+                TestCrl {
+                    number: None,
+                    ..crl()
+                }
+                .der(),
+                "it has no cRLNumber",
+            ),
+            (
+                TestCrl {
+                    number: Some(vec![1; 21]),
+                    ..crl()
+                }
+                .der(),
+                "its cRLNumber is longer than 20 octets",
+            ),
+            // onlyContainsUserCerts, indirectCRL, and onlySomeReasons.
+            (
+                with("2.5.29.28", true, vec![0x30, 0x03, 0x81, 0x01, 0xff]),
+                "it has an issuing distribution point",
+            ),
+            (
+                with("2.5.29.28", true, vec![0x30, 0x03, 0x84, 0x01, 0xff]),
+                "it has an issuing distribution point",
+            ),
+            (
+                with("2.5.29.28", true, vec![0x30, 0x04, 0x83, 0x02, 0x07, 0x80]),
+                "it has an issuing distribution point",
+            ),
+            (
+                with("2.5.29.27", true, vec![0x02, 0x01, 0x01]),
+                "it does not parse: UnsupportedDeltaCrl",
+            ),
+            (
+                with("1.2.3.4", true, vec![0x05, 0x00]),
+                "it does not parse: UnsupportedCriticalExtension",
+            ),
+            (
+                TestCrl {
+                    next_update: None,
+                    ..crl()
+                }
+                .der(),
+                "it does not parse: ",
+            ),
+            (
+                unknown_reason.der(),
+                "it does not parse: UnsupportedRevocationReason",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_crl_of_the_not_used_list_warns_when_carried_and_refuses_a_file() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        for (crl, reason) in unused_crls(&pki) {
+            let verifier =
+                crl_verifier(&pki, X509Check::Admission, &[], X509Revocation::BestEffort);
+            let payload = signed_with(&pki.leaf_key, vec![chain.clone()], vec![crl.clone()]);
+            let outcome = super::tests::outcome(&verifier, &payload, &[]);
+            assert!(outcome.valid && outcome.crls.is_empty(), "{reason}");
+            assert_eq!(outcome.warnings.len(), 1, "{reason}");
+            let prefix = format!("x509 CRL 1 of the payload is not used: {reason}");
+            assert!(outcome.warnings[0].starts_with(&prefix), "{outcome:?}");
+
+            let plain = signed(&pki.leaf_key, vec![chain.clone()]);
+            let context = crl_dict(vec![crl.clone()]);
+            let outcome = super::tests::outcome(&verifier, &plain, &[&context]);
+            let prefix = format!("x509 CRL 1 of context dict 1 is not used: {reason}");
+            assert!(outcome.valid, "{reason}");
+            assert!(outcome.warnings[0].starts_with(&prefix), "{outcome:?}");
+
+            let refused = message(
+                X509Trust::new([pki.root().der()], ["*"])
+                    .unwrap()
+                    .with_crls([crl]),
+            );
+            assert!(
+                refused.starts_with(&format!("x509 CRL 1: {reason}")),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crl_is_read_only_for_a_chain_check() {
+        let pki = Pki::new();
+        let (crl, _) = unused_crls(&pki).remove(0);
+        // A raw key verifies the blob: no chain check, no CRL, no warning.
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), pki.int().der()]],
+            vec![crl, TestCrl::new(INT, &pki.int_key).der()],
+        );
+        let verifier = SpkiVerifier::new([pki.leaf_key.public_key_der()], Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(
+                X509Trust::new([pki.root().der()], ["*"]).unwrap(),
+                X509Check::Admission,
+            );
+        let outcome = outcome(&verifier, &dict, &[]);
+        assert!(outcome.valid && outcome.crls.is_empty() && outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_number_keeps_the_first_source_and_warns() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        let revoking = TestCrl::new(INT, &pki.int_key).number(3).revoking(2).der();
+        let clean = TestCrl::new(INT, &pki.int_key).number(3).der();
+        let warning = |source: &str| {
+            format!(
+                "x509 CRLs of \"CN=test intermediate\" with cRLNumber 3 differ; the CRL of \
+                 {source} is used"
+            )
+        };
+        for check in CHECKS {
+            // The trust comes before the payload.
+            let verifier = crl_verifier(
+                &pki,
+                check,
+                std::slice::from_ref(&revoking),
+                X509Revocation::BestEffort,
+            );
+            let dict = signed_with(&pki.leaf_key, vec![chain.clone()], vec![clean.clone()]);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert_revoked(&outcome.signatures[0], LEAF_REVOKED);
+            assert_eq!(outcome.warnings, [warning("the verifier")]);
+            // A context dict comes before the payload.
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            let dict = signed_with(&pki.leaf_key, vec![chain.clone()], vec![revoking.clone()]);
+            let context = crl_dict(vec![clean.clone()]);
+            let outcome = super::tests::outcome(&verifier, &dict, &[&context]);
+            assert!(outcome.valid, "{outcome:?}");
+            assert_eq!(ders(&outcome), std::slice::from_ref(&clean));
+            assert_eq!(outcome.warnings, [warning("context dict 1")]);
+        }
+    }
+
+    #[test]
+    fn required_refuses_no_crl_and_a_stale_crl_at_admission_alone() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        let root_crl = TestCrl::new(ROOT, &pki.root_key).der();
+        let fresh = TestCrl::new(INT, &pki.int_key).der();
+        let stale = TestCrl {
+            next_update: Some(Y2001),
+            ..TestCrl::new(INT, &pki.int_key)
+        }
+        .der();
+        let no_path = |error: &str| {
+            format!("certificate \"CN=test leaf\" has no valid path to a trusted anchor: {error}")
+        };
+        let cases: [(Vec<Vec<u8>>, Option<String>); 4] = [
+            (Vec::new(), Some(no_path("UnknownRevocationStatus"))),
+            // The intermediate has no CRL of the root.
+            (
+                vec![fresh.clone()],
+                Some(no_path("UnknownRevocationStatus")),
+            ),
+            (vec![root_crl.clone(), stale], Some(no_path("CrlExpired"))),
+            (vec![root_crl, fresh], None),
+        ];
+        for (crls, refusal) in cases {
+            let dict = signed_with(&pki.leaf_key, vec![chain.clone()], crls);
+            for (check, revocation) in [
+                (X509Check::Admission, X509Revocation::Required),
+                (X509Check::Admission, X509Revocation::BestEffort),
+                (X509Check::Existing, X509Revocation::Required),
+            ] {
+                let verifier = crl_verifier(&pki, check, &[], revocation);
+                let info = &outcome(&verifier, &dict, &[]).signatures[0];
+                let refused = (revocation == X509Revocation::Required
+                    && check == X509Check::Admission)
+                    .then_some(refusal.as_ref())
+                    .flatten();
+                match refused {
+                    Some(detail) => {
+                        assert!(!info.valid && info.key_missing, "{info:?}");
+                        assert!(
+                            info.detail.as_deref().unwrap().starts_with(detail.as_str()),
+                            "{info:?}"
+                        );
+                    }
+                    None => assert!(info.valid, "{check:?} {revocation:?}: {info:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cache_name_is_the_issuer_and_signer_hash_and_the_padded_number() {
+        let pki = Pki::new();
+        let crl = TestCrl {
+            number: Some(vec![0x01, 0x02]),
+            ..TestCrl::new(INT, &pki.int_key)
+        }
+        .der();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        let dict = signed_with(&pki.leaf_key, vec![chain], vec![crl.clone()]);
+        let verifier = crl_verifier(&pki, X509Check::Admission, &[], X509Revocation::BestEffort);
+        let outcome = outcome(&verifier, &dict, &[]);
+        let kept = X509KeptCrl {
+            der: crl,
+            signer: pki.int_key.public_key_der(),
+        };
+        assert_eq!(outcome.crls, std::slice::from_ref(&kept));
+        let mut named = INT.parse::<Name>().unwrap().to_der().unwrap();
+        named.extend_from_slice(&pki.int_key.public_key_der());
+        let dir = Checksum::sha256(&named).to_hex();
+        assert_eq!(
+            crate::x509_crl_cache_name(&kept),
+            Some((dir.clone(), format!("{:0>40}", "0102")))
+        );
+        // The verifier names the directory of the intermediate of the chain
+        // as a candidate, beside the directory of the anchor.
+        let mut root = ROOT.parse::<Name>().unwrap().to_der().unwrap();
+        root.extend_from_slice(&pki.root_key.public_key_der());
+        assert_eq!(
+            verifier.x509_crl_cache_dirs(Some(&dict)),
+            [Checksum::sha256(&root).to_hex(), dir]
+        );
+        let (unused, _) = unused_crls(&pki).remove(0);
+        let unused = X509KeptCrl {
+            der: unused,
+            signer: kept.signer,
+        };
+        assert_eq!(crate::x509_crl_cache_name(&unused), None);
+        assert!(!crate::x509_crl_usable(&unused.der));
+        assert!(crate::x509_crl_usable(&kept.der));
+    }
+
+    #[test]
+    fn two_ca_keys_with_one_name_keep_their_crls_apart() {
+        let pki = Pki::new();
+        let (other_root_key, other_int_key) = (p256_key(20), p256_key(21));
+        let other_root = Cert::ca(
+            "CN=other root",
+            &other_root_key,
+            "CN=other root",
+            &other_root_key,
+        );
+        // Another CA with an intermediate of the same name and another key.
+        let other_int = Cert::ca(INT, &other_int_key, "CN=other root", &other_root_key);
+        let other_leaf = Cert::leaf(LEAF, &pki.leaf_key, INT, &other_int_key);
+        let own = TestCrl::new(INT, &pki.int_key).revoking(2).der();
+        let foreign = TestCrl::new(INT, &other_int_key).number(0xff).der();
+        let trust = X509Trust::new([pki.root().der(), other_root.der()], ["*"]).unwrap();
+        let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, X509Check::Existing);
+        let context = crl_dict(vec![own.clone(), foreign.clone()]);
+        let mine = signed(&pki.leaf_key, vec![vec![pki.leaf().der(), pki.int().der()]]);
+        let theirs = signed(&pki.leaf_key, vec![vec![other_leaf.der(), other_int.der()]]);
+        let kept_mine = outcome(&verifier, &mine, &[&context]);
+        assert_revoked(&kept_mine.signatures[0], LEAF_REVOKED);
+        let kept_theirs = outcome(&verifier, &theirs, &[&context]);
+        assert!(kept_theirs.valid, "{kept_theirs:?}");
+        assert_eq!(ders(&kept_mine), [own]);
+        assert_eq!(ders(&kept_theirs), [foreign]);
+        let name = |o: &VerifyOutcome| crate::x509_crl_cache_name(&o.crls[0]).unwrap();
+        assert_ne!(name(&kept_mine).0, name(&kept_theirs).0);
+    }
+
+    #[test]
+    fn a_crl_is_named_by_its_index_in_the_dict() {
+        let pki = Pki::new();
+        let chain = vec![pki.leaf().der(), pki.int().der()];
+        let (no_number, reason) = unused_crls(&pki).remove(0);
+        let mut payload = signed(&pki.leaf_key, vec![chain]);
+        let Value::Array(entries) = &mut payload else {
+            panic!()
+        };
+        entries.push(Value::Tuple(vec![
+            Value::Str(crate::X509_CRLS_KEY.into()),
+            Value::variant(
+                ostrya_core::Type::parse("aay").unwrap(),
+                Value::Array(vec![
+                    Value::Bytes(vec![0x30; crate::MAX_X509_CRL + 1]),
+                    Value::Bytes(no_number),
+                ]),
+            ),
+        ]));
+        let verifier = crl_verifier(&pki, X509Check::Admission, &[], X509Revocation::BestEffort);
+        let outcome = outcome(&verifier, &payload, &[]);
+        assert!(outcome.valid, "{outcome:?}");
+        assert_eq!(
+            outcome.warnings,
+            [
+                "x509 CRL 1 of the payload is not used: it is larger than 1048576 bytes".to_owned(),
+                format!("x509 CRL 2 of the payload is not used: {reason}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_revoked_certificate_off_the_paths_is_not_named() {
+        let pki = Pki::new();
+        let decoy_key = p256_key(30);
+        // A certificate of the payload with the issuer and the serial of the
+        // intermediate, on no path to the anchor.
+        let decoy = Cert::ca("CN=decoy", &decoy_key, ROOT, &decoy_key);
+        let crl = TestCrl::new(ROOT, &pki.root_key).revoking(1).der();
+        let dict = signed_with(
+            &pki.leaf_key,
+            vec![vec![pki.leaf().der(), decoy.der(), pki.int().der()]],
+            vec![crl],
+        );
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            assert_revoked(
+                &outcome(&verifier, &dict, &[]).signatures[0],
+                "certificate \"CN=test intermediate\" is revoked by the CRL of \"CN=test root\"",
+            );
+        }
+    }
+
+    #[test]
+    fn the_crls_of_a_dict_follow_the_limits() {
+        let pki = Pki::new();
+        let crl = TestCrl::new(INT, &pki.int_key).der();
+        let second = TestCrl::new(INT, &pki.int_key).number(2).der();
+        let dict = crl_dict(vec![crl.clone(), second.clone()]);
+        assert_eq!(crate::x509_crls_in(&dict), [&crl[..], &second[..]]);
+        // More than 16 CRLs, or a value of another type, gives no CRL.
+        let mut many = Value::Array(Vec::new());
+        let Value::Array(entries) = &mut many else {
+            panic!()
+        };
+        entries.push(Value::Tuple(vec![
+            Value::Str(crate::X509_CRLS_KEY.into()),
+            Value::variant(
+                ostrya_core::Type::parse("aay").unwrap(),
+                Value::Array(vec![Value::Bytes(crl.clone()); 17]),
+            ),
+        ]));
+        assert!(crate::x509_crls_in(&many).is_empty());
+        let mut other = Value::Array(Vec::new());
+        let Value::Array(entries) = &mut other else {
+            panic!()
+        };
+        entries.push(Value::Tuple(vec![
+            Value::Str(crate::X509_CRLS_KEY.into()),
+            Value::variant(ostrya_core::Type::parse("ay").unwrap(), Value::Bytes(crl)),
+        ]));
+        assert!(crate::x509_crls_in(&other).is_empty());
     }
 
     /// Returns the message of a signature error.

@@ -166,6 +166,15 @@ impl std::fmt::Debug for TrustedKeys {
 /// pull checks no other signature of a static delta, and no signature of the
 /// static delta of an attachment.
 ///
+/// The X.509 check of an spki verifier with anchors reads the X.509 CRL
+/// cache of the destination, and the pull writes to the cache the CRLs that
+/// the check selects, also for a commit that it refuses
+/// (`Repo::x509_crl_context`). After a summary check that passes, each
+/// commit check and each delta check of the pull also reads the CRLs of
+/// `summary.sig`. A pull of collection refs gives the dict of the
+/// `summary.sig` that its probe checked to the checks of the pull from the
+/// selected remote. The admission check reports no warning.
+///
 /// [`PullTrust::from_remote`] reads the trust that [`Repo::pull`] uses.
 /// [`PullTrust::commits`] and [`PullTrust::with_summary`] take keys that the
 /// caller holds. [`PullTrust::unverified`] checks nothing.
@@ -358,7 +367,26 @@ impl PullTrust {
                 "invalid remote name: {remote}"
             )));
         }
-        PullTrust::resolve(repo, Some(remote), verify, group, Defaults::Config).await
+        PullTrust::resolve(repo, Some(remote), verify, group, Defaults::Config, false).await
+    }
+
+    /// Reads the trust of a media import whose matched remote is `remote`,
+    /// as [`for_pull`](PullTrust::for_pull) does with no trust group, with
+    /// one change: the X.509 trust of the remote reads its CRLs as
+    /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+    /// whatever `verification-spki-revocation` says. The CRLs of carried
+    /// media are fixed when the media is made.
+    pub(crate) async fn for_media(
+        repo: &Repo,
+        remote: &str,
+        verify: &PullVerify,
+    ) -> Result<PullTrust> {
+        if !valid_remote_name(remote) {
+            return Err(Error::InvalidInput(format!(
+                "invalid remote name: {remote}"
+            )));
+        }
+        PullTrust::resolve(repo, Some(remote), verify, None, Defaults::Config, true).await
     }
 
     /// Reads the summary policy of a pull from `remote`, as
@@ -393,6 +421,7 @@ impl PullTrust {
             section.as_ref(),
             &verify,
             Defaults::Config,
+            false,
         )
         .await
     }
@@ -413,12 +442,17 @@ impl PullTrust {
     /// checks no summary. The call keeps the commit policy of the group in
     /// `group`, and a later call with the same `group` and the same `verify`
     /// reads no key source of the group again.
+    ///
+    /// With `best_effort`, the X.509 trust of the remote reads its CRLs as
+    /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+    /// whatever `verification-spki-revocation` says.
     pub(crate) async fn resolve(
         repo: &Repo,
         remote: Option<&str>,
         verify: &PullVerify,
         group: Option<&mut trust::FieldGroup<'_>>,
         defaults: Defaults,
+        best_effort: bool,
     ) -> Result<PullTrust> {
         let section = remote.and_then(|name| repo.config().section::<remote::Group>(name));
         // A trust group that the options of the pull name, or else the trust
@@ -446,7 +480,15 @@ impl PullTrust {
             return trust::pull_trust(repo, Some(remote), Some(section), name, verify, &mut None)
                 .await;
         }
-        PullTrust::from_section(repo, remote, section.as_ref(), verify, defaults).await
+        PullTrust::from_section(
+            repo,
+            remote,
+            section.as_ref(),
+            verify,
+            defaults,
+            best_effort,
+        )
+        .await
     }
 
     /// Resolves the trust of a pull of `remote` from `section`, its config
@@ -455,13 +497,15 @@ impl PullTrust {
     /// The commit policy and the summary policy share each verifier that both
     /// ask for. `defaults` gives the commit policy of a remote that has no
     /// section. If the pull names no remote and asks for a check, the call
-    /// fails with [`Error::Pull`].
+    /// fails with [`Error::Pull`]. `best_effort` is the switch of
+    /// [`resolve`](PullTrust::resolve).
     async fn from_section(
         repo: &Repo,
         remote: Option<&str>,
         section: Option<&Section<'_, remote::Group>>,
         verify: &PullVerify,
         defaults: Defaults,
+        best_effort: bool,
     ) -> Result<PullTrust> {
         let gpg_commit = switch(verify.gpg, || match section {
             Some(section) => section.get::<remote::GpgVerify>(),
@@ -493,6 +537,7 @@ impl PullTrust {
             system_keys: true,
             roots: &SYSTEM_KEY_ROOTS,
             check: X509Check::Admission,
+            best_effort,
         };
         let mut cache = Verifiers::default();
         let commit = build_policy(repo, &source, &mut cache, gpg_commit, &sign_commit).await?;
@@ -706,6 +751,7 @@ impl RemoteKeys {
                     system_keys: false,
                     roots,
                     check: X509Check::Existing,
+                    best_effort: false,
                 };
                 build_policy(repo, &source, &mut Verifiers::default(), gpg, &sign).await?
             }
@@ -927,7 +973,8 @@ impl Policy {
     ///
     /// `signatures` is the detached-metadata dict that holds the signatures. It
     /// is `None` if the payload carries no signatures. `subject` names the
-    /// payload in an error message.
+    /// payload in an error message. `crls` gives the X.509 CRLs of the check
+    /// beside those of `signatures`, as [`examine`] states.
     ///
     /// The verifiers run on the blocking pool, because a verifier does its
     /// work in the call. The verifiers of one axis run in one call. The axes
@@ -938,6 +985,7 @@ impl Policy {
         subject: &str,
         payload: impl Into<Payload<'p>>,
         signatures: Option<&Value>,
+        crls: &CrlScope,
     ) -> Result<()> {
         let mut payload = PoolCopy::new(payload.into());
         if let Some(gpg) = &self.gpg {
@@ -947,13 +995,109 @@ impl Policy {
                 std::slice::from_ref(gpg),
                 &mut payload,
                 signatures,
+                crls,
             )
             .await?;
         }
         if let Some(engines) = &self.sign {
-            check_axis(subject, "sign-api", engines, &mut payload, signatures).await?;
+            check_axis(subject, "sign-api", engines, &mut payload, signatures, crls).await?;
         }
         Ok(())
+    }
+}
+
+/// The X.509 CRLs of a policy check beside the CRLs of the payload: the
+/// X.509 CRL cache of a repository, and the context dicts of the operation.
+///
+/// The default reads no cache and holds no context dict.
+#[derive(Clone, Default)]
+#[cfg_attr(
+    not(all(feature = "sign-spki", feature = "sign-x509")),
+    allow(dead_code)
+)]
+pub(crate) struct CrlScope {
+    /// The repository whose CRL cache the check reads.
+    repo: Option<Repo>,
+    /// `true` if the check writes the CRLs that the X.509 check selects to
+    /// the cache of `repo`.
+    write: bool,
+    /// The context dicts, for example the `summary.sig` of a pull.
+    context: Vec<Arc<Value>>,
+}
+
+#[cfg_attr(
+    not(all(feature = "sign-spki", feature = "sign-x509")),
+    allow(dead_code)
+)]
+impl CrlScope {
+    /// Returns the scope of a check that reads the CRL cache of `repo` and
+    /// writes nothing: a check of an admission path that brings nothing into
+    /// `repo`.
+    pub(crate) fn reading(repo: &Repo) -> CrlScope {
+        CrlScope {
+            repo: Some(repo.clone()),
+            ..CrlScope::default()
+        }
+    }
+
+    /// Returns the scope of an admission into `repo`: the check reads the CRL
+    /// cache of `repo`, and writes to it the CRLs that the X.509 check
+    /// selects, also when the check fails.
+    pub(crate) fn caching(repo: &Repo) -> CrlScope {
+        CrlScope {
+            repo: Some(repo.clone()),
+            write: true,
+            context: Vec::new(),
+        }
+    }
+
+    /// Returns this scope with the context dict `dict` after its other
+    /// context dicts.
+    pub(crate) fn with_context(mut self, dict: Arc<Value>) -> CrlScope {
+        self.context.push(dict);
+        self
+    }
+
+    /// Runs `jobs` over `payload` with the dict `dict` as [`first_valid`]
+    /// does, with the CRL cache of the scope and the context dicts. Writes
+    /// the CRLs that the verifiers give to the cache, if the scope writes it.
+    ///
+    /// The cache read opens only the issuer directories of the candidate CRL
+    /// signers that the jobs name for `dict`, so a job with no X.509 trust
+    /// reads no directory.
+    ///
+    /// The call blocks: it runs in the pool job of the check.
+    fn run(&self, jobs: &[Arc<dyn Verifier>], payload: &[u8], dict: &Value) -> Result<Found> {
+        #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+        let cache = match &self.repo {
+            Some(repo) => {
+                let dirs = crate::sign::crl_cache::cache_dirs(
+                    jobs.iter().map(|job| -> &dyn Verifier { job.as_ref() }),
+                    Some(dict),
+                );
+                crate::sign::crl_cache::read(repo.root_dir(), &dirs)
+                    .map(crate::sign::crl_cache::dicts)?
+            }
+            None => Vec::new(),
+        };
+        #[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+        let cache: Vec<Value> = Vec::new();
+        let context: Vec<&Value> = cache
+            .iter()
+            .chain(self.context.iter().map(|dict| dict.as_ref()))
+            .collect();
+        let (found, crls) = first_valid(jobs, payload, dict, &context)?;
+        #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+        if self.write
+            && !crls.is_empty()
+            && let Some(repo) = &self.repo
+        {
+            let fsync = repo.config().get::<crate::config::repo::Fsync>()?;
+            crate::sign::crl_cache::write(repo.root_dir(), &crls, fsync)?;
+        }
+        #[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+        let _ = crls;
+        Ok(found)
     }
 }
 
@@ -1067,6 +1211,19 @@ pub(crate) enum Found {
 /// that `ostrya_sign::x509_chains_in` gives. The call stops at the first
 /// valid signature. [`Payload`] states when the check copies the payload.
 ///
+/// If the dict of the pool job holds a chain, it also holds a copy of the
+/// X.509 CRL array of `signatures`, under the rules of
+/// `ostrya_sign::x509_crls_in` but with each CRL at its index, and the pool
+/// job uses `crls`: it reads the CRL cache of the repository of `crls`, and
+/// gives its CRLs to each verifier as context dicts, before the context
+/// dicts of `crls`. The read opens only the issuer directories that
+/// [`Verifier::x509_crl_cache_dirs`] of the verifiers names. If `crls`
+/// writes the cache, the pool job writes to it the CRLs of
+/// [`VerifyOutcome::crls`](crate::sign::VerifyOutcome::crls) of each
+/// verifier that ran, also when no signature is valid. A dict with no chain
+/// reads no cache. A read or a write of the cache that fails fails the
+/// call.
+///
 /// If `signatures` holds more than
 /// [`MAX_SIGNATURES_PER_ENGINE`](crate::sign::MAX_SIGNATURES_PER_ENGINE) blobs
 /// under the key of a verifier, the call fails with [`Error::Signature`], with
@@ -1079,8 +1236,15 @@ pub(crate) async fn examine<'p>(
     verifiers: &[Arc<dyn Verifier>],
     payload: impl Into<Payload<'p>>,
     signatures: Option<&Value>,
+    crls: &CrlScope,
 ) -> Result<Found> {
-    examine_pooled(verifiers, &mut PoolCopy::new(payload.into()), signatures).await
+    examine_pooled(
+        verifiers,
+        &mut PoolCopy::new(payload.into()),
+        signatures,
+        crls,
+    )
+    .await
 }
 
 /// Verifies `payload` on one axis as [`examine`] does. The verifiers get the
@@ -1090,6 +1254,7 @@ async fn examine_pooled(
     verifiers: &[Arc<dyn Verifier>],
     payload: &mut PoolCopy<'_>,
     signatures: Option<&Value>,
+    crls: &CrlScope,
 ) -> Result<Found> {
     let Some(dict) = signatures else {
         return Ok(Found::Nothing);
@@ -1121,6 +1286,10 @@ async fn examine_pooled(
     if jobs.is_empty() {
         return Ok(Found::Nothing);
     }
+    // The CRLs of the cache and of the context dicts take part only for a
+    // dict with a chain.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    let mut chained = false;
     #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
     if jobs
         .iter()
@@ -1144,13 +1313,35 @@ async fn examine_pooled(
                 ty,
                 Value::Array(chains),
             ));
+            // The pool dict takes the CRL array as the dict holds it, so a
+            // warning names a CRL by its index in the dict.
+            if let Some((ty, crls)) = dict
+                .dict_get(crate::sign::X509_CRLS_KEY)
+                .and_then(Value::as_variant)
+                && ty.signature() == "aay"
+                && crls.as_array().is_some_and(|crls| {
+                    !crls.is_empty() && crls.len() <= crate::sign::MAX_X509_CRLS
+                })
+            {
+                entries.push(entry(crate::sign::X509_CRLS_KEY, ty.clone(), crls.clone()));
+            }
+            chained = true;
         }
     }
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    let scope = if chained {
+        crls.clone()
+    } else {
+        CrlScope::default()
+    };
+    #[cfg(not(all(feature = "sign-spki", feature = "sign-x509")))]
+    let scope = {
+        let _ = crls;
+        CrlScope::default()
+    };
     let dict = Value::Array(entries);
     let payload = payload.shared();
-    ostrya_rt::unblock(move || first_valid(&jobs, &payload, &dict))
-        .await
-        .map_err(Error::from)
+    ostrya_rt::unblock(move || scope.run(&jobs, &payload, &dict)).await
 }
 
 /// The number of details that the refusal of an axis holds at most.
@@ -1165,21 +1356,32 @@ fn entry(key: &str, ty: Type, value: Value) -> Value {
     Value::Tuple(vec![Value::Str(key.to_owned()), Value::variant(ty, value)])
 }
 
-/// Runs each verifier of `jobs` over `payload` with the dict `dict`, in
-/// order. Returns [`Found::Valid`] at the first valid signature, and the
-/// verifiers after it do not run. Otherwise returns [`Found::Untrusted`] with
-/// the details of the first [`MAX_DETAILS`] blobs that have one. Returns the
-/// first error of a verifier.
+/// Runs each verifier of `jobs` over `payload` with the dict `dict` and the
+/// context dicts `context`, in order. Returns [`Found::Valid`] at the first
+/// valid signature, and the verifiers after it do not run. Otherwise returns
+/// [`Found::Untrusted`] with the details of the first [`MAX_DETAILS`] blobs
+/// that have one. Returns the first error of a verifier.
+///
+/// The result also holds the CRLs of
+/// [`VerifyOutcome::crls`](crate::sign::VerifyOutcome::crls) of each verifier
+/// that ran, each one time.
 fn first_valid(
     jobs: &[Arc<dyn Verifier>],
     payload: &[u8],
     dict: &Value,
-) -> ostrya_sign::Result<Found> {
+    context: &[&Value],
+) -> ostrya_sign::Result<(Found, Vec<crate::sign::X509KeptCrl>)> {
     let mut details = Vec::new();
+    let mut crls: Vec<crate::sign::X509KeptCrl> = Vec::new();
     for verifier in jobs {
-        let outcome = verifier.verify_metadata(payload, Some(dict), &[])?;
+        let outcome = verifier.verify_metadata(payload, Some(dict), context)?;
+        for crl in outcome.crls {
+            if !crls.contains(&crl) {
+                crls.push(crl);
+            }
+        }
         if outcome.valid {
-            return Ok(Found::Valid);
+            return Ok((Found::Valid, crls));
         }
         for info in outcome.signatures {
             if details.len() < MAX_DETAILS
@@ -1189,7 +1391,7 @@ fn first_valid(
             }
         }
     }
-    Ok(Found::Untrusted(details))
+    Ok((Found::Untrusted(details), crls))
 }
 
 /// Returns the text `head`, with `: ` and the details `details` joined by
@@ -1215,8 +1417,9 @@ async fn check_axis(
     verifiers: &[Arc<dyn Verifier>],
     payload: &mut PoolCopy<'_>,
     signatures: Option<&Value>,
+    crls: &CrlScope,
 ) -> Result<()> {
-    match examine_pooled(verifiers, payload, signatures).await? {
+    match examine_pooled(verifiers, payload, signatures, crls).await? {
         Found::Valid => Ok(()),
         Found::Untrusted(details) => Err(Error::Signature(with_details(
             format!("{subject}: no {axis} signature is from a trusted key"),
@@ -1259,6 +1462,15 @@ pub(crate) enum KeySource<'a> {
             allow(dead_code)
         )]
         check: X509Check,
+        /// If `true`, the X.509 trust reads its CRLs as
+        /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+        /// whatever `verification-spki-revocation` says, as a media import
+        /// does.
+        #[cfg_attr(
+            not(all(feature = "sign-spki", feature = "sign-x509")),
+            allow(dead_code)
+        )]
+        best_effort: bool,
     },
     /// A trust group, `[ex-ostrya trust "NAME"]`.
     Trust {
@@ -1324,12 +1536,17 @@ impl KeySource<'_> {
             name,
             section: Some(section),
             check,
+            best_effort,
             ..
         } = self
         else {
             return Ok(None);
         };
         section.check_x509()?;
+        let revocation = match best_effort {
+            true => crate::sign::X509Revocation::BestEffort,
+            false => section.get::<remote::VerificationSpkiRevocation>()?,
+        };
         let source = X509Source {
             remote: (*name).to_owned(),
             ca_file: section.key_path::<remote::VerificationSpkiCaFile>()?,
@@ -1340,6 +1557,8 @@ impl KeySource<'_> {
             identities: section
                 .get::<remote::VerificationSpkiIdentity>()?
                 .map(crate::config::X509Identities::into_items),
+            crl_file: section.key_path::<remote::VerificationSpkiCrlFile>()?,
+            revocation,
             check: *check,
         };
         if source.ca_file.is_none() && source.identities.is_none() {
@@ -1382,6 +1601,18 @@ struct X509Source {
         allow(dead_code)
     )]
     identities: Option<Vec<String>>,
+    /// `verification-spki-crl-file`.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    crl_file: Option<KeyPath>,
+    /// `verification-spki-revocation`, or best-effort for a media import.
+    #[cfg_attr(
+        not(all(feature = "sign-spki", feature = "sign-x509")),
+        allow(dead_code)
+    )]
+    revocation: crate::sign::X509Revocation,
     /// The check of the chains.
     #[cfg_attr(
         not(all(feature = "sign-spki", feature = "sign-x509")),
@@ -1749,7 +1980,13 @@ fn engine_keys(keys: SignKeys, x509: Option<ReadTrust>) -> EngineKeys {
 /// `roots` add to them, as [`load_x509_anchors_from`](crate::sign::load_x509_anchors_from)
 /// reads them. The intermediate certificates are the certificates of
 /// `verification-spki-intermediates-file`. Each file of the config is read
-/// with [`read_key_file_at`].
+/// with [`read_key_file_at`], and the CRL file with the cap
+/// [`MAX_X509_CRL_FILE`](crate::sign::MAX_X509_CRL_FILE).
+///
+/// The CRLs are those of `verification-spki-crl-file`, then those of the
+/// system key store in `roots`, as
+/// [`load_x509_crls_from`](crate::sign::load_x509_crls_from) reads them. The
+/// trust takes the revocation of the source.
 ///
 /// If `system` is `false`, the revoked set `revoked.spki` of the system key
 /// store applies to the X.509 trust alone. If `system` is `true`, the caller
@@ -1759,7 +1996,8 @@ fn engine_keys(keys: SignKeys, x509: Option<ReadTrust>) -> EngineKeys {
 ///
 /// - [`Error::Unsupported`] in a build with no `sign-x509` feature.
 /// - [`Error::Signature`] if a file cannot be read, if `x509_certificates`
-///   refuses it, or if no source holds an anchor.
+///   or `x509_crls` refuses it, if a CRL of the CRL file is one that the
+///   path check does not use, or if no source holds an anchor.
 #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
 fn read_x509(source: X509Source, repo: &Repo, roots: &[&Path], system: bool) -> Result<ReadTrust> {
     let read = |path: KeyPath, what: &str| -> Result<Vec<Vec<u8>>> {
@@ -1791,6 +2029,14 @@ fn read_x509(source: X509Source, repo: &Repo, roots: &[&Path], system: bool) -> 
     if let Some(eku) = &source.eku {
         trust = trust.with_eku(eku)?;
     }
+    if let Some(path) = source.crl_file {
+        let (base, at, shown) = path.locate(Some(repo));
+        let subject = format!("the 'spki' CRL file '{}'", shown.display());
+        let bytes = read_capped_file_at(base, &at, &subject, crate::sign::MAX_X509_CRL_FILE)?;
+        let crls = crate::spki::x509_crls(&bytes, &subject)?;
+        trust = crate::sign::with_file_crls(trust, crls, &subject)?;
+    }
+    trust = crate::sign::load_x509_crls_from(trust, roots)?.with_revocation(source.revocation);
     if !system {
         trust = trust.with_revoked(crate::sign::load_revoked_keys_from(roots, "spki")?)?;
     }
@@ -1983,6 +2229,7 @@ mod tests {
         system_keys: true,
         roots: &SYSTEM_KEY_ROOTS,
         check: X509Check::Admission,
+        best_effort: false,
     };
 
     /// The base64 of a 64-byte ed25519 secret key (seed, then public key).
@@ -2055,6 +2302,7 @@ mod tests {
             "commit",
             PAYLOAD,
             Some(&ed25519_signed(SECRET_B64)),
+            &CrlScope::default(),
         ))
         .unwrap();
     }
@@ -2099,7 +2347,8 @@ mod tests {
         let mut dict = Value::Array(Vec::new());
         append_signature(&mut dict, "ostree.gpgsigs", vec![1; 8]).unwrap();
         append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
-        ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict))).unwrap();
+        ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict), &CrlScope::default()))
+            .unwrap();
         gpg.assert_one_foreign_call();
         sign.assert_one_foreign_call();
         // The two axes share one copy of a borrowed payload.
@@ -2126,7 +2375,8 @@ mod tests {
         append_signature(&mut dict, "ostree.gpgsigs", vec![1; 8]).unwrap();
         append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
         let payload = Arc::new(PAYLOAD.to_vec());
-        ostrya_rt::block_on(policy.check("commit", &payload, Some(&dict))).unwrap();
+        ostrya_rt::block_on(policy.check("commit", &payload, Some(&dict), &CrlScope::default()))
+            .unwrap();
         gpg.assert_no_copy_of(&payload);
         sign.assert_no_copy_of(&payload);
     }
@@ -2147,17 +2397,22 @@ mod tests {
         let mut dict = Value::Array(Vec::new());
         append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
         append_signature(&mut dict, "ostree.sign.spki", vec![9; 64]).unwrap();
-        ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict))).unwrap();
+        ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict), &CrlScope::default()))
+            .unwrap();
         first.assert_one_foreign_call();
         assert!(second.threads().is_empty());
     }
 
-    /// A verifier of the key of the spki engine that keeps the dict of its
-    /// call and refuses each blob.
+    /// A verifier of the key of the spki engine that keeps the dict and the
+    /// context dicts of its call, refuses each blob, and gives the CRLs
+    /// `crls`. It names the issuer directory of each CRL of `crls` as a
+    /// candidate of the CRL cache.
     #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
     #[derive(Default)]
     struct Keeping {
         dict: std::sync::Mutex<Option<Value>>,
+        context: std::sync::Mutex<Vec<Value>>,
+        crls: Vec<crate::sign::X509KeptCrl>,
     }
 
     #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
@@ -2178,11 +2433,139 @@ mod tests {
             &self,
             _data: &[u8],
             metadata: Option<&Value>,
-            _context: &[&Value],
+            context: &[&Value],
         ) -> ostrya_sign::Result<crate::sign::VerifyOutcome> {
             *self.dict.lock().unwrap() = metadata.cloned();
-            Ok(crate::sign::VerifyOutcome::default())
+            *self.context.lock().unwrap() = context.iter().map(|d| (*d).clone()).collect();
+            let mut outcome = crate::sign::VerifyOutcome::default();
+            outcome.crls = self.crls.clone();
+            Ok(outcome)
         }
+
+        fn x509_crl_cache_dirs(&self, _metadata: Option<&Value>) -> Vec<String> {
+            self.crls
+                .iter()
+                .filter_map(|crl| Some(ostrya_sign::x509_crl_cache_name(crl)?.0))
+                .collect()
+        }
+    }
+
+    /// Returns a dict with two spki blobs, the chains `chains`, and the CRLs
+    /// `crls`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn chained_dict(chains: Vec<Value>, crls: Vec<Vec<u8>>) -> Value {
+        use crate::sign::{X509_CHAINS_KEY, X509_CRLS_KEY, append_signature};
+
+        let mut dict = Value::Array(Vec::new());
+        append_signature(&mut dict, SPKI_METADATA_KEY, vec![9; 64]).unwrap();
+        append_signature(&mut dict, SPKI_METADATA_KEY, vec![8; 64]).unwrap();
+        let Value::Array(entries) = &mut dict else {
+            unreachable!()
+        };
+        if !chains.is_empty() {
+            entries.push(Value::Tuple(vec![
+                Value::Str(X509_CHAINS_KEY.into()),
+                Value::variant(
+                    Type::array(Type::array(Type::array(Type::Byte))),
+                    Value::Array(chains),
+                ),
+            ]));
+        }
+        entries.push(Value::Tuple(vec![
+            Value::Str(X509_CRLS_KEY.into()),
+            Value::variant(
+                Type::array(Type::array(Type::Byte)),
+                Value::Array(crls.into_iter().map(Value::Bytes).collect()),
+            ),
+        ]));
+        dict
+    }
+
+    /// Returns the DER of the CRL of the X.509 fixture file `name`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn fixture_crl(name: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/x509")
+            .join(name);
+        crate::spki::x509_crls(&std::fs::read(path).unwrap(), name)
+            .unwrap()
+            .remove(0)
+    }
+
+    /// The pool job of a dict with a chain gets the CRLs of the dict, the
+    /// CRLs of the cache, and the context dicts of the scope, and writes the
+    /// CRLs of the verifier to the cache of a caching scope alone. A dict
+    /// with no chain reads no cache and writes nothing. A verifier that names
+    /// no candidate directory gets no CRL of the cache.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn the_pool_job_reads_and_writes_the_crl_cache_for_a_chain() {
+        let newer = crate::sign::X509KeptCrl {
+            der: fixture_crl("intermediate-2.crl.pem"),
+            signer: b"the key of the intermediate".to_vec(),
+        };
+        let dirs = [ostrya_sign::x509_crl_cache_name(&newer).unwrap().0];
+        let newer_der = newer.der.clone();
+        let older = fixture_crl("intermediate.crl.pem");
+        let root = fixture_crl("root.crl.pem");
+        with_repo(async |repo| {
+            let keeping = Arc::new(Keeping {
+                crls: vec![newer.clone()],
+                ..Keeping::default()
+            });
+            let policy = Policy::from_axes(None, Some(vec![keeping.clone()]));
+            let chain = Value::Array(vec![Value::Bytes(vec![1, 2])]);
+            let dict = chained_dict(vec![chain], vec![older.clone()]);
+            let context = Arc::new(crate::sign::crl_cache::dicts(vec![root.clone()]).remove(0));
+
+            // A scope that reads alone writes nothing.
+            let reading = CrlScope::reading(repo).with_context(Arc::clone(&context));
+            let _ = policy.check("commit", PAYLOAD, Some(&dict), &reading).await;
+            let kept = keeping.dict.lock().unwrap().take().unwrap();
+            assert_eq!(ostrya_sign::x509_crls_in(&kept), [&older[..]]);
+            assert_eq!(*keeping.context.lock().unwrap(), [(*context).clone()]);
+            assert!(
+                crate::sign::crl_cache::read(repo.root_dir(), &dirs)
+                    .unwrap()
+                    .is_empty()
+            );
+
+            // A caching scope writes the CRLs of the verifier, also for a
+            // refused commit, and the next check reads them before the
+            // context dicts.
+            let err = policy
+                .check("commit", PAYLOAD, Some(&dict), &CrlScope::caching(repo))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Error::Signature(_)), "{err}");
+            assert_eq!(
+                crate::sign::crl_cache::read(repo.root_dir(), &dirs).unwrap(),
+                std::slice::from_ref(&newer_der)
+            );
+            let _ = policy.check("commit", PAYLOAD, Some(&dict), &reading).await;
+            assert_eq!(
+                *keeping.context.lock().unwrap(),
+                [
+                    crate::sign::crl_cache::dicts(vec![newer_der.clone()]).remove(0),
+                    (*context).clone()
+                ]
+            );
+            let unnamed = Arc::new(Keeping::default());
+            let unnamed_policy = Policy::from_axes(None, Some(vec![unnamed.clone()]));
+            let _ = unnamed_policy
+                .check("commit", PAYLOAD, Some(&dict), &reading)
+                .await;
+            assert_eq!(*unnamed.context.lock().unwrap(), [(*context).clone()]);
+
+            // A dict with no chain gets no CRL and no context dict.
+            let plain = chained_dict(Vec::new(), vec![older.clone()]);
+            let _ = policy
+                .check("commit", PAYLOAD, Some(&plain), &reading)
+                .await;
+            let kept = keeping.dict.lock().unwrap().take().unwrap();
+            assert!(ostrya_sign::x509_crls_in(&kept).is_empty());
+            assert!(keeping.context.lock().unwrap().is_empty());
+        });
     }
 
     /// The pool job of an axis gets the blobs of its verifiers and the
@@ -2211,7 +2594,8 @@ mod tests {
                 Value::Array(vec![chain(1), chain(9), chain(2)]),
             ),
         ]));
-        let _ = ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict)));
+        let _ =
+            ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict), &CrlScope::default()));
         let kept = keeping.dict.lock().unwrap().take().unwrap();
         assert_eq!(
             ostrya_sign::signatures_in(&kept, SPKI_METADATA_KEY).unwrap(),
@@ -2279,7 +2663,13 @@ mod tests {
             append_signature(&mut dict, "ostree.sign.ed25519", vec![blob]).unwrap();
             append_signature(&mut dict, "ostree.sign.spki", vec![blob]).unwrap();
         }
-        let err = ostrya_rt::block_on(policy.check("commit c", PAYLOAD, Some(&dict))).unwrap_err();
+        let err = ostrya_rt::block_on(policy.check(
+            "commit c",
+            PAYLOAD,
+            Some(&dict),
+            &CrlScope::default(),
+        ))
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "signature: commit c: no sign-api signature is from a trusted key: \
@@ -2295,7 +2685,13 @@ mod tests {
         );
         let mut dict = Value::Array(Vec::new());
         append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
-        let err = ostrya_rt::block_on(policy.check("commit c", PAYLOAD, Some(&dict))).unwrap_err();
+        let err = ostrya_rt::block_on(policy.check(
+            "commit c",
+            PAYLOAD,
+            Some(&dict),
+            &CrlScope::default(),
+        ))
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "signature: commit c: no sign-api signature is from a trusted key"
@@ -2315,7 +2711,9 @@ mod tests {
             Some(vec![Arc::new(first.clone()), Arc::new(second.clone())]),
         );
         let dict = dict_with("ostree.sign.other", vec![7; 64]);
-        let err = ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict))).unwrap_err();
+        let err =
+            ostrya_rt::block_on(policy.check("commit", PAYLOAD, Some(&dict), &CrlScope::default()))
+                .unwrap_err();
         assert!(
             err.to_string()
                 .contains("sign-api verification is enabled, but it carries no signature"),
@@ -2348,8 +2746,9 @@ mod tests {
         let mut dict = Value::Array(Vec::new());
         append_signature(&mut dict, "ostree.sign.ed25519", vec![7; 64]).unwrap();
         append_signature(&mut dict, "ostree.sign.spki", vec![9; 64]).unwrap();
+        let crls = CrlScope::default();
         ostrya_rt::block_on(async {
-            let mut check = std::pin::pin!(policy.check("commit", PAYLOAD, Some(&dict)));
+            let mut check = std::pin::pin!(policy.check("commit", PAYLOAD, Some(&dict), &crls));
             // The test does not poll the check again before the accepting
             // verifier runs. Thus the one poll gives each verifier of the
             // axis to the pool.
@@ -2522,6 +2921,7 @@ mod tests {
                 system_keys: true,
                 roots: &roots,
                 check: X509Check::Admission,
+                best_effort: false,
             };
             let sign = SignVerify::Engines(vec!["spki".to_owned()]);
             build_policy(&repo, &source, &mut Verifiers::default(), false, &sign)
@@ -2585,6 +2985,7 @@ mod tests {
                 system_keys: true,
                 roots: &SYSTEM_KEY_ROOTS,
                 check: X509Check::Admission,
+                best_effort: false,
             };
             build_policy(&repo, &source, &mut cache, false, &sign).await
         });
@@ -2615,6 +3016,7 @@ mod tests {
                 system_keys: true,
                 roots: &SYSTEM_KEY_ROOTS,
                 check: X509Check::Admission,
+                best_effort: false,
             };
             let mut cache = Verifiers::default();
             let first = cache.sign(repo, "ed25519", &source).await.unwrap();
@@ -2667,10 +3069,18 @@ mod tests {
                 .unwrap();
             let (commit, summary) = trust.into_policies();
             (
-                commit.check("commit", PAYLOAD, Some(&group_key)).await,
-                commit.check("commit", PAYLOAD, Some(&remote_key)).await,
-                summary.check("summary", PAYLOAD, Some(&remote_key)).await,
-                summary.check("summary", PAYLOAD, Some(&group_key)).await,
+                commit
+                    .check("commit", PAYLOAD, Some(&group_key), &CrlScope::default())
+                    .await,
+                commit
+                    .check("commit", PAYLOAD, Some(&remote_key), &CrlScope::default())
+                    .await,
+                summary
+                    .check("summary", PAYLOAD, Some(&remote_key), &CrlScope::default())
+                    .await,
+                summary
+                    .check("summary", PAYLOAD, Some(&group_key), &CrlScope::default())
+                    .await,
             )
         });
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2699,6 +3109,7 @@ mod tests {
             system_keys: false,
             roots: &SYSTEM_KEY_ROOTS,
             check: X509Check::Admission,
+            best_effort: false,
         };
         let (absent, present) = with_repo(async |repo| {
             let absent = sign_keys(repo, "ed25519", &source).await;
@@ -3117,6 +3528,7 @@ mod tests {
                 system_keys: true,
                 roots: &SYSTEM_KEY_ROOTS,
                 check: X509Check::Admission,
+                best_effort: false,
             };
             (
                 gpg_verifier(&repo, &without).await.map(|_| ()),

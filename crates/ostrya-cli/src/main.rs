@@ -3437,7 +3437,10 @@ struct SignArgs {
     /// nearest --sign-type before it, which must be `spki`, and it puts the
     /// run in the mode of a KEY-ID, so the run reads no key directory. The
     /// option needs --x509-identity, and can occur more than once. FILE is a
-    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// regular file of at most 1 MiB. The check of a chain reads the X.509
+    /// CRLs of the payload, of the CRL cache of the repository, and of
+    /// `crl.x509` and the files of `crl.x509.d/` in `/etc/ostree` and
+    /// `/usr/share/ostree`. A build without the spki engine refuses
     /// the option. The command refuses the option without --verify, and with
     /// --remote. This option is an extension of ostrya.
     #[arg(long = "x509-ca-file", value_name = "FILE")]
@@ -3450,6 +3453,7 @@ struct SignArgs {
     /// once, and a chain passes when one identity matches. In a run with no
     /// key, the option makes the run read the X.509 anchors of the key
     /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// their CRLs, `crl.x509` and the files of `crl.x509.d/`, and
     /// the command refuses it when no directory holds an anchor, or when the
     /// run has --sign-type and no --sign-type selects spki. A build
     /// without the spki engine refuses the option. The command refuses the option without --verify, and with
@@ -3707,7 +3711,10 @@ struct SummaryArgs {
     /// nearest --sign-type before it, which must be `spki`, and it puts the
     /// run in the mode of a KEY-ID, so the run reads no key directory. The
     /// option needs --x509-identity, and can occur more than once. FILE is a
-    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// regular file of at most 1 MiB. The check of a chain reads the X.509
+    /// CRLs of the payload, of the CRL cache of the repository, and of
+    /// `crl.x509` and the files of `crl.x509.d/` in `/etc/ostree` and
+    /// `/usr/share/ostree`. A build without the spki engine refuses
     /// the option. The command refuses the option without --verify, and with
     /// --remote. This option is an extension of ostrya.
     #[arg(long = "x509-ca-file", value_name = "FILE")]
@@ -3720,6 +3727,7 @@ struct SummaryArgs {
     /// once, and a chain passes when one identity matches. In a run with no
     /// key, the option makes the run read the X.509 anchors of the key
     /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// their CRLs, `crl.x509` and the files of `crl.x509.d/`, and
     /// the command refuses it when no directory holds an anchor, or when the
     /// run has --sign-type and no --sign-type selects spki. A build
     /// without the spki engine refuses the option. The command refuses the option without --verify, and with
@@ -3967,7 +3975,10 @@ struct DeltaVerifyArgs {
     /// nearest --sign-type before it, which must be `spki`, and it puts the
     /// run in the mode of a KEY-ID, so the run reads no key directory. The
     /// option needs --x509-identity, and can occur more than once. FILE is a
-    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// regular file of at most 1 MiB. The check of a chain reads the X.509
+    /// CRLs of the payload, of the CRL cache of the repository, and of
+    /// `crl.x509` and the files of `crl.x509.d/` in `/etc/ostree` and
+    /// `/usr/share/ostree`. A build without the spki engine refuses
     /// the option. This option is an extension of ostrya.
     #[arg(long = "x509-ca-file", value_name = "FILE")]
     x509_ca_file: Vec<PathBuf>,
@@ -3979,6 +3990,7 @@ struct DeltaVerifyArgs {
     /// once, and a chain passes when one identity matches. In a run with no
     /// key, the option makes the run read the X.509 anchors of the key
     /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// their CRLs, `crl.x509` and the files of `crl.x509.d/`, and
     /// the command refuses it when no directory holds an anchor, or when the
     /// run has --sign-type and no --sign-type selects spki. A build
     /// without the spki engine refuses the option. This option is an
@@ -4067,7 +4079,11 @@ struct DeltaApplyArgs {
     /// nearest --sign-type before it, which must be `spki`, and it puts the
     /// run in the mode of a KEY-ID, so the run reads no key directory. The
     /// option needs --x509-identity, and can occur more than once. FILE is a
-    /// regular file of at most 1 MiB. A build without the spki engine refuses
+    /// regular file of at most 1 MiB. The check of a chain reads the X.509
+    /// CRLs of the payload, of the CRL cache of the repository, and of
+    /// `crl.x509` and the files of `crl.x509.d/` in `/etc/ostree` and
+    /// `/usr/share/ostree`. The command writes the CRLs that the check
+    /// selects to the CRL cache, also when the check fails. A build without the spki engine refuses
     /// the option. This option is an extension of ostrya.
     #[arg(long = "x509-ca-file", value_name = "FILE")]
     x509_ca_file: Vec<PathBuf>,
@@ -4079,6 +4095,7 @@ struct DeltaApplyArgs {
     /// once, and a chain passes when one identity matches. In a run with no
     /// key, the option makes the run read the X.509 anchors of the key
     /// directories, `trusted.x509` and the files of `trusted.x509.d/`, and
+    /// their CRLs, `crl.x509` and the files of `crl.x509.d/`, and
     /// the command refuses it when no directory holds an anchor, or when the
     /// run has --sign-type and no --sign-type selects spki. A build
     /// without the spki engine refuses the option. This option is an
@@ -9265,7 +9282,8 @@ async fn delta_verify(repo: &Repo, args: DeltaVerifyArgs) -> Result<()> {
     if !sb.is_signed() {
         verification_fails("no signatures in static-delta");
     }
-    let outcomes = match delta_outcomes(&sb, &keys) {
+    let context = crl_context(repo, &keys, sb.signature_dict()).await?;
+    let outcomes = match delta_outcomes(&sb, &keys, &context) {
         Ok(outcomes) => outcomes,
         Err(err) => {
             println!("Verification fails");
@@ -9351,12 +9369,16 @@ fn delta_verify_failure(
 /// the cap limits the length of the line.
 const MAX_REPORTED_DETAILS: usize = 4;
 
-/// Writes each warning of `outcome` to standard error as `warning: TEXT`.
+/// Writes each warning of `outcome` to standard error as `warning: TEXT`:
+/// the warnings of each signature, then the warnings of the verification.
 fn report_warnings(outcome: &VerifyOutcome) {
     for info in &outcome.signatures {
         for warning in &info.warnings {
             eprintln!("warning: {warning}");
         }
+    }
+    for warning in &outcome.warnings {
+        eprintln!("warning: {warning}");
     }
 }
 
@@ -9395,7 +9417,9 @@ fn verify_sign_type(name: &str, report_unsupported: bool) -> SignType {
 ///    resolves, and the superblock reads.
 /// 5. The signatures of a signed delta verify with each engine. With no key,
 ///    [`skip_unsigned_engines`] skips each engine that finds no signature, if
-///    another engine finds one.
+///    another engine finds one. The X.509 check of the spki engine reads the
+///    CRL cache of the repository, and the command writes the CRLs that the
+///    check selects to the cache, also when the check fails.
 /// 6. The delta applies. First the fallback objects of the delta are present.
 ///    Then the entries of field 2 of the target are valid, and the
 ///    attachments of the target are complete. The `ostree` command has no
@@ -9461,7 +9485,16 @@ async fn delta_apply_offline(repo: &Repo, args: DeltaApplyArgs) -> Result<()> {
         .await
         .map_err(|err| delta_read_error(err, &shown))?;
     if sb.is_signed() {
-        for (engine, keys, outcome) in &delta_outcomes(&sb, &keys)? {
+        let context = crl_context(repo, &keys, sb.signature_dict()).await?;
+        let outcomes = delta_outcomes(&sb, &keys, &context)?;
+        // The CRLs that the check selects go to the cache before a failure
+        // exits.
+        let crls: Vec<ostrya::sign::X509KeptCrl> = outcomes
+            .iter()
+            .flat_map(|(_, _, outcome)| outcome.crls.iter().cloned())
+            .collect();
+        cache_crls(repo, &crls).await?;
+        for (engine, keys, outcome) in &outcomes {
             if let Some(text) = delta_verify_failure(*engine, keys, outcome) {
                 exit_error(&text);
             }
@@ -9834,6 +9867,10 @@ impl VerifyX509 {
     /// The call refuses `--x509-ca-file` with no `--x509-identity`,
     /// `--x509-eku` with no anchor source, and `--x509-identity` with no
     /// anchor.
+    ///
+    /// The trust holds the CRLs of `crl.x509` and of the files of
+    /// `crl.x509.d/` in the system key directories, and, in a run with no
+    /// key, in each `--keys-dir`.
     #[cfg(feature = "spki")]
     fn of(sources: &VerifySources<'_>, anchors: Vec<Vec<u8>>) -> Result<VerifyX509> {
         if !sources.x509_ca_file.is_empty() && sources.x509_identity.is_empty() {
@@ -9865,6 +9902,13 @@ impl VerifyX509 {
         let mut trust = X509Trust::new(anchors, sources.x509_identity)?;
         if let Some(eku) = sources.x509_eku {
             trust = trust.with_eku(eku)?;
+        }
+        // Each run reads the CRLs of the system key directories. A run with
+        // no key also reads the CRLs of each key directory.
+        trust = ostrya::sign::load_x509_crls(trust)?;
+        if !sources.engines.has_key() {
+            let dirs: Vec<&Path> = sources.keys_dir.iter().map(Path::new).collect();
+            trust = ostrya::sign::load_x509_crls_from(trust, &dirs)?;
         }
         Ok(VerifyX509 { trust: Some(trust) })
     }
@@ -15844,6 +15888,7 @@ async fn remote_fsck(repo: Option<&Repo>, nested: &str, args: RemoteFsckArgs) ->
         };
         let trust = ostrya::verify::PullTrust::from_remote(repo, target, &verify).await?;
         opts.summary_keys = trust.summary_keys().cloned();
+        opts.x509_crl_cache = Some(repo.clone());
     }
     let bucket = ostrya::bucket::BucketRepo::open(&endpoint).await?;
     // A repair that failed after its first change gives the report of the
@@ -17386,7 +17431,8 @@ async fn summary_verify(repo: &Repo, args: &SummaryArgs) -> Result<()> {
         .await?
         .ok_or_else(|| Error::InvalidFormat("no summary to verify".into()))?;
     let dict = repo.read_summary_signature().await?;
-    report_engines(&verify_engines(&keys, &data, dict.as_ref())?);
+    let context = crl_context(repo, &keys, dict.as_ref()).await?;
+    report_engines(&verify_engines(&keys, &data, dict.as_ref(), &context)?);
     Ok(())
 }
 
@@ -18066,7 +18112,8 @@ async fn verify_signatures(
     // then verifies the same bytes.
     let data = repo.load_object_bytes(ObjectType::Commit, commit).await?;
     let dict = repo.read_commit_detached_metadata(commit).await?;
-    report_engines(&verify_engines(&keys, &data, dict.as_ref())?);
+    let context = crl_context(repo, &keys, dict.as_ref()).await?;
+    report_engines(&verify_engines(&keys, &data, dict.as_ref(), &context)?);
     Ok(())
 }
 
@@ -18074,18 +18121,22 @@ async fn verify_signatures(
 /// each engine in the order of `keys`.
 ///
 /// Each verifier gets the blobs under its metadata key in the signature dict
-/// `dict`, as [`ostrya::sign::verify_all`] gives them. If `dict` is `None`,
-/// each verifier gets no blob. The verifiers run in the calling task. The
-/// result does not hold the engines that [`skip_unsigned_engines`] skips.
+/// `dict`, as [`ostrya::sign::verify_all`] gives them, and the context dicts
+/// `context`. If `dict` is `None`, each verifier gets no blob. The verifiers
+/// run in the calling task. The result does not hold the engines that
+/// [`skip_unsigned_engines`] skips.
 fn verify_engines(
     keys: &[(SignType, VerifyKeys)],
     data: &[u8],
     dict: Option<&Value>,
+    context: &[Value],
 ) -> Result<Vec<(SignType, VerifyOutcome)>> {
+    let context: Vec<&Value> = context.iter().collect();
     let mut outcomes = keys
         .iter()
         .map(|(engine, keys)| {
-            let outcome = ostrya::sign::verify_all(&[keys.verifier.as_ref()], data, dict)?;
+            let outcome =
+                ostrya::sign::verify_all(&[keys.verifier.as_ref()], data, dict, &context)?;
             Ok((*engine, keys, outcome))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -18113,20 +18164,60 @@ fn skip_unsigned_engines(outcomes: &mut Vec<(SignType, &VerifyKeys, VerifyOutcom
 }
 
 /// Verifies the signatures of the static delta `sb` with the keys of each
-/// engine, and returns the outcome of each engine in the order of `keys`.
+/// engine and the context dicts `context`, and returns the outcome of each
+/// engine in the order of `keys`.
 ///
 /// The result does not hold the engines that [`skip_unsigned_engines`]
 /// skips.
 fn delta_outcomes<'k>(
     sb: &DeltaSuperblock,
     keys: &'k [(SignType, VerifyKeys)],
+    context: &[Value],
 ) -> Result<Vec<(SignType, &'k VerifyKeys, VerifyOutcome)>> {
+    let context: Vec<&Value> = context.iter().collect();
     let mut outcomes = keys
         .iter()
-        .map(|(engine, keys)| Ok((*engine, keys, sb.verify(&[keys.verifier.as_ref()])?)))
+        .map(|(engine, keys)| {
+            let outcome = sb.verify(&[keys.verifier.as_ref()], &context)?;
+            Ok((*engine, keys, outcome))
+        })
         .collect::<Result<Vec<_>>>()?;
     skip_unsigned_engines(&mut outcomes);
     Ok(outcomes)
+}
+
+/// Returns the CRLs of the X.509 CRL cache of `repo` for a verify of the
+/// signature dict `dict` with `keys` as context dicts, if `keys` has the spki
+/// engine. The read opens only the issuer directories of the candidate CRL
+/// signers of the verifiers. Otherwise, or in a build without the spki
+/// engine, the call reads nothing and gives no dict.
+async fn crl_context(
+    repo: &Repo,
+    keys: &[(SignType, VerifyKeys)],
+    dict: Option<&Value>,
+) -> Result<Vec<Value>> {
+    #[cfg(feature = "spki")]
+    if keys.iter().any(|(engine, _)| *engine == SignType::Spki) {
+        let verifiers: Vec<&dyn Verifier> = keys
+            .iter()
+            .map(|(_, keys)| keys.verifier.as_ref())
+            .collect();
+        return repo.x509_crl_context(&verifiers, dict).await;
+    }
+    #[cfg(not(feature = "spki"))]
+    let _ = (repo, keys, dict);
+    Ok(Vec::new())
+}
+
+/// Writes the CRLs `crls` to the X.509 CRL cache of `repo`, as
+/// `Repo::cache_x509_crls` does. A build without the spki engine gets no CRL
+/// and writes nothing.
+async fn cache_crls(repo: &Repo, crls: &[ostrya::sign::X509KeptCrl]) -> Result<()> {
+    #[cfg(feature = "spki")]
+    repo.cache_x509_crls(crls).await?;
+    #[cfg(not(feature = "spki"))]
+    let _ = (repo, crls);
+    Ok(())
 }
 
 /// Returns the signature blobs stored under `key` in the detached metadata.
@@ -18275,6 +18366,9 @@ fn report_verify(outcome: &VerifyOutcome, engine: SignType) {
         for warning in &sig.warnings {
             eprintln!("warning: {warning}");
         }
+    }
+    for warning in &outcome.warnings {
+        eprintln!("warning: {warning}");
     }
     println!(
         "{}",

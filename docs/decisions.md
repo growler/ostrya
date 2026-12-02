@@ -2118,6 +2118,93 @@ against the SANs of the leaf, with no case rule, and `*` turns it off. A
 third party that holds the key of an intermediate gets a `dNSName` name
 constraint, which webpki applies, and its hosts use `dns:` identities.
 
+A CRL revokes a leaf key that leaks, an intermediate key that leaks, and a
+leaf issued in error. The routine rotation of a leaf uses expiry. A CRL
+cannot revoke a root: `revoked.spki` does that. A serial on a known CRL
+fails both check kinds, whatever its revocation date and its reason code,
+because a revocation is a decision of the operator to distrust a key.
+
+webpki takes the first CRL in its list whose issuer matches the issuer name
+of a certificate. With the CRLs of each source in one list, an older CRL of
+the payload hides a revocation that a newer CRL of the config or of the cache
+states. So the port selects one CRL for each issuer before the revocation
+check: the CRL with the highest `cRLNumber`, from all the sources together.
+A forged intermediate certificate in the payload with the name of a real
+issuer could sign a CRL with a high number and push out the real CRL. So a
+CRL takes part only when its signature verifies with the key of a trusted
+CRL signer of its issuer: an anchor, or an intermediate certificate of a path
+that reaches an anchor. A first path build with no CRL records these signers
+in the `verify_path` callback of webpki, which refuses each path, so webpki
+tries each path within its limits. webpki verifies the signature of a CRL in
+a function that it does not export, so the port verifies it with the
+signature algorithms of the path check.
+
+The port does not use a CRL with no `cRLNumber`, with a number of more than
+20 octets, with an issuing distribution point, or that webpki does not
+parse. RFC 5280 requires the number, and the selection needs it. A CRL with
+an issuing distribution point covers a part of the certificates of its
+issuer, so it cannot be the one CRL of the issuer. A file of the config or of
+the system store with such a CRL is refused, as a file block with another
+label is refused. A CRL of the payload or of a context dict is unsigned input,
+so the port ignores it and gives a warning.
+
+The cache `extensions/ostrya/x509-crl/` keeps each CRL that an admission
+selects, so a later verify knows a revocation that an earlier pull learned. A
+deploy reads it through `Repo::verify_commit`, and refuses a commit whose
+certificate a CRL revoked after the commit entered the repository. The
+cache needs no lock: a file name holds the number, a writer never removes a
+higher number, and a reader takes the highest. A writer also caches a CRL of
+a failed admission, because the CRL that revokes the leaf of a refused commit
+is the CRL that the operator wants to spread. A check that brings nothing
+into the repository, `remote fsck` of a bucket and the probes of
+`pull --collection`, reads the cache and writes nothing. The verifier reads
+no file: the caller reads the cache and gives its CRLs as context dicts, and
+the verifier gives the CRLs that it selects in `VerifyOutcome::crls`, each
+with the key of the signer that verifies it.
+
+Each remote of a repository shares the cache. A directory of the cache holds
+the CRLs of one issuer name and one signer key: its name is the SHA-256 of
+the issuer name followed by the SubjectPublicKeyInfo of the trusted signer
+that verifies the CRL. With a directory for each issuer name alone, the CRL
+of the CA of another remote with the same name and a higher number replaces
+the CRL of the first CA, and blocks each later write of it. A deploy then
+passes a commit that the first CA revoked. The highest-number rule applies
+in each directory. A verify reads only the directories of its candidate CRL
+signers: the anchors and the intermediate certificates of the trust, and the
+certificates of the chains of the signature dict. So the CRLs of the CAs of
+other remotes cost no read and no parse, and the number of directories in the
+cache does not set the cost of a verify.
+
+A pull checks many commits with one verifier, and each check gets the same
+CRLs of the cache and of `summary.sig`. The X.509 check of a verifier keeps
+the CRLs that it parsed, by the SHA-256 of their DER, with the reason of each
+CRL that it does not use, and the result of each signature check of a CRL
+with a signer key. The memo holds at most 32 MiB of DER, and removes the
+items that the checks used least recently. So a pull parses each CRL of the
+cache and of `summary.sig` one time. A CRL with the same bytes as a CRL of an
+earlier source is skipped before the parse.
+
+The context dict of a pull is `summary.sig`. A publisher attaches a fresh CRL
+to `summary.sig` each time it writes the summary, so the hosts learn a
+revocation with no new signature on each commit. The pull gives the dict to
+each commit check and each delta check after the summary check passes. The
+probe of `pull --collection` checks the summary of a candidate, and the pull
+from the selected candidate takes the checked summary and the dict of its
+`summary.sig`. So the commit checks and the delta checks of a pull of
+collection refs get the same context dict as a pull, and write the CRLs of
+`summary.sig` that they select to the cache.
+
+`verification-spki-revocation` is `best-effort` by default. A host with no
+CRL does not learn a revocation, but a CRL that is late does not stop the
+updates. `required` asks for a CRL that is valid now for each certificate of
+the path, and so needs a signed summary that carries a fresh CRL. The
+existing check, `media import`, and `static-delta apply-offline` always read
+the CRLs as `best-effort`: the existing check does not depend on the clock,
+and the CRL of carried media is fixed when the media is made, so media in
+transit after the `nextUpdate` of its CRL would stop the update. A local pull
+follows the key of its remote, and the operator sets `best-effort` on the
+remote of carried media.
+
 ## The signature limit of one engine
 
 A verification reads at most 64 signature blobs under the metadata key of one

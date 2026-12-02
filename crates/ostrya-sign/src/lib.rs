@@ -28,7 +28,8 @@
 //!   detached-metadata dict, at most [`MAX_SIGNATURES_PER_ENGINE`].
 //! - [`X509Check`] selects the check of an X.509 certificate chain: the
 //!   admission of an object into a repository, or the check of an object that
-//!   is in a repository.
+//!   is in a repository. [`X509Revocation`] selects the use of the CRLs at
+//!   admission.
 //! - [`read_key_file`] reads a key file, and [`SignKeys`] holds the keys.
 //! - `X509Signer`, with the feature `x509`, is the trait of a signer
 //!   with an X.509 certificate chain, for a CMS signature.
@@ -66,7 +67,14 @@
 //!   anchors or of intermediate certificates, and `SpkiVerifier::with_x509`
 //!   gives the trust to a verifier, which then trusts the key of a chain that
 //!   passes the check. `x509_chains_in` gives the chains of a dict that the
-//!   verifier reads.
+//!   verifier reads, and `x509_crls_in` its CRLs. `X509Trust::with_crls`
+//!   adds the CRLs of a file, and the verifier also reads the CRLs of the
+//!   context dicts of [`Verifier::verify_metadata`]. The verifier gives the
+//!   CRLs that it selects in [`VerifyOutcome::crls`], each an
+//!   [`X509KeptCrl`] with the key of its signer. `x509_crl_cache_name` gives
+//!   the names of such a CRL in a CRL cache, `x509_crl_usable` tells if the
+//!   check uses a CRL, and [`Verifier::x509_crl_cache_dirs`] gives the cache
+//!   directories that a verify can use.
 //!
 //! # Examples
 //!
@@ -109,13 +117,13 @@ pub use self::spki::{
 #[cfg(all(feature = "x509", feature = "spki"))]
 pub use self::spki::{
     X509Chain, X509ChainSigner, X509SpkiSigner, X509Trust, x509_certificates, x509_chains_in,
-    x509_crls,
+    x509_crl_cache_name, x509_crl_usable, x509_crls, x509_crls_in,
 };
 pub use dummy::{DummySigner, DummyVerifier};
 pub use ed25519::{Ed25519Signer, Ed25519Verifier};
 pub use engine::{
     MAX_SIGNATURES_PER_ENGINE, SignFuture, SignatureInfo, Signer, Verifier, VerifyOutcome,
-    X509Check, signatures_in,
+    X509Check, X509KeptCrl, X509Revocation, signatures_in,
 };
 pub use error::{Error, Result};
 #[cfg(feature = "gpg-sign")]

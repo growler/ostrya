@@ -1833,6 +1833,73 @@ fn x509_keys_of_a_rule_refuse_an_expired_leaf() {
     );
 }
 
+/// A one-way receive writes the CRLs that the X.509 check selects to the CRL
+/// cache of the repository, also for a stream that it refuses. A CRL of the
+/// stream that revokes the leaf refuses the stream.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn x509_keys_of_a_rule_cache_the_crls_of_a_stream() {
+    use ostrya::sign::{X509Check, append_signature, append_x509};
+    use ostrya::spki::{
+        SpkiVerifier, X509Chain, X509Trust, spki_secret_keys, x509_certificates, x509_crls,
+    };
+    use ostrya::{Signer, Verifier};
+
+    let x509 =
+        |name: &str| std::fs::read(common::fixture_root().join("../x509").join(name)).unwrap();
+    let anchors = x509_certificates(&x509("root.pem"), "root").unwrap();
+    let trust = X509Trust::new(anchors, ["*"]).unwrap();
+    let verifier: Arc<dyn Verifier> = Arc::new(
+        SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, X509Check::Admission),
+    );
+    let policy = StreamPolicy {
+        default_rule: StreamRule {
+            verify: ReceiveVerify::Keys(Arc::new(TrustedKeys::new(vec![verifier]).unwrap())),
+            ..StreamRule::default()
+        },
+        ..StreamPolicy::default()
+    };
+    let crls = x509_crls(&x509("intermediate-2.crl.pem"), "crl").unwrap();
+    let target = commit_naming("target", &[]);
+    let signer = spki_secret_keys(x509("leaf-revoked.key.pem"), "k")
+        .unwrap()
+        .remove(0)
+        .with_x509(
+            vec![X509Chain::from_pem(&x509("chain-revoked.pem"), "c").unwrap()],
+            crls.clone(),
+        )
+        .unwrap();
+    let mut dict = Value::Array(Vec::new());
+    let blob = block_on(signer.sign(&target.bytes)).unwrap();
+    append_signature(&mut dict, "ostree.sign.spki", blob).unwrap();
+    append_x509(&mut dict, signer.attachments()).unwrap();
+    let detached = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict).unwrap();
+    let objects = with_tree(&[&target]);
+    let updates = [("main", target.checksum)];
+
+    let tmp = TmpDir::new("one-way-x509-crl");
+    let (repo, _before) = empty_repo(&tmp, "");
+    let bytes = attachment_stream(&objects, &[(target.checksum, detached)], &updates);
+    match receive(&repo, &policy, &bytes) {
+        Err(Error::Remote(remote::Error::SignatureRequired(m))) => assert!(
+            m.ends_with(
+                "certificate \"CN=ostrya test leaf revoked\" is revoked by the CRL of \
+                 \"CN=ostrya test intermediate\""
+            ),
+            "{m}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(block_on(repo.list_refs(None)).unwrap().is_empty());
+    let cached: Vec<Vec<u8>> = common::file_inventory(repo.path(), "extensions/ostrya/x509-crl")
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(cached, crls);
+}
+
 // ---------------------------------------------------------------------------
 // The sender.
 // ---------------------------------------------------------------------------

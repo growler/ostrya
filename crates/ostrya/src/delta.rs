@@ -551,7 +551,10 @@ impl Repo {
     ///
     /// The call reads `dir/superblock` and verifies it as
     /// [`DeltaSuperblock::verify`] does. The verifiers run in one call on the
-    /// blocking pool, because a verifier does its work in the call.
+    /// blocking pool, because a verifier does its work in the call. If the
+    /// envelope holds an X.509 chain, the call gives the CRLs of the X.509 CRL
+    /// cache of this repository to each verifier as context dicts, as
+    /// [`Repo::verify_commit`] does.
     ///
     /// # Errors
     ///
@@ -566,6 +569,8 @@ impl Repo {
     ///   states.
     /// - An error that a verifier returns, as [`Error::Signature`],
     ///   [`Error::InvalidFormat`], or [`Error::Core`].
+    /// - The errors of `Repo::x509_crl_context` for the
+    ///   read of the CRL cache.
     pub async fn verify_static_delta(
         &self,
         dir: &Path,
@@ -573,9 +578,12 @@ impl Repo {
     ) -> Result<VerifyOutcome> {
         let sb = DeltaSuperblock::read(&dir.join("superblock")).await?;
         let verifiers = verifiers.to_vec();
+        let repo = self.clone();
         ostrya_rt::unblock(move || {
             let verifiers: Vec<&dyn Verifier> = verifiers.iter().map(|v| v.as_ref()).collect();
-            sb.verify(&verifiers)
+            let context = crate::sign::cached_crls_for(&repo, &verifiers, sb.signature_dict())?;
+            let context: Vec<&Value> = context.iter().collect();
+            sb.verify(&verifiers, &context)
         })
         .await
     }
@@ -1136,13 +1144,19 @@ impl DeltaSuperblock {
         self.signatures.is_some()
     }
 
-    /// Verifies the signatures of the signed envelope against `verifiers`.
+    /// Verifies the signatures of the signed envelope against `verifiers`,
+    /// with the context dicts `context`.
     ///
     /// Each verifier gets the raw superblock bytes that the envelope wraps,
     /// which are the signed payload. It also gets the signature blobs that
     /// the envelope stores under its engine key. A verifier with no blob under its engine key
     /// examines no signature. The outcome is valid if any verifier reports a
     /// valid signature. The superblock file can have any name.
+    ///
+    /// Each verifier gets `context` as [`verify_all`](crate::sign::verify_all)
+    /// states: an spki verifier with X.509 trust anchors reads the CRLs of
+    /// each dict, for example the dicts of
+    /// `Repo::x509_crl_context`.
     ///
     /// The call verifies in the calling thread, and it holds the thread for
     /// the time of the verification. It needs no async runtime. A caller on an
@@ -1165,12 +1179,21 @@ impl DeltaSuperblock {
     ///   blobs under the key of a verifier. No verifier runs.
     /// - An error that a verifier returns, as [`Error::Signature`],
     ///   [`Error::InvalidFormat`], or [`Error::Core`].
-    pub fn verify(&self, verifiers: &[&dyn Verifier]) -> Result<VerifyOutcome> {
+    pub fn verify(&self, verifiers: &[&dyn Verifier], context: &[&Value]) -> Result<VerifyOutcome> {
         let signatures = self
             .signatures
             .as_ref()
             .ok_or_else(|| Error::Signature("static delta carries no signatures".to_owned()))?;
-        verify_all(verifiers, &self.superblock_bytes, Some(signatures))
+        verify_all(verifiers, &self.superblock_bytes, Some(signatures), context)
+    }
+
+    /// Returns the signature dict of the signed envelope, or `None` if the
+    /// superblock has no signed envelope.
+    ///
+    /// A caller gives the dict to `Repo::x509_crl_context`, which reads the
+    /// CRL cache for the X.509 chains of the dict.
+    pub fn signature_dict(&self) -> Option<&Value> {
+        self.signatures.as_ref()
     }
 
     /// Returns the byte order that the `ostree.endianness` byte declares.

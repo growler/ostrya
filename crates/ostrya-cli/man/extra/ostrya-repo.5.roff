@@ -237,7 +237,7 @@ A symbolic link object of a \fB\%bare\fR or \fB\%bare\-user\-only\fR repository 
 A repository handle opens \fB\%tmp/\fR at its first use and keeps it.
 The open makes \fB\%tmp/\fR and \fB\%tmp/cache/\fR if they are absent, and refuses a symbolic link and an entry that is not a directory at each of them.
 Each write of a \fB\%.commitmeta\fR outside a transaction and of a \fB\%.tombstone\-commit\fR, and the fs\-verity probe of \fB\%[ex\-integrity] fsverity=maybe\fR, make their temporary file in that \fB\%tmp/\fR.
-Each write of \fB\%config\fR, \fB\%summary\fR, \fB\%summary.sig\fR, a keyring of a remote, a file under \fB\%extensions/ostrya/summary/\fR, and a file in \fB\%deltas/\fR or \fB\%delta\-indexes/\fR also makes its temporary file there.
+Each write of \fB\%config\fR, \fB\%summary\fR, \fB\%summary.sig\fR, a keyring of a remote, a file under \fB\%extensions/ostrya/summary/\fR or \fB\%extensions/ostrya/x509\-crl/\fR, and a file in \fB\%deltas/\fR or \fB\%delta\-indexes/\fR also makes its temporary file there.
 Each ref write, also a ref write at the commit of a transaction, makes its temporary file there too, and each alias write makes its temporary symbolic link there.
 If another process removes \fB\%tmp/\fR, these writes of the handle fail, and the caller opens the repository again.
 Each transaction makes \fB\%tmp/\fR and \fB\%tmp/cache/\fR if they are absent, and refuses a symbolic link and an entry that is not a directory at each of them.
@@ -269,6 +269,10 @@ For a read of a file, the path is the path of the file.
 A read of \fB\%summary\fR, \fB\%summary.sig\fR, or a file under \fB\%extensions/ostrya/summary/\fR also refuses a FIFO, a socket, a device, or a directory at the file, with the error \fB\%invalid format: <path> is not a regular file\fR, and a FIFO does not block it.
 A read of a summary by \fB\%ostrya serve\fR refuses a symbolic link with no error, and the server answers 404, as for a summary that does not exist.
 \fB\%ostrya serve\fR and \fB\%ostrya send\fR open \fB\%extensions/ostrya/summary/\fR as a directory, so they need read permission on it.
+.PP
+Each read, write, and removal of a file under \fB\%extensions/ostrya/x509\-crl/\fR refuses a symbolic link at \fB\%extensions/\fR, \fB\%extensions/ostrya/x509\-crl/\fR, each directory below it, and each file whose name is a CRL file name, with the same error.
+A read also refuses a CRL file that is not a regular file or that is larger than 1 MiB.
+The error fails the operation.
 .TP
 \fB\%<repo>/extensions/ostrya/summary/\fR
 The summaries of the authentication items of the client groups.
@@ -286,6 +290,29 @@ The summary states the mode \fB\%archive\-z2\fR, and in a mode other than archiv
 The access digest of an item, in 64 lowercase hex digits and a newline.
 Each item with a summary has this file, \fB\%anonymous\fR included.
 \fB\%ostrya serve\fR and \fB\%ostrya send\fR serve the summary of the item only when the file holds the access digest of the current client groups.
+.TP
+\fB\%<repo>/extensions/ostrya/x509\-crl/\fR
+The \%X.509 CRL cache of the \fB\%spki\fR engine.
+A pull, \fB\%ostrya pull\-local\fR, \fB\%ostrya media import\fR, \fB\%ostrya static\-delta apply\-offline\fR, the receive endpoint, and \fB\%ostrya receive \-\-one\-way\fR make the directory and write its files: the CRLs that the \%X.509 check of an admission selects, also for an object that the check refuses.
+\fB\%ostrya remote fsck\fR of a bucket repository reads the cache and writes nothing.
+Each verify of a commit, a summary, or a static delta of the repository reads the cache.
+A verify reads only the directories of its candidate CRL signers: each anchor and each intermediate certificate of the trust, and each certificate below the leaf certificate of each chain of the signature.
+ostrya ignores each entry whose name is not 64 lowercase hex digits.
+\fB\%ostrya serve\fR serves no path under \fB\%extensions/ostrya/\fR.
+.TP
+\fB\%<repo>/extensions/ostrya/x509\-crl/<issuer>/\fR
+The CRLs of one issuer and one signer key.
+\fB\%<issuer>\fR is the SHA\-256 digest, in 64 lowercase hex digits, of the DER of the issuer name of the CRL followed by the DER of the SubjectPublicKeyInfo of the trusted signer whose key verifies the CRL.
+So the CRLs of two CA keys with one name are in two directories, and the CRL of one key does not replace the CRL of the other.
+ostrya ignores each entry whose name is not 40 lowercase hex digits.
+.TP
+\fB\%<repo>/extensions/ostrya/x509\-crl/<issuer>/<number>\fR
+One CRL in DER.
+\fB\%<number>\fR is the \fB\%cRLNumber\fR of the CRL in lowercase hex, padded with zeros to 40 digits.
+A read takes the file with the highest number of the directory.
+A write links a new file into place, and keeps a file that exists with the same name.
+It writes no CRL when the directory holds a file with the same number or a higher number.
+After the write, it removes each file of the directory with a lower number, and never a file with a higher number, so concurrent writers need no lock.
 .TP
 \fB\%<repo>/deltas/\fR
 The static deltas.
@@ -354,6 +381,7 @@ ostrya refuses a file that is not a regular file with the error \fB\%the keyring
 A symbolic link to an absent file is no keyring.
 .PP
 To change \fB\%config\fR, a ref, \fB\%summary\fR, \fB\%summary.sig\fR, a keyring of a remote, a file under \fB\%extensions/ostrya/summary/\fR, a file in \fB\%deltas/\fR or \fB\%delta\-indexes/\fR, a \fB\%.commitmeta\fR, or a \fB\%.tombstone\-commit\fR, ostrya writes a temporary file \fB\%tmp/.ostrya\-tmp\-<pid>\-<6 characters>\fR and renames it over the target.
+A file under \fB\%extensions/ostrya/x509\-crl/\fR is an anonymous temporary file in \fB\%tmp/\fR that ostrya links into place, or a named temporary file where the file system has no \fB\%O_TMPFILE\fR.
 A symbolic link at the target is replaced.
 With \fB\%core.fsync\fR on, ostrya syncs the temporary file with \fBfsync\fR(2) before the rename.
 \fB\%ostrya summary \-u\fR removes a file \fB\%<name>.tmp\-<pid>\-<n>\fR of a summary file under \fB\%extensions/ostrya/summary/\fR, which an interrupted write of an older version of ostrya left there.
@@ -381,7 +409,7 @@ In the summary and in an index, the name of a delta is the hexadecimal \fB\%<to>
 .SH PERMISSIONS
 In each mode other than \fB\%bare\-user\-shared\fR, ostrya makes a directory with the mode 0775 less the umask.
 An \fB\%objects/<xx>/\fR directory and a directory that a ref write makes below \fB\%refs/\fR get 0777 less the umask.
-It writes \fB\%config\fR, each ref file, each metadata object, \fB\%summary\fR, \fB\%summary.sig\fR, each file in \fB\%extensions/ostrya/summary/\fR, and each file in \fB\%deltas/\fR and \fB\%delta\-indexes/\fR with the mode 0644.
+It writes \fB\%config\fR, each ref file, each metadata object, \fB\%summary\fR, \fB\%summary.sig\fR, each file in \fB\%extensions/ostrya/summary/\fR and \fB\%extensions/ostrya/x509\-crl/\fR, and each file in \fB\%deltas/\fR and \fB\%delta\-indexes/\fR with the mode 0644.
 The section MODES gives the inode mode of a file object in each mode.
 .PP
 In each mode other than \fB\%bare\-user\-shared\fR, \fB\%deltas/\fR, \fB\%delta\-indexes/\fR, and each directory below them get 0755 less the umask.
@@ -389,7 +417,7 @@ In each mode other than \fB\%bare\-user\-shared\fR, \fB\%deltas/\fR, \fB\%delta\
 In a \fB\%bare\-user\-shared\fR repository, ostrya sets these modes with fchmod after it makes each entry, so the umask has no effect:
 .TP
 Directories: 02770
-The repository root, if ostrya made it, each directory that \fB\%ostrya init\fR makes, each \fB\%objects/<xx>/\fR directory, each directory below \fB\%refs/\fR, \fB\%tmp/\fR, each staging directory, \fB\%extensions/\fR, \fB\%extensions/ostrya/\fR, \fB\%extensions/ostrya/summary/\fR, \fB\%deltas/\fR, \fB\%delta\-indexes/\fR, and each directory below \fB\%deltas/\fR or \fB\%delta\-indexes/\fR.
+The repository root, if ostrya made it, each directory that \fB\%ostrya init\fR makes, each \fB\%objects/<xx>/\fR directory, each directory below \fB\%refs/\fR, \fB\%tmp/\fR, each staging directory, \fB\%extensions/\fR, \fB\%extensions/ostrya/\fR, \fB\%extensions/ostrya/summary/\fR, \fB\%extensions/ostrya/x509\-crl/\fR and each directory below it, \fB\%deltas/\fR, \fB\%delta\-indexes/\fR, and each directory below \fB\%deltas/\fR or \fB\%delta\-indexes/\fR.
 The setgid bit makes each new entry take the group of its directory.
 .TP
 Lock files: 0660
@@ -404,6 +432,9 @@ Each \fB\%state/<checksum>.commitpartial\fR.
 .TP
 Summaries: 0644
 \fB\%summary\fR, \fB\%summary.sig\fR, and each file in \fB\%extensions/ostrya/summary/\fR.
+.TP
+CRLs: 0644
+Each file in \fB\%extensions/ostrya/x509\-crl/\fR.
 .TP
 Static deltas: 0640
 Each \fB\%superblock\fR, each part file, and each index file in \fB\%deltas/\fR and \fB\%delta\-indexes/\fR.
@@ -604,6 +635,8 @@ the lock file \fB\%.update.lock\fR;
 .IP \(bu 2
 the directory \fB\%extensions/ostrya/summary/\fR and its files;
 .IP \(bu 2
+the \%X.509 CRL cache \fB\%extensions/ostrya/x509\-crl/\fR and its files;
+.IP \(bu 2
 the writer lock \fB\%extensions/ostrya/lock\fR, its probe \fB\%extensions/ostrya/lock\-probe\fR, and the markers \fB\%state/<checksum>.commitpartial\fR of a bucket repository;
 .IP \(bu 2
 the temporary names \fB\%tmp/.ostrya\-tmp\-*\fR and \fB\%<name>.tmp\-<pid>\-<n>\fR;
@@ -701,6 +734,18 @@ An empty file, or a file of white space only, adds no anchor.
 ostrya refuses a file with a block of another label, a block that does not decode, a certificate of another key type, or no block.
 A key in \fBrevoked.spki\fR removes each anchor that holds it.
 A certificate that more than one file gives, byte for byte, is one anchor.
+.TP
+\fB\%/etc/ostree/crl.x509\fR, \fB\%/etc/ostree/crl.x509.d/\fR
+.TQ
+\fB\%/usr/share/ostree/crl.x509\fR, \fB\%/usr/share/ostree/crl.x509.d/\fR
+The system \%X.509 CRLs of the \fB\%spki\fR engine, in PEM \fB\%X509 CRL\fR blocks.
+A remote with an \%X.509 trust reads them.
+\fB\%ostrya sign \-\-verify\fR, \fB\%ostrya summary \-\-verify\fR, \fB\%ostrya static\-delta verify\fR, and \fB\%ostrya static\-delta apply\-offline\fR read them when the run has an anchor, also with a key, and a run with no key also reads the files of the same names in each \fB\%\-\-keys\-dir\fR.
+ostrya reads the file, then each regular file of the directory in name order, and skips a symlink of the directory.
+A file has a cap of 1.5 MiB.
+An empty file, or a file of white space only, adds no CRL.
+ostrya refuses a file with a block of another label, a block that does not decode, or no block, and a file with a CRL that the path check does not use: a CRL with no \fB\%cRLNumber\fR, a \fB\%cRLNumber\fR longer than 20 octets, or an issuing distribution point, or a CRL that the parser refuses.
+The error is \fB\%the CRL file '<path>': x509 CRL <n>: <reason>\fR.
 .TP
 \fB\%/proc/self/mountinfo\fR
 The mount table of the process.

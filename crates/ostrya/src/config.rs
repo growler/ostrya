@@ -1022,6 +1022,35 @@ crate::__config_group! {
         /// the value is not a list of identities, and [`Error::Core`] if the
         /// value holds a malformed escape sequence.
         VerificationSpkiIdentity: Option<X509Identities> = "verification-spki-identity";
+        /// The path of a file of X.509 CRLs of the `spki` engine.
+        ///
+        /// The file holds PEM `X509 CRL` blocks. A pull reads the path by the
+        /// rules of the [paths](self#paths) of a remote. Each CRL is one that
+        /// the path check uses, as `X509Trust::with_crls` states, else the
+        /// file is refused. The CRLs of the file come first in the sources of
+        /// the CRLs of the path check. The key needs an anchor source:
+        /// [`VerificationSpkiCaFile`] or [`VerificationSpkiIdentity`]. The key
+        /// is an ostrya extension.
+        ///
+        /// The key has no default. A read gives [`Error::InvalidFormat`] if
+        /// the value is a relative path with a `..` component, and
+        /// [`Error::Core`] if the value holds a malformed escape sequence.
+        VerificationSpkiCrlFile: Option<ConfigPath> = "verification-spki-crl-file";
+        /// The use of the X.509 CRLs at the admission of an object:
+        /// `best-effort` or `required`, as
+        /// [`X509Revocation`](crate::sign::X509Revocation) states.
+        ///
+        /// The default is `best-effort`. A media import, an offline delta
+        /// apply, and each verify of an object in a repository read the CRLs
+        /// as `best-effort` with each value. The key needs an anchor source:
+        /// [`VerificationSpkiCaFile`] or [`VerificationSpkiIdentity`]. The key
+        /// is an ostrya extension.
+        ///
+        /// A read gives [`Error::InvalidFormat`] if the value is not
+        /// `best-effort` or `required`, and [`Error::Core`] if the value holds
+        /// a malformed escape sequence.
+        VerificationSpkiRevocation: crate::sign::X509Revocation =
+            "verification-spki-revocation", default crate::sign::X509Revocation::BestEffort;
         /// The name of the trust group `[ex-ostrya trust "NAME"]` whose keys
         /// check the commits of each pull from this remote.
         ///
@@ -3073,6 +3102,9 @@ pub(crate) mod tests {
             "verification-spki-ca-file=ca.pem\nverification-spki-identity=dns:a.example\n",
             "verification-spki-identity=uri:x\nverification-spki-eku=1.3.6.1.5.5.7.3.1\n\
              verification-spki-intermediates-file=i.pem\n",
+            "verification-spki-identity=*\nverification-spki-crl-file=crl.pem\n\
+             verification-spki-revocation=required\n",
+            "verification-spki-identity=*\nverification-spki-revocation=best-effort\n",
         ] {
             assert_eq!(check(keys), Ok(()), "{keys}");
         }
@@ -3098,6 +3130,21 @@ pub(crate) mod tests {
                 "invalid format: malformed [remote \"o\"] verification-spki-eku value \
                  'codeSigning': the value is an OID in dotted form, for example \
                  1.3.6.1.5.5.7.3.3",
+            ),
+            (
+                "verification-spki-crl-file=crl.pem\n",
+                "invalid format: [remote \"o\"] holds 'verification-spki-crl-file', and no \
+                 anchor source: set verification-spki-ca-file or verification-spki-identity",
+            ),
+            (
+                "verification-spki-revocation=required\n",
+                "invalid format: [remote \"o\"] holds 'verification-spki-revocation', and no \
+                 anchor source: set verification-spki-ca-file or verification-spki-identity",
+            ),
+            (
+                "verification-spki-identity=*\nverification-spki-revocation=strict\n",
+                "invalid format: malformed [remote \"o\"] verification-spki-revocation value \
+                 'strict': the value is best-effort or required",
             ),
             (
                 "verification-spki-identity=*;dns:a\n",
@@ -3795,6 +3842,8 @@ mod typed_key_tests {
                 "verification-spki-intermediates-file",
                 "verification-spki-eku",
                 "verification-spki-identity",
+                "verification-spki-crl-file",
+                "verification-spki-revocation",
                 "trust",
                 "tls-ca-path",
                 "tls-client-cert-path",

@@ -3,21 +3,23 @@
 use super::{Group, Key, Overridable, Settable, SingleKey, Value, ValueOf, lists};
 
 /// The value of one key of a single group, as the text of [`Value::format`].
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// The name of the group.
-    pub(crate) group: &'static str,
+    pub group: &'static str,
     /// The name of the key.
-    pub(crate) key: &'static str,
+    pub key: &'static str,
     /// The raw text of the value, as a key file holds it.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 /// Sets `text` as the value of the key `key` of `group` in `entries`.
 ///
 /// A value of a key that `entries` holds replaces the old value at the same
 /// position. A new key goes at the end.
-pub(crate) fn put(entries: &mut Vec<Entry>, group: &'static str, key: &'static str, text: String) {
+#[doc(hidden)]
+pub fn put(entries: &mut Vec<Entry>, group: &'static str, key: &'static str, text: String) {
     match entries
         .iter_mut()
         .find(|entry| entry.group == group && entry.key == key)
@@ -29,7 +31,8 @@ pub(crate) fn put(entries: &mut Vec<Entry>, group: &'static str, key: &'static s
 
 /// Returns the text of the key `key` of `group` in `entries`, or `None` if
 /// `entries` holds no value of the key.
-pub(crate) fn find<'a>(entries: &'a [Entry], group: &str, key: &str) -> Option<&'a str> {
+#[doc(hidden)]
+pub fn find<'a>(entries: &'a [Entry], group: &str, key: &str) -> Option<&'a str> {
     entries
         .iter()
         .find(|entry| entry.group == group && entry.key == key)
@@ -38,7 +41,8 @@ pub(crate) fn find<'a>(entries: &'a [Entry], group: &str, key: &str) -> Option<&
 
 /// Stores the value of the key `K` of a single group in `entries`, as
 /// [`put`] does. `K` must be in the list [`Group::SETTABLE`] of its group.
-pub(crate) fn put_settable<K>(entries: &mut Vec<Entry>, value: ValueOf<K>)
+#[doc(hidden)]
+pub fn put_settable<K>(entries: &mut Vec<Entry>, value: ValueOf<K>)
 where
     K: Settable + Key<<K as SingleKey>::Group>,
 {
@@ -56,8 +60,9 @@ where
 ///
 /// Each value is the text of [`Value::format`], keyed by the group name and
 /// the key name. A read parses the text with the value type of the key.
+#[doc(hidden)]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Overrides {
+pub struct Overrides {
     /// The values that apply whether the file sets the key or not.
     forced: Vec<Entry>,
     /// The values that apply when the file does not set the key.
@@ -67,7 +72,7 @@ pub(crate) struct Overrides {
 impl Overrides {
     /// Sets the forced value of the key `K`. A later value of the key
     /// replaces it.
-    pub(crate) fn force<K>(&mut self, value: ValueOf<K>)
+    pub fn force<K>(&mut self, value: ValueOf<K>)
     where
         K: Overridable + Key<<K as SingleKey>::Group>,
     {
@@ -77,7 +82,7 @@ impl Overrides {
 
     /// Sets the fallback value of the key `K`. A later value of the key
     /// replaces it.
-    pub(crate) fn fallback<K>(&mut self, value: ValueOf<K>)
+    pub fn fallback<K>(&mut self, value: ValueOf<K>)
     where
         K: Overridable + Key<<K as SingleKey>::Group>,
     {
@@ -86,12 +91,12 @@ impl Overrides {
     }
 
     /// Returns the text of the forced value of the key `key` of `group`.
-    pub(crate) fn forced(&self, group: &str, key: &str) -> Option<&str> {
+    pub fn forced(&self, group: &str, key: &str) -> Option<&str> {
         find(&self.forced, group, key)
     }
 
     /// Returns the text of the fallback value of the key `key` of `group`.
-    pub(crate) fn fallback_of(&self, group: &str, key: &str) -> Option<&str> {
+    pub fn fallback_of(&self, group: &str, key: &str) -> Option<&str> {
         find(&self.fallback, group, key)
     }
 }

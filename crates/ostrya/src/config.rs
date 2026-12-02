@@ -138,7 +138,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ostrya_core::{KeyFile, RepoMode};
@@ -153,31 +153,32 @@ use crate::repo_fs::{FsError, Publish, Reason, RootFile};
 #[cfg(doctest)]
 mod doctests;
 mod edit;
-mod group_macro;
-mod overrides;
 mod section;
 mod value;
 
 #[doc(no_inline)]
 pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
+#[doc(no_inline)]
+pub use ostrya_core::config::{
+    CollectionIdList, CollectionIdValue, ConfigPath, DottedOid, FreeSpacePercent, GroupRef,
+    KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath, PositiveInt, RemotesConfigPath,
+    SignVerify, SigningKeyType, SizeSpec, SizeUnit, Tristate, UploadStreams, X509Identities,
+    ex_integrity, repo,
+};
 pub use ostrya_core::config::{
     ConfigError, Group, Key, Lookup, Overridable, Settable, SingleKey, UserGroup, Value,
     ValueError, decode_bool, decode_integer, decode_string, decode_string_list, encode_bool,
     encode_integer, encode_string, encode_string_list,
 };
-pub(crate) use ostrya_core::config::{OutputOf, ValueOf, lists, sealed, str_eq};
-pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
-pub use section::{GroupRef, Section};
-pub(crate) use section::{
-    SPKI_X509_KEYS, TRUST_ENGINES, lookup_text, read_file, refuse_unknown_keys, section_name,
-    verification_engine,
+pub(crate) use ostrya_core::config::{
+    Entry, OutputOf, Overrides, ValueOf, find_entry, lists, put_entry, put_settable,
+    refuse_unknown_keys, section_name, str_eq,
 };
+pub use section::Section;
+pub(crate) use section::{SPKI_X509_KEYS, TRUST_ENGINES, verification_engine};
 pub use value::{
-    AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems, DottedOid,
-    FreeSpacePercent, HeaderName, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
-    PositiveInt, RemotesConfigPath, SigningKeyType, TrustGroupName, TrustRef, TrustedNets,
-    UploadStreams, X509Identities,
+    AllowItems, AuthItems, DenyItems, HeaderName, TrustGroupName, TrustRef, TrustedNets,
 };
 
 const CORE: &str = "core";
@@ -188,136 +189,8 @@ pub(crate) const REMOTES_CONFIG_DIR: &str = "remotes-config-dir";
 /// The name of the `config` file at the repository root.
 const CONFIG_FILE: &str = "config";
 
-crate::__config_group! {
-    @builtin
-    /// The keys of the `[core]` group.
-    ///
-    /// The module has the name `repo` and not `core`: after a glob import of
-    /// `ostrya::config`, a module `core` hides the `core` crate in the scope
-    /// of the caller.
-    pub group repo = "core" {
-        /// The version of the repository format.
-        ///
-        /// The value is an integer. [`RepoConfig::from_keyfile`] refuses each
-        /// value other than `1`, and the `ostree` command also refuses to open
-        /// such a repository. The create writes the key, so the key does not
-        /// implement [`Settable`].
-        ///
-        /// A read gives [`Error::Core`] if the value is not an integer, and
-        /// [`Error::InvalidFormat`] if the key is absent.
-        RepoVersion: i64 = "repo_version", required, fixed;
-        /// The storage mode of the repository.
-        ///
-        /// The value is a mode name of [`RepoMode::from_mode_str`]. The create
-        /// writes the key, so the key does not implement [`Settable`].
-        ///
-        /// A read gives [`Error::InvalidFormat`] if the value names no
-        /// repository mode or if the key is absent, and [`Error::Core`] if
-        /// the value holds a malformed escape sequence.
-        Mode: RepoMode = "mode", required, fixed;
-        /// The collection id of the repository.
-        ///
-        /// The key has no default. A read gives [`Error::InvalidFormat`] if
-        /// the value fails the collection-id rule, and [`Error::Core`] if the
-        /// value holds a malformed escape sequence.
-        CollectionId: Option<CollectionIdValue> = "collection-id";
-        /// `true` if a write syncs the files that it writes.
-        ///
-        /// The default is `true`. A read gives [`Error::Core`] if the value is
-        /// not a boolean.
-        Fsync: bool = "fsync", default true, overridable;
-        /// `true` if each content object file is synced when it is staged.
-        ///
-        /// The default is `false`. A metadata object is not synced alone. A
-        /// read gives [`Error::Core`] if the value is not a boolean.
-        PerObjectFsync: bool = "per-object-fsync", default false, overridable;
-        /// `true` if the repository lock is on.
-        ///
-        /// The default is `true`. [`LockKind`](crate::LockKind) describes the
-        /// repository lock. A read gives [`Error::Core`] if the value is not a
-        /// boolean.
-        Locking: bool = "locking", default true;
-        /// The limit of a lock wait, in seconds.
-        ///
-        /// The default is `300`. The value `-1` means no limit. A read gives
-        /// [`Error::InvalidFormat`] if the value is less than `-1`, and
-        /// [`Error::Core`] if the value is not an integer.
-        LockTimeoutSecs: LockTimeout = "lock-timeout-secs",
-            default LockTimeout::new_const(300), overridable;
-        /// The expiry of a stale entry in `tmp/`, in seconds.
-        ///
-        /// The default is `86400`. A read gives [`Error::Core`] if the value
-        /// is not an integer.
-        TmpExpirySecs: i64 = "tmp-expiry-secs", default 86400, overridable;
-        /// `true` if the summary announces tombstone commits.
-        ///
-        /// The default is `false`. The summary writes this value as
-        /// `ostree.summary.tombstone-commits`. A read gives [`Error::Core`] if
-        /// the value is not a boolean.
-        TombstoneCommits: bool = "tombstone-commits", default false, overridable;
-        /// `true` if the repository indexes its static deltas.
-        ///
-        /// The default is `true`. A summary that names deltas writes this
-        /// value as `ostree.summary.indexed-deltas`: the root summary, and in
-        /// an `archive` repository the summary of each auth item
-        /// ([`Repo::regenerate_summaries`], "Static deltas"). A read gives
-        /// [`Error::Core`] if the value is not a boolean.
-        IndexedDeltas: bool = "indexed-deltas", default true, overridable;
-        /// `true` if the repository stores no xattrs.
-        ///
-        /// The default is `false`. No operation of the port reads the key. A
-        /// read gives [`Error::Core`] if the value is not a boolean.
-        DisableXattrs: bool = "disable-xattrs", default false;
-        /// The finders of a collection pull.
-        ///
-        /// The default is `["config", "mount"]`. For the `ostree` command,
-        /// the key sets the default finders of `ostree find-remotes`, and
-        /// `--finders` wins over it. The port does not carry
-        /// `find-remotes`, and no operation of the port reads the key. A
-        /// read gives [`Error::Core`] if the value holds a malformed escape
-        /// sequence.
-        DefaultRepoFinders: Vec<String> = "default-repo-finders",
-            default vec!["config".to_owned(), "mount".to_owned()], overridable;
-        /// The minimum free space that a write must leave, as a size.
-        ///
-        /// The value matches `^([0-9]+)(G|M|T)B$`, and the read takes the text
-        /// as written, with no decode of escape sequences. The key has no
-        /// default. If the key is set, it applies, and
-        /// [`MinFreeSpacePercent`] does not apply. A read gives
-        /// [`Error::InvalidFormat`] if the value does not match, or if its
-        /// magnitude does not fit in a `u64`.
-        MinFreeSpaceSize: Option<SizeSpec> = "min-free-space-size", overridable;
-        /// The minimum free space that a write must leave, as a percentage
-        /// of the file system.
-        ///
-        /// The default is `3`. The key applies if [`MinFreeSpaceSize`] is not
-        /// set. A read gives [`Error::InvalidFormat`] if the value is outside
-        /// the range `0` to `100`, and [`Error::Core`] if the value is not an
-        /// integer.
-        MinFreeSpacePercent: FreeSpacePercent = "min-free-space-percent",
-            default FreeSpacePercent::new_const(3), overridable;
-        /// `true` if a ref change regenerates the summary.
-        ///
-        /// The default is `false`. A read gives [`Error::Core`] if the value
-        /// is not a boolean.
-        AutoUpdateSummary: bool = "auto-update-summary", default false, overridable;
-        /// `true` if an add of a remote writes the new remote into the remotes
-        /// directory.
-        ///
-        /// The default is `false`, so an add writes the remote into `config`.
-        /// The key has an effect only for a handle with a remotes directory.
-        /// The `ostree` command writes into the remotes directory of the
-        /// system repository, and the open detects no system repository. A
-        /// program for an ostree host gives the system repository the
-        /// fallback value `true` with
-        /// [`OpenOptions::fallback`](crate::OpenOptions::fallback). A read
-        /// gives [`Error::Core`] if the value is not a boolean.
-        AddRemotesConfigDir: bool = "add-remotes-config-dir", default false, overridable;
-    }
-}
-
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[archive]` group.
     pub group archive = "archive" {
         /// The zlib compression level of an `archive` repository.
@@ -329,43 +202,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
-    /// The keys of the `[ex-integrity]` group.
-    pub group ex_integrity = "ex-integrity" {
-        /// The composefs setting.
-        ///
-        /// The default is [`Tristate::No`]. The setting sets the default of
-        /// [`RepoConfig::fsverity`]. The write path does not use the composefs
-        /// deployment behavior that the key also controls. A read gives
-        /// [`Error::InvalidFormat`] if the value is not `no`, `maybe`, or
-        /// `yes`, and [`Error::Core`] if the value holds a malformed escape
-        /// sequence.
-        Composefs: Tristate = "composefs", default Tristate::No, overridable;
-        /// The fs-verity seal of the loose objects.
-        ///
-        /// - `maybe` or `yes`: each loose object that the object store holds
-        ///   as a regular file gets a seal at staging, in every repository
-        ///   mode.
-        /// - `yes`: if a seal fails, the write fails with
-        ///   [`Error::Unsupported`].
-        /// - `maybe`: the write ignores a seal that fails.
-        ///
-        /// With `yes`, the image lookup of
-        /// [`Repo::open_composefs_image`] also requires a sealed `/root.cfs`
-        /// in the image commit.
-        ///
-        /// The key has no default. [`RepoConfig::fsverity`] gives the default
-        /// of an absent key from [`Composefs`]. A read gives
-        /// [`Error::InvalidFormat`] if the value is not `no`, `maybe`, or
-        /// `yes`, and [`Error::Core`] if the value holds a malformed escape
-        /// sequence.
-        Fsverity: Option<Tristate> = "fsverity", overridable;
-    }
-}
-
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[ex-ostrya]` group. Each key of the group is an
     /// ostrya extension.
     pub group ex_ostrya = "ex-ostrya" {
@@ -414,8 +252,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[ex-ostrya server]` group. Each key of the group is
     /// an ostrya extension.
     ///
@@ -511,8 +349,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[ex-ostrya client "NAME"]` group. Each key of the
     /// group is an ostrya extension.
     ///
@@ -621,8 +459,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[ex-ostrya trust "NAME"]` group. Each key of the
     /// group is a key of [`remote`], and the group is an ostrya extension.
     ///
@@ -697,8 +535,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[ex-ostrya key "NAME"]` group. Each key of the group
     /// is an ostrya extension.
     ///
@@ -794,8 +632,8 @@ crate::__config_group! {
     }
 }
 
-crate::__config_group! {
-    @builtin
+ostrya_core::__config_group! {
+    @builtin [pub(crate)]
     /// The keys of the `[remote "NAME"]` group.
     ///
     /// A remote section comes from `config` or from a `.conf` file of the
@@ -1485,12 +1323,6 @@ pub(crate) fn io_of(err: FsError) -> std::io::Error {
     }
 }
 
-/// Returns `true` if `path` is relative and has a `..` component. A path of
-/// a key or of a caller cannot have such a component.
-pub(crate) fn relative_with_parent(path: &Path) -> bool {
-    path.is_relative() && path.components().any(|c| c == Component::ParentDir)
-}
-
 /// The minimum free space that a write must leave.
 ///
 /// If the config sets a size, the size applies and the percentage does not.
@@ -1504,85 +1336,6 @@ pub enum MinFreeSpace {
     Percent(u32),
     /// `min-free-space-size`, a magnitude with a binary unit suffix.
     Size(SizeSpec),
-}
-
-/// A `min-free-space-size` value: a magnitude and a unit suffix.
-///
-/// The `ostree` command accepts the suffixes `MB`, `GB`, and `TB`, with the
-/// regex `^([0-9]+)(G|M|T)B$`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SizeSpec {
-    /// The numeric magnitude.
-    pub value: u64,
-    /// The unit suffix.
-    pub unit: SizeUnit,
-}
-
-/// The unit suffix of a `min-free-space-size` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SizeUnit {
-    /// `MB`.
-    Mega,
-    /// `GB`.
-    Giga,
-    /// `TB`.
-    Tera,
-}
-
-impl SizeUnit {
-    /// Returns the byte multiplier of this unit.
-    ///
-    /// The suffixes `MB`, `GB`, and `TB` are binary multiples: 2^20, 2^30, and
-    /// 2^40.
-    pub fn multiplier(self) -> u64 {
-        match self {
-            SizeUnit::Mega => 1 << 20,
-            SizeUnit::Giga => 1 << 30,
-            SizeUnit::Tera => 1 << 40,
-        }
-    }
-}
-
-impl SizeSpec {
-    /// Returns the value in bytes, or `u64::MAX` if the product overflows.
-    pub fn bytes(self) -> u64 {
-        self.value.saturating_mul(self.unit.multiplier())
-    }
-}
-
-/// The value of a `sign-verify` key: the engines that verify signatures.
-///
-/// The value is a boolean in the key-file spelling (`true`, `false`, `1`,
-/// `0`), or a list of engine names. A `,` or a `;` separates the names.
-///
-/// Each name is used as written. In `ed25519, ed25519`, the second name starts
-/// with a space, so no engine has that name. The `ostree` command also refuses
-/// this value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignVerify {
-    /// No sign-api verification: the key is absent, `false`, or names no
-    /// engine.
-    Off,
-    /// Every engine of this build, selected by `true`.
-    All,
-    /// The engines that the value names, in the order of the value.
-    Engines(Vec<String>),
-}
-
-/// A tri-state repository setting: `no`, `maybe`, or `yes`.
-///
-/// The `[ex-integrity]` keys use this form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tristate {
-    /// The feature is off.
-    No,
-    /// Best effort: on where the file system supports the feature.
-    ///
-    /// Where the file system cannot provide the feature, the operation ignores
-    /// it.
-    Maybe,
-    /// Required: the operation fails where the file system cannot provide it.
-    Yes,
 }
 
 impl RepoConfig {
@@ -2002,14 +1755,15 @@ impl RepoConfig {
         let keyfile = &self.keyfile;
         let overrides: Option<&Overrides> = Some(&self.overrides);
         let typed = if group == <repo::Group as Group>::NAME {
-            repo::text_in_effect(keyfile, group, overrides, key)
+            repo::text_in_effect(keyfile, group, overrides, key).map(|r| r.map_err(Error::from))
         } else if group == <archive::Group as Group>::NAME {
-            archive::text_in_effect(keyfile, group, overrides, key)
+            archive::text_in_effect(keyfile, group, overrides, key).map(|r| r.map_err(Error::from))
         } else if group == <ex_integrity::Group as Group>::NAME {
             if key == <ex_integrity::Fsverity as Key<ex_integrity::Group>>::NAME {
                 Some(self.fsverity().map(|value| Some(value.format())))
             } else {
                 ex_integrity::text_in_effect(keyfile, group, overrides, key)
+                    .map(|r| r.map_err(Error::from))
             }
         } else if group == <ex_ostrya::Group as Group>::NAME {
             if key == <ex_ostrya::GcWeakReferences as Key<ex_ostrya::Group>>::NAME {
@@ -2019,9 +1773,10 @@ impl RepoConfig {
                 )
             } else {
                 ex_ostrya::text_in_effect(keyfile, group, overrides, key)
+                    .map(|r| r.map_err(Error::from))
             }
         } else if group == <server::Group as Group>::NAME {
-            server::text_in_effect(keyfile, group, overrides, key)
+            server::text_in_effect(keyfile, group, overrides, key).map(|r| r.map_err(Error::from))
         } else {
             None
         };
@@ -2242,29 +1997,6 @@ pub(crate) fn remote_keyring_name(remote: &str) -> String {
     format!("{remote}.trustedkeys.gpg")
 }
 
-/// Reads a `sign-verify` or `sign-verify-summary` value. The value is a
-/// boolean in the key-file spelling, or a list of engine names that `,` or `;`
-/// separates.
-fn parse_sign_verify(raw: Option<&str>) -> SignVerify {
-    let Some(raw) = raw else {
-        return SignVerify::Off;
-    };
-    match raw {
-        "true" | "1" => return SignVerify::All,
-        "false" | "0" => return SignVerify::Off,
-        _ => {}
-    }
-    let engines: Vec<String> = raw
-        .split([',', ';'])
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if engines.is_empty() {
-        return SignVerify::Off;
-    }
-    SignVerify::Engines(engines)
-}
-
 /// Returns the key-file group name of a remote: `remote "<name>"`.
 ///
 /// The function is not a stable API.
@@ -2340,24 +2072,6 @@ pub enum TextInEffect {
     NoKey,
     /// The config holds no such group.
     NoGroup,
-}
-
-/// Parses a `min-free-space-size` value with the pattern `^([0-9]+)(G|M|T)B$`.
-fn parse_size(raw: &str) -> Option<SizeSpec> {
-    let digits = raw
-        .strip_suffix("MB")
-        .map(|d| (d, SizeUnit::Mega))
-        .or_else(|| {
-            raw.strip_suffix("GB")
-                .map(|d| (d, SizeUnit::Giga))
-                .or_else(|| raw.strip_suffix("TB").map(|d| (d, SizeUnit::Tera)))
-        });
-    let (digits, unit) = digits?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let value = digits.parse::<u64>().ok()?;
-    Some(SizeSpec { value, unit })
 }
 
 #[cfg(test)]
@@ -2490,20 +2204,6 @@ pub(crate) mod tests {
             let text = format!("[core]\nrepo_version=1\nmode=bare\nmin-free-space-percent={bad}\n");
             let cfg = RepoConfig::parse(&text).unwrap();
             assert!(cfg.min_free_space().is_err(), "should reject {bad}");
-        }
-    }
-
-    #[test]
-    fn min_free_space_size_units_and_rejection() {
-        for (raw, unit) in [
-            ("500MB", SizeUnit::Mega),
-            ("1GB", SizeUnit::Giga),
-            ("3TB", SizeUnit::Tera),
-        ] {
-            assert_eq!(parse_size(raw).unwrap().unit, unit);
-        }
-        for bad in ["1G", "GB", "1KB", "1gb", "1GB ", "", "1.5GB"] {
-            assert!(parse_size(bad).is_none(), "should reject {bad:?}");
         }
     }
 
@@ -3281,32 +2981,6 @@ pub(crate) mod tests {
                 "gpgkeypath={value}"
             );
         }
-    }
-
-    /// `sign-verify` is a boolean or a list of engine names, split on `,` and
-    /// `;`, each name taken as written.
-    #[test]
-    fn parses_the_sign_verify_spellings() {
-        assert_eq!(parse_sign_verify(None), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("true")), SignVerify::All);
-        assert_eq!(parse_sign_verify(Some("1")), SignVerify::All);
-        assert_eq!(parse_sign_verify(Some("false")), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("0")), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("")), SignVerify::Off);
-        assert_eq!(
-            parse_sign_verify(Some("ed25519")),
-            SignVerify::Engines(vec!["ed25519".to_owned()])
-        );
-        // Both separators, and an empty element dropped.
-        assert_eq!(
-            parse_sign_verify(Some("ed25519;spki,")),
-            SignVerify::Engines(vec!["ed25519".to_owned(), "spki".to_owned()])
-        );
-        // A name is not trimmed. The `ostree` command also refuses this value.
-        assert_eq!(
-            parse_sign_verify(Some("ed25519, ed25519")),
-            SignVerify::Engines(vec!["ed25519".to_owned(), " ed25519".to_owned()])
-        );
     }
 
     /// The TLS keys from which a pull fills the options of its fetcher.
@@ -4879,21 +4553,6 @@ mod typed_key_tests {
             "invalid format: the config has no [ex-h \"a\" \"b\"] group"
         );
     }
-
-    #[test]
-    fn group_ref_new_refuses_an_empty_name() {
-        assert_eq!(
-            GroupRef::<test_named::Group>::new("").unwrap_err(),
-            <GroupRef<test_named::Group> as Value>::parse("").unwrap_err()
-        );
-        assert_eq!(
-            GroupRef::<test_named::Group>::new("")
-                .unwrap_err()
-                .to_string(),
-            "is empty"
-        );
-        assert_eq!(GroupRef::<test_named::Group>::new("a").unwrap().name(), "a");
-    }
 }
 
 #[cfg(test)]
@@ -5587,8 +5246,12 @@ mod text_in_effect_tests {
     #[test]
     fn each_key_of_each_builtin_group_dispatches() {
         let keyfile = KeyFile::parse(BASE).unwrap();
-        type Dispatch =
-            fn(&KeyFile, &str, Option<&Overrides>, &str) -> Option<Result<Option<String>>>;
+        type Dispatch = fn(
+            &KeyFile,
+            &str,
+            Option<&Overrides>,
+            &str,
+        ) -> Option<std::result::Result<Option<String>, ConfigError>>;
         let groups: [(&[&str], &str, Dispatch); 7] = [
             (<repo::Group as Group>::KEYS, "core", repo::text_in_effect),
             (

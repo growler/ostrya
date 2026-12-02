@@ -28,13 +28,12 @@
 /// - `named`: the group is a named group, `[NAME "SECTION"]`. Without the
 ///   word, the group is a single group, `[NAME]`.
 /// - `closed`: [`Group::CLOSED`](crate::config::Group::CLOSED) is `true`.
-///   The crate refuses an unknown key of a closed group of its own. A
+///   The port refuses an unknown key of a closed group of its own. A
 ///   library user checks the key list of its own group with
-///   [`Section::refuse_unknown_keys`](crate::config::Section::refuse_unknown_keys)
-///   or
-///   [`RepoConfig::refuse_unknown_keys`](crate::config::RepoConfig::refuse_unknown_keys).
+///   `Section::refuse_unknown_keys` or `RepoConfig::refuse_unknown_keys`.
 /// - `required`: the key has no default, and a read of an absent key fails
-///   with [`Error::InvalidFormat`](crate::Error::InvalidFormat).
+///   with
+///   [`ConfigError::InvalidFormat`](crate::config::ConfigError::InvalidFormat).
 /// - `default EXPR`: the built-in default of the key. `EXPR` is a value of
 ///   `TYPE`.
 /// - `overridable`: the key implements
@@ -71,9 +70,9 @@
 /// # Examples
 ///
 /// ```
-/// use ostrya::config::{Group, RepoConfig};
+/// use ostrya_core::config::{Group, Key, Overridable, Settable};
 ///
-/// ostrya::config_group! {
+/// ostrya_core::config_group! {
 ///     /// The keys of the `debles` tool.
 ///     pub group debles = "ex-debles" {
 ///         /// The target of a build.
@@ -83,7 +82,7 @@
 ///     }
 /// }
 ///
-/// ostrya::config_group! {
+/// ostrya_core::config_group! {
 ///     /// The images of the `debles` tool.
 ///     pub group image = named "ex-debles image", closed {
 ///         /// The architecture of an image.
@@ -91,25 +90,25 @@
 ///     }
 /// }
 ///
-/// let cfg = RepoConfig::parse(
-///     "[core]\nrepo_version=1\nmode=bare\n\
-///      [ex-debles]\ntarget=x86\n\
-///      [ex-debles image \"base\"]\narch=amd64\n",
-/// )?;
-/// assert_eq!(cfg.get::<debles::Target>()?.as_deref(), Some("x86"));
-/// assert_eq!(cfg.get::<debles::Parallel>()?, 4);
-/// for image in cfg.sections::<image::Group>() {
-///     assert_eq!(image.name(), "base");
-///     assert_eq!(image.get::<image::Arch>()?, "amd64");
-/// }
+/// assert_eq!(<debles::Group as Group>::NAME, "ex-debles");
+/// assert_eq!(<debles::Group as Group>::KEYS, ["target", "parallel"]);
+/// assert_eq!(<debles::Group as Group>::OVERRIDABLE, ["parallel"]);
+/// assert_eq!(<debles::Group as Group>::SETTABLE, ["target", "parallel"]);
+/// assert_eq!(<debles::Parallel as Key<debles::Group>>::default_value(), Some(4));
+/// assert!(<image::Group as Group>::NAMED);
 /// assert!(<image::Group as Group>::CLOSED);
-/// # Ok::<(), ostrya::Error>(())
+/// assert!(<image::Group as Group>::SETTABLE.is_empty());
+///
+/// fn overridable<K: Overridable>() {}
+/// fn settable<K: Settable>() {}
+/// overridable::<debles::Parallel>();
+/// settable::<debles::Target>();
 /// ```
 ///
 /// A key line with a doc comment compiles:
 ///
 /// ```
-/// ostrya::config_group! {
+/// ostrya_core::config_group! {
 ///     pub group tool = "ex-tool" {
 ///         /// The number of parallel jobs.
 ///         Jobs: u32 = "jobs", default 4;
@@ -120,7 +119,7 @@
 /// A key line with another attribute does not compile:
 ///
 /// ```compile_fail
-/// ostrya::config_group! {
+/// ostrya_core::config_group! {
 ///     pub group tool = "ex-tool" {
 ///         #[allow(dead_code)]
 ///         Jobs: u32 = "jobs", default 4;
@@ -129,7 +128,7 @@
 /// ```
 ///
 /// ```compile_fail
-/// ostrya::config_group! {
+/// ostrya_core::config_group! {
 ///     pub group tool = "ex-tool" {
 ///         /// The number of parallel jobs.
 ///         #[cfg(any())]
@@ -140,7 +139,7 @@
 #[macro_export]
 macro_rules! config_group {
     ($($tokens:tt)*) => {
-        $crate::__config_group! { @user $($tokens)* }
+        $crate::__config_group! { @user [] $($tokens)* }
     };
 }
 
@@ -151,28 +150,31 @@ macro_rules! config_group {
 #[macro_export]
 macro_rules! __config_group {
     // ---- the group -------------------------------------------------------
-    (@$mode:ident $(#[$attr:meta])* $vis:vis group $module:ident = named $name:literal, closed
-        { $($body:tt)* }) => {
-        $crate::__config_group! { @module $mode named closed $name
+    // The bracket after the mode holds the visibility of `check_file` and
+    // `text_in_effect` of a built-in group. It is empty for a group of a
+    // library user.
+    (@$mode:ident $fvis:tt $(#[$attr:meta])* $vis:vis group $module:ident = named $name:literal,
+        closed { $($body:tt)* }) => {
+        $crate::__config_group! { @module $mode named closed $name $fvis
             [$(#[$attr])*] $vis $module { $($body)* } }
     };
-    (@$mode:ident $(#[$attr:meta])* $vis:vis group $module:ident = named $name:literal
+    (@$mode:ident $fvis:tt $(#[$attr:meta])* $vis:vis group $module:ident = named $name:literal
         { $($body:tt)* }) => {
-        $crate::__config_group! { @module $mode named open $name
+        $crate::__config_group! { @module $mode named open $name $fvis
             [$(#[$attr])*] $vis $module { $($body)* } }
     };
-    (@$mode:ident $(#[$attr:meta])* $vis:vis group $module:ident = $name:literal, closed
+    (@$mode:ident $fvis:tt $(#[$attr:meta])* $vis:vis group $module:ident = $name:literal, closed
         { $($body:tt)* }) => {
-        $crate::__config_group! { @module $mode single closed $name
+        $crate::__config_group! { @module $mode single closed $name $fvis
             [$(#[$attr])*] $vis $module { $($body)* } }
     };
-    (@$mode:ident $(#[$attr:meta])* $vis:vis group $module:ident = $name:literal
+    (@$mode:ident $fvis:tt $(#[$attr:meta])* $vis:vis group $module:ident = $name:literal
         { $($body:tt)* }) => {
-        $crate::__config_group! { @module $mode single open $name
+        $crate::__config_group! { @module $mode single open $name $fvis
             [$(#[$attr])*] $vis $module { $($body)* } }
     };
 
-    (@module $mode:ident $kind:ident $closed:ident $name:literal
+    (@module $mode:ident $kind:ident $closed:ident $name:literal $fvis:tt
         [$(#[$attr:meta])*] $vis:vis $module:ident { $($body:tt)* }) => {
         $(#[$attr])*
         $vis mod $module {
@@ -181,7 +183,7 @@ macro_rules! __config_group {
 
             $crate::__config_group! { @marker $kind $name }
 
-            $crate::__config_group! { @lines [$mode $kind $closed $name] [] $($body)* }
+            $crate::__config_group! { @lines [$mode $kind $closed $name $fvis] [] $($body)* }
         }
     };
 
@@ -205,23 +207,23 @@ macro_rules! __config_group {
     // re-exports the key type of the group `MODULE` and implements `Key` of
     // this group for it, with its own default. The line takes no doc
     // comment: the key type keeps the doc of its own group.
-    (@lines [builtin named $closed:ident $name:literal] [$($keys:tt)*]
+    (@lines [builtin named $closed:ident $name:literal $fvis:tt] [$($keys:tt)*]
         use $source:ident :: $key_type:ident : Option<$value:ty> = $key:literal ;
         $($rest:tt)*) => {
         pub use super::$source::$key_type;
         $crate::__config_group! { @key_impl $key_type [$value] $key opt [none] }
-        $crate::__config_group! { @lines [builtin named $closed $name]
+        $crate::__config_group! { @lines [builtin named $closed $name $fvis]
             [$($keys)* ($key_type $key [])] $($rest)* }
     };
-    (@lines [builtin named $closed:ident $name:literal] [$($keys:tt)*]
+    (@lines [builtin named $closed:ident $name:literal $fvis:tt] [$($keys:tt)*]
         use $source:ident :: $key_type:ident : $value:ty = $key:literal, default $default:expr ;
         $($rest:tt)*) => {
         pub use super::$source::$key_type;
         $crate::__config_group! { @key_impl $key_type [$value] $key val [default $default] }
-        $crate::__config_group! { @lines [builtin named $closed $name]
+        $crate::__config_group! { @lines [builtin named $closed $name $fvis]
             [$($keys)* ($key_type $key [])] $($rest)* }
     };
-    (@lines [builtin $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
+    (@lines [builtin $kind:ident $closed:ident $name:literal $fvis:tt] [$($keys:tt)*]
         use $($rest:tt)*) => {
         ::core::compile_error!(concat!(
             "a use line has the form `use MODULE::KeyType: Option<TYPE> = \"key-name\";` ",
@@ -229,23 +231,23 @@ macro_rules! __config_group {
             "alone takes it"
         ));
     };
-    (@lines [$mode:ident $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
+    (@lines [$mode:ident $kind:ident $closed:ident $name:literal $fvis:tt] [$($keys:tt)*]
         $(#[doc = $kdoc:expr])* $key_type:ident : Option<$value:ty> = $key:literal
         $(, $flag:ident $($flag_expr:expr)?)* ; $($rest:tt)*) => {
         $crate::__config_group! { @flags [$kind $name [$(#[doc = $kdoc])*] $key_type [$value] $key opt]
             [$($flag $($flag_expr)?),*] }
-        $crate::__config_group! { @lines [$mode $kind $closed $name]
+        $crate::__config_group! { @lines [$mode $kind $closed $name $fvis]
             [$($keys)* ($key_type $key [$($flag)*])] $($rest)* }
     };
-    (@lines [$mode:ident $kind:ident $closed:ident $name:literal] [$($keys:tt)*]
+    (@lines [$mode:ident $kind:ident $closed:ident $name:literal $fvis:tt] [$($keys:tt)*]
         $(#[doc = $kdoc:expr])* $key_type:ident : $value:ty = $key:literal
         $(, $flag:ident $($flag_expr:expr)?)* ; $($rest:tt)*) => {
         $crate::__config_group! { @flags [$kind $name [$(#[doc = $kdoc])*] $key_type [$value] $key val]
             [$($flag $($flag_expr)?),*] }
-        $crate::__config_group! { @lines [$mode $kind $closed $name]
+        $crate::__config_group! { @lines [$mode $kind $closed $name $fvis]
             [$($keys)* ($key_type $key [$($flag)*])] $($rest)* }
     };
-    (@lines [user $kind:ident $closed:ident $name:literal]
+    (@lines [user $kind:ident $closed:ident $name:literal $fvis:tt]
         [$(($key_type:ident $key:literal $flags:tt))*]) => {
         impl $crate::config::UserGroup for Group {
             const NAME: &'static str = $name;
@@ -265,7 +267,7 @@ macro_rules! __config_group {
         const _: &[&str] = <Group as $crate::config::Group>::OVERRIDABLE;
         const _: &[&str] = <Group as $crate::config::Group>::SETTABLE;
     };
-    (@lines [builtin $kind:ident $closed:ident $name:literal]
+    (@lines [builtin $kind:ident $closed:ident $name:literal [$($fvis:tt)*]]
         [$(($key_type:ident $key:literal $flags:tt))*]) => {
         impl $crate::config::sealed::Sealed for Group {}
         impl $crate::config::Group for Group {
@@ -282,10 +284,10 @@ macro_rules! __config_group {
         /// error. A closed group first refuses a key that it does not list.
         /// The call then parses the value of each key of the group that the
         /// file sets, in the order of the definition.
-        pub(crate) fn check_file(
-            keyfile: &::ostrya_core::KeyFile,
+        $($fvis)* fn check_file(
+            keyfile: &$crate::KeyFile,
             header: &str,
-        ) -> $crate::Result<()> {
+        ) -> ::core::result::Result<(), $crate::config::ConfigError> {
             $crate::config::refuse_unknown_keys::<Group>(keyfile, header)?;
             $($crate::config::read_file::<Group, $key_type>(keyfile, header)?;)*
             ::core::result::Result::Ok(())
@@ -294,13 +296,16 @@ macro_rules! __config_group {
         /// group `header` of `keyfile`, with the overrides `overrides`, as the
         /// text of `Value::format`. The inner `None` is a key with no value.
         /// The outer `None` is a key that the group does not list.
-        pub(crate) fn text_in_effect(
-            keyfile: &::ostrya_core::KeyFile,
+        $($fvis)* fn text_in_effect(
+            keyfile: &$crate::KeyFile,
             header: &str,
             overrides: ::core::option::Option<&$crate::config::Overrides>,
             key: &str,
         ) -> ::core::option::Option<
-            $crate::Result<::core::option::Option<::std::string::String>>,
+            ::core::result::Result<
+                ::core::option::Option<::std::string::String>,
+                $crate::config::ConfigError,
+            >,
         > {
             match key {
                 $($key => ::core::option::Option::Some(

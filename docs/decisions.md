@@ -639,10 +639,12 @@ type. The rules:
   between the server keys of `ClientAccess::check_server`. The
   check reads the file values alone, so an override does not hide a bad
   value of the file. It gives the first error, with the text of the typed
-  read. The `@builtin` arm of `config_group!` writes a function private to
-  the crate that parses each key of the group, so the check follows the key
-  list of each group. The check does not read an unknown key of an open
-  group, or a group that the port does not define.
+  read. The `@builtin` arm of `config_group!` writes a function that parses
+  each key of the group, so the check follows the key list of each group.
+  The arm takes the visibility of the function as an argument: private to
+  the crate for the groups of `ostrya`, and public and hidden from the
+  documentation for the groups of `ostrya-core`. The check does not read an
+  unknown key of an open group, or a group that the port does not define.
   `ostrya config set` and `ostrya config unset` build a `RepoConfig` of the
   edited document and call the check before the write, also before the
   update lock. This `RepoConfig` holds no `.conf` file, so the commands
@@ -670,10 +672,11 @@ type. The rules:
   error texts of the typed read.
 - Value in effect. `ostrya config get --effective` prints the value in
   effect of a key that the command names by text. The `@builtin` arm of
-  `config_group!` writes a function private to the crate for each group
-  that maps a key name to the typed read of the key, with the overrides of
-  the handle and the default of the key. Each group that the port defines
-  with the `@builtin` arm gets this function, and the dispatch of
+  `config_group!` writes a function for each group that maps a key name to
+  the typed read of the key, with the overrides of the handle and the
+  default of the key. The function has the visibility of the check function
+  of the group. Each group that the port defines with the `@builtin` arm
+  gets this function, and the dispatch of
   `RepoConfig::text_in_effect` calls the function of each such group. The
   public grammar of the macro does not change. `RepoConfig::text_in_effect`
   and its result type `TextInEffect` are hidden from the documentation, and

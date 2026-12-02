@@ -212,7 +212,11 @@ pub use modifier::{
 pub use mtree::MutableTree;
 pub use object::MAX_METADATA_SIZE;
 pub use ostrya_composefs::{Image, Metadata};
+#[doc(hidden)]
+pub use ostrya_core::__config_group;
 pub use ostrya_core::base64;
+#[doc(no_inline)]
+pub use ostrya_core::config_group;
 pub use ostrya_core::{
     Checksum, Commit, DictBuilder, DirMeta, DirTree, KeyFile, ObjectName, ObjectType,
     ParseRefError, Ref, RefNamespace, RefPattern, RefSelector, RepoMode, Span, TextError, Type,

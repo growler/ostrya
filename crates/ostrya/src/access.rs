@@ -216,8 +216,9 @@ pub use rights::{AccessModes, AccessRules, AllowItem, NamespaceRules};
 pub(crate) use rights::{parse_allow_item, parse_deny_item};
 
 use ostrya_core::Checksum;
+use ostrya_core::config::relative_with_parent;
 
-use crate::config::{KeyOrigin, KeyPath, RepoConfig, relative_with_parent};
+use crate::config::{KeyOrigin, KeyPath, RepoConfig};
 use crate::endpoint::{caller_path, read_pem_file};
 use crate::error::{Error, Result};
 use crate::repo::Repo;

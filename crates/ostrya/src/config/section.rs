@@ -5,109 +5,16 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use ostrya_core::KeyFile;
+use ostrya_core::config::{
+    is_section_name, lookup, read_file, refuse_unknown_keys, section_header, section_name,
+};
 
-use super::value::{ConfigPath, value_error};
 use super::{
-    Group, Key, KeyOrigin, KeyPath, Lookup, OutputOf, Overrides, RemoteFile, RemoteSource,
-    RepoConfig, SingleKey, TextInEffect, Value, ValueError, ValueOf, client, decode_string,
-    encode_string, encode_string_list, key, lists, remote, str_eq, trust,
+    ConfigPath, Group, GroupRef, Key, KeyOrigin, KeyPath, Lookup, OutputOf, Overrides, RemoteFile,
+    RemoteSource, RepoConfig, SingleKey, TextInEffect, Value, ValueOf, client, encode_string_list,
+    key, lists, remote, str_eq, trust,
 };
 use crate::error::{Error, Result};
-
-/// A reference to one section of the named group `G`, by the name of the
-/// section.
-///
-/// The value of a key that names another group has this type.
-/// [`RepoConfig::resolve`] gives the section. The text form is the name of
-/// the section, which is not empty.
-///
-/// # Examples
-///
-/// ```
-/// use ostrya::config::GroupRef;
-///
-/// ostrya::config_group! {
-///     pub group image = named "ex-image" {
-///         Arch: Option<String> = "arch";
-///     }
-/// }
-///
-/// let base = GroupRef::<image::Group>::new("base").unwrap();
-/// assert_eq!(base.name(), "base");
-/// assert!(GroupRef::<image::Group>::new("").is_err());
-/// ```
-pub struct GroupRef<G: Group> {
-    name: String,
-    group: PhantomData<fn() -> G>,
-}
-
-impl<G: Group> GroupRef<G> {
-    /// Returns a reference to the section `name`.
-    ///
-    /// # Errors
-    ///
-    /// A [`ValueError`] with the text `is empty` if `name` is empty.
-    /// [`Value::parse`] gives the same error for an empty name.
-    pub fn new(name: impl Into<String>) -> std::result::Result<GroupRef<G>, ValueError> {
-        let name = name.into();
-        if name.is_empty() {
-            return Err(ValueError::new("is empty"));
-        }
-        Ok(GroupRef {
-            name,
-            group: PhantomData,
-        })
-    }
-
-    /// Returns the name of the section.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl<G: Group> Clone for GroupRef<G> {
-    fn clone(&self) -> GroupRef<G> {
-        GroupRef {
-            name: self.name.clone(),
-            group: PhantomData,
-        }
-    }
-}
-
-impl<G: Group> std::fmt::Debug for GroupRef<G> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GroupRef")
-            .field("group", &G::NAME)
-            .field("name", &self.name)
-            .finish()
-    }
-}
-
-impl<G: Group> PartialEq for GroupRef<G> {
-    fn eq(&self, other: &GroupRef<G>) -> bool {
-        self.name == other.name
-    }
-}
-
-impl<G: Group> Eq for GroupRef<G> {}
-
-impl<G: Group> std::hash::Hash for GroupRef<G> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
-    }
-}
-
-/// The text is decoded, and is the name of a section. An empty name is
-/// refused.
-impl<G: Group> Value for GroupRef<G> {
-    fn parse(raw: &str) -> std::result::Result<GroupRef<G>, ValueError> {
-        GroupRef::new(decode_string(raw)?)
-    }
-
-    fn format(&self) -> String {
-        encode_string(&self.name)
-    }
-}
 
 /// One section of the named group `G`.
 ///
@@ -168,7 +75,7 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// - The error of the value type if the value does not parse.
-    ///   [`ValueError`] states the text.
+    ///   [`ValueError`](super::ValueError) states the text.
     /// - [`Error::InvalidFormat`] if the key is required and absent.
     pub fn get<K: Key<G>>(&self) -> Result<K::Output> {
         read_in_effect::<G, K>(self.keyfile, self.header, None)
@@ -180,9 +87,9 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// The error of the value type if the value does not parse.
-    /// [`ValueError`] states the text.
+    /// [`ValueError`](super::ValueError) states the text.
     pub fn file_value<K: Key<G>>(&self) -> Result<Option<K::Value>> {
-        read_file::<G, K>(self.keyfile, self.header)
+        read_file::<G, K>(self.keyfile, self.header).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `K` and its source, or `None`
@@ -194,9 +101,9 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// The error of the value type if the value does not parse.
-    /// [`ValueError`] states the text.
+    /// [`ValueError`](super::ValueError) states the text.
     pub fn lookup<K: Key<G>>(&self) -> Result<Option<Lookup<K::Value>>> {
-        lookup::<G, K>(self.keyfile, self.header, None)
+        lookup::<G, K>(self.keyfile, self.header, None).map_err(Error::from)
     }
 
     /// Refuses a key of the section that the closed group `G` does not list.
@@ -244,7 +151,7 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Ok::<(), ostrya::Error>(())
     /// ```
     pub fn refuse_unknown_keys(&self) -> Result<()> {
-        refuse_unknown_keys::<G>(self.keyfile, self.header)
+        refuse_unknown_keys::<G>(self.keyfile, self.header).map_err(Error::from)
     }
 
     /// Returns a section of `G` over the group `header` of `keyfile`, with
@@ -563,7 +470,7 @@ impl Section<'_, client::Group> {
     /// The first error that the call finds.
     pub(crate) fn check(&self) -> Result<()> {
         self.refuse_removed_keys()?;
-        client::check_file(self.keyfile, self.header)
+        client::check_file(self.keyfile, self.header).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -699,7 +606,7 @@ impl Section<'_, key::Group> {
     ///
     /// The first error that the call finds.
     pub(crate) fn check(&self) -> Result<()> {
-        key::check_file(self.keyfile, self.header)
+        key::check_file(self.keyfile, self.header).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -734,7 +641,7 @@ impl RepoConfig {
     /// # Errors
     ///
     /// - The error of the value type if the value does not parse.
-    ///   [`ValueError`] states the text.
+    ///   [`ValueError`](super::ValueError) states the text.
     /// - [`Error::InvalidFormat`] if the key is required and absent.
     ///
     /// # Examples
@@ -767,13 +674,13 @@ impl RepoConfig {
     /// # Errors
     ///
     /// The error of the value type if the value does not parse.
-    /// [`ValueError`] states the text.
+    /// [`ValueError`](super::ValueError) states the text.
     pub fn file_value<K>(&self) -> Result<Option<ValueOf<K>>>
     where
         K: SingleKey + Key<<K as SingleKey>::Group>,
     {
         const { assert!(!<K as SingleKey>::Group::NAMED, "a key of a named group") };
-        read_file::<K::Group, K>(&self.keyfile, <K as SingleKey>::Group::NAME)
+        read_file::<K::Group, K>(&self.keyfile, <K as SingleKey>::Group::NAME).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `K` of a single group and its
@@ -787,7 +694,7 @@ impl RepoConfig {
     /// # Errors
     ///
     /// The error of the value type if the value does not parse.
-    /// [`ValueError`] states the text.
+    /// [`ValueError`](super::ValueError) states the text.
     pub fn lookup<K>(&self) -> Result<Option<Lookup<ValueOf<K>>>>
     where
         K: SingleKey + Key<<K as SingleKey>::Group>,
@@ -798,6 +705,7 @@ impl RepoConfig {
             <K as SingleKey>::Group::NAME,
             Some(&self.overrides),
         )
+        .map_err(Error::from)
     }
 
     /// Returns the section `name` of the named group `G`, or `None` if no
@@ -922,12 +830,13 @@ impl RepoConfig {
             return Ok(());
         }
         if !G::NAMED {
-            return refuse_unknown_keys::<G>(&self.keyfile, G::NAME);
+            return refuse_unknown_keys::<G>(&self.keyfile, G::NAME).map_err(Error::from);
         }
         self.keyfile
             .groups()
             .filter(|header| section_name::<G>(header).is_some())
             .try_for_each(|header| refuse_unknown_keys::<G>(&self.keyfile, header))
+            .map_err(Error::from)
     }
 
     /// Returns the key files that hold the sections of the group `G`, each
@@ -941,109 +850,6 @@ impl RepoConfig {
                 .map(|file| (&file.keyfile, Some(file.name.as_str()))),
         )
     }
-}
-
-/// Returns the header of the section `name` of the named group `G`.
-pub(crate) fn section_header<G: Group>(name: &str) -> String {
-    format!("{} \"{name}\"", G::NAME)
-}
-
-/// Returns the section name in `header`, a header of the named group `G`, or
-/// `None` for the header of another group and for a section name that
-/// [`is_section_name`] refuses.
-pub(crate) fn section_name<G: Group>(header: &str) -> Option<&str> {
-    let name = header
-        .strip_prefix(G::NAME)?
-        .strip_prefix(" \"")?
-        .strip_suffix('"')?;
-    is_section_name(name).then_some(name)
-}
-
-/// Returns `true` if `name` is the name of a section: it is not empty and
-/// holds no `"`.
-fn is_section_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains('"')
-}
-
-/// Refuses a key of the group `header` of `keyfile` that the closed group `G`
-/// does not list.
-///
-/// The call checks nothing if [`Group::CLOSED`] of `G` is `false`. It names
-/// the first such key in the order of the file.
-///
-/// # Errors
-///
-/// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
-/// 'KEY'`.
-pub(crate) fn refuse_unknown_keys<G: Group>(keyfile: &KeyFile, header: &str) -> Result<()> {
-    if !G::CLOSED {
-        return Ok(());
-    }
-    match keyfile.keys(header).find(|key| !G::KEYS.contains(key)) {
-        Some(key) => Err(Error::InvalidFormat(format!(
-            "[{header}] holds the unknown key '{key}'"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Returns the value of the key `K` in the group `header` of `keyfile`, or
-/// `None` if the key is absent.
-pub(crate) fn read_file<G: Group, K: Key<G>>(
-    keyfile: &KeyFile,
-    header: &str,
-) -> Result<Option<K::Value>> {
-    const {
-        assert!(
-            lists(G::KEYS, K::NAME),
-            "the key is not in the key list of its group"
-        )
-    };
-    let Some(raw) = keyfile.get_value(header, K::NAME) else {
-        return Ok(None);
-    };
-    K::Value::parse(raw)
-        .map(Some)
-        .map_err(|err| value_error(header, K::NAME, raw, err))
-}
-
-/// Returns the value in effect of the key `K` in the group `header` of
-/// `keyfile` and its source: the forced value of `overrides`, the value of
-/// the file, the fallback value of `overrides`, or the default of the key.
-///
-/// A forced value applies with no read of the file.
-fn lookup<G: Group, K: Key<G>>(
-    keyfile: &KeyFile,
-    header: &str,
-    overrides: Option<&Overrides>,
-) -> Result<Option<Lookup<K::Value>>> {
-    if let Some(raw) = overrides.and_then(|o| o.forced(header, K::NAME)) {
-        return parse_text::<G, K>(header, raw).map(|v| Some(Lookup::Forced(v)));
-    }
-    if let Some(value) = read_file::<G, K>(keyfile, header)? {
-        return Ok(Some(Lookup::File(value)));
-    }
-    if let Some(raw) = overrides.and_then(|o| o.fallback_of(header, K::NAME)) {
-        return parse_text::<G, K>(header, raw).map(|v| Some(Lookup::Fallback(v)));
-    }
-    Ok(K::default_value().map(Lookup::Default))
-}
-
-/// Returns the value in effect of the key `K` in the group `header` of
-/// `keyfile`, as [`lookup`] gives it, as the text of [`Value::format`], or
-/// `None` if no source gives a value.
-pub(crate) fn lookup_text<G: Group, K: Key<G>>(
-    keyfile: &KeyFile,
-    header: &str,
-    overrides: Option<&Overrides>,
-) -> Result<Option<String>> {
-    Ok(lookup::<G, K>(keyfile, header, overrides)?.map(|found| found.into_value().format()))
-}
-
-/// Parses `raw`, the text of an override of the key `K` in the group
-/// `header`, with the value type of `K`.
-fn parse_text<G: Group, K: Key<G>>(header: &str, raw: &str) -> Result<K::Value> {
-    K::Value::parse(raw).map_err(|err| value_error(header, K::NAME, raw, err))
 }
 
 /// Returns the output of a read of the key `K` in the group `header` of

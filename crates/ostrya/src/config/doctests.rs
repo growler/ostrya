@@ -1,7 +1,9 @@
-//! The examples of the traits of a group and of a key.
+//! The examples of the traits of a group and of a key, and of the macro
+//! `config_group!`.
 //!
-//! The traits are in `ostrya-core`. Their examples use the macro, the groups,
-//! and `RepoConfig` of this crate, so rustdoc runs them from this module.
+//! The traits and the macro are in `ostrya-core`. These examples use
+//! `RepoConfig` and the groups of this crate, so rustdoc runs them from this
+//! module.
 
 /// The examples of `Group`.
 ///
@@ -223,3 +225,42 @@ struct OverridableExamples;
 /// takes::<tool::Strict>();
 /// ```
 struct SettableExamples;
+
+/// The examples of `config_group!`.
+///
+/// ```
+/// use ostrya::config::{Group, RepoConfig};
+///
+/// ostrya::config_group! {
+///     /// The keys of the `debles` tool.
+///     pub group debles = "ex-debles" {
+///         /// The target of a build.
+///         Target: Option<String> = "target";
+///         /// The number of parallel jobs.
+///         Parallel: u32 = "parallel", default 4, overridable;
+///     }
+/// }
+///
+/// ostrya::config_group! {
+///     /// The images of the `debles` tool.
+///     pub group image = named "ex-debles image", closed {
+///         /// The architecture of an image.
+///         Arch: String = "arch", required;
+///     }
+/// }
+///
+/// let cfg = RepoConfig::parse(
+///     "[core]\nrepo_version=1\nmode=bare\n\
+///      [ex-debles]\ntarget=x86\n\
+///      [ex-debles image \"base\"]\narch=amd64\n",
+/// )?;
+/// assert_eq!(cfg.get::<debles::Target>()?.as_deref(), Some("x86"));
+/// assert_eq!(cfg.get::<debles::Parallel>()?, 4);
+/// for image in cfg.sections::<image::Group>() {
+///     assert_eq!(image.name(), "base");
+///     assert_eq!(image.get::<image::Arch>()?, "amd64");
+/// }
+/// assert!(<image::Group as Group>::CLOSED);
+/// # Ok::<(), ostrya::Error>(())
+/// ```
+struct ConfigGroupExamples;

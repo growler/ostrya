@@ -62,9 +62,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::{
-    self, ConfigPath, Key, KeyPath, RepoConfig, Section, io_of, relative_with_parent,
-};
+use ostrya_core::config::relative_with_parent;
+
+use crate::config::{self, ConfigPath, Key, KeyPath, RepoConfig, Section, io_of};
 use crate::error::{Error, Result};
 #[cfg(feature = "push")]
 use crate::fetch::{BasicAuth, BearerToken};

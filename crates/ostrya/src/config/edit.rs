@@ -3,8 +3,8 @@
 use std::marker::PhantomData;
 
 use ostrya_core::KeyFile;
+use ostrya_core::config::section_header;
 
-use super::section::section_header;
 use super::{Group, Key, SingleKey, Value, ValueOf, lists};
 use crate::error::{Error, Result};
 

@@ -335,7 +335,7 @@ A later remote of the same name trusts that keyring while no file is at \fB\%<re
 \fB\%ostrya config get \-\-effective\fR also reads the remote groups of the directory.
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse a key of the group \fB\%[remote "NAME"]\fR when NAME is a remote of the directory, and write nothing.
 .SS "Paths in keys"
-The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR name files.
+The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%verification\-spki\-crl\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR name files.
 The keys \fB\%tls\-cert\fR, \fB\%tls\-key\fR, and \fB\%tls\-client\-ca\fR of \fB\%[ex\-ostrya server]\fR also name files, and these rules apply to them.
 A path is absolute, or relative to a base:
 .IP \(bu 2
@@ -505,6 +505,7 @@ The identities that the leaf certificate of a chain matches, split on \fB\%;\fR.
 The match compares the bytes, with no case rule.
 \fB\%*\fR turns the check off, and is valid as the only item.
 With the key, the remote also trusts the anchors of the system key store, \fB\%trusted.x509\fR and \fB\%trusted.x509.d/\fR of \fBostrya\-repo\fR(5).
+The anchors in \fB\%/usr/share/ostree\fR come with the OS image, so they change with the OS, as "Rotation of an X.509 root" states.
 \fB\%ostrya sign \-\-verify \-\-remote=NAME\fR and \fB\%ostrya summary \-\-verify \-\-remote=NAME\fR read them too, and apply the system \fB\%revoked.spki\fR to the anchors, the intermediate certificates, and the leaf certificates alone.
 A remote without the key reads no system anchor.
 A pull refuses the key when no source holds an anchor.
@@ -581,6 +582,34 @@ A \fB\%dNSName\fR constraint does not limit a URI, so a \fB\%uri:\fR identity ca
 .IP \(bu 2
 Sign each media export and each bundle for an air\-gapped site with a leaf certificate whose remaining life is longer than the transit time.
 The admission checks the leaf certificate at the system clock of the site.
+.SS "Rotation of an X.509 root"
+Use this procedure to replace a root of the certificate authority of the operator.
+.IP 1. 3
+Before the old root expires, put the new root into the OS image, in a file of \fB\%/usr/share/ostree/trusted.x509.d/\fR.
+A host gets the new root when it updates to that image.
+A root in the file of \fB\%verification\-spki\-ca\-file\fR does not change with the OS image, so put the new root in that file too.
+.IP 2. 3
+During the overlap, sign each commit, each summary, and each static delta with one key, and attach one chain to each root.
+Give \fB\%\-\-x509\-chain\fR one time for each root.
+The leaf certificate of each chain holds the same key.
+A key group holds one chain in \fB\%certificate\-chain\-file\fR.
+For a key group, put the leaf certificate in the chain file, then the intermediate certificate that each root issued for one intermediate key (a cross\-signed intermediate).
+The path check takes the path through either root.
+A host with the old root or with the new root admits the commit.
+With \fB\%verification\-spki\-revocation=required\fR, each certificate of a path below the anchor needs a CRL of its issuer, so also attach a CRL of each root, with \fB\%\-\-x509\-crl\fR or in \fB\%crl\-file\fR of the key group.
+.IP 3. 3
+Keep the old root in the image until no deployed commit needs it.
+.PP
+After the old root expires, a host with the new root updates through the new root.
+A host with the old root alone admits no new commit.
+It updates again when an administrator puts the new root in \fB\%/etc/ostree/trusted.x509.d/\fR.
+The verify of a commit in the repository still passes the commits under the old root, with a warning.
+.PP
+An expired anchor retires: the verify of a commit in the repository passes the commits under it, with a warning.
+A pull admits no new commit under it.
+A removed anchor, or an anchor whose key is in \fB\%revoked.spki\fR, is distrusted: each check fails the commits under it.
+To end the life of a root, let it expire.
+Remove a root, or put its key in \fB\%revoked.spki\fR, only when its key is not safe.
 .SS "TLS and proxy"
 A TLS file is a path by the rules of "Paths in keys".
 ostrya refuses a TLS file that is larger than 1 MiB.

@@ -8,6 +8,7 @@
 //! the engine, over the crates that the engine uses.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -312,12 +313,13 @@ impl X509Trust {
         I::Item: AsRef<str>,
     {
         let anchors: Vec<A::Item> = anchors.into_iter().collect();
+        let mut seen: HashSet<&[u8]> = HashSet::with_capacity(anchors.len());
         let mut read = Vec::new();
         let mut anchor_data = Vec::new();
         for (index, der) in anchors.iter().enumerate() {
             let what = format!("x509 anchor {}", index + 1);
             let der = der.as_ref();
-            if anchors[..index].iter().any(|before| before.as_ref() == der) {
+            if !seen.insert(der) {
                 continue;
             }
             let (certificate, key) = certificate_and_key(der, &what)?;
@@ -2274,6 +2276,126 @@ mod tests {
                 .starts_with("certificate \"CN=old root\" expired")
         );
         assert!(existing.valid && existing.expired);
+    }
+
+    /// One key signs, and the dict holds one chain to each of two roots. A
+    /// verifier with either root passes the blob. After the old root
+    /// expires, admission takes the chain to the new root, and a verifier
+    /// with the old root alone passes the existing check with a warning. A
+    /// revoked new root removes its path alone.
+    #[test]
+    fn a_signature_with_a_chain_to_each_root_passes_with_either_root() {
+        let pki = Pki::new();
+        let new_root_key = p256_key(10);
+        let new_int_key = p256_key(11);
+        let new_root = Cert::ca("CN=new root", &new_root_key, "CN=new root", &new_root_key);
+        let new_int = Cert::ca(
+            "CN=new intermediate",
+            &new_int_key,
+            "CN=new root",
+            &new_root_key,
+        );
+        // The leaf certificate under the new root holds the same key.
+        let new_leaf = Cert::leaf(LEAF, &pki.leaf_key, "CN=new intermediate", &new_int_key);
+        let old_chain = vec![pki.leaf().der(), pki.int().der()];
+        let new_chain = vec![new_leaf.der(), new_int.der()];
+        let dict = signed(&pki.leaf_key, vec![old_chain, new_chain]);
+        let pass = |anchors: &[Vec<u8>]| {
+            for check in [X509Check::Admission, X509Check::Existing] {
+                let info = info(&verifier(anchors, check), &dict);
+                assert!(
+                    info.valid && !info.expired && info.warnings.is_empty(),
+                    "{check:?}: {info:?}"
+                );
+            }
+        };
+        pass(&[pki.root().der()]);
+        pass(&[new_root.der()]);
+        pass(&[pki.root().der(), new_root.der()]);
+
+        // The old root expires.
+        let old_root = Cert {
+            valid: (Y2000, Y2001),
+            ..pki.root()
+        };
+        let both_roots = [old_root.der(), new_root.der()];
+        let admission = info(&verifier(&both_roots, X509Check::Admission), &dict);
+        assert!(
+            admission.valid && !admission.expired && admission.warnings.is_empty(),
+            "{admission:?}"
+        );
+        let admission = info(&verifier(&[old_root.der()], X509Check::Admission), &dict);
+        let expired = format!(
+            "certificate \"CN=test root\" expired at 2001-01-01T00:00:00Z; system time {}",
+            now_text()
+        );
+        assert!(!admission.valid && admission.key_missing);
+        assert_eq!(admission.detail.as_deref(), Some(expired.as_str()));
+        let existing = info(&verifier(&[old_root.der()], X509Check::Existing), &dict);
+        assert!(existing.valid && existing.expired, "{existing:?}");
+        assert_eq!(existing.warnings, [expired]);
+
+        // A revoked new root ends its own path, and the path through the old
+        // root stays.
+        let revoked = |anchors: &[Vec<u8>]| {
+            SpkiVerifier::new(Vec::<&[u8]>::new(), [new_root_key.public_key_der()])
+                .unwrap()
+                .with_x509(
+                    X509Trust::new(anchors, ["*"]).unwrap(),
+                    X509Check::Admission,
+                )
+        };
+        let only_new = revoked(&[new_root.der()]);
+        assert!(only_new.is_empty());
+        assert!(!info(&only_new, &dict).valid);
+        assert!(info(&revoked(&[pki.root().der(), new_root.der()]), &dict).valid);
+    }
+
+    /// One key signs, and the dict holds one chain: the leaf, then the
+    /// certificate that each of two roots issued for one intermediate key, in
+    /// either order. Admission with the new root alone passes. After the old
+    /// root expires, the existing check with the old root alone passes with a
+    /// warning, and the existing check with both roots passes with no warning.
+    #[test]
+    fn a_chain_with_a_cross_signed_intermediate_passes_with_either_root() {
+        let pki = Pki::new();
+        let new_root_key = p256_key(10);
+        let new_root = Cert::ca("CN=new root", &new_root_key, "CN=new root", &new_root_key);
+        let int_by_new = Cert::ca(INT, &pki.int_key, "CN=new root", &new_root_key);
+        let old_root = Cert {
+            valid: (Y2000, Y2001),
+            ..pki.root()
+        };
+        let expired = format!(
+            "certificate \"CN=test root\" expired at 2001-01-01T00:00:00Z; system time {}",
+            now_text()
+        );
+        for intermediates in [
+            [pki.int().der(), int_by_new.der()],
+            [int_by_new.der(), pki.int().der()],
+        ] {
+            let mut chain = vec![pki.leaf().der()];
+            chain.extend(intermediates);
+            let dict = signed(&pki.leaf_key, vec![chain]);
+            let clean = |info: SignatureInfo| {
+                assert!(
+                    info.valid && !info.expired && info.warnings.is_empty(),
+                    "{info:?}"
+                );
+            };
+            clean(info(
+                &verifier(&[new_root.der()], X509Check::Admission),
+                &dict,
+            ));
+
+            // The old root expires.
+            let existing = info(&verifier(&[old_root.der()], X509Check::Existing), &dict);
+            assert!(existing.valid && existing.expired, "{existing:?}");
+            assert_eq!(existing.warnings, std::slice::from_ref(&expired));
+            let both_roots = [old_root.der(), new_root.der()];
+            clean(info(&verifier(&both_roots, X509Check::Existing), &dict));
+            clean(info(&verifier(&both_roots, X509Check::Admission), &dict));
+        }
     }
 
     #[test]

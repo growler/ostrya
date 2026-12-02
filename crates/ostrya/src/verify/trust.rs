@@ -1483,11 +1483,18 @@ pub(crate) mod tests {
     /// and the chain of the leaf.
     #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
     fn chain_signed(leaf: &str) -> Value {
+        file_chain_signed(leaf, &format!("chain-{leaf}.pem"))
+    }
+
+    /// Returns a dict with the signature of the leaf `leaf` over `PAYLOAD`
+    /// and the chain of the fixture file `chain`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn file_chain_signed(leaf: &str, chain: &str) -> Value {
         use crate::spki::{X509Chain, spki_secret_keys};
         let signer = spki_secret_keys(x509_fixture(&format!("leaf-{leaf}.key.pem")), "k")
             .unwrap()
             .remove(0);
-        let chain = X509Chain::from_pem(&x509_fixture(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let chain = X509Chain::from_pem(&x509_fixture(chain), "c").unwrap();
         let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
         let mut dict = Value::Array(Vec::new());
         let blob = ostrya_rt::block_on(signer.sign(PAYLOAD)).unwrap();
@@ -1509,6 +1516,27 @@ pub(crate) mod tests {
             .lines()
             .filter(|line| !line.starts_with("-----"))
             .collect()
+    }
+
+    /// Returns the PEM `PUBLIC KEY` block of the key of the secret key
+    /// fixture `name`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn public_pem(name: &str) -> Vec<u8> {
+        let der = crate::spki::spki_secret_keys(x509_fixture(name), "k")
+            .unwrap()
+            .remove(0)
+            .public_key_der();
+        let body = ostrya_core::base64::encode(&der);
+        let lines: Vec<&str> = body
+            .as_bytes()
+            .chunks(64)
+            .map(|line| std::str::from_utf8(line).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            lines.join("\n")
+        )
+        .into_bytes()
     }
 
     /// `RemoteKeys` trusts the anchors of the system key store for a remote
@@ -1692,6 +1720,168 @@ pub(crate) mod tests {
                 roots.join("crl.x509").display()
             )
         );
+    }
+
+    /// The trust of a pull trusts the anchors of the system key store for a
+    /// remote that sets `verification-spki-identity`, and reads none for a
+    /// remote without it. An intermediate certificate of
+    /// `verification-spki-intermediates-file` completes a chain that holds
+    /// the leaf alone. The system revoked set removes an intermediate
+    /// certificate and an anchor that hold a revoked key, and keeps the raw
+    /// key of the remote.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn a_pull_reads_the_system_anchors_with_an_identity() {
+        let scratch = Scratch::new("pull-x509");
+        let roots = scratch.dir.join("etc-ostree");
+        std::fs::create_dir_all(roots.join("trusted.x509.d")).unwrap();
+        std::fs::write(
+            roots.join("trusted.x509.d/root.pem"),
+            x509_fixture("root.pem"),
+        )
+        .unwrap();
+        let intermediates =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/x509");
+        let p384 = pem_body("leaf-p384.pub.pem");
+        let repo = repo_with_remotes(
+            &scratch,
+            &format!(
+                "[remote \"named\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+                 verification-spki-key={p384}\n\
+                 [remote \"raw\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-key={p384}\n\
+                 [remote \"via-int\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+                 verification-spki-intermediates-file={}\n",
+                intermediates.join("intermediate.pem").display()
+            ),
+        );
+        let roots_text = roots.to_str().unwrap();
+        let outcome = |remote: &str, dict: &Value| {
+            let section = repo.config().section::<remote::Group>(remote);
+            let source = KeySource::Remote {
+                name: remote,
+                section: section.as_ref(),
+                repo_keyring: true,
+                system_keys: true,
+                roots: &[roots_text],
+                check: X509Check::Admission,
+                best_effort: false,
+            };
+            let sign = SignVerify::Engines(vec!["spki".to_owned()]);
+            let policy = ostrya_rt::block_on(build_policy(
+                &repo,
+                &source,
+                &mut Verifiers::default(),
+                false,
+                &sign,
+            ))
+            .unwrap();
+            policy.sign_axis().unwrap()[0]
+                .verify_metadata(PAYLOAD, Some(dict), &[])
+                .unwrap()
+        };
+        let p256 = chain_signed("p256");
+        let leaf_alone = file_chain_signed("p256", "leaf-p256.pem");
+        assert!(
+            outcome("named", &p256).valid,
+            "the system anchor admits the chain"
+        );
+        assert!(
+            !outcome("raw", &p256).valid,
+            "a remote with no identity reads no anchor"
+        );
+        assert!(
+            outcome("via-int", &leaf_alone).valid,
+            "the intermediate of the config completes the chain"
+        );
+
+        // A revoked intermediate key removes the intermediate of the config.
+        std::fs::write(
+            roots.join("revoked.spki"),
+            public_pem("intermediate.key.pem"),
+        )
+        .unwrap();
+        let via_int = outcome("via-int", &leaf_alone);
+        assert!(!via_int.valid && via_int.signatures[0].key_missing);
+        assert!(
+            via_int.signatures[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .starts_with(
+                    "certificate \"CN=ostrya test leaf p256\" has no valid path to a trusted \
+                     anchor: "
+                ),
+            "{via_int:?}"
+        );
+
+        // A revoked root key removes the system anchor, and keeps the raw key
+        // of the remote.
+        std::fs::write(roots.join("revoked.spki"), public_pem("root.key.pem")).unwrap();
+        let named = outcome("named", &p256);
+        assert!(!named.valid && named.signatures[0].key_missing, "{named:?}");
+        assert!(
+            outcome("named", &chain_signed("p384")).valid,
+            "the raw key stays trusted"
+        );
+    }
+
+    /// `RemoteKeys` reads no raw key of the system key store, and the system
+    /// revoked set removes a system anchor.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn remote_keys_read_no_system_raw_key() {
+        use crate::verify::RemoteKeys;
+
+        let scratch = Scratch::new("remote-keys-system");
+        let roots = scratch.dir.join("etc-ostree");
+        std::fs::create_dir_all(&roots).unwrap();
+        std::fs::write(roots.join("trusted.x509"), x509_fixture("root.pem")).unwrap();
+        std::fs::write(
+            roots.join("trusted.spki"),
+            x509_fixture("leaf-p256.pub.pem"),
+        )
+        .unwrap();
+        let p384 = pem_body("leaf-p384.pub.pem");
+        let repo = repo_with_remotes(
+            &scratch,
+            &format!(
+                "[remote \"named\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+                 verification-spki-key={p384}\n\
+                 [remote \"raw\"]\nurl=http://localhost/\ngpg-verify=false\n\
+                 sign-verify=spki\nverification-spki-key={p384}\n"
+            ),
+        );
+        let roots_text = roots.to_str().unwrap();
+        let valid = |remote: &str, dict: &Value| {
+            let keys = ostrya_rt::block_on(RemoteKeys::read_at(
+                &repo,
+                remote,
+                true,
+                None,
+                &[roots_text],
+            ))
+            .unwrap();
+            keys.sign()[0]
+                .verify_metadata(PAYLOAD, Some(dict), &[])
+                .unwrap()
+                .valid
+        };
+        let p256 = chain_signed("p256");
+        let p384_signed = chain_signed("p384");
+        assert!(valid("named", &p256), "the system anchor admits the chain");
+        assert!(
+            !valid("raw", &p256),
+            "the raw keys of the system store do not reach the remote"
+        );
+
+        // A revoked root key removes the system anchor.
+        std::fs::write(roots.join("revoked.spki"), public_pem("root.key.pem")).unwrap();
+        assert!(!valid("named", &p256), "the revoked anchor admits no chain");
+        assert!(valid("named", &p384_signed), "the raw key stays trusted");
     }
 
     /// A trust group refuses each X.509 key of the spki engine as an unknown

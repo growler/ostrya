@@ -270,6 +270,10 @@ impl PullTrust {
     /// - the X.509 anchors of the system key store, `trusted.x509` and the
     ///   files of `trusted.x509.d/`, when the section sets
     ///   [`verification-spki-identity`](crate::config::remote::VerificationSpkiIdentity)
+    /// - the X.509 CRLs of the system key store, `crl.x509` and the files of
+    ///   `crl.x509.d/`, when the section sets
+    ///   [`verification-spki-ca-file`](crate::config::remote::VerificationSpkiCaFile)
+    ///   or `verification-spki-identity`
     ///
     /// The spki engine checks the X.509 certificate chains of a signature
     /// with [`X509Check::Admission`]: the check time is the system clock, and
@@ -583,18 +587,25 @@ impl PullTrust {
 /// - the `verification-ENGINE-key` and `verification-ENGINE-file` keys
 ///
 /// With a trust group, the commit keys come from the group alone, as in a
-/// pull. The calls read no global GPG trusted directory and no system sign-api
-/// key store. [`PullTrust::from_remote`] also reads these two sources.
+/// pull. The calls read no global GPG trusted directory and no raw key of the
+/// system sign-api key store. [`PullTrust::from_remote`] also reads these two
+/// sources.
 ///
-/// The X.509 trust anchors of the system key store are the one system source
-/// that the calls read. A remote that sets
-/// [`verification-spki-identity`](crate::config::remote::VerificationSpkiIdentity)
-/// trusts them, as in a pull, so a verify trusts the anchors that a pull of
-/// the remote trusts. The system revoked set `revoked.spki` then applies to
-/// the anchors, the intermediate certificates, and the leaf certificates,
-/// and to no raw key of the remote. The verifiers check the X.509 chains with
-/// [`X509Check::Existing`], and a pull checks them with
-/// [`X509Check::Admission`].
+/// The X.509 files and the revoked set `revoked.spki` of the system key store
+/// are the system sources that the calls read. The calls read them only for
+/// a remote that sets
+/// [`verification-spki-ca-file`](crate::config::remote::VerificationSpkiCaFile)
+/// or
+/// [`verification-spki-identity`](crate::config::remote::VerificationSpkiIdentity).
+/// A remote that sets `verification-spki-identity` trusts the anchors of the
+/// system key store, `trusted.x509` and the files of `trusted.x509.d/`, as in
+/// a pull, so a verify trusts the anchors that a pull of the remote trusts. A
+/// remote that sets one of the two keys reads the CRLs of the system key
+/// store, `crl.x509` and the files of `crl.x509.d/`, as in a pull, and the
+/// system revoked set `revoked.spki`. The system revoked set applies to the
+/// anchors, the intermediate certificates, and the leaf certificates, and to
+/// no raw key of the remote. The verifiers check the X.509 chains with [`X509Check::Existing`], and a
+/// pull checks them with [`X509Check::Admission`].
 ///
 /// A caller can select engines. The call then builds the selected engines
 /// alone, and reads no key source of an engine that it does not select.
@@ -1517,11 +1528,12 @@ impl KeySource<'_> {
         }
     }
 
-    /// Returns the directories of the system key store.
+    /// Returns the directories of the system key store. A trust group reads
+    /// no directory of the system key store, so the list is empty for it.
     fn roots(&self) -> Vec<String> {
         match self {
             KeySource::Remote { roots, .. } => roots.iter().map(|r| (*r).to_owned()).collect(),
-            KeySource::Trust { .. } => SYSTEM_KEY_ROOTS.iter().map(|r| (*r).to_owned()).collect(),
+            KeySource::Trust { .. } => Vec::new(),
         }
     }
 
@@ -3464,8 +3476,9 @@ mod tests {
     }
 
     /// The trust source reads the `verification-*` keys of its group. The
-    /// remote keys of the same name do not reach it. The trust source reads no
-    /// system key store, and a remote source reads one.
+    /// remote keys of the same name do not reach it. The trust source has no
+    /// X.509 keys, and reads no directory of the system key store. A remote
+    /// source reads the system key store.
     #[test]
     fn trust_source_reads_its_own_group() {
         let keyfile = ostrya_core::KeyFile::parse(
@@ -3493,7 +3506,9 @@ mod tests {
             })
         );
         assert_eq!(source.verification_key("spki").unwrap(), None);
+        assert!(source.x509_source().unwrap().is_none());
         assert!(!source.system_store());
+        assert!(source.roots().is_empty());
         assert!(NO_SECTION.system_store());
     }
 

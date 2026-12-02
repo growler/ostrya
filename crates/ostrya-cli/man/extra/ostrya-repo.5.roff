@@ -690,7 +690,7 @@ A signature check and \fB\%ostrya remote gpg\-list\-keys\fR read it.
 A signature check takes it only as a binary OpenPGP keyring, as it takes \fB\%<remote>.trustedkeys.gpg\fR in the repository, and refuses an armored keyring by its path.
 .TP
 \fB\%<path in a key>\fR
-The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR of a remote, \fB\%gpgkeypath\fR and \fB\%verification\-ENGINE\-file\fR of a trust group, and \fB\%secret\-key\-file\fR of a key group name files.
+The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%verification\-spki\-crl\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR of a remote, \fB\%gpgkeypath\fR and \fB\%verification\-ENGINE\-file\fR of a trust group, and \fB\%secret\-key\-file\fR, \fB\%certificate\-chain\-file\fR, and \fB\%crl\-file\fR of a key group name files.
 A relative path in \fB\%config\fR is relative to the repository root, and a relative path in a \fB\%.conf\fR file is relative to the remotes directory.
 A relative path with a \fB\%..\fR component is refused.
 A read follows a symbolic link at each component of the path, also to a file outside the repository, and refuses each file that is not a regular file.
@@ -727,21 +727,29 @@ A refused file fails the verify, also a file of the revoked keys.
 \fB\%/usr/share/ostree/trusted.x509\fR, \fB\%/usr/share/ostree/trusted.x509.d/\fR
 The system \%X.509 trust anchors of the \fB\%spki\fR engine, in PEM \fB\%CERTIFICATE\fR blocks.
 A remote with \fB\%verification\-spki\-identity\fR trusts them, and a remote without it reads none.
+A trust group reads none.
+\fB\%ostrya sign \-\-verify \-\-remote=NAME\fR and \fB\%ostrya summary \-\-verify \-\-remote=NAME\fR read them by the rule of the remote.
 \fB\%ostrya sign \-\-verify\fR, \fB\%ostrya summary \-\-verify\fR, \fB\%ostrya static\-delta verify\fR, and \fB\%ostrya static\-delta apply\-offline\fR with \fB\%\-\-x509\-identity\fR and no key read them too, and the files of the same names in each \fB\%\-\-keys\-dir\fR.
-ostrya reads the file, then each regular file of the directory in name order, and skips a symlink of the directory.
+ostrya reads \fB\%/etc/ostree\fR first, then \fB\%/usr/share/ostree\fR.
+In each directory, it reads the file, then each regular file of the \fB\%.d\fR directory in name order, and skips a symlink in the \fB\%.d\fR directory.
 The key of each certificate is of a key type of the engine.
 An empty file, or a file of white space only, adds no anchor.
 ostrya refuses a file with a block of another label, a block that does not decode, a certificate of another key type, or no block.
 A key in \fBrevoked.spki\fR removes each anchor that holds it.
 A certificate that more than one file gives, byte for byte, is one anchor.
+\fB\%/usr/share/ostree\fR comes with the OS image, so its anchors change with the OS.
+\fB\%ostrya\-config\fR(1), "Rotation of an X.509 root", gives the procedure to replace a root.
 .TP
 \fB\%/etc/ostree/crl.x509\fR, \fB\%/etc/ostree/crl.x509.d/\fR
 .TQ
 \fB\%/usr/share/ostree/crl.x509\fR, \fB\%/usr/share/ostree/crl.x509.d/\fR
 The system \%X.509 CRLs of the \fB\%spki\fR engine, in PEM \fB\%X509 CRL\fR blocks.
 A remote with an \%X.509 trust reads them.
+A trust group reads none.
+A verify with \fB\%\-\-remote=NAME\fR reads them by the rule of the remote.
 \fB\%ostrya sign \-\-verify\fR, \fB\%ostrya summary \-\-verify\fR, \fB\%ostrya static\-delta verify\fR, and \fB\%ostrya static\-delta apply\-offline\fR read them when the run has an anchor, also with a key, and a run with no key also reads the files of the same names in each \fB\%\-\-keys\-dir\fR.
-ostrya reads the file, then each regular file of the directory in name order, and skips a symlink of the directory.
+ostrya reads \fB\%/etc/ostree\fR first, then \fB\%/usr/share/ostree\fR.
+In each directory, it reads the file, then each regular file of the \fB\%.d\fR directory in name order, and skips a symlink in the \fB\%.d\fR directory.
 A file has a cap of 1.5 MiB.
 An empty file, or a file of white space only, adds no CRL.
 ostrya refuses a file with a block of another label, a block that does not decode, or no block, and a file with a CRL that the path check does not use: a CRL with no \fB\%cRLNumber\fR, a \fB\%cRLNumber\fR longer than 20 octets, or an issuing distribution point, or a CRL that the parser refuses.

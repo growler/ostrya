@@ -2105,12 +2105,14 @@ The system key store holds the anchors in `trusted.x509` and the files of
 anchors change with the OS. A remote reads them only when it sets
 `verification-spki-identity`, so a remote that trusts raw keys alone does
 not start to accept the chains of a system CA. A trust group reads none.
-`RemoteKeys` reads them by the same rule, and they are the one system source
-that it reads. The system `revoked.spki` then applies to the X.509 trust
-alone, and the raw keys of the remote keep the rule of `RemoteKeys`. The
-trust keeps the first copy of a byte-equal anchor, so a certificate that is
-in the CA file and in both system directories is one anchor, and the report
-names it one time.
+`RemoteKeys` reads them by the same rule. The anchors, the CRLs, and the
+revoked set `revoked.spki` of the system key store are the system sources
+that it reads, and it reads the CRLs and `revoked.spki` only for a remote that
+sets `verification-spki-ca-file` or `verification-spki-identity`. The system
+`revoked.spki` applies to the X.509 trust alone, and the raw keys of the
+remote keep the rule of `RemoteKeys`. The trust keeps the first copy of a
+byte-equal anchor, so a certificate that is in the CA file and in both system
+directories is one anchor, and the report names it one time.
 
 An anchor source needs `verification-spki-identity`. Without an identity, an
 anchor trusts each certificate that it signs. The identity is an exact match

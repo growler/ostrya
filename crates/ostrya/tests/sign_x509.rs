@@ -629,6 +629,115 @@ fn a_key_group_refuses_a_chain_of_another_key_and_a_foreign_key() {
     );
 }
 
+/// The X.509 files of the system key store follow the rules of the key
+/// store. The readers take the roots in order. Under each root, they read
+/// the file, then each regular file of the `.d` directory in name order.
+/// They skip a symlink of the `.d` directory and an empty file. A missing
+/// file or directory is not an error. A bad file of the second root refuses
+/// the read, and the refusal names the file.
+#[test]
+fn x509_store_files_follow_the_key_store_rules() {
+    use ostrya::sign::{X509Check, append_signature, append_x509};
+    use ostrya::sign::{load_x509_anchors_from, load_x509_crls_from};
+    use ostrya::spki::X509Trust;
+
+    let tmp = TmpDir::new("x509-store");
+    let etc = tmp.path().join("etc");
+    let usr = tmp.path().join("usr");
+    std::fs::create_dir_all(etc.join("trusted.x509.d")).unwrap();
+    std::fs::create_dir_all(usr.join("trusted.x509.d")).unwrap();
+    let roots = [etc.as_path(), usr.as_path()];
+    let ders = |name: &str| ostrya::spki::x509_certificates(&fixture_bytes(name), "f").unwrap();
+
+    // Missing files and directories add no anchor.
+    assert!(load_x509_anchors_from(&roots).unwrap().is_empty());
+    assert!(
+        load_x509_anchors_from(&[tmp.path().join("absent").as_path()])
+            .unwrap()
+            .is_empty()
+    );
+
+    write(
+        &usr,
+        "trusted.x509.d/c.pem",
+        &fixture_bytes("intermediate.pem"),
+    );
+    write(
+        &etc,
+        "trusted.x509.d/b.pem",
+        &fixture_bytes("leaf-p384.pem"),
+    );
+    write(
+        &etc,
+        "trusted.x509.d/a.pem",
+        &fixture_bytes("leaf-p256.pem"),
+    );
+    write(&etc, "trusted.x509.d/empty.pem", b"");
+    write(&etc, "trusted.x509", &fixture_bytes("root.pem"));
+    std::os::unix::fs::symlink(fixture("leaf-rsa.pem"), etc.join("trusted.x509.d/link.pem"))
+        .unwrap();
+    let expected = [
+        ders("root.pem"),
+        ders("leaf-p256.pem"),
+        ders("leaf-p384.pem"),
+        ders("intermediate.pem"),
+    ]
+    .concat();
+    assert_eq!(load_x509_anchors_from(&roots).unwrap(), expected);
+
+    // A bad file of the second root refuses the read and names the file.
+    let bad = usr.join("trusted.x509.d/z.pem");
+    std::fs::write(&bad, b"not a certificate\n").unwrap();
+    let err = load_x509_anchors_from(&roots).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(&format!("the anchor file '{}'", bad.display())),
+        "{err}"
+    );
+
+    // The CRLs of the second root reach the trust: the CRL of the
+    // intermediate revokes the leaf of `chain-revoked.pem`.
+    let signer = leaf_signer("revoked")
+        .with_x509(vec![chain("revoked")], Vec::new())
+        .unwrap();
+    let mut dict = Value::Array(Vec::new());
+    append_signature(&mut dict, SPKI_KEY, block_on(signer.sign(b"data")).unwrap()).unwrap();
+    append_x509(&mut dict, signer.x509_attachments().unwrap()).unwrap();
+    let verify = |trust: X509Trust| {
+        let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+            .unwrap()
+            .with_x509(trust, X509Check::Existing);
+        verifier
+            .verify_metadata(b"data", Some(&dict), &[])
+            .unwrap()
+            .signatures
+            .remove(0)
+    };
+    let trust = || X509Trust::new(ders("root.pem"), ["*"]).unwrap();
+    let plain = verify(load_x509_crls_from(trust(), &roots).unwrap());
+    assert!(plain.valid && !plain.revoked, "{plain:?}");
+    std::fs::create_dir_all(usr.join("crl.x509.d")).unwrap();
+    write(
+        &usr,
+        "crl.x509.d/i.pem",
+        &fixture_bytes("intermediate-2.crl.pem"),
+    );
+    let revoked = verify(load_x509_crls_from(trust(), &roots).unwrap());
+    assert!(!revoked.valid && revoked.revoked, "{revoked:?}");
+
+    // A bad CRL file of the second root refuses the read and names the file.
+    let bad = usr.join("crl.x509.d/j.pem");
+    std::fs::copy(fixture("crl-no-number.pem"), &bad).unwrap();
+    let err = load_x509_crls_from(trust(), &roots).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "signature: the CRL file '{}': x509 CRL 1: it has no cRLNumber",
+            bad.display()
+        )
+    );
+}
+
 /// Runs the `ostree` command with `args`, and returns its output with no check
 /// of the exit status.
 fn tool(args: &[&str]) -> Output {

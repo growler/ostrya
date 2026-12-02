@@ -58449,3 +58449,201 @@ fn x509_keyed_verify_reads_the_system_crls() {
         format!("signature 1: BAD\n  {X509_REVOKED}\nverification FAILED\n")
     );
 }
+
+/// Returns the PEM `PUBLIC KEY` block of the key of the X.509 fixture secret
+/// key `name`.
+#[cfg(feature = "spki")]
+fn x509_public_pem(name: &str) -> String {
+    let der = ostrya::spki::spki_secret_keys(std::fs::read(x509_fixture(name)).unwrap(), "k")
+        .unwrap()
+        .remove(0)
+        .public_key_der();
+    let body = base64::encode(&der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        lines.join("\n")
+    )
+}
+
+/// `pull-local --remote=NAME` trusts the system anchors of a remote that
+/// sets `verification-spki-identity`, and reads none for a remote without
+/// it. A root key in the system revoked set `revoked.spki` removes the
+/// anchor. Each refused pull writes no object and no ref. The system
+/// directory `/etc/ostree` is an overlay in a user namespace.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_system_anchors_serve_a_pull_of_a_remote_with_an_identity() {
+    let tmp = TmpDir::new("x509-system-pull");
+    let base = tmp.path();
+    let upper = base.join("etc-upper");
+    std::fs::create_dir_all(upper.join("ostree")).unwrap();
+    std::fs::copy(x509_fixture("root.pem"), upper.join("ostree/trusted.x509")).unwrap();
+    let src_dir = base.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = commit_fixture(&src_dir);
+    x509_sign_commit(&src, "p256");
+    let p384 = std::fs::read_to_string(x509_fixture("leaf-p384.pub.pem"))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    let config = format!(
+        "\n[remote \"named\"]\nurl=https://example.org/\ngpg-verify=false\n\
+         sign-verify=spki\nverification-spki-identity=uri:https://example.org/leaf-p256\n\
+         verification-spki-key={p384}\n\
+         [remote \"raw\"]\nurl=https://example.org/\ngpg-verify=false\n\
+         sign-verify=spki\nverification-spki-key={p384}\n"
+    );
+    let pull = |name: &str, remote: &str| {
+        let dest = build_dest(base, name);
+        append_config(&dest, &config);
+        let run = ostrya_with_etc(
+            base,
+            &upper,
+            &[
+                "pull-local",
+                "--repo",
+                dest.to_str().unwrap(),
+                &format!("--remote={remote}"),
+                src.to_str().unwrap(),
+                BRANCH,
+            ],
+        );
+        run.map(|run| (run, dest))
+    };
+    let Some((run, dest)) = pull("named", "named") else {
+        return;
+    };
+    run.ok();
+    assert_eq!(resolve(&dest, "named:test/main").as_deref(), Some(COMMIT));
+
+    let refused =
+        format!("error: signature: commit {COMMIT}: no sign-api signature is from a trusted key");
+    let (run, dest) = pull("raw", "raw").unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(x509_text(&run.stderr), format!("{refused}\n"));
+    assert!(loose_objects(&dest).is_empty());
+    assert_eq!(resolve(&dest, "raw:test/main"), None);
+
+    std::fs::write(
+        upper.join("ostree/revoked.spki"),
+        x509_public_pem("root.key.pem"),
+    )
+    .unwrap();
+    let (run, dest) = pull("revoked", "named").unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        format!(
+            "{refused}: certificate \"CN=ostrya test leaf p256\" has no valid path to a \
+             trusted anchor: UnknownIssuer\n"
+        )
+    );
+    assert!(loose_objects(&dest).is_empty());
+    assert_eq!(resolve(&dest, "named:test/main"), None);
+}
+
+/// The system key store does not reach a trust group. `pull-local
+/// --remote=NAME` of a remote with no key of its own admits the commit
+/// through the leaf key in `trusted.spki`. `pull-local --trust=t` refuses a
+/// commit whose chain reaches a system anchor and whose leaf key is in
+/// `trusted.spki`, and writes no object and no ref. `sign --verify
+/// --remote` of a remote with `trust=t` finds no public key. The system
+/// directory `/etc/ostree` is an overlay in a user namespace.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_system_store_does_not_reach_a_trust_group() {
+    let tmp = TmpDir::new("x509-system-trust");
+    let base = tmp.path();
+    let upper = base.join("etc-upper");
+    std::fs::create_dir_all(upper.join("ostree")).unwrap();
+    std::fs::copy(x509_fixture("root.pem"), upper.join("ostree/trusted.x509")).unwrap();
+    std::fs::copy(
+        x509_fixture("leaf-p256.pub.pem"),
+        upper.join("ostree/trusted.spki"),
+    )
+    .unwrap();
+    let src_dir = base.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = commit_fixture(&src_dir);
+    x509_sign_commit(&src, "p256");
+    let p384 = std::fs::read_to_string(x509_fixture("leaf-p384.pub.pem"))
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    let config = format!(
+        "\n[ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-key={p384}\n\
+         [remote \"grouped\"]\nurl=https://example.org/\ntrust=t\ngpg-verify=false\n\
+         [remote \"system\"]\nurl=https://example.org/\ngpg-verify=false\nsign-verify=spki\n"
+    );
+    let system = build_dest(base, "system");
+    append_config(&system, &config);
+    let Some(run) = ostrya_with_etc(
+        base,
+        &upper,
+        &[
+            "pull-local",
+            "--repo",
+            system.to_str().unwrap(),
+            "--remote=system",
+            src.to_str().unwrap(),
+            BRANCH,
+        ],
+    ) else {
+        return;
+    };
+    run.ok();
+    assert_eq!(
+        resolve(&system, "system:test/main").as_deref(),
+        Some(COMMIT)
+    );
+
+    let dest = build_dest(base, "dest");
+    append_config(&dest, &config);
+    let run = ostrya_with_etc(
+        base,
+        &upper,
+        &[
+            "pull-local",
+            "--repo",
+            dest.to_str().unwrap(),
+            "--trust=t",
+            src.to_str().unwrap(),
+            BRANCH,
+        ],
+    )
+    .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stderr),
+        format!("error: signature: commit {COMMIT}: no sign-api signature is from a trusted key\n")
+    );
+    assert!(loose_objects(&dest).is_empty());
+    assert_eq!(resolve(&dest, BRANCH), None);
+
+    append_config(&src, &config);
+    let run = ostrya_with_etc(
+        base,
+        &upper,
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            src.to_str().unwrap(),
+            COMMIT,
+            "--remote=grouped",
+        ],
+    )
+    .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stdout),
+        "signature 1: no public key\nverification FAILED\n"
+    );
+}

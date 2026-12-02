@@ -30,7 +30,9 @@
 /// - `closed`: [`Group::CLOSED`](crate::config::Group::CLOSED) is `true`.
 ///   The port refuses an unknown key of a closed group of its own. A
 ///   library user checks the key list of its own group with
-///   `Section::refuse_unknown_keys` or `RepoConfig::refuse_unknown_keys`.
+///   [`Section::refuse_unknown_keys`](crate::config::Section::refuse_unknown_keys),
+///   [`ConfigView::refuse_unknown_keys`](crate::config::ConfigView::refuse_unknown_keys),
+///   or `RepoConfig::refuse_unknown_keys`.
 /// - `required`: the key has no default, and a read of an absent key fails
 ///   with
 ///   [`ConfigError::InvalidFormat`](crate::config::ConfigError::InvalidFormat).

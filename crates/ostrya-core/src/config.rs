@@ -1,7 +1,8 @@
 //! The typed config API: the traits of the groups and the keys, the text
 //! form of a value, the error of a value with its group and its key, the
-//! macro that defines a group, the groups `[core]` and `[ex-integrity]`, and
-//! the value types of the keys of the port.
+//! macro that defines a group, the groups `[core]` and `[ex-integrity]`, the
+//! value types of the keys of the port, and the typed reads and edits of a
+//! key file.
 //!
 //! - [`Group`], [`Key`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait
@@ -11,6 +12,11 @@
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
+//! - [`ConfigView`] reads the keys of a key file through the key types.
+//! - [`Section`] reads one section of a named group, and [`RemoteSource`]
+//!   names the file that holds a section.
+//! - [`ConfigEdit`] and [`SectionMut`] edit a key file through the key
+//!   types.
 //! - [`Lookup`] gives a value and its source.
 //! - [`ConfigError`] is the error of a [`ValueError`] with its group and its
 //!   key. The `ostrya` crate converts each variant to the variant of
@@ -34,16 +40,20 @@
 //! The `ostrya` crate re-exports each public item under `ostrya::config`, and
 //! the macro as `ostrya::config_group!`.
 
+mod edit;
 mod error;
 mod group_macro;
 mod groups;
 mod lookup;
 mod overrides;
 mod read;
+mod section;
 mod typed;
 mod types;
 mod value;
+mod view;
 
+pub use edit::{ConfigEdit, SectionMut};
 pub use error::ConfigError;
 pub use groups::{ex_integrity, repo};
 pub use lookup::Lookup;
@@ -51,9 +61,10 @@ pub use lookup::Lookup;
 pub use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 #[doc(hidden)]
 pub use read::{
-    is_section_name, lookup, lookup_text, read_file, refuse_unknown_keys, section_header,
-    section_name,
+    is_section_name, lookup, lookup_text, read_file, read_in_effect, refuse_unknown_keys,
+    section_header, section_name,
 };
+pub use section::{RemoteSource, Section};
 pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 #[doc(hidden)]
 pub use typed::{OutputOf, ValueOf, lists, sealed, str_eq};
@@ -70,3 +81,30 @@ pub use value::{
     Value, ValueError, decode_bool, decode_integer, decode_string, decode_string_list, encode_bool,
     encode_integer, encode_string, encode_string_list,
 };
+pub use view::ConfigView;
+
+/// The groups of the tests of the module.
+#[cfg(test)]
+mod test_groups {
+    use super::GroupRef;
+
+    /// The `[core]` group of a key file of a test.
+    pub(crate) const BASE: &str = "[core]\nrepo_version=1\nmode=bare\n";
+
+    crate::config_group! {
+        /// A single group of a test.
+        pub group test_single = "ex-test", closed {
+            Name: Option<String> = "name";
+            Jobs: u32 = "jobs", default 4;
+        }
+    }
+
+    crate::config_group! {
+        /// A named group of a test.
+        pub group test_named = named "ex-test n", closed {
+            Arch: String = "arch", required;
+            Tags: Vec<String> = "tags", default Vec::new();
+            Next: Option<GroupRef<test_named::Group>> = "next";
+        }
+    }
+}

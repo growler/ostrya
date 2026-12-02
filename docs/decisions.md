@@ -572,7 +572,7 @@ type. The rules:
   group with no auth item. `allow` and `deny` default to the empty list, and
   the four booleans other than `allow-unsigned` default to `false`.
   `allow-unsigned` has no default: its value in effect depends on `verify`,
-  and `Section::allow_unsigned` gives it. `verify` is a `TrustRef`, a
+  and `ClientSectionExt::allow_unsigned` gives it. `verify` is a `TrustRef`, a
   `GroupRef` of `config::trust::Group`, and `sign` is a `KeyGroupNames`, as
   `sign-summary`. A `verify` value that starts with `remote:` gives the
   malformed-value text with a reason that names `trust:NAME`.
@@ -601,9 +601,9 @@ type. The rules:
 - Mirrored collections. The value of `mirrored-collection-ids` is a
   `CollectionIdList`: the parse refuses an empty list and an id that fails
   the collection-id rule, and keeps one copy of an id that occurs again.
-  `Section::mirrored_collection_ids` also refuses the `collection-id` of the
-  same group, and gives an empty list for an absent key. It parses the list
-  before it reads `collection-id`. `remote add` parses its value with
+  `RemoteSectionExt::mirrored_collection_ids` also refuses the `collection-id`
+  of the same group, and gives an empty list for an absent key. It parses the
+  list before it reads `collection-id`. `remote add` parses its value with
   `CollectionIdList` and checks the own id with the same texts.
 - Edits. `ConfigEdit` edits the document of `config` in memory, through the
   key types. A write takes each key of a single group, also a key that is
@@ -622,10 +622,10 @@ type. The rules:
   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]` that the file sets, then
   applies the rule of `gc_weak_references`, then checks each section of
   `sections::<remote::Group>()`: the value of each key of the group, then
-  the rule of `Section::mirrored_collection_ids`. The sections include the
-  remotes of the `.conf` files that the config holds. Then the check reads
-  `[ex-ostrya server]`: the closed check first, and then the value of each
-  key in the order of the definition. Then it reads each section of
+  the rule of `RemoteSectionExt::mirrored_collection_ids`. The sections
+  include the remotes of the `.conf` files that the config holds. Then the
+  check reads `[ex-ostrya server]`: the closed check first, and then the value
+  of each key in the order of the definition. Then it reads each section of
   `sections::<client::Group>()` in the order of the file: the refusal of
   the removed key `collection`, the closed check, and the value of each key
   in the order of the definition. Then it reads each section of
@@ -689,17 +689,17 @@ type. The rules:
   gives, and a name with no section gives `TextInEffect::NoGroup`: an empty
   name, a name that holds `"`, and the implicit client group `anonymous`.
   `allow-unsigned` reads through
-  `Section::allow_unsigned`. A group `ex-ostrya trust "NAME"` and a group
-  `ex-ostrya key "NAME"` read the section that `RepoConfig::section` gives in
-  the same way. The command prints `gpgkeypath` of a remote group and of a
-  trust group with no decode, and finds a trust header with the hidden
+  `ClientSectionExt::allow_unsigned`. A group `ex-ostrya trust "NAME"` and a
+  group `ex-ostrya key "NAME"` read the section that `RepoConfig::section`
+  gives in the same way. The command prints `gpgkeypath` of a remote group and
+  of a trust group with no decode, and finds a trust header with the hidden
   function `config::trust_group_name`, as it finds a remote header with
   `config::remote_group_name`. `fsverity` and
   `gc-weak-references` read through their methods, and
   `mirrored-collection-ids` of a remote reads through
-  `Section::mirrored_collection_ids`. A key that the group does not list,
-  and a group that the port does not define, give the text of the file. The
-  command reads `remotes-config-dir` from the handle, with
+  `RemoteSectionExt::mirrored_collection_ids`. A key that the group does not
+  list, and a group that the port does not define, give the text of the file.
+  The command reads `remotes-config-dir` from the handle, with
   `Repo::remotes_dir`, so it prints the directory that the handle uses. The
   command prints the value alone, with no source.
 - Overrides. `OpenOptions::force` and `OpenOptions::fallback` set an
@@ -5984,8 +5984,8 @@ remote serves from `refs/mirrors/ID/`, which its summary lists in
   rule. The key refuses the `collection-id` of the same remote and an empty
   list. An id that occurs again counts one time.
   `CollectionIdList` is the value of the key, and
-  `Section::mirrored_collection_ids` of a remote section also refuses the
-  `collection-id` of the remote.
+  `RemoteSectionExt::mirrored_collection_ids` of a remote section also refuses
+  the `collection-id` of the remote.
 - `remote add --mirrored-collection-id=ID` can occur more than once. The
   command writes the ids in the order of the command line, and applies the
   same rules to the final value of the key, from the option or from

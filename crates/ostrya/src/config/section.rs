@@ -1,198 +1,111 @@
-//! The typed reads: the reads of `RepoConfig` and of one section of a named
-//! group.
+//! The typed reads: the reads of `RepoConfig`, the extension traits of a
+//! section of a remote and of a client group, and the checks of a section.
 
-use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use ostrya_core::KeyFile;
 use ostrya_core::config::{
-    is_section_name, lookup, read_file, refuse_unknown_keys, section_header, section_name,
+    ConfigView, is_section_name, lookup, read_file, read_in_effect, section_header, section_name,
 };
 
 use super::{
-    ConfigPath, Group, GroupRef, Key, KeyOrigin, KeyPath, Lookup, OutputOf, Overrides, RemoteFile,
-    RemoteSource, RepoConfig, SingleKey, TextInEffect, Value, ValueOf, client, encode_string_list,
-    key, lists, remote, str_eq, trust,
+    ConfigPath, Group, GroupRef, Key, KeyOrigin, KeyPath, Lookup, OutputOf, RemoteFile,
+    RemoteSource, RepoConfig, Section, SingleKey, TextInEffect, Value, ValueOf, client,
+    encode_string_list, key, lists, remote, str_eq, trust,
 };
 use crate::error::{Error, Result};
 
-/// One section of the named group `G`.
+mod sealed {
+    /// The seal of the extension traits of a section.
+    pub trait Sealed {}
+
+    impl<G: super::Group> Sealed for super::Section<'_, G> {}
+}
+
+/// The reads of a section of [`remote::Group`] that the key types do not
+/// give alone.
 ///
-/// [`RepoConfig::section`], [`RepoConfig::sections`], and
-/// [`RepoConfig::resolve`] give a section. A read takes a key of the group
-/// `G` alone, and parses the value of the file each time that it is called.
-///
-/// A section of [`remote::Group`] comes from `config` or from a `.conf` file
-/// of the remotes directory, and [`source`](Section::source) names the file.
-/// A section of each other group comes from `config`.
-pub struct Section<'a, G: Group> {
-    keyfile: &'a KeyFile,
-    /// The group header, `NAME "SECTION"`.
-    header: &'a str,
-    /// The name of the `.conf` file that holds the section, or `None` for
-    /// `config`.
-    file: Option<&'a str>,
-    group: PhantomData<fn() -> G>,
+/// The trait is sealed. The crate implements it for
+/// `Section<'_, remote::Group>`. A caller imports it to call its method.
+pub trait RemoteSectionExt: sealed::Sealed {
+    /// Returns the ids of [`remote::MirroredCollectionIds`], or an empty list
+    /// if the key is absent.
+    ///
+    /// The call also refuses an id that is the [`remote::CollectionId`] of
+    /// the section. It reads `collection-id` after the list.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of a read of [`remote::MirroredCollectionIds`].
+    /// - [`Error::Core`] if `collection-id` holds a malformed escape
+    ///   sequence.
+    /// - [`Error::InvalidFormat`] if an id is the `collection-id` of the
+    ///   section. The text is `[remote "NAME"] mirrored-collection-ids holds
+    ///   'ID', the collection-id of the remote`.
+    fn mirrored_collection_ids(&self) -> Result<Vec<String>>;
 }
 
-impl<G: Group> Clone for Section<'_, G> {
-    fn clone(&self) -> Self {
-        Section {
-            keyfile: self.keyfile,
-            header: self.header,
-            file: self.file,
-            group: PhantomData,
-        }
-    }
-}
-
-impl<G: Group> std::fmt::Debug for Section<'_, G> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Section")
-            .field("header", &self.header)
-            .field("file", &self.file)
-            .finish()
-    }
-}
-
-impl<'a, G: Group> Section<'a, G> {
-    /// Returns the name of the section: `SECTION` of the header
-    /// `NAME "SECTION"`.
-    pub fn name(&self) -> &'a str {
-        let header: &'a str = self.header;
-        header
-            .split_once('"')
-            .and_then(|(_, rest)| rest.strip_suffix('"'))
-            .unwrap_or_default()
-    }
-
-    /// Returns the value in effect of the key `K`: the value of the file, or
-    /// the default of the key if the file does not set it.
-    ///
-    /// The result type is [`Key::Output`]. It is `Option<V>` for a key with
-    /// no default that is not required.
-    ///
-    /// # Errors
-    ///
-    /// - The error of the value type if the value does not parse.
-    ///   [`ValueError`](super::ValueError) states the text.
-    /// - [`Error::InvalidFormat`] if the key is required and absent.
-    pub fn get<K: Key<G>>(&self) -> Result<K::Output> {
-        read_in_effect::<G, K>(self.keyfile, self.header, None)
-    }
-
-    /// Returns the value of the key `K` in the file, or `None` if the file
-    /// does not set it. The default of the key does not apply.
-    ///
-    /// # Errors
-    ///
-    /// The error of the value type if the value does not parse.
-    /// [`ValueError`](super::ValueError) states the text.
-    pub fn file_value<K: Key<G>>(&self) -> Result<Option<K::Value>> {
-        read_file::<G, K>(self.keyfile, self.header).map_err(Error::from)
-    }
-
-    /// Returns the value in effect of the key `K` and its source, or `None`
-    /// if the file does not set the key and the key has no default.
-    ///
-    /// A section has no override, so the source is [`Lookup::File`] or
-    /// [`Lookup::Default`].
-    ///
-    /// # Errors
-    ///
-    /// The error of the value type if the value does not parse.
-    /// [`ValueError`](super::ValueError) states the text.
-    pub fn lookup<K: Key<G>>(&self) -> Result<Option<Lookup<K::Value>>> {
-        lookup::<G, K>(self.keyfile, self.header, None).map_err(Error::from)
-    }
-
-    /// Refuses a key of the section that the closed group `G` does not list.
-    ///
-    /// The call checks nothing if [`Group::CLOSED`] of `G` is `false`. It
-    /// checks each key against the key list of `G` alone, and gives the
-    /// unknown-key text for a key outside the list. It names the first such
-    /// key in the order of the file. The crate applies this check to its own
-    /// closed groups. A library user calls it for a closed group of its own.
-    ///
-    /// For the removed key `collection` of a client group, the call gives
-    /// the unknown-key text. [`RepoConfig::check`] gives a text that starts
-    /// with `[HEADER] holds the removed key 'collection'` for this key.
-    ///
-    /// For the keys `gpg-verify-summary`, `sign-verify-summary`, and
-    /// `verification-ENGINE-key` and `verification-ENGINE-file` of an engine
-    /// other than `ed25519` and `spki` in a trust group, the call also gives
-    /// the unknown-key text. [`RepoConfig::check`] and the readers of a trust
-    /// group give a text that states the reason, as [`trust`] states.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidFormat`] with the text `[HEADER] holds the unknown key
-    /// 'KEY'`, where `HEADER` is the header of the section.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ostrya::config::RepoConfig;
-    ///
-    /// ostrya::config_group! {
-    ///     pub group image = named "ex-image", closed {
-    ///         Arch: Option<String> = "arch";
-    ///     }
-    /// }
-    ///
-    /// let cfg = RepoConfig::parse(
-    ///     "[core]\nrepo_version=1\nmode=bare\n[ex-image \"base\"]\narch=x86\nzzz=1\n",
-    /// )?;
-    /// let base = cfg.section::<image::Group>("base").unwrap();
-    /// assert_eq!(
-    ///     base.refuse_unknown_keys().unwrap_err().to_string(),
-    ///     "invalid format: [ex-image \"base\"] holds the unknown key 'zzz'"
-    /// );
-    /// # Ok::<(), ostrya::Error>(())
-    /// ```
-    pub fn refuse_unknown_keys(&self) -> Result<()> {
-        refuse_unknown_keys::<G>(self.keyfile, self.header).map_err(Error::from)
-    }
-
-    /// Returns a section of `G` over the group `header` of `keyfile`, with
-    /// the source `config`.
-    pub(crate) fn at(keyfile: &'a KeyFile, header: &'a str) -> Section<'a, G> {
-        Section {
-            keyfile,
-            header,
-            file: None,
-            group: PhantomData,
-        }
-    }
-
-    /// Returns the raw text of the key `K`, or `None` if the key is absent.
-    pub(crate) fn raw_value<K: Key<G>>(&self) -> Option<&'a str> {
-        const {
-            assert!(
-                lists(G::KEYS, K::NAME),
-                "the key is not in the key list of its group"
-            )
+impl RemoteSectionExt for Section<'_, remote::Group> {
+    fn mirrored_collection_ids(&self) -> Result<Vec<String>> {
+        let Some(ids) = self.file_value::<remote::MirroredCollectionIds>()? else {
+            return Ok(Vec::new());
         };
-        let keyfile: &'a KeyFile = self.keyfile;
-        keyfile.get_value(self.header, K::NAME)
+        let ids = ids.into_ids();
+        if let Some(own) = self.get::<remote::CollectionId>()?
+            && let Some(id) = ids.iter().find(|id| **id == own)
+        {
+            return Err(Error::InvalidFormat(format!(
+                "[{}] {} holds '{id}', the collection-id of the remote",
+                self.header(),
+                <remote::MirroredCollectionIds as Key<remote::Group>>::NAME
+            )));
+        }
+        Ok(ids)
     }
+}
+
+/// The reads of a section of [`client::Group`] that the key types do not
+/// give alone.
+///
+/// The trait is sealed. The crate implements it for
+/// `Section<'_, client::Group>`. A caller imports it to call its method.
+pub trait ClientSectionExt: sealed::Sealed {
+    /// Returns the value in effect of [`client::AllowUnsigned`].
+    ///
+    /// The value of the file applies when the section sets the key. Else the
+    /// value is `true` if the section does not set [`client::Verify`], and
+    /// `false` if it does. The call reads `verify` only when the section does
+    /// not set `allow-unsigned`. It does not apply the rule of
+    /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
+    /// that `allow-unsigned=false` needs `verify`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of [`client::AllowUnsigned`], and of a read of
+    /// [`client::Verify`] when the section does not set `allow-unsigned`.
+    fn allow_unsigned(&self) -> Result<bool>;
+}
+
+impl ClientSectionExt for Section<'_, client::Group> {
+    fn allow_unsigned(&self) -> Result<bool> {
+        match self.get::<client::AllowUnsigned>()? {
+            Some(value) => Ok(value),
+            None => Ok(self.get::<client::Verify>()?.is_none()),
+        }
+    }
+}
+
+/// The reads of a section that the crate uses alone.
+pub(crate) trait SectionExt<'a, G: Group> {
+    /// Returns the raw text of the key `K`, or `None` if the key is absent.
+    fn raw_value<K: Key<G>>(&self) -> Option<&'a str>;
 
     /// Returns `true` if the section sets the key `K`.
-    pub(crate) fn contains<K: Key<G>>(&self) -> bool {
-        self.raw_value::<K>().is_some()
-    }
-
-    /// Returns the group header of the section, `NAME "SECTION"`.
-    pub(crate) fn header(&self) -> &'a str {
-        self.header
-    }
+    fn contains<K: Key<G>>(&self) -> bool;
 
     /// Returns the names of the keys of the section, in the order of the
     /// file.
-    pub(crate) fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a, G> {
-        let keyfile: &'a KeyFile = self.keyfile;
-        keyfile.keys(self.header)
-    }
+    fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a, G, Self>;
 
     /// Returns the path of the key `K`, with the source of the section, or
     /// `None` if the key is absent.
@@ -200,26 +113,9 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// The errors of a read of `K`.
-    pub(crate) fn key_path<K>(&self) -> Result<Option<KeyPath>>
+    fn key_path<K>(&self) -> Result<Option<KeyPath>>
     where
-        K: Key<G, Value = ConfigPath>,
-    {
-        Ok(self
-            .file_value::<K>()?
-            .map(|path| self.key_path_of(path.into_string())))
-    }
-
-    /// Returns `value`, a path of a key of this section, with the source of
-    /// the section.
-    fn key_path_of(&self, value: String) -> KeyPath {
-        KeyPath {
-            value: PathBuf::from(value),
-            origin: match self.file {
-                None => KeyOrigin::Config,
-                Some(_) => KeyOrigin::RemotesFile,
-            },
-        }
-    }
+        K: Key<G, Value = ConfigPath>;
 
     /// Returns the entries of [`remote::GpgKeyPath`] as paths with the source
     /// of the section.
@@ -228,17 +124,9 @@ impl<'a, G: Group> Section<'a, G> {
     ///
     /// The errors of a read of [`remote::GpgKeyPath`].
     #[cfg(feature = "verify-gpg")]
-    pub(crate) fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>>
+    fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>>
     where
-        remote::GpgKeyPath: Key<G, Value = super::KeyringPaths, Output = super::KeyringPaths>,
-    {
-        Ok(self
-            .get::<remote::GpgKeyPath>()?
-            .into_entries()
-            .into_iter()
-            .map(|entry| self.key_path_of(entry))
-            .collect())
-    }
+        remote::GpgKeyPath: Key<G, Value = super::KeyringPaths, Output = super::KeyringPaths>;
 
     /// Returns the inline trusted key of the sign-api engine `engine`: the
     /// key `verification-ENGINE-key`, or `None` if the key is absent or the
@@ -247,17 +135,10 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// The errors of a read of the key.
-    pub(crate) fn verification_key(&self, engine: &str) -> Result<Option<String>>
+    fn verification_key(&self, engine: &str) -> Result<Option<String>>
     where
         remote::VerificationEd25519Key: Key<G, Output = Option<String>>,
-        remote::VerificationSpkiKey: Key<G, Output = Option<String>>,
-    {
-        match engine {
-            "ed25519" => self.get::<remote::VerificationEd25519Key>(),
-            "spki" => self.get::<remote::VerificationSpkiKey>(),
-            _ => Ok(None),
-        }
-    }
+        remote::VerificationSpkiKey: Key<G, Output = Option<String>>;
 
     /// Returns the path of the file of trusted keys of the sign-api engine
     /// `engine`: the key `verification-ENGINE-file`, with the source of the
@@ -267,17 +148,10 @@ impl<'a, G: Group> Section<'a, G> {
     /// # Errors
     ///
     /// The errors of a read of the key.
-    pub(crate) fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>>
+    fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>>
     where
         remote::VerificationEd25519File: Key<G, Value = ConfigPath>,
-        remote::VerificationSpkiFile: Key<G, Value = ConfigPath>,
-    {
-        match engine {
-            "ed25519" => self.key_path::<remote::VerificationEd25519File>(),
-            "spki" => self.key_path::<remote::VerificationSpkiFile>(),
-            _ => Ok(None),
-        }
-    }
+        remote::VerificationSpkiFile: Key<G, Value = ConfigPath>;
 
     /// Checks the rules of the X.509 keys of the spki engine that need more
     /// than the value of one key.
@@ -298,7 +172,82 @@ impl<'a, G: Group> Section<'a, G> {
     ///   section sets `verification-spki-intermediates-file`,
     ///   `verification-spki-eku`, `verification-spki-crl-file`, or
     ///   `verification-spki-revocation` and no anchor source.
-    pub(crate) fn check_x509(&self) -> Result<()>
+    fn check_x509(&self) -> Result<()>
+    where
+        remote::VerificationSpkiCaFile: Key<G>,
+        remote::VerificationSpkiIdentity: Key<G>,
+        remote::VerificationSpkiIntermediatesFile: Key<G>,
+        remote::VerificationSpkiEku: Key<G>,
+        remote::VerificationSpkiCrlFile: Key<G>,
+        remote::VerificationSpkiRevocation: Key<G>;
+}
+
+impl<'a, G: Group> SectionExt<'a, G> for Section<'a, G> {
+    fn raw_value<K: Key<G>>(&self) -> Option<&'a str> {
+        const {
+            assert!(
+                lists(G::KEYS, K::NAME),
+                "the key is not in the key list of its group"
+            )
+        };
+        self.keyfile().get_value(self.header(), K::NAME)
+    }
+
+    fn contains<K: Key<G>>(&self) -> bool {
+        self.raw_value::<K>().is_some()
+    }
+
+    fn key_names(&self) -> impl Iterator<Item = &'a str> + use<'a, G> {
+        self.keyfile().keys(self.header())
+    }
+
+    fn key_path<K>(&self) -> Result<Option<KeyPath>>
+    where
+        K: Key<G, Value = ConfigPath>,
+    {
+        Ok(self
+            .file_value::<K>()?
+            .map(|path| key_path_of(self, path.into_string())))
+    }
+
+    #[cfg(feature = "verify-gpg")]
+    fn gpgkeypath_paths(&self) -> Result<Vec<KeyPath>>
+    where
+        remote::GpgKeyPath: Key<G, Value = super::KeyringPaths, Output = super::KeyringPaths>,
+    {
+        Ok(self
+            .get::<remote::GpgKeyPath>()?
+            .into_entries()
+            .into_iter()
+            .map(|entry| key_path_of(self, entry))
+            .collect())
+    }
+
+    fn verification_key(&self, engine: &str) -> Result<Option<String>>
+    where
+        remote::VerificationEd25519Key: Key<G, Output = Option<String>>,
+        remote::VerificationSpkiKey: Key<G, Output = Option<String>>,
+    {
+        match engine {
+            "ed25519" => Ok(self.get::<remote::VerificationEd25519Key>()?),
+            "spki" => Ok(self.get::<remote::VerificationSpkiKey>()?),
+            _ => Ok(None),
+        }
+    }
+
+    fn verification_file(&self, engine: &str) -> Result<Option<KeyPath>>
+    where
+        remote::VerificationEd25519File: Key<G, Value = ConfigPath>,
+        remote::VerificationSpkiFile: Key<G, Value = ConfigPath>,
+    {
+        match engine {
+            "ed25519" => self.key_path::<remote::VerificationEd25519File>(),
+            "spki" => self.key_path::<remote::VerificationSpkiFile>(),
+            _ => Ok(None),
+        }
+    }
+
+    fn check_x509(&self) -> Result<()>
     where
         remote::VerificationSpkiCaFile: Key<G>,
         remote::VerificationSpkiIdentity: Key<G>,
@@ -307,7 +256,7 @@ impl<'a, G: Group> Section<'a, G> {
         remote::VerificationSpkiCrlFile: Key<G>,
         remote::VerificationSpkiRevocation: Key<G>,
     {
-        let header = self.header;
+        let header = self.header();
         let ca_file = self.contains::<remote::VerificationSpkiCaFile>();
         let identity = self.contains::<remote::VerificationSpkiIdentity>();
         if ca_file && !identity {
@@ -324,7 +273,7 @@ impl<'a, G: Group> Section<'a, G> {
                 <remote::VerificationSpkiCrlFile as Key<G>>::NAME,
                 <remote::VerificationSpkiRevocation as Key<G>>::NAME,
             ] {
-                if self.keyfile.get_value(header, key).is_some() {
+                if self.keyfile().get_value(header, key).is_some() {
                     return Err(Error::InvalidFormat(format!(
                         "[{header}] holds '{key}', and no anchor source: set \
                          verification-spki-ca-file or verification-spki-identity"
@@ -336,52 +285,42 @@ impl<'a, G: Group> Section<'a, G> {
     }
 }
 
-/// The reads of a remote section.
-impl<'a> Section<'a, remote::Group> {
-    /// Returns the file that holds the section: `config`, or a `.conf` file
-    /// of the remotes directory.
-    pub fn source(&self) -> RemoteSource<'a> {
-        match self.file {
-            None => RemoteSource::Config,
-            Some(file) => RemoteSource::File(file),
-        }
+/// Returns `value`, a path of a key of `section`, with the source of the
+/// section.
+fn key_path_of<G: Group>(section: &Section<'_, G>, value: String) -> KeyPath {
+    KeyPath {
+        value: PathBuf::from(value),
+        origin: match section.source() {
+            RemoteSource::Config => KeyOrigin::Config,
+            RemoteSource::File(_) => KeyOrigin::RemotesFile,
+        },
     }
+}
 
-    /// Returns the ids of [`remote::MirroredCollectionIds`], or an empty list
-    /// if the key is absent.
-    ///
-    /// The call also refuses an id that is the [`remote::CollectionId`] of
-    /// the section. It reads `collection-id` after the list.
+/// The checks of a section, and the text in effect of one of its keys.
+pub(crate) trait SectionCheck {
+    /// Checks the section.
     ///
     /// # Errors
     ///
-    /// - The errors of a read of [`remote::MirroredCollectionIds`].
-    /// - [`Error::Core`] if `collection-id` holds a malformed escape
-    ///   sequence.
-    /// - [`Error::InvalidFormat`] if an id is the `collection-id` of the
-    ///   section. The text is `[remote "NAME"] mirrored-collection-ids holds
-    ///   'ID', the collection-id of the remote`.
-    pub fn mirrored_collection_ids(&self) -> Result<Vec<String>> {
-        let Some(ids) = self.file_value::<remote::MirroredCollectionIds>()? else {
-            return Ok(Vec::new());
-        };
-        let ids = ids.into_ids();
-        if let Some(own) = self.get::<remote::CollectionId>()?
-            && let Some(id) = ids.iter().find(|id| **id == own)
-        {
-            return Err(Error::InvalidFormat(format!(
-                "[{}] {} holds '{id}', the collection-id of the remote",
-                self.header,
-                <remote::MirroredCollectionIds as Key<remote::Group>>::NAME
-            )));
-        }
-        Ok(ids)
-    }
+    /// The first error that the call finds.
+    fn check(&self) -> Result<()>;
 
+    /// Returns the value in effect of the key `key` of the section, as
+    /// [`RepoConfig::text_in_effect`] states.
+    ///
+    /// # Errors
+    ///
+    /// The errors of a read of the key.
+    fn text_in_effect(&self, key: &str) -> Result<TextInEffect>;
+}
+
+/// The checks of a remote section.
+impl SectionCheck for Section<'_, remote::Group> {
     /// Checks the value of each key of [`remote::Group`] that the section
     /// sets, in the order of the definition, then the rule of
-    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids), then
-    /// the rules of [`check_x509`](Section::check_x509).
+    /// [`mirrored_collection_ids`](RemoteSectionExt::mirrored_collection_ids),
+    /// then the rules of [`check_x509`](SectionExt::check_x509).
     ///
     /// The group is open, so the call does not read a key that the group
     /// does not list.
@@ -389,10 +328,10 @@ impl<'a> Section<'a, remote::Group> {
     /// # Errors
     ///
     /// The error of the first key whose value does not parse, or the error of
-    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids) or of
-    /// [`check_x509`](Section::check_x509).
-    pub(crate) fn check(&self) -> Result<()> {
-        remote::check_file(self.keyfile, self.header)?;
+    /// [`mirrored_collection_ids`](RemoteSectionExt::mirrored_collection_ids)
+    /// or of [`check_x509`](SectionExt::check_x509).
+    fn check(&self) -> Result<()> {
+        remote::check_file(self.keyfile(), self.header())?;
         self.mirrored_collection_ids()?;
         self.check_x509()
     }
@@ -403,74 +342,62 @@ impl<'a> Section<'a, remote::Group> {
     /// # Errors
     ///
     /// The errors of a read of the key, and the errors of
-    /// [`mirrored_collection_ids`](Section::mirrored_collection_ids) for
-    /// `mirrored-collection-ids`.
-    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+    /// [`mirrored_collection_ids`](RemoteSectionExt::mirrored_collection_ids)
+    /// for `mirrored-collection-ids`.
+    fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
         let text = if key == <remote::MirroredCollectionIds as Key<remote::Group>>::NAME {
             if !self.contains::<remote::MirroredCollectionIds>() {
                 return Ok(TextInEffect::NoKey);
             }
             Some(encode_string_list(&self.mirrored_collection_ids()?))
         } else {
-            match remote::text_in_effect(self.keyfile, self.header, None, key) {
+            match remote::text_in_effect(self.keyfile(), self.header(), None, key) {
                 Some(text) => text?,
-                None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+                None => self
+                    .keyfile()
+                    .get_value(self.header(), key)
+                    .map(str::to_owned),
             }
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
 }
 
-/// The reads of a client section.
-impl Section<'_, client::Group> {
-    /// Returns the value in effect of [`client::AllowUnsigned`].
-    ///
-    /// The value of the file applies when the section sets the key. Else the
-    /// value is `true` if the section does not set [`client::Verify`], and
-    /// `false` if it does. The call reads `verify` only when the section does
-    /// not set `allow-unsigned`. It does not apply the rule of
-    /// [`ClientAccess::from_config`](crate::access::ClientAccess::from_config)
-    /// that `allow-unsigned=false` needs `verify`.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a read of [`client::AllowUnsigned`], and of a read of
-    /// [`client::Verify`] when the section does not set `allow-unsigned`.
-    pub fn allow_unsigned(&self) -> Result<bool> {
-        match self.get::<client::AllowUnsigned>()? {
-            Some(value) => Ok(value),
-            None => Ok(self.get::<client::Verify>()?.is_none()),
-        }
+/// Refuses the key `collection` of a client section, which the group does
+/// not take.
+///
+/// # Errors
+///
+/// [`Error::InvalidFormat`] with a text that names the form `@ID:PATTERN` of
+/// an allow item and a deny item.
+pub(crate) fn refuse_removed_keys(section: &Section<'_, client::Group>) -> Result<()> {
+    if section
+        .keyfile()
+        .get_value(section.header(), "collection")
+        .is_some()
+    {
+        return Err(Error::InvalidFormat(format!(
+            "[{}] holds the removed key 'collection'; an allow item or a deny item \
+             names the refs of a collection as @ID:PATTERN",
+            section.header()
+        )));
     }
+    Ok(())
+}
 
-    /// Refuses the key `collection`, which the group does not take.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidFormat`] with a text that names the form
-    /// `@ID:PATTERN` of an allow item and a deny item.
-    pub(crate) fn refuse_removed_keys(&self) -> Result<()> {
-        if self.keyfile.get_value(self.header, "collection").is_some() {
-            return Err(Error::InvalidFormat(format!(
-                "[{}] holds the removed key 'collection'; an allow item or a deny item \
-                 names the refs of a collection as @ID:PATTERN",
-                self.header
-            )));
-        }
-        Ok(())
-    }
-
+/// The checks of a client section.
+impl SectionCheck for Section<'_, client::Group> {
     /// Checks the section: first the key `collection`, as
-    /// [`refuse_removed_keys`](Section::refuse_removed_keys) does, then a key
-    /// that [`client::Group`] does not list, then the value of each key of
-    /// the group that the section sets, in the order of the definition.
+    /// [`refuse_removed_keys`] does, then a key that [`client::Group`] does
+    /// not list, then the value of each key of the group that the section
+    /// sets, in the order of the definition.
     ///
     /// # Errors
     ///
     /// The first error that the call finds.
-    pub(crate) fn check(&self) -> Result<()> {
-        self.refuse_removed_keys()?;
-        client::check_file(self.keyfile, self.header).map_err(Error::from)
+    fn check(&self) -> Result<()> {
+        refuse_removed_keys(self)?;
+        client::check_file(self.keyfile(), self.header()).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -479,14 +406,18 @@ impl Section<'_, client::Group> {
     /// # Errors
     ///
     /// The errors of a read of the key, and the errors of
-    /// [`allow_unsigned`](Section::allow_unsigned) for `allow-unsigned`.
-    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+    /// [`allow_unsigned`](ClientSectionExt::allow_unsigned) for
+    /// `allow-unsigned`.
+    fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
         let text = if key == <client::AllowUnsigned as Key<client::Group>>::NAME {
             Some(self.allow_unsigned()?.format())
         } else {
-            match client::text_in_effect(self.keyfile, self.header, None, key) {
+            match client::text_in_effect(self.keyfile(), self.header(), None, key) {
                 Some(text) => text?,
-                None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+                None => self
+                    .keyfile()
+                    .get_value(self.header(), key)
+                    .map(str::to_owned),
             }
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
@@ -519,55 +450,54 @@ pub(crate) fn verification_engine(key: &str) -> Option<&str> {
         .or_else(|| rest.strip_suffix("-file"))
 }
 
-/// The reads of a trust section.
-impl Section<'_, trust::Group> {
-    /// Refuses a key of the section that [`trust::Group`] does not list. The
-    /// call names the first such key in the order of the file.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
-    /// header of the section:
-    ///
-    /// - `[HEADER] holds 'KEY', and a trust group sets a commit policy alone`
-    ///   for `gpg-verify-summary` and `sign-verify-summary`.
-    /// - `[HEADER] holds 'KEY', and 'ENGINE' is not ed25519 or spki` for a key
-    ///   `verification-ENGINE-key` or `verification-ENGINE-file`.
-    /// - `[HEADER] holds the unknown key 'KEY'` for each other key.
-    pub(crate) fn refuse_foreign_keys(&self) -> Result<()> {
-        let header = self.header;
-        for key in self.key_names() {
-            if <trust::Group as Group>::KEYS.contains(&key) {
-                continue;
-            }
-            let reason = match key {
-                "gpg-verify-summary" | "sign-verify-summary" => {
-                    "a trust group sets a commit policy alone".to_owned()
-                }
-                _ => match verification_engine(key) {
-                    Some(engine) if !TRUST_ENGINES.contains(&engine) => {
-                        format!("'{engine}' is not ed25519 or spki")
-                    }
-                    _ => {
-                        return Err(Error::InvalidFormat(format!(
-                            "[{header}] holds the unknown key '{key}'"
-                        )));
-                    }
-                },
-            };
-            return Err(Error::InvalidFormat(format!(
-                "[{header}] holds '{key}', and {reason}"
-            )));
+/// Refuses a key of a trust section that [`trust::Group`] does not list.
+/// The call names the first such key in the order of the file.
+///
+/// # Errors
+///
+/// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
+/// header of the section:
+///
+/// - `[HEADER] holds 'KEY', and a trust group sets a commit policy alone`
+///   for `gpg-verify-summary` and `sign-verify-summary`.
+/// - `[HEADER] holds 'KEY', and 'ENGINE' is not ed25519 or spki` for a key
+///   `verification-ENGINE-key` or `verification-ENGINE-file`.
+/// - `[HEADER] holds the unknown key 'KEY'` for each other key.
+pub(crate) fn refuse_foreign_keys(section: &Section<'_, trust::Group>) -> Result<()> {
+    let header = section.header();
+    for key in section.key_names() {
+        if <trust::Group as Group>::KEYS.contains(&key) {
+            continue;
         }
-        Ok(())
+        let reason = match key {
+            "gpg-verify-summary" | "sign-verify-summary" => {
+                "a trust group sets a commit policy alone".to_owned()
+            }
+            _ => match verification_engine(key) {
+                Some(engine) if !TRUST_ENGINES.contains(&engine) => {
+                    format!("'{engine}' is not ed25519 or spki")
+                }
+                _ => {
+                    return Err(Error::InvalidFormat(format!(
+                        "[{header}] holds the unknown key '{key}'"
+                    )));
+                }
+            },
+        };
+        return Err(Error::InvalidFormat(format!(
+            "[{header}] holds '{key}', and {reason}"
+        )));
     }
+    Ok(())
+}
 
+/// The checks of a trust section.
+impl SectionCheck for Section<'_, trust::Group> {
     /// Checks the section: first a key that [`trust::Group`] does not list,
-    /// as [`refuse_foreign_keys`](Section::refuse_foreign_keys) does, then
-    /// the value of each key of the group that the section sets, in the order
-    /// of the definition, then the rules of
-    /// [`check_x509`](Section::check_x509), with the texts of a remote
-    /// section.
+    /// as [`refuse_foreign_keys`] does, then the value of each key of the
+    /// group that the section sets, in the order of the definition, then the
+    /// rules of [`check_x509`](SectionExt::check_x509), with the texts of a
+    /// remote section.
     ///
     /// The call does not refuse [`trust::VerificationSpkiIdentity`] with no
     /// [`trust::VerificationSpkiCaFile`]. The reader of the group refuses it.
@@ -575,9 +505,9 @@ impl Section<'_, trust::Group> {
     /// # Errors
     ///
     /// The first error that the call finds.
-    pub(crate) fn check(&self) -> Result<()> {
-        self.refuse_foreign_keys()?;
-        trust::check_file(self.keyfile, self.header)?;
+    fn check(&self) -> Result<()> {
+        refuse_foreign_keys(self)?;
+        trust::check_file(self.keyfile(), self.header())?;
         self.check_x509()
     }
 
@@ -587,17 +517,20 @@ impl Section<'_, trust::Group> {
     /// # Errors
     ///
     /// The errors of a read of the key.
-    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
-        let text = match trust::text_in_effect(self.keyfile, self.header, None, key) {
+    fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = match trust::text_in_effect(self.keyfile(), self.header(), None, key) {
             Some(text) => text?,
-            None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+            None => self
+                .keyfile()
+                .get_value(self.header(), key)
+                .map(str::to_owned),
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
 }
 
-/// The reads of a key section.
-impl Section<'_, key::Group> {
+/// The checks of a key section.
+impl SectionCheck for Section<'_, key::Group> {
     /// Checks the section: first a key that [`key::Group`] does not list,
     /// then the value of each key of the group that the section sets, in the
     /// order of the definition.
@@ -605,8 +538,8 @@ impl Section<'_, key::Group> {
     /// # Errors
     ///
     /// The first error that the call finds.
-    pub(crate) fn check(&self) -> Result<()> {
-        key::check_file(self.keyfile, self.header).map_err(Error::from)
+    fn check(&self) -> Result<()> {
+        key::check_file(self.keyfile(), self.header()).map_err(Error::from)
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -615,10 +548,13 @@ impl Section<'_, key::Group> {
     /// # Errors
     ///
     /// The errors of a read of the key.
-    pub(crate) fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
-        let text = match key::text_in_effect(self.keyfile, self.header, None, key) {
+    fn text_in_effect(&self, key: &str) -> Result<TextInEffect> {
+        let text = match key::text_in_effect(self.keyfile(), self.header(), None, key) {
             Some(text) => text?,
-            None => self.keyfile.get_value(self.header, key).map(str::to_owned),
+            None => self
+                .keyfile()
+                .get_value(self.header(), key)
+                .map(str::to_owned),
         };
         Ok(text.map_or(TextInEffect::NoKey, TextInEffect::Value))
     }
@@ -665,6 +601,7 @@ impl RepoConfig {
             <K as SingleKey>::Group::NAME,
             Some(&self.overrides),
         )
+        .map_err(Error::from)
     }
 
     /// Returns the value of the key `K` of a single group in `config`, or
@@ -727,12 +664,7 @@ impl RepoConfig {
         let header = section_header::<G>(name);
         self.sources::<G>().find_map(|(keyfile, file)| {
             let header = keyfile.group_name(&header)?;
-            Some(Section {
-                keyfile,
-                header,
-                file,
-                group: PhantomData,
-            })
+            Some(Section::from_parts(keyfile, header, file))
         })
     }
 
@@ -751,12 +683,7 @@ impl RepoConfig {
         self.sources::<G>().flat_map(|(keyfile, file)| {
             keyfile.groups().filter_map(move |header| {
                 section_name::<G>(header)?;
-                Some(Section {
-                    keyfile,
-                    header,
-                    file,
-                    group: PhantomData,
-                })
+                Some(Section::from_parts(keyfile, header, file))
             })
         })
     }
@@ -826,16 +753,8 @@ impl RepoConfig {
     /// # Ok::<(), ostrya::Error>(())
     /// ```
     pub fn refuse_unknown_keys<G: Group>(&self) -> Result<()> {
-        if !G::CLOSED {
-            return Ok(());
-        }
-        if !G::NAMED {
-            return refuse_unknown_keys::<G>(&self.keyfile, G::NAME).map_err(Error::from);
-        }
-        self.keyfile
-            .groups()
-            .filter(|header| section_name::<G>(header).is_some())
-            .try_for_each(|header| refuse_unknown_keys::<G>(&self.keyfile, header))
+        ConfigView::new(&self.keyfile)
+            .refuse_unknown_keys::<G>()
             .map_err(Error::from)
     }
 
@@ -850,15 +769,4 @@ impl RepoConfig {
                 .map(|file| (&file.keyfile, Some(file.name.as_str()))),
         )
     }
-}
-
-/// Returns the output of a read of the key `K` in the group `header` of
-/// `keyfile`, with the overrides `overrides`.
-fn read_in_effect<G: Group, K: Key<G>>(
-    keyfile: &KeyFile,
-    header: &str,
-    overrides: Option<&Overrides>,
-) -> Result<K::Output> {
-    let value = lookup::<G, K>(keyfile, header, overrides)?.map(Lookup::into_value);
-    K::output(value).ok_or_else(|| Error::InvalidFormat(format!("[{header}] has no {}", K::NAME)))
 }

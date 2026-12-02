@@ -26,8 +26,8 @@ use std::sync::Arc;
 use ostrya_core::{Type, Value, base64};
 
 use crate::config::{
-    ConfigPath, DottedOid, Group, Key, KeyPath, Section, SignVerify, X509Identities, io_of, remote,
-    valid_remote_name,
+    ConfigPath, DottedOid, Group, Key, KeyPath, Section, SectionExt as _, SignVerify,
+    X509Identities, io_of, remote, valid_remote_name,
 };
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
@@ -527,13 +527,13 @@ impl PullTrust {
         best_effort: bool,
     ) -> Result<PullTrust> {
         let gpg_commit = switch(verify.gpg, || match section {
-            Some(section) => section.get::<remote::GpgVerify>(),
+            Some(section) => Ok(section.get::<remote::GpgVerify>()?),
             // If an HTTP pull names a remote that the config does not
             // describe, the remote takes the default of a described remote.
             None => Ok(defaults == Defaults::Config),
         })?;
         let sign_commit = engines(verify.sign, || match section {
-            Some(section) => section.get::<remote::SignVerify>(),
+            Some(section) => Ok(section.get::<remote::SignVerify>()?),
             None => Ok(SignVerify::Off),
         })?;
         let (gpg_summary, sign_summary) = summary_switches(section, verify)?;
@@ -892,11 +892,11 @@ fn summary_switches(
     verify: &PullVerify,
 ) -> Result<(bool, SignVerify)> {
     let gpg = switch(verify.gpg_summary, || match section {
-        Some(section) => section.get::<remote::GpgVerifySummary>(),
+        Some(section) => Ok(section.get::<remote::GpgVerifySummary>()?),
         None => Ok(false),
     })?;
     let sign = engines(verify.sign_summary, || match section {
-        Some(section) => section.get::<remote::SignVerifySummary>(),
+        Some(section) => Ok(section.get::<remote::SignVerifySummary>()?),
         None => Ok(SignVerify::Off),
     })?;
     Ok((gpg, sign))
@@ -1570,8 +1570,8 @@ impl KeySource<'_> {
     /// anchor source, or a remote that the configuration does not describe.
     ///
     /// The call refuses the rules of
-    /// [`Section::check_x509`](crate::config::Section::check_x509) before it
-    /// reads a value.
+    /// [`SectionExt::check_x509`](crate::config::SectionExt::check_x509)
+    /// before it reads a value.
     fn x509_source(&self) -> Result<Option<X509Source>> {
         match self {
             KeySource::Remote {
@@ -3180,7 +3180,7 @@ mod tests {
             "[remote \"o\"]\nverification-ed25519-file=keys/o.ed25519\n",
         )
         .unwrap();
-        let section = Section::<remote::Group>::at(&keyfile, "remote \"o\"");
+        let section = Section::<remote::Group>::from_parts(&keyfile, "remote \"o\"", None);
         let source = KeySource::Remote {
             name: "o",
             section: Some(&section),
@@ -3554,7 +3554,11 @@ mod tests {
              verification-ed25519-file=/keys.ed25519\n",
         )
         .unwrap();
-        let section = Section::<crate::config::trust::Group>::at(&keyfile, "ex-ostrya trust \"t\"");
+        let section = Section::<crate::config::trust::Group>::from_parts(
+            &keyfile,
+            "ex-ostrya trust \"t\"",
+            None,
+        );
         assert_eq!(section.name(), "t");
         let source = KeySource::Trust {
             name: "t",

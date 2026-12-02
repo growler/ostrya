@@ -20,6 +20,16 @@ pub mod sealed {
 /// The trait is sealed. The port implements it for its own groups, and a
 /// blanket impl implements it for each type that implements [`UserGroup`].
 /// `config_group!` writes one marker type for each group.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::config::{Group, repo};
+///
+/// assert_eq!(<repo::Group as Group>::NAME, "core");
+/// assert!(!<repo::Group as Group>::NAMED);
+/// assert!(<repo::Group as Group>::KEYS.contains(&"fsync"));
+/// ```
 pub trait Group: sealed::Sealed + 'static {
     /// The group name of a single group, or the first word of the header of
     /// a named group.
@@ -36,9 +46,10 @@ pub trait Group: sealed::Sealed + 'static {
     /// The port enforces the flag for its own groups: `RepoConfig::check`
     /// and the reader of the group, such as `ClientAccess::from_config`,
     /// refuse a key that the group does not list. These calls do not check
-    /// the key list of a group of a library user. A library user checks it
-    /// with `Section::refuse_unknown_keys` or
-    /// `RepoConfig::refuse_unknown_keys`.
+    /// the key list of a group of a library user. A library user checks it with
+    /// [`Section::refuse_unknown_keys`](super::Section::refuse_unknown_keys),
+    /// [`ConfigView::refuse_unknown_keys`](super::ConfigView::refuse_unknown_keys),
+    /// or `RepoConfig::refuse_unknown_keys`.
     const CLOSED: bool;
     /// The key names of the group, in the order of the definition.
     ///
@@ -88,6 +99,29 @@ pub trait Group: sealed::Sealed + 'static {
 /// The check of an impl that a caller writes by hand runs when the compiler
 /// instantiates a call that uses the group. It fails `cargo build`, and
 /// `cargo check` does not run it.
+///
+/// # Examples
+///
+/// A group with the name `ex-debles` compiles:
+///
+/// ```
+/// ostrya_core::config_group! {
+///     pub group debles = "ex-debles" {
+///         Target: Option<String> = "target";
+///     }
+/// }
+/// ```
+///
+/// The port reserves `ex-ostrya` and each name that starts with `ex-ostrya`
+/// and a space:
+///
+/// ```compile_fail,E0080
+/// ostrya_core::config_group! {
+///     pub group server = "ex-ostrya server" {
+///         Target: Option<String> = "target";
+///     }
+/// }
+/// ```
 pub trait UserGroup: 'static {
     /// The value of [`Group::NAME`].
     const NAME: &'static str;
@@ -177,6 +211,49 @@ impl<T: UserGroup> Group for T {
 /// [`Settable`] by a library user changes neither list.
 ///
 /// A read of a section takes a key of the group of the section alone.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::KeyFile;
+/// use ostrya_core::config::{ConfigError, ConfigView};
+///
+/// ostrya_core::config_group! {
+///     pub group a = named "ex-a" {
+///         X: Option<String> = "x";
+///     }
+/// }
+///
+/// let kf = KeyFile::parse("[ex-a \"s\"]\nx=1\n")?;
+/// let view = ConfigView::new(&kf);
+/// let section = view.section::<a::Group>("s").unwrap();
+/// assert_eq!(section.get::<a::X>()?.as_deref(), Some("1"));
+/// # Ok::<(), ConfigError>(())
+/// ```
+///
+/// A read of a key of another group does not compile:
+///
+/// ```compile_fail,E0277
+/// use ostrya_core::KeyFile;
+/// use ostrya_core::config::{ConfigError, ConfigView};
+///
+/// ostrya_core::config_group! {
+///     pub group a = named "ex-a" {
+///         X: Option<String> = "x";
+///     }
+/// }
+/// ostrya_core::config_group! {
+///     pub group b = named "ex-b" {
+///         X: Option<String> = "x";
+///     }
+/// }
+///
+/// let kf = KeyFile::parse("[ex-a \"s\"]\nx=1\n")?;
+/// let view = ConfigView::new(&kf);
+/// let section = view.section::<a::Group>("s").unwrap();
+/// let _ = section.get::<b::X>()?;
+/// # Ok::<(), ConfigError>(())
+/// ```
 pub trait Key<G: Group>: 'static {
     /// The key name.
     const NAME: &'static str;
@@ -199,10 +276,46 @@ pub trait Key<G: Group>: 'static {
 
 /// A key of a single group.
 ///
-/// The trait names the group of the key, so `RepoConfig::get` takes the key
-/// as its one type argument. `config_group!` implements it for each key of a
-/// single group. A key of a named group does not implement it, so a read of
-/// such a key on `RepoConfig` does not compile.
+/// The trait names the group of the key, so
+/// [`ConfigView::get`](super::ConfigView::get) and `RepoConfig::get` take the
+/// key as their one type argument. `config_group!` implements it for each key
+/// of a single group. A key of a named group does not implement it, so a read
+/// of such a key on a [`ConfigView`](super::ConfigView) or a `RepoConfig`
+/// does not compile.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::KeyFile;
+/// use ostrya_core::config::{ConfigError, ConfigView};
+///
+/// ostrya_core::config_group! {
+///     pub group tool = "ex-tool" {
+///         Jobs: u32 = "jobs", default 4;
+///     }
+/// }
+///
+/// let kf = KeyFile::parse("[core]\nrepo_version=1\nmode=bare\n")?;
+/// assert_eq!(ConfigView::new(&kf).get::<tool::Jobs>()?, 4);
+/// # Ok::<(), ConfigError>(())
+/// ```
+///
+/// A read of a key of a named group does not compile:
+///
+/// ```compile_fail,E0277
+/// use ostrya_core::KeyFile;
+/// use ostrya_core::config::{ConfigError, ConfigView};
+///
+/// ostrya_core::config_group! {
+///     pub group tool = named "ex-tool" {
+///         Jobs: u32 = "jobs", default 4;
+///     }
+/// }
+///
+/// let kf = KeyFile::parse("[core]\nrepo_version=1\nmode=bare\n")?;
+/// let _ = ConfigView::new(&kf).get::<tool::Jobs>()?;
+/// # Ok::<(), ConfigError>(())
+/// ```
 pub trait SingleKey: 'static {
     /// The group of the key.
     type Group: Group;
@@ -217,6 +330,24 @@ pub trait SingleKey: 'static {
 /// The word `overridable` of `config_group!` adds this trait and the name of
 /// the key to [`Group::OVERRIDABLE`]. A key that does not implement it takes
 /// no override.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::config::{Overridable, repo};
+///
+/// fn takes<K: Overridable>() {}
+/// takes::<repo::Fsync>();
+/// ```
+///
+/// `[core] mode` takes no override:
+///
+/// ```compile_fail,E0277
+/// use ostrya_core::config::{Overridable, repo};
+///
+/// fn takes<K: Overridable>() {}
+/// takes::<repo::Mode>();
+/// ```
 pub trait Overridable: SingleKey {}
 
 /// A key of a single group that a create can write into a new `config`.
@@ -231,6 +362,39 @@ pub trait Overridable: SingleKey {}
 ///
 /// A key of a library user without the word `fixed` implements the trait.
 /// The word `fixed` removes the trait.
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::config::{Settable, repo};
+///
+/// fn takes<K: Settable>() {}
+/// takes::<repo::Locking>();
+/// ```
+///
+/// `[core] mode` is not settable:
+///
+/// ```compile_fail,E0277
+/// use ostrya_core::config::{Settable, repo};
+///
+/// fn takes<K: Settable>() {}
+/// takes::<repo::Mode>();
+/// ```
+///
+/// The word `fixed` removes the trait:
+///
+/// ```compile_fail,E0277
+/// use ostrya_core::config::Settable;
+///
+/// ostrya_core::config_group! {
+///     pub group tool = "ex-tool" {
+///         Strict: bool = "strict", default false, fixed;
+///     }
+/// }
+///
+/// fn takes<K: Settable>() {}
+/// takes::<tool::Strict>();
+/// ```
 pub trait Settable: SingleKey {}
 
 /// The value type of the key `K` of a single group.

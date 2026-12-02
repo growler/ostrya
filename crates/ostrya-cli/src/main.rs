@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use ostrya::config::{Section, TextInEffect, remote, repo};
+use ostrya::config::{RemoteSectionExt as _, Section, TextInEffect, remote, repo};
 #[cfg(feature = "gpg")]
 use ostrya::gpg::MAX_KEYRING;
 use ostrya::sign::X509Check;

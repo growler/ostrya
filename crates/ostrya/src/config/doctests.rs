@@ -1,9 +1,9 @@
-//! The examples of the traits of a group and of a key, and of the macro
-//! `config_group!`.
+//! The examples of the traits of a group and of a key, of the macro
+//! `config_group!`, and of `Section`.
 //!
-//! The traits and the macro are in `ostrya-core`. These examples use
-//! `RepoConfig` and the groups of this crate, so rustdoc runs them from this
-//! module.
+//! The traits, the macro, and `Section` are in `ostrya-core`. These examples
+//! use `RepoConfig` and the groups of this crate, so rustdoc runs them from
+//! this module.
 
 /// The examples of `Group`.
 ///
@@ -264,3 +264,26 @@ struct SettableExamples;
 /// # Ok::<(), ostrya::Error>(())
 /// ```
 struct ConfigGroupExamples;
+
+/// The examples of `Section`.
+///
+/// ```
+/// use ostrya::config::RepoConfig;
+///
+/// ostrya::config_group! {
+///     pub group image = named "ex-image", closed {
+///         Arch: Option<String> = "arch";
+///     }
+/// }
+///
+/// let cfg = RepoConfig::parse(
+///     "[core]\nrepo_version=1\nmode=bare\n[ex-image \"base\"]\narch=x86\nzzz=1\n",
+/// )?;
+/// let base = cfg.section::<image::Group>("base").unwrap();
+/// assert_eq!(
+///     base.refuse_unknown_keys().unwrap_err().to_string(),
+///     "invalid format: [ex-image \"base\"] holds the unknown key 'zzz'"
+/// );
+/// # Ok::<(), ostrya::Error>(())
+/// ```
+struct SectionExamples;

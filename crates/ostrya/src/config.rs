@@ -40,6 +40,11 @@
 //!   a section. [`Lookup`] gives a value and its source. A section of
 //!   [`remote::Group`] comes from `config` or from a `.conf` file of the
 //!   remotes directory.
+//! - [`RemoteSectionExt`] and [`ClientSectionExt`] give the reads of a
+//!   remote section and of a client section that the key types do not give
+//!   alone. A caller imports the trait to call its method.
+//! - [`ConfigView`] reads the keys of a key file through the key types, with
+//!   no override and no remotes directory.
 //! - [`ConfigEdit`] and [`SectionMut`] edit the document of `config` through
 //!   the key types.
 //! - [`RemoteSource`] names the file that holds a remote.
@@ -152,19 +157,17 @@ use crate::repo_fs::{FsError, Publish, Reason, RootFile};
 
 #[cfg(doctest)]
 mod doctests;
-mod edit;
 mod section;
 mod value;
 
 #[doc(no_inline)]
 pub use crate::config_group;
-pub use edit::{ConfigEdit, SectionMut};
 #[doc(no_inline)]
 pub use ostrya_core::config::{
-    CollectionIdList, CollectionIdValue, ConfigPath, DottedOid, FreeSpacePercent, GroupRef,
-    KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath, PositiveInt, RemotesConfigPath,
-    SignVerify, SigningKeyType, SizeSpec, SizeUnit, Tristate, UploadStreams, X509Identities,
-    ex_integrity, repo,
+    CollectionIdList, CollectionIdValue, ConfigEdit, ConfigPath, ConfigView, DottedOid,
+    FreeSpacePercent, GroupRef, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
+    PositiveInt, RemoteSource, RemotesConfigPath, Section, SectionMut, SignVerify, SigningKeyType,
+    SizeSpec, SizeUnit, Tristate, UploadStreams, X509Identities, ex_integrity, repo,
 };
 pub use ostrya_core::config::{
     ConfigError, Group, Key, Lookup, Overridable, Settable, SingleKey, UserGroup, Value,
@@ -175,8 +178,11 @@ pub(crate) use ostrya_core::config::{
     Entry, OutputOf, Overrides, ValueOf, find_entry, lists, put_entry, put_settable,
     refuse_unknown_keys, section_name, str_eq,
 };
-pub use section::Section;
-pub(crate) use section::{SPKI_X509_KEYS, TRUST_ENGINES, verification_engine};
+pub use section::{ClientSectionExt, RemoteSectionExt};
+pub(crate) use section::{
+    SPKI_X509_KEYS, SectionCheck, SectionExt, TRUST_ENGINES, refuse_foreign_keys,
+    refuse_removed_keys, verification_engine,
+};
 pub use value::{
     AllowItems, AuthItems, DenyItems, HeaderName, TrustGroupName, TrustRef, TrustedNets,
 };
@@ -374,7 +380,7 @@ ostrya_core::__config_group! {
     /// # Examples
     ///
     /// ```
-    /// use ostrya::config::{RepoConfig, client};
+    /// use ostrya::config::{ClientSectionExt, RepoConfig, client};
     ///
     /// let cfg = RepoConfig::parse(
     ///     "[core]\nrepo_version=1\nmode=archive-z2\n\
@@ -426,8 +432,8 @@ ostrya_core::__config_group! {
         /// `true` if the server accepts a new commit with no signature.
         ///
         /// The key has no default value of its own.
-        /// [`Section::allow_unsigned`] gives the value in effect: `true`
-        /// without [`Verify`], and `false` with it. A read gives
+        /// [`ClientSectionExt::allow_unsigned`] gives the value in effect:
+        /// `true` without [`Verify`], and `false` with it. A read gives
         /// [`Error::Core`] if the value is not a boolean.
         AllowUnsigned: Option<bool> = "allow-unsigned";
         /// The key groups that sign the new commits of a push and the server
@@ -747,9 +753,9 @@ ostrya_core::__config_group! {
         /// key is an ostrya extension.
         ///
         /// The key has no default.
-        /// [`Section::mirrored_collection_ids`] gives an empty list for an
-        /// absent key, and also refuses an id that is the [`CollectionId`] of
-        /// the section. A read gives [`Error::InvalidFormat`] if the list
+        /// [`RemoteSectionExt::mirrored_collection_ids`] gives an empty list for
+        /// an absent key, and also refuses an id that is the [`CollectionId`]
+        /// of the section. A read gives [`Error::InvalidFormat`] if the list
         /// holds no id or holds an id that fails the collection-id rule, and
         /// [`Error::Core`] if the value holds a malformed escape sequence.
         MirroredCollectionIds: Option<CollectionIdList> = "mirrored-collection-ids";
@@ -1173,8 +1179,8 @@ ostrya_core::__config_group! {
 ///   [`fsverity`](RepoConfig::fsverity) gives the value in effect of
 ///   `fsverity`, with its default from `composefs`.
 /// - `[remote "<name>"]`: the keys of [`remote`], one section for each
-///   remote. [`Section::mirrored_collection_ids`] also refuses an id that is
-///   the `collection-id` of the remote.
+///   remote. [`RemoteSectionExt::mirrored_collection_ids`] also refuses an
+///   id that is the `collection-id` of the remote.
 /// - `[ex-ostrya]`: the keys of [`ex_ostrya`], which are ostrya extensions.
 ///   [`gc_weak_references`](RepoConfig::gc_weak_references) also refuses a
 ///   list with no positive entry.
@@ -1206,8 +1212,8 @@ ostrya_core::__config_group! {
 /// [`check`](RepoConfig::check) parses the value of each key of the port
 /// that the file sets, in one call. It also applies the rules of
 /// [`gc_weak_references`](RepoConfig::gc_weak_references) and of
-/// [`Section::mirrored_collection_ids`], and refuses an unknown key of
-/// `[ex-ostrya server]` and of each `[ex-ostrya client "NAME"]`,
+/// [`RemoteSectionExt::mirrored_collection_ids`], and refuses an unknown key
+/// of `[ex-ostrya server]` and of each `[ex-ostrya client "NAME"]`,
 /// `[ex-ostrya trust "NAME"]`, and `[ex-ostrya key "NAME"]` group.
 #[derive(Debug, Clone)]
 pub struct RepoConfig {
@@ -1227,16 +1233,6 @@ pub struct RepoConfig {
 pub(crate) struct RemoteFile {
     pub(crate) name: String,
     pub(crate) keyfile: KeyFile,
-}
-
-/// The file that holds a remote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RemoteSource<'a> {
-    /// The `config` file of the repository.
-    Config,
-    /// A `.conf` file of the remotes directory, by its name in that
-    /// directory, for example `origin.conf`.
-    File(&'a str),
 }
 
 /// The source of a path that a key or a caller names. The source sets the
@@ -1542,8 +1538,8 @@ impl RepoConfig {
     /// 3. Each section of [`sections`](RepoConfig::sections) of
     ///    [`remote::Group`], in that order: each key of [`remote`] that the
     ///    section sets, then the rule of
-    ///    [`Section::mirrored_collection_ids`]. The sections include the
-    ///    remotes of the `.conf` files of the remotes directory that the
+    ///    [`RemoteSectionExt::mirrored_collection_ids`]. The sections include
+    ///    the remotes of the `.conf` files of the remotes directory that the
     ///    config holds. A config of [`from_keyfile`](RepoConfig::from_keyfile)
     ///    or [`parse`](RepoConfig::parse) holds no `.conf` file, so the call
     ///    then checks the remote groups of the document alone.
@@ -1635,8 +1631,8 @@ impl RepoConfig {
     ///   integer, or that holds a malformed escape sequence, and
     ///   [`Error::InvalidFormat`] for each other value.
     /// - The errors of [`gc_weak_references`](RepoConfig::gc_weak_references)
-    ///   and of [`Section::mirrored_collection_ids`] for a list that breaks
-    ///   the rule of the key.
+    ///   and of [`RemoteSectionExt::mirrored_collection_ids`] for a list that
+    ///   breaks the rule of the key.
     ///
     /// # Examples
     ///
@@ -1703,14 +1699,14 @@ impl RepoConfig {
     ///   [`section`](RepoConfig::section) gives, so it also reads the `.conf`
     ///   files of the remotes directory that the config holds. A name with no
     ///   section gives [`TextInEffect::NoGroup`]. `mirrored-collection-ids`
-    ///   gives the value of [`Section::mirrored_collection_ids`], and
+    ///   gives the value of [`RemoteSectionExt::mirrored_collection_ids`], and
     ///   [`TextInEffect::NoKey`] if the section does not set it.
     /// - A group `ex-ostrya client "NAME"` reads the section that
     ///   [`section`](RepoConfig::section) gives. A name with no section gives
     ///   [`TextInEffect::NoGroup`]: an empty name, a name that holds `"`, and
     ///   the name of the implicit client group of
     ///   [`ClientAccess::from_config`]. `allow-unsigned` gives the
-    ///   value of [`Section::allow_unsigned`].
+    ///   value of [`ClientSectionExt::allow_unsigned`].
     /// - A group `ex-ostrya trust "NAME"` or `ex-ostrya key "NAME"` reads the
     ///   section that [`section`](RepoConfig::section) gives. A name with no
     ///   section gives [`TextInEffect::NoGroup`], also an empty name and a
@@ -2370,7 +2366,7 @@ pub(crate) mod tests {
 
         let err = read("apps/**;r*:x").unwrap_err();
         assert!(
-            matches!(&err, Error::InvalidFormat(m)
+            matches!(&err, ConfigError::InvalidFormat(m)
                 if m.contains("[remote \"origin\"] push-branches")
                     && m.contains("malformed receive pattern")),
             "{err}"
@@ -2409,7 +2405,7 @@ pub(crate) mod tests {
 
         let err = read("apps/**;r*:x").unwrap_err();
         assert!(
-            matches!(&err, Error::InvalidFormat(m)
+            matches!(&err, ConfigError::InvalidFormat(m)
                 if m.contains("[remote \"origin\"] pull-branches")
                     && m.contains("malformed receive pattern")),
             "{err}"
@@ -3304,7 +3300,7 @@ pub(crate) mod tests {
         assert_eq!(read_located(&caller, Some(&repo)).0, "in-repo");
         let parent = repo.config().section::<remote::Group>("p").unwrap();
         for result in [
-            parent.get::<remote::TlsCaPath>(),
+            parent.get::<remote::TlsCaPath>().map_err(Error::from),
             parent.key_path::<remote::TlsCaPath>().map(|_| None),
         ] {
             assert!(
@@ -4461,59 +4457,6 @@ mod typed_key_tests {
         let mut edit = ConfigEdit::new(&mut kf);
         edit.keyfile_mut().set_value("core", "other", "1").unwrap();
         assert_eq!(kf.get_value("core", "other"), Some("1"));
-    }
-
-    #[test]
-    fn config_edit_writes_sections() {
-        let mut kf = KeyFile::parse(BASE).unwrap();
-        let mut edit = ConfigEdit::new(&mut kf);
-        let mut section = edit.section_mut::<test_named::Group>("n").unwrap();
-        assert_eq!(section.name(), "n");
-        section.set::<test_named::Arch>("amd64".to_owned()).unwrap();
-        section
-            .set::<test_named::Next>(GroupRef::new("m").unwrap())
-            .unwrap();
-        assert!(section.remove::<test_named::Next>());
-        assert!(!section.remove::<test_named::Next>());
-        assert!(edit.section_mut::<test_named::Group>("unused").is_ok());
-        for bad in ["", "a]b", "a[b", "a\"b", "a\nb"] {
-            assert!(
-                matches!(
-                    edit.section_mut::<test_named::Group>(bad),
-                    Err(Error::InvalidInput(_))
-                ),
-                "{bad:?}"
-            );
-        }
-        assert_eq!(
-            kf.to_string(),
-            "[core]\nrepo_version=1\nmode=bare\n\n[ex-test n \"n\"]\narch=amd64\n"
-        );
-        let mut edit = ConfigEdit::new(&mut kf);
-        assert!(edit.remove_section::<test_named::Group>("n"));
-        assert!(!edit.remove_section::<test_named::Group>("n"));
-        assert_eq!(kf.to_string(), BASE);
-    }
-
-    #[test]
-    fn config_edit_escapes_a_value_and_refuses_a_quote_in_a_section_name() {
-        let mut kf = KeyFile::parse(BASE).unwrap();
-        let before = kf.clone();
-        let mut edit = ConfigEdit::new(&mut kf);
-        let mut section = edit.section_mut::<test_named::Group>("n").unwrap();
-        // `format` of a `String` escapes a line break, so a value with one
-        // is written.
-        section.set::<test_named::Arch>("a\nb".to_owned()).unwrap();
-        assert_eq!(kf.get_value("ex-test n \"n\"", "arch"), Some("a\\nb"));
-        let mut kf = before.clone();
-        let mut edit = ConfigEdit::new(&mut kf);
-        let err = edit.section_mut::<test_named::Group>("x\"y").err().unwrap();
-        assert_eq!(
-            err.to_string(),
-            "invalid input: the section name \"x\\\"y\" of a [ex-test n \"NAME\"] group holds \
-             '[', ']', '\"', or a line break"
-        );
-        assert_eq!(kf.to_string(), before.to_string());
     }
 
     #[test]

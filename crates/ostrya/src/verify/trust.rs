@@ -10,8 +10,8 @@
 //! name of a group that its caller gives, and builds the keys of the group.
 
 use crate::config::{
-    RepoConfig, SPKI_X509_KEYS, Section, SignVerify, TRUST_ENGINES, remote, trust,
-    verification_engine,
+    RepoConfig, SPKI_X509_KEYS, Section, SectionExt as _, SignVerify, TRUST_ENGINES,
+    refuse_foreign_keys, remote, trust, verification_engine,
 };
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
@@ -537,7 +537,7 @@ fn void_commit_key(section: &Section<'_, remote::Group>) -> Result<Option<VoidKe
 /// and `verification-spki-identity` needs `verification-spki-ca-file`,
 /// because a trust group reads no anchor of the system key store.
 pub(crate) fn check_trust(section: &Section<'_, trust::Group>) -> Result<()> {
-    section.refuse_foreign_keys()?;
+    refuse_foreign_keys(section)?;
     let group = section.header();
     // After the check of the key names, each verification key names an
     // engine of a trust group.
@@ -816,7 +816,7 @@ pub(crate) mod tests {
         let policy = ostrya_rt::block_on(trust_group_policy(
             &repo,
             "t",
-            &Section::at(&keyfile, group),
+            &Section::from_parts(&keyfile, group, None),
             true,
             true,
             false,
@@ -859,7 +859,7 @@ pub(crate) mod tests {
         let Err(err) = ostrya_rt::block_on(trust_group_policy(
             &repo,
             "t",
-            &Section::at(&keyfile, group),
+            &Section::from_parts(&keyfile, group, None),
             true,
             true,
             false,
@@ -891,7 +891,7 @@ pub(crate) mod tests {
             ostrya_rt::block_on(trust_group_policy(
                 &repo,
                 "t",
-                &Section::at(&keyfile, group),
+                &Section::from_parts(&keyfile, group, None),
                 gpg_on,
                 sign_on,
                 false,
@@ -1012,11 +1012,18 @@ pub(crate) mod tests {
             ))
             .unwrap();
             ostrya_rt::block_on(async {
-                trust_group_policy(&repo, "t", &Section::at(&keyfile, group), true, true, false)
-                    .await
-                    .unwrap()
-                    .check("commit", PAYLOAD, Some(&signed), &CrlScope::default())
-                    .await
+                trust_group_policy(
+                    &repo,
+                    "t",
+                    &Section::from_parts(&keyfile, group, None),
+                    true,
+                    true,
+                    false,
+                )
+                .await
+                .unwrap()
+                .check("commit", PAYLOAD, Some(&signed), &CrlScope::default())
+                .await
             })
         };
         check("own.gpg").expect("the keyring of the group holds the key");
@@ -1413,13 +1420,13 @@ pub(crate) mod tests {
     /// `keys`.
     fn check_group(keys: &str) -> Result<()> {
         let keyfile = KeyFile::parse(&format!("[{GROUP_T}]\n{keys}")).unwrap();
-        check_trust(&Section::at(&keyfile, GROUP_T))
+        check_trust(&Section::from_parts(&keyfile, GROUP_T, None))
     }
 
     /// Returns the switches of the trust group `t` whose keys are `keys`.
     fn switches_of(keys: &str) -> (bool, SignVerify) {
         let keyfile = KeyFile::parse(&format!("[{GROUP_T}]\n{keys}")).unwrap();
-        trust_group_switches(&Section::at(&keyfile, GROUP_T)).unwrap()
+        trust_group_switches(&Section::from_parts(&keyfile, GROUP_T, None)).unwrap()
     }
 
     /// The check of a trust group gives each refusal with its text and its
@@ -1525,7 +1532,7 @@ pub(crate) mod tests {
             "[{group}]\nsign-verify=ed25519\nverification-ed25519-file=../k.ed25519\n"
         ))
         .unwrap();
-        let err = check_trust(&Section::at(&keyfile, group)).unwrap_err();
+        let err = check_trust(&Section::from_parts(&keyfile, group, None)).unwrap_err();
         assert!(
             matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] \
                 verification-ed25519-file ../k.ed25519 has a `..` component, which a relative \
@@ -2026,7 +2033,7 @@ pub(crate) mod tests {
         let scratch = Scratch::new("group-x509-admission");
         let repo = scratch.repo();
         let keyfile = x509_group();
-        let section = Section::at(&keyfile, GROUP_T);
+        let section = Section::from_parts(&keyfile, GROUP_T, None);
         check_trust(&section).unwrap();
         let policy =
             ostrya_rt::block_on(trust_group_policy(&repo, "t", &section, true, true, false))
@@ -2061,7 +2068,7 @@ pub(crate) mod tests {
         let scratch = Scratch::new("group-x509-existing");
         let repo = scratch.repo();
         let keyfile = x509_group();
-        let section = Section::at(&keyfile, GROUP_T);
+        let section = Section::from_parts(&keyfile, GROUP_T, None);
         let sign = SignVerify::Engines(vec!["spki".to_owned()]);
         let policy = ostrya_rt::block_on(trust_group_build(
             &repo,

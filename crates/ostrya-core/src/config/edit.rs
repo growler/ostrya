@@ -2,11 +2,8 @@
 
 use std::marker::PhantomData;
 
-use ostrya_core::KeyFile;
-use ostrya_core::config::section_header;
-
-use super::{Group, Key, SingleKey, Value, ValueOf, lists};
-use crate::error::{Error, Result};
+use super::{ConfigError, Group, Key, SingleKey, Value, ValueOf, lists, section_header};
+use crate::KeyFile;
 
 /// An edit of the document of `config`.
 ///
@@ -15,15 +12,29 @@ use crate::error::{Error, Result};
 /// their order and their text. A write takes each key of a single group,
 /// also a key that is not [`Settable`](super::Settable).
 ///
-/// [`UpdateGuard::edit_config`](crate::UpdateGuard::edit_config) gives an
-/// edit of the document of `config`, and writes the edited document.
+/// [`ConfigEdit::new`] gives an edit of a key file. In the `ostrya` crate,
+/// `UpdateGuard::edit_config` gives an edit of the document of `config`,
+/// and writes the edited document.
 pub struct ConfigEdit<'a> {
     keyfile: &'a mut KeyFile,
 }
 
 impl<'a> ConfigEdit<'a> {
     /// Returns an edit of `keyfile`.
-    pub(crate) fn new(keyfile: &'a mut KeyFile) -> ConfigEdit<'a> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ostrya_core::KeyFile;
+    /// use ostrya_core::config::{ConfigEdit, ConfigError, ConfigView, repo};
+    ///
+    /// let mut kf = KeyFile::parse("[core]\nrepo_version=1\nmode=bare\n")?;
+    /// ConfigEdit::new(&mut kf).set::<repo::Fsync>(false)?;
+    /// assert_eq!(kf.get_value("core", "fsync"), Some("false"));
+    /// assert!(!ConfigView::new(&kf).get::<repo::Fsync>()?);
+    /// # Ok::<(), ConfigError>(())
+    /// ```
+    pub fn new(keyfile: &'a mut KeyFile) -> ConfigEdit<'a> {
         ConfigEdit { keyfile }
     }
 
@@ -36,9 +47,10 @@ impl<'a> ConfigEdit<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Core`] if the text of the value cannot be in a key file, for
-    /// example a text with a line break. The document then does not change.
-    pub fn set<K>(&mut self, value: ValueOf<K>) -> Result<()>
+    /// [`ConfigError::Core`] if the text of the value cannot be in a key
+    /// file, for example a text with a line break. The document then does not
+    /// change.
+    pub fn set<K>(&mut self, value: ValueOf<K>) -> Result<(), ConfigError>
     where
         K: SingleKey + Key<<K as SingleKey>::Group>,
     {
@@ -65,19 +77,19 @@ impl<'a> ConfigEdit<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidInput`] if `name` is empty, or holds `[`, `]`, `"`,
-    /// or a line break. A key file cannot hold such a group header, and a
-    /// read of a section does not take such a name.
-    pub fn section_mut<G: Group>(&mut self, name: &str) -> Result<SectionMut<'_, G>> {
+    /// [`ConfigError::InvalidInput`] if `name` is empty, or holds `[`, `]`,
+    /// `"`, or a line break. A key file cannot hold such a group header, and
+    /// a read of a section does not take such a name.
+    pub fn section_mut<G: Group>(&mut self, name: &str) -> Result<SectionMut<'_, G>, ConfigError> {
         const { assert!(G::NAMED, "a single group has no section") };
         if name.is_empty() {
-            return Err(Error::InvalidInput(format!(
+            return Err(ConfigError::InvalidInput(format!(
                 "the section name of a [{} \"NAME\"] group is empty",
                 G::NAME
             )));
         }
         if name.contains(['[', ']', '"', '\n', '\r']) {
-            return Err(Error::InvalidInput(format!(
+            return Err(ConfigError::InvalidInput(format!(
                 "the section name {name:?} of a [{} \"NAME\"] group holds '[', ']', '\"', or a \
                  line break",
                 G::NAME
@@ -127,9 +139,10 @@ impl<G: Group> SectionMut<'_, G> {
     ///
     /// # Errors
     ///
-    /// [`Error::Core`] if the text of the value cannot be in a key file, for
-    /// example a text with a line break. The document then does not change.
-    pub fn set<K: Key<G>>(&mut self, value: K::Value) -> Result<()> {
+    /// [`ConfigError::Core`] if the text of the value cannot be in a key
+    /// file, for example a text with a line break. The document then does not
+    /// change.
+    pub fn set<K: Key<G>>(&mut self, value: K::Value) -> Result<(), ConfigError> {
         set_key::<G, K>(self.keyfile, &self.header, value)
     }
 
@@ -145,7 +158,7 @@ fn set_key<G: Group, K: Key<G>>(
     keyfile: &mut KeyFile,
     header: &str,
     value: K::Value,
-) -> Result<()> {
+) -> Result<(), ConfigError> {
     const {
         assert!(
             lists(G::KEYS, K::NAME),
@@ -165,4 +178,64 @@ fn remove_key<G: Group, K: Key<G>>(keyfile: &mut KeyFile, header: &str) -> bool 
         )
     };
     keyfile.remove_key(header, K::NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::GroupRef;
+    use crate::config::test_groups::{BASE, test_named};
+
+    #[test]
+    fn config_edit_writes_sections() {
+        let mut kf = KeyFile::parse(BASE).unwrap();
+        let mut edit = ConfigEdit::new(&mut kf);
+        let mut section = edit.section_mut::<test_named::Group>("n").unwrap();
+        assert_eq!(section.name(), "n");
+        section.set::<test_named::Arch>("amd64".to_owned()).unwrap();
+        section
+            .set::<test_named::Next>(GroupRef::new("m").unwrap())
+            .unwrap();
+        assert!(section.remove::<test_named::Next>());
+        assert!(!section.remove::<test_named::Next>());
+        assert!(edit.section_mut::<test_named::Group>("unused").is_ok());
+        for bad in ["", "a]b", "a[b", "a\"b", "a\nb"] {
+            assert!(
+                matches!(
+                    edit.section_mut::<test_named::Group>(bad),
+                    Err(ConfigError::InvalidInput(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            kf.to_string(),
+            "[core]\nrepo_version=1\nmode=bare\n\n[ex-test n \"n\"]\narch=amd64\n"
+        );
+        let mut edit = ConfigEdit::new(&mut kf);
+        assert!(edit.remove_section::<test_named::Group>("n"));
+        assert!(!edit.remove_section::<test_named::Group>("n"));
+        assert_eq!(kf.to_string(), BASE);
+    }
+
+    #[test]
+    fn config_edit_escapes_a_value_and_refuses_a_quote_in_a_section_name() {
+        let mut kf = KeyFile::parse(BASE).unwrap();
+        let before = kf.clone();
+        let mut edit = ConfigEdit::new(&mut kf);
+        let mut section = edit.section_mut::<test_named::Group>("n").unwrap();
+        // `format` of a `String` escapes a line break, so a value with one
+        // is written.
+        section.set::<test_named::Arch>("a\nb".to_owned()).unwrap();
+        assert_eq!(kf.get_value("ex-test n \"n\"", "arch"), Some("a\\nb"));
+        let mut kf = before.clone();
+        let mut edit = ConfigEdit::new(&mut kf);
+        let err = edit.section_mut::<test_named::Group>("x\"y").err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "invalid input: the section name \"x\\\"y\" of a [ex-test n \"NAME\"] group holds \
+             '[', ']', '\"', or a line break"
+        );
+        assert_eq!(kf.to_string(), before.to_string());
+    }
 }

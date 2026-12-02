@@ -108,6 +108,26 @@ pub fn lookup_text<G: Group, K: Key<G>>(
     Ok(lookup::<G, K>(keyfile, header, overrides)?.map(|found| found.into_value().format()))
 }
 
+/// Returns the output of a read of the key `K` in the group `header` of
+/// `keyfile`, with the overrides `overrides`: the value that [`lookup`]
+/// gives, made into [`Key::Output`].
+///
+/// # Errors
+///
+/// - The errors of [`lookup`].
+/// - [`ConfigError::InvalidFormat`] with the text `[HEADER] has no KEY` if
+///   the key is required and no source gives a value.
+#[doc(hidden)]
+pub fn read_in_effect<G: Group, K: Key<G>>(
+    keyfile: &KeyFile,
+    header: &str,
+    overrides: Option<&Overrides>,
+) -> Result<K::Output, ConfigError> {
+    let value = lookup::<G, K>(keyfile, header, overrides)?.map(Lookup::into_value);
+    K::output(value)
+        .ok_or_else(|| ConfigError::InvalidFormat(format!("[{header}] has no {}", K::NAME)))
+}
+
 /// Parses `raw`, the text of an override of the key `K` in the group
 /// `header`, with the value type of `K`.
 fn parse_text<G: Group, K: Key<G>>(header: &str, raw: &str) -> Result<K::Value, ConfigError> {

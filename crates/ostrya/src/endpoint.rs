@@ -64,7 +64,7 @@ use std::time::Duration;
 
 use ostrya_core::config::relative_with_parent;
 
-use crate::config::{self, ConfigPath, Key, KeyPath, RepoConfig, Section, io_of};
+use crate::config::{self, ConfigPath, Key, KeyPath, RepoConfig, Section, SectionExt as _, io_of};
 use crate::error::{Error, Result};
 #[cfg(feature = "push")]
 use crate::fetch::{BasicAuth, BearerToken};
@@ -981,16 +981,16 @@ fn s3_settings(
     use remote::s3::{Addressing, Settings};
 
     let region = or_key(o.s3_region.take(), section, |s| {
-        s.get::<config::remote::S3Region>()
+        Ok(s.get::<config::remote::S3Region>()?)
     })?;
     let endpoint = or_key(o.s3_endpoint.take(), section, |s| {
-        s.get::<config::remote::S3Endpoint>()
+        Ok(s.get::<config::remote::S3Endpoint>()?)
     })?;
     let addressing = or_key(o.s3_addressing.take(), section, |s| {
-        s.get::<config::remote::S3Addressing>()
+        Ok(s.get::<config::remote::S3Addressing>()?)
     })?;
     let profile = or_key(o.s3_profile.take(), section, |s| {
-        s.get::<config::remote::S3Profile>()
+        Ok(s.get::<config::remote::S3Profile>()?)
     })?;
     let addressing = match addressing {
         Some(name) => Some(Addressing::from_name(&name).ok_or_else(|| {

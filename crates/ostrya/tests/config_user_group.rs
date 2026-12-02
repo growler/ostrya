@@ -6,7 +6,9 @@
 mod common;
 
 use common::TmpDir;
-use ostrya::config::{Group, Lookup, Overridable, RepoConfig, Settable, Value, ValueError};
+use ostrya::config::{
+    ConfigError, Group, Lookup, Overridable, RepoConfig, Settable, Value, ValueError,
+};
 use ostrya::{CreateOptions, Error, OpenOptions, Repo, RepoMode};
 use ostrya_rt::block_on;
 
@@ -210,7 +212,7 @@ fn the_closed_check_of_a_user_group_refuses_an_unknown_key() {
     base.refuse_unknown_keys().unwrap();
     let extra = cfg.section::<image::Group>("extra").unwrap();
     let err = extra.refuse_unknown_keys().unwrap_err();
-    assert!(matches!(err, Error::InvalidFormat(_)), "{err}");
+    assert!(matches!(err, ConfigError::InvalidFormat(_)), "{err}");
     assert_eq!(
         err.to_string(),
         "invalid format: [ex-debles image \"extra\"] holds the unknown key 'size'"

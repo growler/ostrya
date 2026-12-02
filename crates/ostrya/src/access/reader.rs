@@ -11,7 +11,10 @@ use ostrya_core::{Checksum, RefPattern};
 use super::item::AuthItem;
 use super::rights::{AccessModes, AccessRules, AllowItem, NamespaceRules};
 use super::{ClientAccess, ClientGroup, ServerFile, ServerSettings, SummaryFiles};
-use crate::config::{Key, PemPath, RepoConfig, Section, client, refuse_unknown_keys, server};
+use crate::config::{
+    Key, PemPath, RepoConfig, Section, SectionExt as _, client, refuse_removed_keys,
+    refuse_unknown_keys, server,
+};
 use crate::error::{Error, Result};
 use crate::summary::summary_stem;
 
@@ -82,7 +85,7 @@ pub(super) fn read(config: &RepoConfig) -> Result<ClientAccess> {
     };
     let mut groups = Vec::with_capacity(clients.len());
     for (name, group) in clients {
-        let section = Section::<client::Group>::at(keyfile, group);
+        let section = Section::<client::Group>::from_parts(keyfile, group, None);
         groups.push(parse_client(&section, name, group, &names, own_id)?);
     }
     if groups.is_empty() {
@@ -172,7 +175,7 @@ fn parse_client(
     names: &Names<'_>,
     own_id: Option<&str>,
 ) -> Result<ClientGroup> {
-    section.refuse_removed_keys()?;
+    refuse_removed_keys(section)?;
     section.refuse_unknown_keys()?;
 
     let auth = section

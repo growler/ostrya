@@ -35,7 +35,9 @@ use ostrya_core::config::relative_with_parent;
 use ostrya_sign::{gpg_keyring_keys, gpg_merge_keyring, gpg_offered_keys};
 use rustix::fs::FileType;
 
-use crate::config::{KeyPath, io_of, remote, remote_keyring_name, repo, valid_remote_name};
+use crate::config::{
+    KeyPath, SectionExt as _, io_of, remote, remote_keyring_name, repo, valid_remote_name,
+};
 use crate::error::{Error, Result};
 use crate::remotes_dir;
 use crate::repo::{RemotesDir, Repo};

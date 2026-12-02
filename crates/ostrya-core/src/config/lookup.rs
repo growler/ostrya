@@ -13,9 +13,10 @@
 ///
 /// `OpenOptions::force`, `OpenOptions::fallback`, and
 /// `CreateOptions::fallback` set the overrides of a handle. The reads of
-/// `RepoConfig` apply them. A `Section` and a `RepoConfig` with no handle,
-/// such as the result of `RepoConfig::parse`, have no override, so their
-/// reads give [`File`](Lookup::File) or [`Default`](Lookup::Default).
+/// `RepoConfig` apply them. A [`ConfigView`](super::ConfigView), a
+/// [`Section`](super::Section), and a `RepoConfig` with no handle, such as
+/// the result of `RepoConfig::parse`, have no override, so their reads give
+/// [`File`](Lookup::File) or [`Default`](Lookup::Default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lookup<V> {
     /// The value comes from an override of the handle that wins over the

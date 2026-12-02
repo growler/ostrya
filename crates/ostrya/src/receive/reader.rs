@@ -40,13 +40,13 @@ pub(crate) async fn read(repo: &Repo) -> Result<(ClientAccess, Vec<Arc<ReceivePo
     let mut keys: HashMap<&str, KeySpec> = HashMap::new();
     for (build, group) in &builds {
         if let Group::Key(name) = build {
-            let section = Section::<key::Group>::at(keyfile, group);
+            let section = Section::<key::Group>::from_parts(keyfile, group, None);
             keys.insert(name, parse_key(&section)?);
         }
     }
     for (build, group) in &builds {
         if let Group::Trust(_) = build {
-            check_trust(&Section::<trust::Group>::at(keyfile, group))?;
+            check_trust(&Section::<trust::Group>::from_parts(keyfile, group, None))?;
         }
     }
 
@@ -61,7 +61,7 @@ pub(crate) async fn read(repo: &Repo) -> Result<(ClientAccess, Vec<Arc<ReceivePo
                 signers.insert(name, built.into_iter().map(Arc::new).collect());
             }
             Group::Trust(name) => {
-                let section = Section::<trust::Group>::at(keyfile, group);
+                let section = Section::<trust::Group>::from_parts(keyfile, group, None);
                 let policy = trust_group_policy(repo, name, &section, true, true, false).await?;
                 trusts.insert(name, Arc::new(TrustedKeys::from_policy(policy)));
             }

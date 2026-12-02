@@ -24,7 +24,7 @@ use ostrya_core::{Checksum, ObjectType, Ref, RefSelector, RepoMode, is_valid_col
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::config::{RepoConfig, remote, repo, valid_remote_name};
+use crate::config::{RemoteSectionExt as _, RepoConfig, remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::pull::{
     PullVerify, TimestampCheck, check_collection_binding, check_ref_binding, collection_refs,
@@ -451,7 +451,7 @@ impl Repo {
     ///   media.
     /// - [`Error::Core`] if the `collection-id` of a remote holds a malformed
     ///   escape sequence, and the errors of
-    ///   [`Section::mirrored_collection_ids`](crate::config::Section::mirrored_collection_ids).
+    ///   [`RemoteSectionExt::mirrored_collection_ids`](crate::config::RemoteSectionExt::mirrored_collection_ids).
     /// - [`Error::Core`] if `[ex-ostrya] keep-detached-related` of this
     ///   repository is not a boolean.
     /// - [`Error::Io`] if the finder cannot open
@@ -809,7 +809,7 @@ struct ServedCollections<'a> {
 ///
 /// - [`Error::Core`] if a `collection-id` holds a malformed escape sequence.
 /// - The errors of
-///   [`Section::mirrored_collection_ids`](crate::config::Section::mirrored_collection_ids).
+///   [`RemoteSectionExt::mirrored_collection_ids`](crate::config::RemoteSectionExt::mirrored_collection_ids).
 fn served_collections(config: &RepoConfig) -> Result<Vec<ServedCollections<'_>>> {
     let mut sections: Vec<_> = config
         .sections::<remote::Group>()

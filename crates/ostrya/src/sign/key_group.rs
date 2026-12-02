@@ -4,7 +4,7 @@
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
-use crate::config::{Key, Section, SigningKeyType, key};
+use crate::config::{Key, Section, SectionExt as _, SigningKeyType, key};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 use crate::sign::key_text;

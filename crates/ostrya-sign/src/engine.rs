@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use ostrya_core::Value;
+use ostrya_core::config::{ValueError, decode_string};
 
 use crate::{Error, Result, X509Attachments};
 
@@ -310,6 +311,46 @@ pub enum X509Revocation {
     /// system time. Otherwise the chain fails. The [`X509Check::Existing`]
     /// check reads the CRLs as [`BestEffort`](Self::BestEffort).
     Required,
+}
+
+/// The value of the key `verification-spki-revocation`: the use of the
+/// X.509 CRLs at the admission of an object.
+///
+/// The text is decoded, and is `best-effort` or `required`, with no other
+/// bytes. The parse refuses each other text with
+/// [`ValueError::malformed_value`].
+///
+/// # Examples
+///
+/// ```
+/// use ostrya_core::config::Value;
+/// use ostrya_sign::X509Revocation;
+///
+/// assert_eq!(X509Revocation::parse("required")?, X509Revocation::Required);
+/// assert_eq!(X509Revocation::BestEffort.format(), "best-effort");
+/// assert!(X509Revocation::parse("Required").is_err());
+/// # Ok::<(), ostrya_core::config::ValueError>(())
+/// ```
+impl ostrya_core::config::Value for X509Revocation {
+    fn parse(raw: &str) -> std::result::Result<X509Revocation, ValueError> {
+        let text = decode_string(raw)?;
+        match text.as_str() {
+            "best-effort" => Ok(X509Revocation::BestEffort),
+            "required" => Ok(X509Revocation::Required),
+            _ => Err(ValueError::malformed_value(
+                text,
+                "the value is best-effort or required",
+            )),
+        }
+    }
+
+    fn format(&self) -> String {
+        match self {
+            X509Revocation::BestEffort => "best-effort",
+            X509Revocation::Required => "required",
+        }
+        .to_owned()
+    }
 }
 
 /// The result of the verification of a payload.

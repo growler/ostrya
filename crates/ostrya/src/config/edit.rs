@@ -5,9 +5,7 @@ use std::marker::PhantomData;
 use ostrya_core::KeyFile;
 
 use super::section::section_header;
-use super::typed::{ValueOf, lists};
-use super::value::Value;
-use super::{Group, Key, SingleKey};
+use super::{Group, Key, SingleKey, Value, ValueOf, lists};
 use crate::error::{Error, Result};
 
 /// An edit of the document of `config`.

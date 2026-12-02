@@ -12,9 +12,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The error of each fallible operation of this crate.
 ///
 /// The enum is `#[non_exhaustive]`, so a release can add a variant without a
-/// breaking change. The signing engines and the fetcher have their own error
-/// types, [`ostrya_sign::Error`] and [`fetch::Error`](crate::fetch::Error).
-/// Each of the two converts into this type.
+/// breaking change. The signing engines, the fetcher, and the typed config
+/// API have their own error types, [`ostrya_sign::Error`],
+/// [`fetch::Error`](crate::fetch::Error), and
+/// [`ConfigError`](crate::config::ConfigError). Each of the three converts
+/// into this type.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -884,6 +886,23 @@ impl From<ostrya_sign::Error> for Error {
     }
 }
 
+impl From<ostrya_core::config::ConfigError> for Error {
+    /// Maps a typed config error to the variant of the same name.
+    ///
+    /// A variant that this conversion does not name maps to
+    /// [`Error::InvalidFormat`] with the message of the error.
+    fn from(err: ostrya_core::config::ConfigError) -> Error {
+        use ostrya_core::config::ConfigError as C;
+
+        match err {
+            C::Core(e) => Error::Core(e),
+            C::InvalidFormat(message) => Error::InvalidFormat(message),
+            C::InvalidInput(message) => Error::InvalidInput(message),
+            other => Error::InvalidFormat(other.to_string()),
+        }
+    }
+}
+
 impl From<crate::fetch::Error> for Error {
     /// Maps a fetcher error to the variant of the same name.
     ///
@@ -1161,6 +1180,36 @@ mod tests {
         let err = Error::from(ostrya_sign::Error::Core(core.clone()));
         assert!(matches!(&err, Error::Core(e) if *e == core), "{err}");
         assert_eq!(err.to_string(), ostrya_sign::Error::Core(core).to_string());
+    }
+
+    #[test]
+    fn a_config_error_maps_to_its_namesake() {
+        use ostrya_core::config::ConfigError as C;
+
+        let core = ostrya_core::Error::KeyFile("value 'x' for core.fsync is not a boolean".into());
+        let err = Error::from(C::Core(core.clone()));
+        assert!(matches!(&err, Error::Core(e) if *e == core), "{err}");
+        assert_eq!(err.to_string(), C::Core(core).to_string());
+
+        let err = Error::from(C::InvalidFormat("[core] fsync is empty".into()));
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[core] fsync is empty"),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            C::InvalidFormat("[core] fsync is empty".into()).to_string()
+        );
+
+        let err = Error::from(C::InvalidInput("no section".into()));
+        assert!(
+            matches!(&err, Error::InvalidInput(m) if m == "no section"),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            C::InvalidInput("no section".into()).to_string()
+        );
     }
 
     #[test]

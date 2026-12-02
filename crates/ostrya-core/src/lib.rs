@@ -49,6 +49,7 @@ pub mod base64;
 mod be;
 mod checksum;
 mod commit;
+pub mod config;
 mod deflate;
 mod dirmeta;
 mod dirtree;

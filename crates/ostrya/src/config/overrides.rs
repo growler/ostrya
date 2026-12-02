@@ -1,8 +1,6 @@
 //! The overrides of a repository handle, and the key values of a create.
 
-use super::typed::{ValueOf, lists};
-use super::value::Value;
-use super::{Group, Key, Overridable, Settable, SingleKey};
+use super::{Group, Key, Overridable, Settable, SingleKey, Value, ValueOf, lists};
 
 /// The value of one key of a single group, as the text of [`Value::format`].
 #[derive(Debug, Clone, PartialEq, Eq)]

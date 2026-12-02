@@ -150,31 +150,34 @@ use crate::remotes_dir;
 use crate::repo::{Repo, check_config_size};
 use crate::repo_fs::{FsError, Publish, Reason, RootFile};
 
+#[cfg(doctest)]
+mod doctests;
 mod edit;
 mod group_macro;
 mod overrides;
 mod section;
-mod typed;
 mod value;
 
 #[doc(no_inline)]
 pub use crate::config_group;
 pub use edit::{ConfigEdit, SectionMut};
+pub use ostrya_core::config::{
+    ConfigError, Group, Key, Lookup, Overridable, Settable, SingleKey, UserGroup, Value,
+    ValueError, decode_bool, decode_integer, decode_string, decode_string_list, encode_bool,
+    encode_integer, encode_string, encode_string_list,
+};
+pub(crate) use ostrya_core::config::{OutputOf, ValueOf, lists, sealed, str_eq};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
-pub use section::{GroupRef, Lookup, Section};
+pub use section::{GroupRef, Section};
 pub(crate) use section::{
     SPKI_X509_KEYS, TRUST_ENGINES, lookup_text, read_file, refuse_unknown_keys, section_name,
     verification_engine,
 };
-pub(crate) use typed::ValueOf;
-pub(crate) use typed::sealed;
-pub use typed::{Group, Key, Overridable, Settable, SingleKey, UserGroup};
 pub use value::{
     AllowItems, AuthItems, CollectionIdList, CollectionIdValue, ConfigPath, DenyItems, DottedOid,
     FreeSpacePercent, HeaderName, KeyGroupNames, KeyringPaths, ListenAddrs, LockTimeout, PemPath,
     PositiveInt, RemotesConfigPath, SigningKeyType, TrustGroupName, TrustRef, TrustedNets,
-    UploadStreams, Value, ValueError, X509Identities, decode_bool, decode_integer, decode_string,
-    decode_string_list, encode_bool, encode_integer, encode_string, encode_string_list,
+    UploadStreams, X509Identities,
 };
 
 const CORE: &str = "core";
@@ -3675,7 +3678,7 @@ mod typed_key_tests {
     use std::fmt::Debug;
 
     use super::*;
-    use crate::config::typed::{OutputOf, ValueOf};
+    use crate::config::{OutputOf, ValueOf};
 
     const BASE: &str = "[core]\nrepo_version=1\nmode=bare\n";
 

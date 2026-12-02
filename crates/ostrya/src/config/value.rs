@@ -1,14 +1,16 @@
-//! The text form of a config value: the trait `Value`, its error, the codec
-//! of the key file, and the value types of the keys of the port.
+//! The value types of the keys of the port, and the crate error of a value
+//! error.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Component, Path};
 
-use ostrya_core::{KeyFile, RefPattern, RepoMode};
+use ostrya_core::RefPattern;
 
 use super::{
-    GroupRef, SignVerify, SizeSpec, SizeUnit, Tristate, parse_sign_verify, parse_size, trust,
+    GroupRef, SignVerify, SizeSpec, SizeUnit, Tristate, Value, ValueError, decode_integer,
+    decode_string, decode_string_list, encode_bool, encode_integer, encode_string,
+    encode_string_list, parse_sign_verify, parse_size, trust,
 };
 use crate::access::{
     AllowItem, AuthItem, ForwardedHeader, IpNet, is_header_name, parse_allow_item, parse_deny_item,
@@ -16,386 +18,10 @@ use crate::access::{
 };
 use crate::error::Error;
 
-/// The text form of a config value.
-///
-/// [`parse`](Value::parse) reads the raw text of a value, as the key file
-/// holds it, with its escape sequences. [`format`](Value::format) gives raw
-/// text that a key file can hold. For each value `v` that `parse` gives,
-/// `parse(&v.format())` gives `v` again.
-///
-/// A value type that holds text decodes the raw text first, with the
-/// helper functions of the module: [`decode_string`], [`decode_bool`],
-/// [`decode_integer`], and [`decode_string_list`]. Its `format` encodes the
-/// text with [`encode_string`], [`encode_bool`], [`encode_integer`], or
-/// [`encode_string_list`]. A value type that reads the text as written,
-/// such as [`SizeSpec`], uses no helper function.
-///
-/// A value that needs more than its text, such as a path relative to the
-/// repository, parses to its text form. The code that uses the value
-/// resolves it.
-///
-/// # Examples
-///
-/// ```
-/// use ostrya::config::{Value, ValueError, decode_string, encode_string};
-///
-/// /// A host name with no space.
-/// #[derive(Debug, PartialEq)]
-/// struct Host {
-///     name: String,
-/// }
-///
-/// impl Value for Host {
-///     fn parse(raw: &str) -> Result<Host, ValueError> {
-///         let name = decode_string(raw)?;
-///         if name.is_empty() || name.contains(' ') {
-///             return Err(ValueError::new(format!("value '{name}' is not a host name")));
-///         }
-///         Ok(Host { name })
-///     }
-///
-///     fn format(&self) -> String {
-///         encode_string(&self.name)
-///     }
-/// }
-///
-/// let host = Host::parse("example.com").unwrap();
-/// assert_eq!(Host::parse(&host.format()), Ok(host));
-/// assert!(Host::parse("a b").is_err());
-/// ```
-pub trait Value: Sized {
-    /// Parses the raw text of a value, as the key file holds it.
-    ///
-    /// # Errors
-    ///
-    /// A [`ValueError`] if the text is not a value of the type.
-    fn parse(raw: &str) -> Result<Self, ValueError>;
-
-    /// Returns the raw text of the value, as a key file holds it.
-    fn format(&self) -> String;
-}
-
-/// The reason why the raw text of a value does not parse.
-///
-/// A typed read of [`RepoConfig`](super::RepoConfig) and of
-/// [`Section`](super::Section) adds the group and the key to the reason:
-///
-/// - A text that is not a boolean gives [`Error::Core`] with the text
-///   `value 'VALUE' for GROUP.KEY is not a boolean`, as
-///   [`KeyFile::get_bool`] gives it. An integer gives `is not an integer` in
-///   the same form.
-/// - A malformed escape sequence gives [`Error::Core`] with the text of
-///   [`KeyFile::get_string`].
-/// - An error of [`malformed_item`](ValueError::malformed_item) or
-///   [`malformed_value`](ValueError::malformed_value) gives
-///   [`Error::InvalidFormat`] with the text `malformed [GROUP] KEY item
-///   'TEXT': WHY` or `malformed [GROUP] KEY value 'TEXT': WHY`.
-/// - Each other reason gives [`Error::InvalidFormat`] with the text
-///   `[GROUP] KEY REASON`. `GROUP` is the group header, for example `core`
-///   or `remote "origin"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValueError {
-    kind: Kind,
-}
-
-/// The kind of a [`ValueError`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Kind {
-    /// The text is not a boolean.
-    NotBoolean,
-    /// The text is not an integer.
-    NotInteger,
-    /// A key-file escape error, with its text.
-    KeyFile(String),
-    /// Another refusal, with its reason.
-    Invalid(String),
-    /// A malformed item of a list or a malformed value: the word `item` or
-    /// `value`, the text, and the reason.
-    Malformed {
-        part: &'static str,
-        text: String,
-        why: String,
-    },
-}
-
-impl ValueError {
-    /// Returns an error with the reason `reason`.
-    ///
-    /// The reason is a predicate on the value, for example `is empty`, or
-    /// `value 'x' is not a host name`. A typed read writes it after the group
-    /// and the key: `[GROUP] KEY REASON`.
-    pub fn new(reason: impl Into<String>) -> ValueError {
-        ValueError {
-            kind: Kind::Invalid(reason.into()),
-        }
-    }
-
-    /// Returns the error of the malformed item `text` of a list value, with
-    /// the reason `why`.
-    ///
-    /// A typed read gives the text `malformed [GROUP] KEY item 'TEXT': WHY`.
-    /// The [`Display`](std::fmt::Display) form of the error alone is
-    /// `malformed item 'TEXT': WHY`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ostrya::config::ValueError;
-    ///
-    /// let err = ValueError::malformed_item("x", "the item is a number");
-    /// assert_eq!(err.to_string(), "malformed item 'x': the item is a number");
-    /// ```
-    pub fn malformed_item(text: impl Into<String>, why: impl Into<String>) -> ValueError {
-        ValueError {
-            kind: Kind::Malformed {
-                part: "item",
-                text: text.into(),
-                why: why.into(),
-            },
-        }
-    }
-
-    /// Returns the error of the malformed value `text`, with the reason
-    /// `why`.
-    ///
-    /// A typed read gives the text `malformed [GROUP] KEY value 'TEXT':
-    /// WHY`. The [`Display`](std::fmt::Display) form of the error alone is
-    /// `malformed value 'TEXT': WHY`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ostrya::config::ValueError;
-    ///
-    /// let err = ValueError::malformed_value("x", "the value is a number");
-    /// assert_eq!(err.to_string(), "malformed value 'x': the value is a number");
-    /// ```
-    pub fn malformed_value(text: impl Into<String>, why: impl Into<String>) -> ValueError {
-        ValueError {
-            kind: Kind::Malformed {
-                part: "value",
-                text: text.into(),
-                why: why.into(),
-            },
-        }
-    }
-}
-
-impl std::fmt::Display for ValueError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.kind {
-            Kind::NotBoolean => f.write_str("is not a boolean"),
-            Kind::NotInteger => f.write_str("is not an integer"),
-            Kind::KeyFile(text) | Kind::Invalid(text) => f.write_str(text),
-            Kind::Malformed { part, text, why } => write!(f, "malformed {part} '{text}': {why}"),
-        }
-    }
-}
-
-impl std::error::Error for ValueError {}
-
 /// Returns the crate error of `err`, the refusal of the raw text `raw` of the
 /// key `key` in the group with the header `group`.
 pub(crate) fn value_error(group: &str, key: &str, raw: &str, err: ValueError) -> Error {
-    match err.kind {
-        Kind::NotBoolean => Error::Core(ostrya_core::Error::KeyFile(format!(
-            "value '{raw}' for {group}.{key} is not a boolean"
-        ))),
-        Kind::NotInteger => Error::Core(ostrya_core::Error::KeyFile(format!(
-            "value '{raw}' for {group}.{key} is not an integer"
-        ))),
-        Kind::KeyFile(text) => Error::Core(ostrya_core::Error::KeyFile(text)),
-        Kind::Invalid(reason) => Error::InvalidFormat(format!("[{group}] {key} {reason}")),
-        Kind::Malformed { part, text, why } => {
-            Error::InvalidFormat(format!("malformed [{group}] {key} {part} '{text}': {why}"))
-        }
-    }
-}
-
-/// Returns the value error of a key-file error.
-fn keyfile_error(err: ostrya_core::Error) -> ValueError {
-    match err {
-        ostrya_core::Error::KeyFile(text) => ValueError {
-            kind: Kind::KeyFile(text),
-        },
-        other => ValueError {
-            kind: Kind::KeyFile(other.to_string()),
-        },
-    }
-}
-
-/// Decodes the raw text of a string value.
-///
-/// The function replaces each escape sequence of the key file with its
-/// character: `\s` with a space, `\t` with a tab, `\n` with a newline, `\r`
-/// with a carriage return, `\\` with a backslash, and `\;` with a `;`.
-/// [`KeyFile::get_string`] reads a value in the same way.
-///
-/// # Errors
-///
-/// A [`ValueError`] with the text of [`KeyFile::get_string`] if the text
-/// holds a backslash that starts no escape sequence.
-pub fn decode_string(raw: &str) -> Result<String, ValueError> {
-    KeyFile::decode_string(raw).map_err(keyfile_error)
-}
-
-/// Encodes a string value as raw text.
-///
-/// The function escapes the value as [`KeyFile::set_string`] does, so
-/// [`decode_string`] gives the value again.
-pub fn encode_string(value: &str) -> String {
-    KeyFile::encode_string(value)
-}
-
-/// Decodes the raw text of a boolean value.
-///
-/// `true` and `1` give `true`, and `false` and `0` give `false`. The match
-/// is exact. [`KeyFile::get_bool`] reads a value in the same way.
-///
-/// # Errors
-///
-/// A [`ValueError`] if the text is not one of the four values.
-pub fn decode_bool(raw: &str) -> Result<bool, ValueError> {
-    KeyFile::decode_bool(raw).ok_or(ValueError {
-        kind: Kind::NotBoolean,
-    })
-}
-
-/// Encodes a boolean value as raw text: `true` or `false`.
-pub fn encode_bool(value: bool) -> String {
-    if value { "true" } else { "false" }.to_owned()
-}
-
-/// Decodes the raw text of an integer value.
-///
-/// The text is a decimal `i64` with an optional `-` sign.
-/// [`KeyFile::get_integer`] reads a value in the same way.
-///
-/// # Errors
-///
-/// A [`ValueError`] if the text is not a decimal `i64`. White space in the
-/// text and a leading `+` sign cause this error.
-pub fn decode_integer(raw: &str) -> Result<i64, ValueError> {
-    KeyFile::decode_integer(raw).ok_or(ValueError {
-        kind: Kind::NotInteger,
-    })
-}
-
-/// Encodes an integer value as raw text, in decimal.
-pub fn encode_integer(value: i64) -> String {
-    value.to_string()
-}
-
-/// Decodes the raw text of a list value.
-///
-/// A `;` separates two items, and `\;` is a `;` in an item. A trailing `;`
-/// adds no empty item. The function decodes each item as [`decode_string`]
-/// does. [`KeyFile::get_string_list`] reads a value in the same way.
-///
-/// # Errors
-///
-/// A [`ValueError`] with the text of [`KeyFile::get_string_list`] if the
-/// text holds a backslash that starts no escape sequence.
-pub fn decode_string_list(raw: &str) -> Result<Vec<String>, ValueError> {
-    KeyFile::decode_string_list(raw).map_err(keyfile_error)
-}
-
-/// Encodes a list value as raw text.
-///
-/// The function escapes each item as [`encode_string`] does, writes `\;` for
-/// a `;` in an item, and writes a `;` after each item, also after the last
-/// item. [`KeyFile::set_string_list`] writes a list in the same way, and
-/// [`decode_string_list`] gives the list again.
-pub fn encode_string_list(items: &[impl AsRef<str>]) -> String {
-    KeyFile::encode_string_list(items)
-}
-
-impl Value for bool {
-    fn parse(raw: &str) -> Result<bool, ValueError> {
-        decode_bool(raw)
-    }
-
-    fn format(&self) -> String {
-        encode_bool(*self)
-    }
-}
-
-impl Value for i64 {
-    fn parse(raw: &str) -> Result<i64, ValueError> {
-        decode_integer(raw)
-    }
-
-    fn format(&self) -> String {
-        encode_integer(*self)
-    }
-}
-
-/// Implements [`Value`] for an integer type through `i64`. A value outside
-/// the range of the type is refused.
-macro_rules! value_through_i64 {
-    ($($int:ty),*) => {$(
-        impl Value for $int {
-            fn parse(raw: &str) -> Result<$int, ValueError> {
-                let n = decode_integer(raw)?;
-                <$int>::try_from(n).map_err(|_| {
-                    ValueError::new(format!(
-                        "{n} is out of the range {}-{}",
-                        <$int>::MIN,
-                        <$int>::MAX
-                    ))
-                })
-            }
-
-            fn format(&self) -> String {
-                self.to_string()
-            }
-        }
-    )*};
-}
-
-value_through_i64!(i8, i16, i32, u8, u16, u32);
-
-/// The text rules are the rules of [`decode_integer`]: decimal digits with
-/// an optional `-` sign, and no `+` sign. The full range of `u64` parses. A
-/// negative value is refused with the range of the type, as for the other
-/// integer types.
-impl Value for u64 {
-    fn parse(raw: &str) -> Result<u64, ValueError> {
-        let n = match decode_integer(raw) {
-            Ok(n) => n,
-            // A value above `i64::MAX` is not an `i64`. `str::parse` takes a
-            // leading `+`, which `decode_integer` refuses.
-            Err(err) if raw.starts_with('+') => return Err(err),
-            Err(err) => return raw.parse::<u64>().map_err(|_| err),
-        };
-        u64::try_from(n).map_err(|_| {
-            ValueError::new(format!("{n} is out of the range {}-{}", u64::MIN, u64::MAX))
-        })
-    }
-
-    fn format(&self) -> String {
-        self.to_string()
-    }
-}
-
-impl Value for String {
-    fn parse(raw: &str) -> Result<String, ValueError> {
-        decode_string(raw)
-    }
-
-    fn format(&self) -> String {
-        encode_string(self)
-    }
-}
-
-impl Value for Vec<String> {
-    fn parse(raw: &str) -> Result<Vec<String>, ValueError> {
-        decode_string_list(raw)
-    }
-
-    fn format(&self) -> String {
-        encode_string_list(self)
-    }
+    ostrya_core::config::value_error(group, key, raw, err).into()
 }
 
 /// The text is `no`, `maybe`, or `yes`, after the decode of the escape
@@ -465,21 +91,6 @@ impl Value for SizeSpec {
             SizeUnit::Tera => "TB",
         };
         format!("{}{unit}", self.value)
-    }
-}
-
-/// The text is decoded, and then read as a mode name of
-/// [`RepoMode::from_mode_str`]. `format` gives the name of
-/// [`RepoMode::as_mode_str`].
-impl Value for RepoMode {
-    fn parse(raw: &str) -> Result<RepoMode, ValueError> {
-        let value = decode_string(raw)?;
-        RepoMode::from_mode_str(&value)
-            .ok_or_else(|| ValueError::new(format!("'{value}' names no repository mode")))
-    }
-
-    fn format(&self) -> String {
-        self.as_mode_str().to_owned()
     }
 }
 
@@ -2069,46 +1680,6 @@ impl Value for X509Identities {
     }
 }
 
-/// The value of the key `verification-spki-revocation`: the use of the
-/// X.509 CRLs at the admission of an object.
-///
-/// The text is decoded, and is `best-effort` or `required`, with no other
-/// bytes. The parse refuses each other text with
-/// [`ValueError::malformed_value`].
-///
-/// # Examples
-///
-/// ```
-/// use ostrya::config::Value;
-/// use ostrya::sign::X509Revocation;
-///
-/// assert_eq!(X509Revocation::parse("required")?, X509Revocation::Required);
-/// assert_eq!(X509Revocation::BestEffort.format(), "best-effort");
-/// assert!(X509Revocation::parse("Required").is_err());
-/// # Ok::<(), ostrya::config::ValueError>(())
-/// ```
-impl Value for crate::sign::X509Revocation {
-    fn parse(raw: &str) -> Result<crate::sign::X509Revocation, ValueError> {
-        let text = decode_string(raw)?;
-        match text.as_str() {
-            "best-effort" => Ok(crate::sign::X509Revocation::BestEffort),
-            "required" => Ok(crate::sign::X509Revocation::Required),
-            _ => Err(ValueError::malformed_value(
-                text,
-                "the value is best-effort or required",
-            )),
-        }
-    }
-
-    fn format(&self) -> String {
-        match self {
-            crate::sign::X509Revocation::BestEffort => "best-effort",
-            crate::sign::X509Revocation::Required => "required",
-        }
-        .to_owned()
-    }
-}
-
 /// The value of `[ex-ostrya key "NAME"] type`: the type of a signing key.
 ///
 /// Each variant is in each build. A build with no engine for a type refuses
@@ -2176,6 +1747,7 @@ impl Value for SigningKeyType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::decode_bool;
 
     /// Checks that `parse(format(v)) == v`.
     fn round_trips<V: Value + PartialEq + std::fmt::Debug>(value: V) {
@@ -2251,39 +1823,6 @@ mod tests {
     }
 
     #[test]
-    fn helpers_decode_and_encode() {
-        assert_eq!(decode_string(r"a\sb\;c").unwrap(), "a b;c");
-        assert_eq!(
-            decode_string(r"\q").unwrap_err().to_string(),
-            r"invalid escape '\q'"
-        );
-        assert_eq!(encode_string("  a;b"), r"\s\sa;b");
-        assert_eq!(decode_bool("1"), Ok(true));
-        assert_eq!(decode_bool("0"), Ok(false));
-        assert_eq!(
-            decode_bool("yes").unwrap_err().to_string(),
-            "is not a boolean"
-        );
-        assert_eq!(encode_bool(true), "true");
-        assert_eq!(encode_bool(false), "false");
-        assert_eq!(decode_integer("-5"), Ok(-5));
-        assert_eq!(
-            decode_integer("+5").unwrap_err().to_string(),
-            "is not an integer"
-        );
-        assert_eq!(encode_integer(-5), "-5");
-        assert_eq!(
-            decode_string_list(r"a;b\;c;").unwrap(),
-            ["a".to_owned(), "b;c".to_owned()]
-        );
-        assert_eq!(
-            decode_string_list("a\\").unwrap_err().to_string(),
-            "value ends with a lone backslash"
-        );
-        assert_eq!(encode_string_list(&["a", "b;c", " d"]), r"a;b\;c;\sd;");
-    }
-
-    #[test]
     fn value_error_renders_with_the_group_and_the_key() {
         let render = |err| value_error("core", "fsync", "x", err).to_string();
         assert_eq!(
@@ -2302,68 +1841,6 @@ mod tests {
             render(ValueError::new("is empty")),
             "invalid format: [core] fsync is empty"
         );
-    }
-
-    #[test]
-    fn bool_integer_and_text_values() {
-        assert_eq!(bool::parse("1"), Ok(true));
-        assert!(bool::parse("yes").is_err());
-        round_trips(true);
-        round_trips(false);
-        assert_eq!(i64::parse("-9223372036854775808"), Ok(i64::MIN));
-        round_trips(i64::MIN);
-        round_trips(i64::MAX);
-        assert_eq!(u8::parse("255"), Ok(255));
-        assert_eq!(
-            u8::parse("256").unwrap_err().to_string(),
-            "256 is out of the range 0-255"
-        );
-        assert_eq!(
-            i8::parse("-129").unwrap_err().to_string(),
-            "-129 is out of the range -128-127"
-        );
-        assert_eq!(
-            u32::parse("-1").unwrap_err().to_string(),
-            "-1 is out of the range 0-4294967295"
-        );
-        round_trips(7u16);
-        round_trips(-7i32);
-        assert_eq!(String::parse(r"\sa"), Ok(" a".to_owned()));
-        round_trips("  a\\b\nc;".to_owned());
-        round_trips(String::new());
-        assert_eq!(
-            Vec::<String>::parse("a;b;"),
-            Ok(vec!["a".to_owned(), "b".to_owned()])
-        );
-        round_trips(vec!["a;b".to_owned(), " c".to_owned(), String::new()]);
-        round_trips(Vec::<String>::new());
-    }
-
-    #[test]
-    fn u64_reads_its_full_range() {
-        let above = u64::try_from(i64::MAX).unwrap() + 1;
-        assert_eq!(u64::parse("9223372036854775808"), Ok(above));
-        assert_eq!(u64::parse("18446744073709551615"), Ok(u64::MAX));
-        for value in [0, u64::try_from(i64::MAX).unwrap(), above, u64::MAX] {
-            round_trips(value);
-        }
-        assert_eq!(
-            u64::parse("-1").unwrap_err().to_string(),
-            "-1 is out of the range 0-18446744073709551615"
-        );
-        for bad in [
-            "+1",
-            "+18446744073709551615",
-            "18446744073709551616",
-            "x",
-            "",
-        ] {
-            assert_eq!(
-                u64::parse(bad).unwrap_err().to_string(),
-                "is not an integer",
-                "{bad:?}"
-            );
-        }
     }
 
     #[test]
@@ -2425,27 +1902,6 @@ mod tests {
         );
         for unit in [SizeUnit::Mega, SizeUnit::Giga, SizeUnit::Tera] {
             round_trips(SizeSpec { value: 500, unit });
-        }
-    }
-
-    #[test]
-    fn mode_values() {
-        assert_eq!(RepoMode::parse("archive"), Ok(RepoMode::Archive));
-        assert_eq!(RepoMode::Archive.format(), "archive-z2");
-        assert_eq!(
-            RepoMode::parse("bogus").unwrap_err().to_string(),
-            "'bogus' names no repository mode"
-        );
-        for mode in [
-            RepoMode::Bare,
-            RepoMode::BareUser,
-            RepoMode::BareUserOnly,
-            RepoMode::BareSplitXattrs,
-            RepoMode::Archive,
-            RepoMode::BareUserShared,
-            RepoMode::BareUserPrivate,
-        ] {
-            round_trips(mode);
         }
     }
 

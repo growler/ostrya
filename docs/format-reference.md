@@ -3651,13 +3651,16 @@ These writers attach chains and CRLs: `ostrya commit`, `ostrya sign`,
 `ostrya summary` with a key, `ostrya remote summary -u`, and
 `ostrya static-delta generate` with `--x509-chain` and `--x509-crl`, and the
 summaries that the key groups of `sign-summary` sign, with
-`certificate-chain-file` and `crl-file` of the key group. A commit signature
-that the receive endpoint makes with a key group of `sign` of a client group,
-for a pushed commit or a server commit, carries no chain and no CRL. In the
-library, `Repo::sign_commit`, `Transaction::sign_commit`,
-`Repo::sign_summary_all`, `Repo::regenerate_summaries`, and
-`Repo::generate_static_delta` append the chains and the CRLs that
-`Signer::x509_attachments` of a signer gives.
+`certificate-chain-file` and `crl-file` of the key group. The receive
+endpoint is a writer too. A commit signature that it makes with a key group
+of `sign` of a client group, for a pushed commit or a server commit, carries
+the chain and the CRLs of its key, by the append rule. A one-way stream makes
+no server signature. A key that signed the commit before makes no signature,
+and appends no chain and no CRL. In the library, `Repo::sign_commit`,
+`Transaction::sign_commit`, `Repo::sign_summary_all`,
+`Repo::regenerate_summaries`, `Repo::generate_static_delta`, and the receive
+endpoint append the chains and the CRLs that `Signer::x509_attachments` of a
+signer gives.
 
 The key of the leaf certificate of each chain is the key of an spki secret key
 of the run. Otherwise the port refuses the run with a non-zero exit and writes
@@ -3701,8 +3704,12 @@ The merge of an incoming dict into the stored dict of a push or a one-way
 stream joins the stored and the incoming chains and CRLs by the append rule.
 An incoming dict with more than 16 different chains or 16 different CRLs is
 `protocol` ("Object streams"). A union with the stored dict of more
-than 16 chains or 16 CRLs fails the receive as `internal`. Both refusals come
-before the server publishes an object or writes a ref.
+than 16 chains or 16 CRLs fails the receive as `internal`. A union of the
+stored, the incoming, and the server chains or CRLs of more than 16 also
+fails the receive as `internal`. The server chains and CRLs are those of each
+server key of the commit, also a key that makes no signature, and this
+refusal comes before a server key signs. Each of these refusals comes before
+the server publishes an object or writes a ref.
 
 A writer that replaces the whole dict replaces the chains and the CRLs, as it
 replaces the signatures: `commit --add-detached-metadata-string`,
@@ -3840,12 +3847,34 @@ the system key store: `trusted.x509` and the regular files of
 of a certificate that more than one source gives: the first copy of the
 byte-equal DER. The port refuses a
 remote whose identity has no anchor in any source. A remote without the key
-reads no system anchor, and a trust group reads none. A verify with
+reads no system anchor. A verify with
 `--remote` reads the system anchors by the same rule, and the system
 `revoked.spki` then applies to the X.509 trust alone. An anchor counts as a
 trusted key of the spki engine, so a remote with an anchor and no raw key
-passes `sign-verify=spki`. A trust group refuses the six keys as unknown
-keys.
+passes `sign-verify=spki`. A remote with anchors and raw keys trusts both: a
+valid signature of a raw key or of the leaf key of a chain that passes the
+path check passes the spki axis.
+
+An `[ex-ostrya trust "NAME"]` group takes the six keys with the rules and
+the refusal texts of a remote. A trust group reads no file of the system key
+store: no anchor, no CRL, and no `revoked.spki`. So its anchors are the
+certificates of `verification-spki-ca-file` alone, and its CRLs are those of
+`verification-spki-crl-file`, of the cache, and of the dicts. The reader of
+the group refuses `verification-spki-identity` with no
+`verification-spki-ca-file` with the message `[ex-ostrya trust "NAME"]
+holds 'verification-spki-identity', and no verification-spki-ca-file: a
+trust group reads no system anchor`. `config set` does not apply this rule,
+so it can set the identity before the CA file. A build without the path check
+refuses a group with an X.509 key with the message `[ex-ostrya trust "NAME"]
+sets an X.509 trust of the spki engine, which this build has no path check
+for; build with the sign-x509 feature`. The other refusals of the X.509 trust
+name `[ex-ostrya trust "NAME"]` where a remote gives `remote 'NAME'`.
+
+The operation that reads a trust group selects its check. A push to the
+receive endpoint, a one-way receive, a pull or a local pull from a remote
+with `trust=NAME`, and a local pull with `--trust` take the admission check,
+and follow `verification-spki-revocation` of the group. `sign --verify
+--remote` of a remote with `trust=NAME` takes the existing check.
 
 A remote with an X.509 trust also reads the CRLs of the system key store:
 `crl.x509` and the regular files of `crl.x509.d/`, in `/etc/ostree` and then
@@ -5382,7 +5411,10 @@ Each failed check ends the session, and the session writes nothing:
    blob under `ostree.gpgsigs`, `ostree.sign.ed25519`, `ostree.sign.spki`, and
    `ostree.sign.dummy` passes. A commit with a blob under one of these keys
    must pass the check, so a signature of an engine that the trust group does
-   not read fails.
+   not read fails. A trust group with an X.509 trust checks each chain with
+   the admission check ("The trust of a remote"). The check writes the CRLs
+   that it keeps to the CRL cache ("The CRL cache"), also for a commit that
+   it refuses.
 
    A commit that no update names gets no verification, a staged parent and
    an attachment included. The checksum of an attachment is in field 2 of a
@@ -5401,8 +5433,10 @@ Each failed check ends the session, and the session writes nothing:
    key reads the merged dict with no server signature of the session, at
    most 64 blobs under the key of its engine, and a merged dict with more is
    `signature-required`. The search checks the signatures of the keys before
-   it in the session on their own, and these do not count to the limit. The
-   server signs no other commit,
+   it in the session on their own, and these do not count to the limit. Each
+   signature of a key carries the chain and the CRLs of its key group, by the
+   append rule ("X.509 chains", "The writers"). A key that makes no signature
+   appends no chain and no CRL. The server signs no other commit,
    a staged parent and an attachment included. The incoming dict of each
    other commit of the session, a staged attachment included, merges into
    its stored dict with no signature. The server then walks the history of each update
@@ -5573,8 +5607,10 @@ checksum of that commit. Then the commit object stays as it is.
 
 The server signs the commit under the update lock with each key of `sign` of
 the client group, each key one time. A key that signed the commit in its
-stored detached metadata adds no signature. Check 12 applies to the merged
-dict. The server signs no attachment. The dict of each staged commit of the
+stored detached metadata adds no signature. Each signature carries the chain
+and the CRLs of its key group, by the append rule ("X.509 chains", "The
+writers"). Check 12 applies to the merged dict. The server signs no
+attachment. The dict of each staged commit of the
 full set merges into its stored dict with no signature, as in check 9 of
 "Commit and CommitReply". The server drops the dict of a held commit of the
 full set with no merge and no write. Under the update lock, the server reads

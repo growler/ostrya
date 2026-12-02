@@ -2445,3 +2445,138 @@ mod tool {
         }
     }
 }
+
+/// A server commit that a key group with an X.509 chain signs carries the
+/// signature, the chain, and the CRL of the group. A verifier that trusts
+/// the root of the chain alone verifies the commit.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_server_commit_carries_the_chain_of_the_key_group() {
+    use ostrya::sign::{X509_CHAINS_KEY, X509_CRLS_KEY, X509Check};
+    use ostrya::spki::{SpkiVerifier, X509Trust, x509_certificates, x509_crls};
+
+    let x509 = |name: &str| common::fixture_root().join("../x509").join(name);
+    let fixture = |name: &str| std::fs::read(x509(name)).unwrap();
+    let tmp = TmpDir::new("sc-key-group-x509");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let config = repo.path().join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=c:**\nsign=k\n\
+         [ex-ostrya key \"k\"]\ntype=spki\nsecret-key-file={}\n\
+         certificate-chain-file={}\ncrl-file={}\n",
+        x509("leaf-p256.key.pem").display(),
+        x509("chain-p256.pem").display(),
+        x509("intermediate.crl.pem").display()
+    ));
+    std::fs::write(&config, text).unwrap();
+    let repo = block_on(Repo::open(repo.path())).unwrap();
+    let policies = block_on(ReceivePolicies::from_config(&repo)).unwrap();
+    let report = committed(push_sc(
+        &repo,
+        policies.get("c").unwrap(),
+        &tree_objects(),
+        server_commit("main"),
+    ));
+    let commit = new_commit(&report);
+    assert_eq!(
+        stored_signatures(&repo, &commit, "ostree.sign.spki").len(),
+        1
+    );
+    let dict = block_on(repo.read_commit_detached_metadata(&commit))
+        .unwrap()
+        .unwrap();
+    let list = |key: &str| {
+        let (_, value) = dict.dict_get(key).unwrap().as_variant().unwrap();
+        value.as_array().unwrap().to_vec()
+    };
+    let bytes = |value: &Value| value.as_bytes().unwrap().to_vec();
+    let chains: Vec<Vec<Vec<u8>>> = list(X509_CHAINS_KEY)
+        .iter()
+        .map(|chain| chain.as_array().unwrap().iter().map(bytes).collect())
+        .collect();
+    let crls: Vec<Vec<u8>> = list(X509_CRLS_KEY).iter().map(bytes).collect();
+    assert_eq!(
+        chains,
+        vec![x509_certificates(&fixture("chain-p256.pem"), "c").unwrap()]
+    );
+    assert_eq!(
+        crls,
+        x509_crls(&fixture("intermediate.crl.pem"), "crl").unwrap()
+    );
+
+    let trust = X509Trust::new(
+        x509_certificates(&fixture("root.pem"), "root").unwrap(),
+        ["*"],
+    )
+    .unwrap();
+    let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+        .unwrap()
+        .with_x509(trust, X509Check::Existing);
+    let (bytes, _) = load(&repo, &commit);
+    assert!(
+        verifier
+            .verify_metadata(&bytes, Some(&dict), &[])
+            .unwrap()
+            .valid
+    );
+}
+
+/// A union of the stored chains of a server commit with equal inputs and the
+/// chain of a key of `sign` of more than 16 chains fails the session as
+/// `internal`, before a write. The stored dict stays.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_server_chain_over_the_limit_fails_before_a_write() {
+    use ostrya::spki::{X509Chain, spki_secret_keys};
+
+    let x509 =
+        |name: &str| std::fs::read(common::fixture_root().join("../x509").join(name)).unwrap();
+    let tmp = TmpDir::new("sc-key-group-x509-limit");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let orphan = ServerCommit {
+        orphan: true,
+        ..server_commit("main")
+    };
+    let commit = new_commit(&committed(push_sc(
+        &repo,
+        &policy_allowing(&["cd:**"]),
+        &tree_objects(),
+        orphan.clone(),
+    )));
+    let chains = (0..16u8)
+        .map(|byte| Value::Array(vec![Value::Bytes(vec![byte])]))
+        .collect();
+    let stored = Value::Array(vec![Value::Tuple(vec![
+        Value::Str(ostrya::sign::X509_CHAINS_KEY.into()),
+        Value::variant(Type::parse("aaay").unwrap(), Value::Array(chains)),
+    ])]);
+    block_on(repo.write_commit_detached_metadata(&commit, Some(&stored))).unwrap();
+    let meta = block_on(repo.read_commit_detached_metadata(&commit)).unwrap();
+    let before = snapshot(&repo);
+    let signer = spki_secret_keys(x509("leaf-p256.key.pem"), "k")
+        .unwrap()
+        .remove(0)
+        .with_x509(
+            vec![X509Chain::from_pem(&x509("chain-p256.pem"), "c").unwrap()],
+            Vec::new(),
+        )
+        .unwrap();
+    let policy = ReceivePolicy {
+        signers: vec![Arc::new(SigningKey::spki_x509(signer).unwrap())],
+        ..policy_allowing(&["cd:**"])
+    };
+    let error = refused(push_sc(&repo, &policy, &[], orphan), ErrorCode::Internal);
+    assert!(
+        error.message.contains(
+            "the merged detached metadata holds more than 16 different elements under \
+             'ostrya.x509.chains'"
+        ),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+    assert_eq!(
+        block_on(repo.read_commit_detached_metadata(&commit)).unwrap(),
+        meta
+    );
+}

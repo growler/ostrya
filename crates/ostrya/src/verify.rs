@@ -25,7 +25,10 @@ use std::sync::Arc;
 
 use ostrya_core::{Type, Value, base64};
 
-use crate::config::{KeyPath, Section, SignVerify, io_of, remote, valid_remote_name};
+use crate::config::{
+    ConfigPath, DottedOid, Group, Key, KeyPath, Section, SignVerify, X509Identities, io_of, remote,
+    valid_remote_name,
+};
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
 use crate::repo::Repo;
@@ -376,7 +379,8 @@ impl PullTrust {
 
     /// Reads the trust of a media import whose matched remote is `remote`,
     /// as [`for_pull`](PullTrust::for_pull) does with no trust group, with
-    /// one change: the X.509 trust of the remote reads its CRLs as
+    /// one change: the X.509 trust of the remote, or of the trust group that
+    /// its key `trust` names, reads its CRLs as
     /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
     /// whatever `verification-spki-revocation` says. The CRLs of carried
     /// media are fixed when the media is made.
@@ -447,7 +451,9 @@ impl PullTrust {
     /// `group`, and a later call with the same `group` and the same `verify`
     /// reads no key source of the group again.
     ///
-    /// With `best_effort`, the X.509 trust of the remote reads its CRLs as
+    /// With `best_effort`, the X.509 trust of the remote, and the X.509 trust
+    /// of the trust group that the key `trust` or `group` names, read their
+    /// CRLs as
     /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
     /// whatever `verification-spki-revocation` says.
     pub(crate) async fn resolve(
@@ -471,6 +477,7 @@ impl PullTrust {
                 name,
                 verify,
                 &mut group.commit,
+                best_effort,
             )
             .await;
         }
@@ -481,8 +488,16 @@ impl PullTrust {
                 remote,
                 value: value.group().name(),
             };
-            return trust::pull_trust(repo, Some(remote), Some(section), name, verify, &mut None)
-                .await;
+            return trust::pull_trust(
+                repo,
+                Some(remote),
+                Some(section),
+                name,
+                verify,
+                &mut None,
+                best_effort,
+            )
+            .await;
         }
         PullTrust::from_section(
             repo,
@@ -752,7 +767,8 @@ impl RemoteKeys {
         }
         let policy = match &group {
             Some((name, group)) if commits => {
-                trust::trust_group_build(repo, name, group, gpg, &sign, X509Check::Existing).await?
+                trust::trust_group_build(repo, name, group, gpg, &sign, X509Check::Existing, false)
+                    .await?
             }
             _ => {
                 let source = KeySource::Remote {
@@ -1490,8 +1506,20 @@ pub(crate) enum KeySource<'a> {
         /// The section of the group.
         section: &'a Section<'a, crate::config::trust::Group>,
         /// The check of the X.509 chains of the spki engine.
-        #[allow(dead_code)]
+        #[cfg_attr(
+            not(all(feature = "sign-spki", feature = "sign-x509")),
+            allow(dead_code)
+        )]
         check: X509Check,
+        /// If `true`, the X.509 trust reads its CRLs as
+        /// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+        /// whatever `verification-spki-revocation` says, as a media import
+        /// does.
+        #[cfg_attr(
+            not(all(feature = "sign-spki", feature = "sign-x509")),
+            allow(dead_code)
+        )]
+        best_effort: bool,
     },
 }
 
@@ -1538,56 +1566,92 @@ impl KeySource<'_> {
     }
 
     /// Returns the X.509 keys of the spki engine of this source, or `None`
-    /// if the source sets no such key. A trust group sets none.
+    /// if the source sets no such key: a remote or a trust group with no
+    /// anchor source, or a remote that the configuration does not describe.
     ///
     /// The call refuses the rules of
     /// [`Section::check_x509`](crate::config::Section::check_x509) before it
     /// reads a value.
     fn x509_source(&self) -> Result<Option<X509Source>> {
-        let KeySource::Remote {
-            name,
-            section: Some(section),
-            check,
-            best_effort,
-            ..
-        } = self
-        else {
-            return Ok(None);
-        };
-        section.check_x509()?;
-        let revocation = match best_effort {
-            true => crate::sign::X509Revocation::BestEffort,
-            false => section.get::<remote::VerificationSpkiRevocation>()?,
-        };
-        let source = X509Source {
-            remote: (*name).to_owned(),
-            ca_file: section.key_path::<remote::VerificationSpkiCaFile>()?,
-            intermediates_file: section.key_path::<remote::VerificationSpkiIntermediatesFile>()?,
-            eku: section
-                .get::<remote::VerificationSpkiEku>()?
-                .map(|oid| oid.as_str().to_owned()),
-            identities: section
-                .get::<remote::VerificationSpkiIdentity>()?
-                .map(crate::config::X509Identities::into_items),
-            crl_file: section.key_path::<remote::VerificationSpkiCrlFile>()?,
-            revocation,
-            check: *check,
-        };
-        if source.ca_file.is_none() && source.identities.is_none() {
-            return Ok(None);
+        match self {
+            KeySource::Remote {
+                name,
+                section: Some(section),
+                check,
+                best_effort,
+                ..
+            } => x509_source_of(section, format!("remote '{name}'"), *check, *best_effort),
+            KeySource::Remote { section: None, .. } => Ok(None),
+            KeySource::Trust {
+                section,
+                check,
+                best_effort,
+                ..
+            } => x509_source_of(
+                section,
+                format!("[{}]", section.header()),
+                *check,
+                *best_effort,
+            ),
         }
-        Ok(Some(source))
     }
 }
 
-/// The X.509 keys of the spki engine of a remote.
+/// Returns the X.509 keys of the spki engine of `section`, or `None` if the
+/// section sets no anchor source, as [`KeySource::x509_source`] states.
+///
+/// `subject` names the source in a refusal. If `best_effort` is `true`, the
+/// CRLs are read as
+/// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+/// whatever `verification-spki-revocation` says.
+fn x509_source_of<G: Group>(
+    section: &Section<'_, G>,
+    subject: String,
+    check: X509Check,
+    best_effort: bool,
+) -> Result<Option<X509Source>>
+where
+    remote::VerificationSpkiCaFile: Key<G, Value = ConfigPath>,
+    remote::VerificationSpkiIntermediatesFile: Key<G, Value = ConfigPath>,
+    remote::VerificationSpkiEku: Key<G, Output = Option<DottedOid>>,
+    remote::VerificationSpkiIdentity: Key<G, Output = Option<X509Identities>>,
+    remote::VerificationSpkiCrlFile: Key<G, Value = ConfigPath>,
+    remote::VerificationSpkiRevocation: Key<G, Output = crate::sign::X509Revocation>,
+{
+    section.check_x509()?;
+    let revocation = match best_effort {
+        true => crate::sign::X509Revocation::BestEffort,
+        false => section.get::<remote::VerificationSpkiRevocation>()?,
+    };
+    let source = X509Source {
+        subject,
+        ca_file: section.key_path::<remote::VerificationSpkiCaFile>()?,
+        intermediates_file: section.key_path::<remote::VerificationSpkiIntermediatesFile>()?,
+        eku: section
+            .get::<remote::VerificationSpkiEku>()?
+            .map(|oid| oid.as_str().to_owned()),
+        identities: section
+            .get::<remote::VerificationSpkiIdentity>()?
+            .map(X509Identities::into_items),
+        crl_file: section.key_path::<remote::VerificationSpkiCrlFile>()?,
+        revocation,
+        check,
+    };
+    if source.ca_file.is_none() && source.identities.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(source))
+}
+
+/// The X.509 keys of the spki engine of a remote or of a trust group.
 struct X509Source {
-    /// The name of the remote, which a refusal names.
+    /// The name of the source, which a refusal names: `remote 'NAME'` or
+    /// `[ex-ostrya trust "NAME"]`.
     #[cfg_attr(
         not(all(feature = "sign-spki", feature = "sign-x509")),
         allow(dead_code)
     )]
-    remote: String,
+    subject: String,
     /// `verification-spki-ca-file`.
     #[cfg_attr(
         not(all(feature = "sign-spki", feature = "sign-x509")),
@@ -1930,8 +1994,8 @@ fn build_verifier(kind: Engine, keys: EngineKeys) -> Result<Option<Arc<dyn Verif
 /// hold an executor thread. A relative path of the key file resolves against
 /// the base that its source and `repo` give, as [`KeyPath::locate`] states.
 ///
-/// For the spki engine of a remote, the X.509 keys of the remote add an
-/// X.509 trust, as [`read_x509`] states.
+/// For the spki engine of a remote or of a trust group, the X.509 keys of
+/// the source add an X.509 trust, as [`read_x509`] states.
 ///
 /// `None` means that no source holds a key for the engine.
 async fn sign_keys(
@@ -1985,12 +2049,15 @@ fn engine_keys(keys: SignKeys, x509: Option<ReadTrust>) -> EngineKeys {
     }
 }
 
-/// Reads the X.509 trust of the remote that `source` names.
+/// Reads the X.509 trust of the remote or the trust group that `source`
+/// names.
 ///
 /// The anchors are the certificates of `verification-spki-ca-file`. With
 /// `verification-spki-identity`, the anchors of the system key store in
-/// `roots` add to them, as [`load_x509_anchors_from`](crate::sign::load_x509_anchors_from)
-/// reads them. The intermediate certificates are the certificates of
+/// `roots` add to them. `roots` is empty for a trust group, so a trust group
+/// reads no file of the system key store. The system anchors are read as
+/// [`load_x509_anchors_from`](crate::sign::load_x509_anchors_from) reads
+/// them. The intermediate certificates are the certificates of
 /// `verification-spki-intermediates-file`. Each file of the config is read
 /// with [`read_key_file_at`], and the CRL file with the cap
 /// [`MAX_X509_CRL_FILE`](crate::sign::MAX_X509_CRL_FILE).
@@ -2028,10 +2095,10 @@ fn read_x509(source: X509Source, repo: &Repo, roots: &[&Path], system: bool) -> 
     let identities = source.identities.unwrap_or_default();
     if anchors.is_empty() {
         return Err(Error::Signature(format!(
-            "remote '{}' sets verification-spki-identity, and no anchor source holds an \
-             anchor: verification-spki-ca-file and the trusted.x509 files of the system key \
-             store hold none",
-            source.remote
+            "{} sets verification-spki-identity, and no anchor source holds an anchor: \
+             verification-spki-ca-file and the trusted.x509 files of the system key store \
+             hold none",
+            source.subject
         )));
     }
     let mut trust = crate::spki::X509Trust::new(anchors, identities)?;
@@ -2066,9 +2133,9 @@ fn read_x509(
     _system: bool,
 ) -> Result<ReadTrust> {
     Err(Error::Unsupported(format!(
-        "remote '{}' sets an X.509 trust of the spki engine, which this build has no path \
-         check for; build with the sign-x509 feature",
-        source.remote
+        "{} sets an X.509 trust of the spki engine, which this build has no path check \
+         for; build with the sign-x509 feature",
+        source.subject
     )))
 }
 
@@ -3493,6 +3560,7 @@ mod tests {
             name: "t",
             section: &section,
             check: X509Check::Admission,
+            best_effort: false,
         };
         assert_eq!(
             source.verification_key("ed25519").unwrap().as_deref(),

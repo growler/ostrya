@@ -85,7 +85,11 @@ pub struct ReceivePolicy {
     /// A new commit is a commit that becomes the new value of a ref. A server
     /// commit is a new commit too. The server signs no other commit, a staged
     /// parent and an attachment included. The server signature on a new
-    /// commit covers its field 2 and its parent checksum.
+    /// commit covers its field 2 and its parent checksum. Each server
+    /// signature carries the X.509 chains and CRLs of its key, as
+    /// [`Signer::x509_attachments`](crate::sign::Signer::x509_attachments)
+    /// gives them. A key that signed the commit before makes no signature and
+    /// appends no chain and no CRL.
     pub signers: Vec<Arc<SigningKey>>,
     /// The switch that accepts privileged content in a `bare` repository.
     ///
@@ -133,6 +137,10 @@ pub enum ReceiveVerify {
     /// - `gpgkeypath` for the GPG axis
     /// - `verification-<engine>-key` and `verification-<engine>-file` for the
     ///   sign-api axis
+    /// - `verification-spki-ca-file`, `verification-spki-intermediates-file`,
+    ///   `verification-spki-eku`, `verification-spki-identity`,
+    ///   `verification-spki-crl-file`, and `verification-spki-revocation` for
+    ///   the X.509 trust of the spki engine
     ///
     /// `gpg-verify` and `sign-verify` turn on the axes. In a trust group,
     /// `gpg-verify` has the default `false`.
@@ -140,7 +148,9 @@ pub enum ReceiveVerify {
     /// A trust group trusts these keys alone. It reads no system key store, no
     /// revoked set, no per-remote keyring, and no global trusted directory. A
     /// server verifies a commit against the keys that the group names, and
-    /// against no other key.
+    /// against no other key. The X.509 trust of a group takes its anchors from
+    /// `verification-spki-ca-file` alone, and checks each chain at the system
+    /// clock.
     Keys(Arc<TrustedKeys>),
 }
 
@@ -210,9 +220,15 @@ impl ReceivePolicies {
     /// # Trust groups and key groups
     ///
     /// A trust group takes `gpg-verify`, `gpgkeypath`, `sign-verify`,
-    /// `verification-ENGINE-key`, and `verification-ENGINE-file`, in the value
-    /// forms of a remote section. The call reads them through the key types
-    /// of [`config::trust`](crate::config::trust).
+    /// `verification-ENGINE-key`, `verification-ENGINE-file`, and the X.509
+    /// keys of the spki engine, `verification-spki-ca-file`,
+    /// `verification-spki-intermediates-file`, `verification-spki-eku`,
+    /// `verification-spki-identity`, `verification-spki-crl-file`, and
+    /// `verification-spki-revocation`, in the value forms and with the rules
+    /// of a remote section. The call reads them through the key types of
+    /// [`config::trust`](crate::config::trust). A trust group reads no anchor
+    /// of the system key store, so `verification-spki-identity` needs
+    /// `verification-spki-ca-file`.
     ///
     /// A key group takes the keys of [`config::key`](crate::config::key).
     /// It takes `type`, which is `ed25519`, `spki`, or `gpg`. An
@@ -222,7 +238,9 @@ impl ReceivePolicies {
     /// The `secret-key-file` of an `ed25519` key group holds one base64 key on
     /// one line. The `secret-key-file` of an `spki` key group holds PEM
     /// `PRIVATE KEY` blocks, as `spki_secret_keys` of the `spki` module reads
-    /// them. Each block gives one key.
+    /// them. Each block gives one key. An `spki` key group takes
+    /// `certificate-chain-file` and `crl-file`, and each commit signature of
+    /// the group carries the chain and the CRLs.
     ///
     /// # Errors
     ///
@@ -234,12 +252,16 @@ impl ReceivePolicies {
     ///   - a trust group names an engine other than `ed25519` or `spki`, or
     ///     sets `gpg-verify=true` and its `gpgkeypath` names no keyring or
     ///     holds an empty entry
+    ///   - a trust group breaks a rule of the X.509 keys of a remote, or sets
+    ///     `verification-spki-identity` with no `verification-spki-ca-file`
     ///   - a key group has no `type`, an unknown `type`, the type `dummy`, or
     ///     no value for a required key. The text of an unknown `type` and of
     ///     `dummy` is `malformed [ex-ostrya key "NAME"] type value 'TYPE':
     ///     REASON`.
     /// - [`Error::Unsupported`](crate::Error::Unsupported) if a group names a
-    ///   signing or verification engine that this build does not have.
+    ///   signing or verification engine that this build does not have, or a
+    ///   trust group sets an X.509 key in a build with no `sign-x509`
+    ///   feature.
     /// - [`Error::Signature`](crate::Error::Signature) if:
     ///   - a key source cannot be read
     ///   - a secret key file does not exist

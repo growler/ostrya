@@ -4848,3 +4848,388 @@ fn the_receive_check_caches_the_crls_of_a_chain() {
         .collect();
     assert_eq!(cached, crls);
 }
+
+/// Returns the bytes of the X.509 fixture file `name`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn x509_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(x509_path(name)).unwrap()
+}
+
+/// Returns the path of the X.509 fixture file `name`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn x509_path(name: &str) -> PathBuf {
+    common::fixture_root().join("../x509").join(name)
+}
+
+/// Returns the serialized dict with the signature of the leaf `leaf` over
+/// `payload`, the chain of the leaf, and the CRLs of the fixture files
+/// `crls`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn chain_signed(leaf: &str, crls: &[&str], payload: &[u8]) -> Vec<u8> {
+    use ostrya::sign::append_x509;
+    use ostrya::spki::{X509Chain, spki_secret_keys, x509_crls};
+
+    let crls = crls
+        .iter()
+        .flat_map(|name| x509_crls(&x509_fixture(name), name).unwrap())
+        .collect();
+    let signer = spki_secret_keys(x509_fixture(&format!("leaf-{leaf}.key.pem")), "k")
+        .unwrap()
+        .remove(0)
+        .with_x509(
+            vec![X509Chain::from_pem(&x509_fixture(&format!("chain-{leaf}.pem")), "c").unwrap()],
+            crls,
+        )
+        .unwrap();
+    let mut dict = Value::Array(Vec::new());
+    append_signature(
+        &mut dict,
+        "ostree.sign.spki",
+        block_on(ostrya::Signer::sign(&signer, payload)).unwrap(),
+    )
+    .unwrap();
+    append_x509(&mut dict, signer.attachments()).unwrap();
+    dict_bytes(&dict)
+}
+
+/// Returns the policy of the client group `c` of the config of `repo`
+/// after `groups` is added to it.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn config_policy(repo: &Repo, groups: &str) -> Arc<ReceivePolicy> {
+    let config = repo.path().join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(groups);
+    std::fs::write(&config, text).unwrap();
+    let repo = block_on(Repo::open(repo.path())).unwrap();
+    let policies = block_on(ReceivePolicies::from_config(&repo)).unwrap();
+    policies.get("c").unwrap().clone()
+}
+
+/// A client group whose trust group holds an X.509 anchor admits a commit
+/// whose chain reaches the anchor, and refuses a commit whose leaf is
+/// expired. The refusal names the certificate and the system time, and the
+/// ref is not written.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_trust_group_with_an_x509_anchor_admits_a_valid_chain_and_refuses_an_expired_leaf() {
+    let tmp = TmpDir::new("recv-trust-x509");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = config_policy(
+        &repo,
+        &format!(
+            "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=w:**\nverify=trust:t\n\
+             [ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=uri:https://example.org/leaf-p256;\
+             uri:https://example.org/leaf-expired\n",
+            x509_path("root.pem").display()
+        ),
+    );
+    let objects = fixture_objects(Encoding::Raw);
+    let payload = &objects
+        .iter()
+        .find(|o| o.ty == ObjectType::Commit)
+        .unwrap()
+        .bytes;
+    let updates = || {
+        vec![update(
+            "test/main",
+            Expected::Absent,
+            Some(fixture_commit()),
+        )]
+    };
+    let error = refused(
+        push(
+            &repo,
+            &policy,
+            &objects,
+            &[(fixture_commit(), chain_signed("expired", &[], payload))],
+            updates(),
+            false,
+        ),
+        ErrorCode::SignatureRequired,
+    );
+    assert!(
+        error.message.contains(
+            "certificate \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; \
+             system time "
+        ),
+        "{error:?}"
+    );
+    assert_eq!(ref_file(&repo, "refs/heads/test/main"), None);
+
+    committed(push(
+        &repo,
+        &policy,
+        &objects,
+        &[(fixture_commit(), chain_signed("p256", &[], payload))],
+        updates(),
+        false,
+    ));
+    assert_eq!(
+        ref_file(&repo, "refs/heads/test/main"),
+        Some(format!("{COMMIT}\n"))
+    );
+}
+
+/// Returns the CRLs that the X.509 CRL cache of `repo` holds, sorted.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn cached_crls(repo: &Repo) -> Vec<Vec<u8>> {
+    let mut cached: Vec<Vec<u8>> = file_inventory(repo.path(), "extensions/ostrya/x509-crl")
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect();
+    cached.sort();
+    cached
+}
+
+/// A client group whose trust group sets
+/// `verification-spki-revocation=required` refuses a commit whose chain
+/// carries a CRL past its `nextUpdate`, and the ref is not written. A commit
+/// with a fresh CRL for each certificate below the anchor passes. Each push
+/// goes to its own repository, so the CRL cache of one push does not take
+/// part in the check of the other.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_trust_group_with_required_revocation_refuses_a_stale_crl() {
+    let tmp = TmpDir::new("recv-trust-x509-required");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = |repo: &Repo| {
+        config_policy(
+            repo,
+            &format!(
+                "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=w:**\nverify=trust:t\n\
+             [ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\nverification-spki-revocation=required\n",
+                x509_path("root.pem").display()
+            ),
+        )
+    };
+    let objects = fixture_objects(Encoding::Raw);
+    let payload = &objects
+        .iter()
+        .find(|o| o.ty == ObjectType::Commit)
+        .unwrap()
+        .bytes;
+    let updates = || {
+        vec![update(
+            "test/main",
+            Expected::Absent,
+            Some(fixture_commit()),
+        )]
+    };
+    let stale = chain_signed(
+        "p256",
+        &["root.crl.pem", "intermediate-stale.crl.pem"],
+        payload,
+    );
+    let error = refused(
+        push(
+            &repo,
+            &policy(&repo),
+            &objects,
+            &[(fixture_commit(), stale)],
+            updates(),
+            false,
+        ),
+        ErrorCode::SignatureRequired,
+    );
+    assert!(
+        error.message.contains(
+            "certificate \"CN=ostrya test leaf p256\" has no valid path to a trusted anchor: \
+             CrlExpired"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(ref_file(&repo, "refs/heads/test/main"), None);
+
+    let tmp = TmpDir::new("recv-trust-x509-required-fresh");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let fresh = chain_signed("p256", &["root.crl.pem", "intermediate.crl.pem"], payload);
+    committed(push(
+        &repo,
+        &policy(&repo),
+        &objects,
+        &[(fixture_commit(), fresh)],
+        updates(),
+        false,
+    ));
+    assert_eq!(
+        ref_file(&repo, "refs/heads/test/main"),
+        Some(format!("{COMMIT}\n"))
+    );
+}
+
+/// A push checks a chain with the CRL of `verification-spki-crl-file` of
+/// the trust group, and writes that CRL to the X.509 CRL cache of the
+/// repository.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_push_caches_the_crl_of_the_crl_file_of_the_trust_group() {
+    use ostrya::spki::x509_crls;
+
+    let tmp = TmpDir::new("recv-trust-x509-crl-file");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = config_policy(
+        &repo,
+        &format!(
+            "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=w:**\nverify=trust:t\n\
+             [ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\nverification-spki-crl-file={}\n",
+            x509_path("root.pem").display(),
+            x509_path("intermediate.crl.pem").display()
+        ),
+    );
+    let objects = fixture_objects(Encoding::Raw);
+    let payload = &objects
+        .iter()
+        .find(|o| o.ty == ObjectType::Commit)
+        .unwrap()
+        .bytes;
+    assert!(cached_crls(&repo).is_empty());
+    committed(push(
+        &repo,
+        &policy,
+        &objects,
+        &[(fixture_commit(), chain_signed("p256", &[], payload))],
+        vec![update(
+            "test/main",
+            Expected::Absent,
+            Some(fixture_commit()),
+        )],
+        false,
+    ));
+    assert_eq!(
+        cached_crls(&repo),
+        x509_crls(&x509_fixture("intermediate.crl.pem"), "crl").unwrap()
+    );
+}
+
+/// Returns the chains and the CRLs of the dict `dict`.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+fn stored_x509(dict: &Value) -> (Vec<Vec<Vec<u8>>>, Vec<Vec<u8>>) {
+    let bytes = |value: &Value| value.as_bytes().unwrap().to_vec();
+    let list = |key: &str| {
+        let (_, value) = dict.dict_get(key).unwrap().as_variant().unwrap();
+        value.as_array().unwrap().to_vec()
+    };
+    let chains = list(ostrya::sign::X509_CHAINS_KEY)
+        .iter()
+        .map(|chain| chain.as_array().unwrap().iter().map(bytes).collect())
+        .collect();
+    let crls = list(ostrya::sign::X509_CRLS_KEY)
+        .iter()
+        .map(bytes)
+        .collect();
+    (chains, crls)
+}
+
+/// A pushed commit that a key group of `sign` signs carries the chain and
+/// the CRL of the key group after the signature. A second push of the
+/// commit adds no signature, no chain, and no CRL.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_pushed_commit_carries_the_chain_of_the_key_group() {
+    use ostrya::spki::{x509_certificates, x509_crls};
+
+    let tmp = TmpDir::new("recv-key-group-x509");
+    let repo = new_repo(&tmp, RepoMode::Archive, "");
+    let policy = config_policy(
+        &repo,
+        &format!(
+            "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=w:**\nsign=k\n\
+             [ex-ostrya key \"k\"]\ntype=spki\nsecret-key-file={}\n\
+             certificate-chain-file={}\ncrl-file={}\n",
+            x509_path("leaf-p256.key.pem").display(),
+            x509_path("chain-p256.pem").display(),
+            x509_path("intermediate.crl.pem").display()
+        ),
+    );
+    committed(push(
+        &repo,
+        &policy,
+        &fixture_objects(Encoding::Raw),
+        &[],
+        vec![update(
+            "test/main",
+            Expected::Absent,
+            Some(fixture_commit()),
+        )],
+        false,
+    ));
+    let dict = block_on(repo.read_commit_detached_metadata(&fixture_commit()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(signatures(&dict, "ostree.sign.spki").len(), 1);
+    let chain = x509_certificates(&x509_fixture("chain-p256.pem"), "c").unwrap();
+    let crls = x509_crls(&x509_fixture("intermediate.crl.pem"), "crl").unwrap();
+    assert_eq!(stored_x509(&dict), (vec![chain], crls));
+    let meta = std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap();
+
+    committed(push(
+        &repo,
+        &policy,
+        &[],
+        &[],
+        vec![update(
+            "test/main",
+            Expected::Commit(fixture_commit()),
+            Some(fixture_commit()),
+        )],
+        false,
+    ));
+    assert_eq!(
+        std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap(),
+        meta,
+        "a key that signed the commit adds no signature and no chain"
+    );
+}
+
+/// A union of the stored chains and the chain of a key group of `sign` of
+/// more than 16 chains fails the session as `internal`, before the session
+/// writes a ref. The stored dict stays.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_server_chain_over_the_limit_fails_before_a_write() {
+    let tmp = TmpDir::new("recv-key-group-x509-limit");
+    let repo = repo_with_fixture(&tmp, RepoMode::Archive, "");
+    let policy = config_policy(
+        &repo,
+        &format!(
+            "[ex-ostrya client \"c\"]\nauth=ssh:c\nallow=w:**\nsign=k\n\
+             [ex-ostrya key \"k\"]\ntype=spki\nsecret-key-file={}\n\
+             certificate-chain-file={}\n",
+            x509_path("leaf-p256.key.pem").display(),
+            x509_path("chain-p256.pem").display()
+        ),
+    );
+    let stored: Vec<u8> = (0..16).collect();
+    block_on(
+        repo.write_commit_detached_metadata(&fixture_commit(), Some(&x509_chains_dict(&stored))),
+    )
+    .unwrap();
+    let meta = std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap();
+    let before = snapshot(&repo);
+    let error = refused(
+        push(
+            &repo,
+            &policy,
+            &[],
+            &[],
+            vec![update("test/main", Expected::Any, Some(fixture_commit()))],
+            false,
+        ),
+        ErrorCode::Internal,
+    );
+    assert!(
+        error.message.contains(
+            "the merged detached metadata holds more than 16 different elements under \
+             'ostrya.x509.chains'"
+        ),
+        "{error:?}"
+    );
+    assert_unchanged(&repo, &before);
+    assert_eq!(
+        std::fs::read(commit_meta_path(&repo, &fixture_commit())).unwrap(),
+        meta
+    );
+}

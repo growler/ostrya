@@ -163,7 +163,8 @@ pub use edit::{ConfigEdit, SectionMut};
 pub(crate) use overrides::{Entry, Overrides, find as find_entry, put as put_entry, put_settable};
 pub use section::{GroupRef, Lookup, Section};
 pub(crate) use section::{
-    TRUST_ENGINES, lookup_text, read_file, refuse_unknown_keys, section_name, verification_engine,
+    SPKI_X509_KEYS, TRUST_ENGINES, lookup_text, read_file, refuse_unknown_keys, section_name,
+    verification_engine,
 };
 pub(crate) use typed::ValueOf;
 pub(crate) use typed::sealed;
@@ -633,6 +634,13 @@ crate::__config_group! {
     /// type has its own default in each group: [`GpgVerify`](trust::GpgVerify)
     /// is `false` in a trust group and `true` in a remote group.
     ///
+    /// The group takes the keys of the X.509 trust of the spki engine, such
+    /// as [`VerificationSpkiCaFile`](trust::VerificationSpkiCaFile), with the
+    /// rules of a remote group. A trust group reads no anchor, no CRL, and no
+    /// revoked key of the system key store. So the X.509 trust of a group
+    /// needs [`VerificationSpkiCaFile`](trust::VerificationSpkiCaFile), and
+    /// its anchors are the certificates of that file alone.
+    ///
     /// The key type [`SignVerify`](trust::SignVerify) has the name of its
     /// value type [`config::SignVerify`](SignVerify). A glob import of
     /// `ostrya::config` and of this module makes the name ambiguous, so name
@@ -675,6 +683,14 @@ crate::__config_group! {
         use remote::VerificationEd25519File: Option<ConfigPath> = "verification-ed25519-file";
         use remote::VerificationSpkiKey: Option<String> = "verification-spki-key";
         use remote::VerificationSpkiFile: Option<ConfigPath> = "verification-spki-file";
+        use remote::VerificationSpkiCaFile: Option<ConfigPath> = "verification-spki-ca-file";
+        use remote::VerificationSpkiIntermediatesFile: Option<ConfigPath> =
+            "verification-spki-intermediates-file";
+        use remote::VerificationSpkiEku: Option<DottedOid> = "verification-spki-eku";
+        use remote::VerificationSpkiIdentity: Option<X509Identities> = "verification-spki-identity";
+        use remote::VerificationSpkiCrlFile: Option<ConfigPath> = "verification-spki-crl-file";
+        use remote::VerificationSpkiRevocation: crate::sign::X509Revocation =
+            "verification-spki-revocation", default crate::sign::X509Revocation::BestEffort;
     }
 }
 
@@ -793,9 +809,15 @@ crate::__config_group! {
     /// [`SignVerify`](remote::SignVerify),
     /// [`VerificationEd25519Key`](remote::VerificationEd25519Key),
     /// [`VerificationEd25519File`](remote::VerificationEd25519File),
-    /// [`VerificationSpkiKey`](remote::VerificationSpkiKey), and
-    /// [`VerificationSpkiFile`](remote::VerificationSpkiFile) are the keys
-    /// that the two groups share.
+    /// [`VerificationSpkiKey`](remote::VerificationSpkiKey),
+    /// [`VerificationSpkiFile`](remote::VerificationSpkiFile),
+    /// [`VerificationSpkiCaFile`](remote::VerificationSpkiCaFile),
+    /// [`VerificationSpkiIntermediatesFile`](remote::VerificationSpkiIntermediatesFile),
+    /// [`VerificationSpkiEku`](remote::VerificationSpkiEku),
+    /// [`VerificationSpkiIdentity`](remote::VerificationSpkiIdentity),
+    /// [`VerificationSpkiCrlFile`](remote::VerificationSpkiCrlFile), and
+    /// [`VerificationSpkiRevocation`](remote::VerificationSpkiRevocation) are
+    /// the keys that the two groups share.
     ///
     /// The key type [`SignVerify`](remote::SignVerify) has the name of its
     /// value type [`config::SignVerify`](SignVerify). A glob import of
@@ -974,11 +996,12 @@ crate::__config_group! {
         /// The path of a file of X.509 trust anchors of the `spki` engine.
         ///
         /// The file holds PEM `CERTIFICATE` blocks. The key of each
-        /// certificate is of a key type of the engine. A pull reads the path
-        /// by the rules of the [paths](self#paths) of a remote. A signature
-        /// whose X.509 certificate chain reaches an anchor is from a trusted
-        /// key, as `SpkiVerifier::with_x509` states. The key needs
-        /// [`VerificationSpkiIdentity`]. The key is an ostrya extension.
+        /// certificate is of a key type of the engine. A pull and the receive
+        /// side read the path by the rules of the [paths](self#paths) of a
+        /// remote. A signature whose X.509 certificate chain reaches an
+        /// anchor is from a trusted key, as `SpkiVerifier::with_x509` states.
+        /// The key needs [`VerificationSpkiIdentity`]. The key is an ostrya
+        /// extension.
         ///
         /// The key has no default. A read gives [`Error::InvalidFormat`] if
         /// the value is a relative path with a `..` component, and
@@ -1015,8 +1038,9 @@ crate::__config_group! {
         /// The key is necessary with [`VerificationSpkiCaFile`]. With the
         /// key, a pull also trusts the anchors of the system key store,
         /// `trusted.x509` and the files of `trusted.x509.d/` in
-        /// `/etc/ostree` and `/usr/share/ostree`. The key is an ostrya
-        /// extension.
+        /// `/etc/ostree` and `/usr/share/ostree`. A trust group reads no
+        /// anchor of the system key store, so in a trust group the key also
+        /// needs [`VerificationSpkiCaFile`]. The key is an ostrya extension.
         ///
         /// The key has no default. A read gives [`Error::InvalidFormat`] if
         /// the value is not a list of identities, and [`Error::Core`] if the
@@ -1024,13 +1048,13 @@ crate::__config_group! {
         VerificationSpkiIdentity: Option<X509Identities> = "verification-spki-identity";
         /// The path of a file of X.509 CRLs of the `spki` engine.
         ///
-        /// The file holds PEM `X509 CRL` blocks. A pull reads the path by the
-        /// rules of the [paths](self#paths) of a remote. Each CRL is one that
-        /// the path check uses, as `X509Trust::with_crls` states, else the
-        /// file is refused. The CRLs of the file come first in the sources of
-        /// the CRLs of the path check. The key needs an anchor source:
-        /// [`VerificationSpkiCaFile`] or [`VerificationSpkiIdentity`]. The key
-        /// is an ostrya extension.
+        /// The file holds PEM `X509 CRL` blocks. A pull and the receive side
+        /// read the path by the rules of the [paths](self#paths) of a remote.
+        /// Each CRL is one that the path check uses, as
+        /// `X509Trust::with_crls` states, else the file is refused. The CRLs
+        /// of the file come first in the sources of the CRLs of the path
+        /// check. The key needs an anchor source: [`VerificationSpkiCaFile`]
+        /// or [`VerificationSpkiIdentity`]. The key is an ostrya extension.
         ///
         /// The key has no default. A read gives [`Error::InvalidFormat`] if
         /// the value is a relative path with a `..` component, and
@@ -1042,9 +1066,10 @@ crate::__config_group! {
         ///
         /// The default is `best-effort`. A media import, an offline delta
         /// apply, and each verify of an object in a repository read the CRLs
-        /// as `best-effort` with each value. The key needs an anchor source:
-        /// [`VerificationSpkiCaFile`] or [`VerificationSpkiIdentity`]. The key
-        /// is an ostrya extension.
+        /// as `best-effort` with each value. A pull, a push to the receive
+        /// endpoint, and a one-way receive follow the value. The key needs an
+        /// anchor source: [`VerificationSpkiCaFile`] or
+        /// [`VerificationSpkiIdentity`]. The key is an ostrya extension.
         ///
         /// A read gives [`Error::InvalidFormat`] if the value is not
         /// `best-effort` or `required`, and [`Error::Core`] if the value holds
@@ -1777,7 +1802,9 @@ impl RepoConfig {
     /// 6. Each section of [`sections`](RepoConfig::sections) of
     ///    [`trust::Group`], in the order of the file: first a key that
     ///    [`trust`] does not list, then each key of [`trust`] that the
-    ///    section sets, in the order of the definition of the keys.
+    ///    section sets, in the order of the definition of the keys, then the
+    ///    rules of the X.509 keys of the spki engine, with the texts of a
+    ///    remote section.
     /// 7. Each section of [`sections`](RepoConfig::sections) of
     ///    [`key::Group`], in the order of the file: first a key that [`key`]
     ///    does not list, then each key of [`key`] that the section sets, in
@@ -1812,8 +1839,10 @@ impl RepoConfig {
     /// - A trust group: an engine of [`trust::SignVerify`] other than
     ///   `ed25519` and `spki`, a group that turns on no check,
     ///   [`trust::GpgKeyPath`] without `gpg-verify=true`, `gpg-verify=true`
-    ///   with no keyring or with an empty entry of `gpgkeypath`, and a
-    ///   verification key of an engine that the group does not select.
+    ///   with no keyring or with an empty entry of `gpgkeypath`, a
+    ///   verification key of an engine that the group does not select, and
+    ///   [`trust::VerificationSpkiIdentity`] with no
+    ///   [`trust::VerificationSpkiCaFile`].
     /// - A key group: a group with no [`key::Type`], a key of another type,
     ///   an absent or empty [`key::SecretKeyFile`] or [`key::GpgKey`] that
     ///   the type needs, and an empty [`key::CertificateChainFile`] or

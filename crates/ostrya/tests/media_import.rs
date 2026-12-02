@@ -1445,3 +1445,46 @@ fn the_import_reads_the_crls_as_best_effort_and_caches_them() {
         assert_eq!(cached(&revoked), crls(&["intermediate-2.crl.pem"]));
     });
 }
+
+/// The import reads the CRLs as best-effort also when the matched remote
+/// takes its keys from a trust group with
+/// `verification-spki-revocation=required`: a CRL past its `nextUpdate` does
+/// not refuse the ref.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn a_trust_group_of_the_remote_reads_the_crls_as_best_effort() {
+    use ostrya::spki::{X509Chain, spki_secret_keys, x509_crls};
+
+    let x509 = |name: &str| common::fixture_root().join("../x509").join(name);
+    let tmp = TmpDir::new("media-import-x509-trust-group");
+    let dir = tmp.path();
+    block_on(async {
+        let src = source(dir).await;
+        let target = Ref::collection(X, "stale");
+        let commit = commit(&src, dir, "stale", &target, Some(X), 1000, None).await;
+        let signer = spki_secret_keys(std::fs::read(x509("leaf-p256.key.pem")).unwrap(), "k")
+            .unwrap()
+            .remove(0);
+        let chain =
+            X509Chain::from_pem(&std::fs::read(x509("chain-p256.pem")).unwrap(), "c").unwrap();
+        let stale = x509_crls(
+            &std::fs::read(x509("intermediate-stale.crl.pem")).unwrap(),
+            "crl",
+        )
+        .unwrap();
+        let signer = signer.with_x509(vec![chain], stale).unwrap();
+        src.sign_commit(&commit, &signer).await.unwrap();
+        let mount = mount_dir(dir, "mnt");
+        export(&src, &mount, std::slice::from_ref(&target)).await;
+        let remotes = format!(
+            "\n[remote \"origin\"]\nurl=file:///dev/null\ncollection-id={X}\ntrust=g\n\
+             [ex-ostrya trust \"g\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\nverification-spki-revocation=required\n",
+            x509("root.pem").display()
+        );
+        let c = client(dir, "client", None, &remotes).await;
+        let report = import(&c, &mount, &[], &[]).await.unwrap();
+        assert!(report.refused.is_empty(), "{report:?}");
+        assert_eq!(report.written, [(target, commit)]);
+    });
+}

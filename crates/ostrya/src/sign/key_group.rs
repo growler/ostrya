@@ -76,10 +76,10 @@ impl SigningKey {
     /// the summaries that the key groups of `sign-summary` of
     /// `[ex-ostrya server]` sign carry them. A commit signature that the
     /// receive endpoint makes with a key group, for a pushed commit or a
-    /// server commit, carries no chain and no CRL. The call validates no
-    /// chain and no CRL beyond the form of each file. The chain file has a
-    /// ceiling of [`MAX_KEY_FILE`](crate::sign::MAX_KEY_FILE) bytes, and the
-    /// CRL file a ceiling of
+    /// server commit, carries them too. The call
+    /// validates no chain and no CRL beyond the form of each file. The chain
+    /// file has a ceiling of [`MAX_KEY_FILE`](crate::sign::MAX_KEY_FILE)
+    /// bytes, and the CRL file a ceiling of
     /// [`MAX_X509_CRL_FILE`](crate::sign::MAX_X509_CRL_FILE) bytes.
     ///
     /// [`Signer::x509_attachments`]: crate::sign::Signer::x509_attachments

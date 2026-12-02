@@ -495,9 +495,10 @@ type. The rules:
 - Shared keys. A trust group, `[ex-ostrya trust "NAME"]`, takes the key
   names of a remote group. The keys that the two groups share are one key
   type each, in `config::remote`: `GpgVerify`, `GpgKeyPath`, `SignVerify`,
-  and the four `Verification*` keys, one for each engine of the port and
-  for each kind. `config::trust` re-exports them, and each key type
-  implements `Key` of each group with the default of that group:
+  the four `Verification*` keys, one for each engine of the port and for
+  each kind, and the six keys of the X.509 trust of the spki engine.
+  `config::trust` re-exports them, and each key type implements `Key` of
+  each group with the default of that group:
   `gpg-verify` has the default `true` in a remote group and `false` in a
   trust group. The verify code reads a remote section and a trust section
   with the same functions, which are generic over a group whose key list
@@ -517,8 +518,11 @@ type. The rules:
   than `ed25519` and `spki`, a group that turns on no check, `gpgkeypath`
   without `gpg-verify=true`, `gpg-verify=true` with no keyring or with an
   empty entry, a verification key of an engine that `sign-verify` does not
-  select, and the refusals of an engine that the build does not have. The
-  reader keeps its read order, and it reads the value of an inline
+  select, `verification-spki-identity` with no `verification-spki-ca-file`,
+  and the refusals of an engine or of the X.509 path check that the build
+  does not have. The check of the group applies the X.509 rules of a remote
+  section, with the header of the group. The reader keeps its read order,
+  and it reads the value of an inline
   verification key when it builds the keys, after its checks.
 - The key group. `[ex-ostrya key "NAME"]` is a closed named group with the
   keys `type`, `secret-key-file`, `certificate-chain-file`, `crl-file`,
@@ -2063,14 +2067,25 @@ The operation selects the check kind, and no config key selects it:
   the leaf was issued, and a publisher can sign an old commit again with a
   new key. An expired certificate gives a warning and passes, so a stale host
   keeps the commits that it has, and a boot with a lost real-time clock gets
-  the verdict of the deploy.
+  the verdict of the deploy. The admission check runs on each commit that
+  enters the repository from outside, and a change to the repository from
+  outside the port is out of scope. So the existing check does not check
+  the system clock: it checks that the chain still reaches a trusted
+  anchor, and it warns.
 
 `X509Check` names the kind. `SpkiVerifier::with_x509` takes it with the
 `X509Trust` of the anchors. The policy of a pull, of a local pull, of
 `media import`, and of a trust group takes admission. `RemoteKeys` takes
 the existing check, so `sign --verify --remote=NAME` reports what the
-existing check gives for the keys that a pull of `NAME` trusts. The
-`ostrya` command selects the kind for the verifiers of its own commands.
+existing check gives for the keys that a pull of `NAME` trusts. The builder
+of a trust group takes the kind from its caller: `TrustedKeys::from_trust_group`,
+a push, and a pull take admission, and `RemoteKeys` builds the trust group of
+a remote with `trust=NAME` with the existing check. The `ostrya` command
+selects the kind for the verifiers of its own commands. A library user
+selects the kind where it builds a verifier, and holds the rule of its boot
+and deploy paths: at the boot of an installed deployment it logs a failed
+verdict and boots, and at a deploy or an upgrade it refuses a failed verdict.
+The rustdoc of `Repo::verify_commit` and of `X509Check` states this pattern.
 
 The verify runs in the synchronous verifier, on the thread or the pool job
 where the verifiers run, and adds no pool job. `Verifier::verify_metadata`
@@ -2104,7 +2119,15 @@ The system key store holds the anchors in `trusted.x509` and the files of
 `trusted.spki`. The OS image is the normal place of the anchors, so the
 anchors change with the OS. A remote reads them only when it sets
 `verification-spki-identity`, so a remote that trusts raw keys alone does
-not start to accept the chains of a system CA. A trust group reads none.
+not start to accept the chains of a system CA. A trust group reads no file
+of the system key store, as for its raw keys: no anchor, no CRL, and no
+`revoked.spki`. So the anchors of a trust group are the certificates of its
+`verification-spki-ca-file` alone, and the reader of the group refuses
+`verification-spki-identity` with no CA file, which would otherwise give an
+empty anchor set and the remote text "no anchor source holds an anchor",
+which names a system store that the group does not read. `config set` does
+not apply this rule, so `config set` can set the identity before the CA
+file.
 `RemoteKeys` reads them by the same rule. The anchors, the CRLs, and the
 revoked set `revoked.spki` of the system key store are the system sources
 that it reads, and it reads the CRLs and `revoked.spki` only for a remote that
@@ -2205,7 +2228,23 @@ the CRLs as `best-effort`: the existing check does not depend on the clock,
 and the CRL of carried media is fixed when the media is made, so media in
 transit after the `nextUpdate` of its CRL would stop the update. A local pull
 follows the key of its remote, and the operator sets `best-effort` on the
-remote of carried media.
+remote of carried media. A push and a one-way receive follow the key of
+their trust group, and the operator sets `best-effort` on a group that
+admits carried streams.
+
+The receive endpoint signs a pushed commit and a server commit with the key
+groups of `sign`. A one-way stream makes no server signature. Each
+signature carries the chain and the CRLs of its key, by the append rule, as
+a summary that a key group of `sign-summary` signs does. A host that trusts
+the anchor of the server key, and not the key itself, needs the chain to
+admit the commit. A key that signed the commit before makes no signature, and appends
+no chain and no CRL, because the attachments travel with a signature in each
+writer. A union of the stored, the incoming, and the server chains or CRLs
+over the limit of 16 fails the receive as `internal` before a write, as a
+union of the stored and the incoming chains does. The count builds no value
+and comes before a server key signs, so a session that the limit refuses
+makes no signature. As a result, the count takes the chains and the CRLs of
+each server key of the commit, also a key that then makes no signature.
 
 ## The signature limit of one engine
 

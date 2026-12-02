@@ -18,8 +18,8 @@ use ostrya_core::{
 use super::ancestry::{Parents, Walks};
 use super::hooks::{self, HookRefusal, HostEntry, ReceiveHooks, ReceiveRefUpdate, UpdatePlan};
 use super::merge::{
-    SIGNATURE_KEYS, check_stored, check_stored_x509, merge_detached, replace_entries,
-    signature_keys_in,
+    SIGNATURE_KEYS, X509_KEYS, check_stored, check_stored_x509, check_x509_union, merge_detached,
+    replace_entries, signature_keys_in,
 };
 use super::policy::{SessionPolicy, UpdateRule};
 use super::session::{
@@ -37,7 +37,7 @@ use crate::related::{self, HeldAttachment, RelatedRule, RelationField};
 use crate::remote::proto::{CommitRequest, MAX_FRAME, Message};
 use crate::remote::{self, Expected, RefOutcome, RefUpdate};
 use crate::repo::Repo;
-use crate::sign::{SigningKey, append_signature};
+use crate::sign::{SigningKey, X509Attachments, append_signed};
 use crate::summary::{
     OSTREE_METADATA_REF, SummaryOptions, SummaryStep, gpg_first, parse_signature_dict,
     serialize_signature_dict,
@@ -1617,9 +1617,10 @@ async fn read_stored_for(
 ///
 /// The call reads the dict that the repository holds for the commit. A key
 /// that signed the commit in that dict, or in a signature that a key before
-/// it made, makes no signature. A merged dict over the size limit is
-/// `limit-exceeded`. The search for a signature gives `payload` to each
-/// verifier with no copy.
+/// it made, makes no signature. Each signature carries the X.509 chains and
+/// CRLs of its key, as [`prepare_signatures`] states. A merged dict over the
+/// size limit is `limit-exceeded`. The search for a signature gives
+/// `payload` to each verifier with no copy.
 pub(super) async fn sign_server_commit(
     repo: &Repo,
     txn: &Transaction,
@@ -2020,6 +2021,11 @@ fn flagged<'k>(keys: impl IntoIterator<Item = &'k str>) -> [bool; SIGNATURE_KEYS
 /// Checks on the blocking pool that an edit accepts `stored`, with signatures
 /// appended under `keys`.
 ///
+/// `server` holds the X.509 chains and CRLs of the server keys of the edit.
+/// The union of the stored, the incoming, and the server chains or CRLs must
+/// hold at most the limit of the dict, by the rule of [`check_x509_union`].
+/// The check builds no value, and it comes before a server key signs.
+///
 /// If `build` is `true`, this function also returns the merge of `incoming`
 /// into `stored`, with the stored value kept under each key of `keep`. If the
 /// edit refuses a stored dict, the failure is on the server side.
@@ -2027,12 +2033,14 @@ async fn check_edit(
     stored: Option<Bytes>,
     incoming: Option<Bytes>,
     keys: [bool; SIGNATURE_KEYS.len()],
+    server: Vec<X509Attachments>,
     build: bool,
     keep: Arc<Vec<String>>,
 ) -> Checked<Option<Value>> {
-    // With no dict on either side, the edit accepts the absent stored dict
-    // and builds the empty dict, so no trip to the blocking pool is needed.
-    if stored.is_none() && incoming.is_none() {
+    // With no dict on either side and no server chain or CRL, the edit
+    // accepts the absent stored dict and builds the empty dict, so no trip
+    // to the blocking pool is needed.
+    if stored.is_none() && incoming.is_none() && server.is_empty() {
         return Ok(build.then(empty_dict));
     }
     // With no stored dict, the edit checks nothing. With no build, it then
@@ -2056,6 +2064,9 @@ async fn check_edit(
                 check_stored_x509(stored, incoming)?;
             }
         }
+        if !server.is_empty() {
+            check_x509_union(stored, incoming, &server)?;
+        }
         if !build {
             return Ok(None);
         }
@@ -2072,7 +2083,8 @@ async fn check_edit(
 ///
 /// The dict is the merge of `incoming` into `stored`, each a serialized dict.
 /// The stored value stays under each key of `keep`, and `signatures` are
-/// appended. If `written` is given, it is that dict, already built.
+/// appended, each with its X.509 chains and CRLs. If `merged` is given, it
+/// is that merge, already built, with no signature of `signatures`.
 ///
 /// # Bound
 ///
@@ -2091,6 +2103,11 @@ async fn check_edit(
 /// list that no source holds adds its key, its type, and their padding and
 /// offsets. That is at most 64 bytes for each of the four keys.
 ///
+/// The X.509 chains and CRLs of a new signature add the bytes of each
+/// certificate and each CRL, with at most 8 bytes of offset for each, and at
+/// most 8 bytes of offset for each chain. An array of chains or of CRLs that
+/// no source holds adds at most 64 bytes for each of its two keys.
+///
 /// The bound uses 16 times the source bytes, more than these 15 times. If the
 /// bound is more than `limit`, this function builds and serializes the dict,
 /// so the check is exact.
@@ -2098,52 +2115,70 @@ fn size_over(
     limit: u64,
     stored: Option<&[u8]>,
     incoming: Option<&[u8]>,
-    signatures: &[(&str, &[u8])],
-    written: Option<Value>,
+    signatures: &[(&str, &[u8], Option<&X509Attachments>)],
+    merged: Option<Value>,
     keep: &[String],
 ) -> Result<Option<u64>> {
     let bound = size_bound(
         stored.map_or(0, <[u8]>::len),
         incoming.map_or(0, <[u8]>::len),
-        signatures.iter().map(|(_, signature)| signature.len()),
+        signatures
+            .iter()
+            .map(|(_, signature, x509)| (signature.len(), *x509)),
     );
     if bound <= limit {
         return Ok(None);
     }
-    let dict = match written {
+    let mut dict = match merged {
         Some(dict) => dict,
-        None => {
-            let mut dict = merged_dict(stored, incoming, keep)?.unwrap_or_else(empty_dict);
-            for (key, signature) in signatures {
-                append_signature(&mut dict, key, signature.to_vec())?;
-            }
-            dict
-        }
+        None => merged_dict(stored, incoming, keep)?.unwrap_or_else(empty_dict),
     };
+    for (key, signature, x509) in signatures {
+        append_signed(&mut dict, key, signature.to_vec(), *x509)?;
+    }
     let size = serialize_signature_dict(&dict)?.len() as u64;
     Ok((size > limit).then_some(size))
 }
 
 /// Returns the bound of [`size_over`] on the size of a written dict, from
-/// the sizes of the stored dict, of the incoming dict, and of each new
-/// signature.
-fn size_bound(stored: usize, incoming: usize, signatures: impl Iterator<Item = usize>) -> u64 {
-    16 * (stored + incoming) as u64
-        + signatures.map(|len| len as u64 + 8).sum::<u64>()
-        + 64 * SIGNATURE_KEYS.len() as u64
+/// the sizes of the stored dict and of the incoming dict, and the size of
+/// each new signature with its X.509 chains and CRLs.
+fn size_bound<'x>(
+    stored: usize,
+    incoming: usize,
+    signatures: impl Iterator<Item = (usize, Option<&'x X509Attachments>)>,
+) -> u64 {
+    let mut x509_keys = 0;
+    let mut added = 0;
+    for (len, x509) in signatures {
+        added += len as u64 + 8;
+        if let Some(x509) = x509 {
+            x509_keys = 2;
+            let chains = x509
+                .chains()
+                .iter()
+                .map(|chain| chain.iter().map(|der| der.len() as u64 + 8).sum::<u64>() + 8);
+            let crls = x509.crls().iter().map(|der| der.len() as u64 + 8);
+            added += chains.sum::<u64>() + crls.sum::<u64>();
+        }
+    }
+    16 * (stored + incoming) as u64 + added + 64 * (SIGNATURE_KEYS.len() + x509_keys) as u64
 }
 
 /// Calls [`size_over`] for `edit` on the blocking pool.
 ///
 /// The call uses `MAX_METADATA_SIZE`, the kept signatures, and the keys of the
-/// edit that keep a stored value. If the bound of [`size_over`] shows that
-/// the dict fits, the call returns `None` on the calling thread, with no trip
-/// to the blocking pool.
-async fn oversize(edit: &Edit<'_>, written: Option<Value>) -> Checked<Option<u64>> {
+/// edit that keep a stored value. `merged` is the merge of the edit, if the
+/// caller built it, with no signature of the edit. If the bound of
+/// [`size_over`] shows that the dict fits, the call returns `None` on the
+/// calling thread, with no trip to the blocking pool.
+async fn oversize(edit: &Edit<'_>, merged: Option<Value>) -> Checked<Option<u64>> {
     let bound = size_bound(
         edit.stored.as_ref().map_or(0, |bytes| bytes.len()),
         edit.incoming.as_ref().map_or(0, |bytes| bytes.len()),
-        edit.signatures.iter().map(|p| p.signature.len()),
+        edit.signatures
+            .iter()
+            .map(|p| (p.signature.len(), p.signer.signer().x509_attachments())),
     );
     if bound <= MAX_METADATA_SIZE {
         return Ok(None);
@@ -2151,27 +2186,29 @@ async fn oversize(edit: &Edit<'_>, written: Option<Value>) -> Checked<Option<u64
     let stored = edit.stored.clone();
     let incoming = edit.incoming.clone();
     let keep = edit.keep.clone();
-    let signatures: Vec<(String, Vec<u8>)> = edit
+    let signatures: Vec<(String, Vec<u8>, Option<X509Attachments>)> = edit
         .signatures
         .iter()
         .map(|p| {
+            let signer = p.signer.signer();
             (
-                p.signer.signer().metadata_key().to_owned(),
+                signer.metadata_key().to_owned(),
                 p.signature.clone(),
+                signer.x509_attachments().cloned(),
             )
         })
         .collect();
     ostrya_rt::unblock(move || {
-        let signatures: Vec<(&str, &[u8])> = signatures
+        let signatures: Vec<(&str, &[u8], Option<&X509Attachments>)> = signatures
             .iter()
-            .map(|(key, signature)| (key.as_str(), signature.as_slice()))
+            .map(|(key, signature, x509)| (key.as_str(), signature.as_slice(), x509.as_ref()))
             .collect();
         size_over(
             MAX_METADATA_SIZE,
             stored.as_deref().map(Vec::as_slice),
             incoming.as_deref().map(Vec::as_slice),
             &signatures,
-            written,
+            merged,
             &keep,
         )
     })
@@ -2195,7 +2232,16 @@ fn oversize_failure(commit: &Checksum, size: u64) -> Failure {
 /// can be in the merge of the filtered incoming dict into the stored dict.
 /// It can also be a signature that a key before it made. As a result, two
 /// keys that hold one secret sign once. [`signed_before`] states the search,
-/// and the limit that applies to the merge alone.
+/// and the limit that applies to the merge alone. A key that makes no
+/// signature appends no X.509 chain and no CRL. Each new signature carries
+/// the chains and the CRLs of its key, by the append rule of
+/// [`append_x509`](crate::sign::append_x509).
+///
+/// Before the first signature, [`check_edit`] refuses a union of the stored,
+/// the incoming, and the server chains or CRLs over the limit of the dict.
+/// The server chains and CRLs are those of each key of the edit, also a key
+/// that then makes no signature. The refusal is a failure on the server
+/// side.
 ///
 /// If `size` is `true`, this function then finds the size of the dict that
 /// each edit writes. A session with hooks finds the size after the merge of
@@ -2204,15 +2250,20 @@ async fn prepare_signatures(mut edits: Vec<Edit<'_>>, size: bool) -> Checked<Vec
     for edit in &mut edits {
         let signers = std::mem::take(&mut edit.signers);
         let keys = flagged(signers.iter().map(|s| s.signer().metadata_key()));
-        let mut written = check_edit(
+        let server = signers
+            .iter()
+            .filter_map(|s| s.signer().x509_attachments().cloned())
+            .collect();
+        let merged = check_edit(
             edit.stored.clone(),
             edit.incoming.clone(),
             keys,
+            server,
             !signers.is_empty(),
             edit.keep.clone(),
         )
         .await?;
-        if let Some(dict) = written.as_mut() {
+        if let Some(dict) = &merged {
             for signer in signers {
                 if signed_before(signer, edit.payload, dict, &edit.signatures).await? {
                     continue;
@@ -2227,10 +2278,9 @@ async fn prepare_signatures(mut edits: Vec<Edit<'_>>, size: bool) -> Checked<Vec
                     signature,
                 });
             }
-            append_prepared(dict, &edit.signatures)?;
         }
         if size {
-            edit.oversize = oversize(edit, written).await?;
+            edit.oversize = oversize(edit, merged).await?;
         }
     }
     Ok(edits)
@@ -2265,16 +2315,6 @@ async fn signed_before(
         .map(|p| p.signature.clone())
         .collect();
     Ok(signer.signed_one_of(payload, own).await)
-}
-
-/// Appends each signature of `prepared` to `dict`, in order, under the key of
-/// the engine of its signer.
-fn append_prepared(dict: &mut Value, prepared: &[Prepared<'_>]) -> Checked<()> {
-    for p in prepared {
-        append_signature(dict, p.signer.signer().metadata_key(), p.signature.clone())
-            .map_err(|e| Failure::Internal(e.into()))?;
-    }
-    Ok(())
 }
 
 /// Returns the failure for an error of the search for the signature of a
@@ -2326,6 +2366,7 @@ fn quoted(key: &str) -> String {
 /// of each entry of the tuple run in order:
 ///
 /// - Its key is not a signature key.
+/// - Its key is not a key of the X.509 chains or CRLs.
 /// - No entry before it in the tuple has the key.
 /// - Its value is a variant.
 ///
@@ -2359,6 +2400,12 @@ fn check_plan(
             if SIGNATURE_KEYS.contains(&key) {
                 return Err(invalid_plan(format!(
                     "the host gives the signature key '{}' for commit {commit}",
+                    quoted(key)
+                )));
+            }
+            if X509_KEYS.iter().any(|(k, _)| *k == key) {
+                return Err(invalid_plan(format!(
+                    "the host gives the X.509 key '{}' for commit {commit}",
                     quoted(key)
                 )));
             }
@@ -2600,24 +2647,28 @@ pub(super) async fn queue_detached(
             edit.stored = stored;
             let prepared = std::mem::take(&mut edit.signatures);
             let keys = flagged(prepared.iter().map(|p| p.signer.signer().metadata_key()));
-            let mut written = check_edit(
+            let server = prepared
+                .iter()
+                .filter_map(|p| p.signer.signer().x509_attachments().cloned())
+                .collect();
+            let merged = check_edit(
                 edit.stored.clone(),
                 edit.incoming.clone(),
                 keys,
+                server,
                 !prepared.is_empty(),
                 edit.keep.clone(),
             )
             .await?;
-            if let Some(dict) = written.as_mut() {
+            if let Some(dict) = &merged {
                 for prepared in prepared {
                     if signed_before(prepared.signer, edit.payload, dict, &edit.signatures).await? {
                         continue;
                     }
                     edit.signatures.push(prepared);
                 }
-                append_prepared(dict, &edit.signatures)?;
             }
-            edit.oversize = oversize(&edit, written).await?;
+            edit.oversize = oversize(&edit, merged).await?;
         }
         queue_edit(txn, edit)?;
     }
@@ -2639,7 +2690,8 @@ fn queue_edits(txn: &Transaction, edits: Vec<Edit<'_>>) -> Checked<()> {
 ///
 /// A dict over the size limit is `limit-exceeded`. Else the call queues the
 /// merge of the filtered incoming dict, with the keys of the host entries
-/// that keep a stored value, and then the kept signatures.
+/// that keep a stored value, and then the kept signatures, each with the
+/// X.509 chains and CRLs of its signer.
 fn queue_edit(txn: &Transaction, edit: Edit<'_>) -> Checked<()> {
     if let Some(size) = edit.oversize {
         return Err(oversize_failure(&edit.commit, size));
@@ -2652,11 +2704,7 @@ fn queue_edit(txn: &Transaction, edit: Edit<'_>) -> Checked<()> {
         );
     }
     for prepared in edit.signatures {
-        txn.append_signature(
-            &edit.commit,
-            prepared.signer.signer().metadata_key(),
-            prepared.signature,
-        );
+        txn.append_signature_of(&edit.commit, prepared.signer.signer(), prepared.signature);
     }
     Ok(())
 }
@@ -2708,6 +2756,7 @@ async fn write_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sign::append_signature;
 
     const KEY: &str = "ostree.sign.ed25519";
 
@@ -2818,7 +2867,7 @@ mod tests {
     fn the_size_check_is_exact_at_the_limit() {
         let stored = serialized(&signed(&[b"one"]));
         let incoming = serialized(&signed(&[b"one", b"two"]));
-        let signatures: [(&str, &[u8]); 1] = [(KEY, b"three")];
+        let signatures: [(&str, &[u8], Option<&X509Attachments>); 1] = [(KEY, b"three", None)];
         let written = serialized(&signed(&[b"one", b"two", b"three"]));
         let n = written.len() as u64;
         let over = |limit| {
@@ -2836,14 +2885,14 @@ mod tests {
         assert_eq!(over(n), None);
         assert_eq!(over(0), Some(n));
         assert_eq!(over(u64::MAX), None);
-        // A dict built already is measured as it stands.
+        // A merge built already is measured with the signatures appended.
         assert_eq!(
             size_over(
                 n - 1,
                 None,
                 None,
-                &[],
-                Some(signed(&[b"one", b"two", b"three"])),
+                &signatures,
+                Some(signed(&[b"one", b"two"])),
                 &[],
             )
             .unwrap(),
@@ -2941,6 +2990,17 @@ mod tests {
         for key in SIGNATURE_KEYS {
             refused(vec![(b, vec![entry(key, text("x"))])], "signature key");
         }
+        for (key, _) in X509_KEYS {
+            refused(vec![(b, vec![entry(key, text("x"))])], "X.509 key");
+        }
+        refused(
+            vec![(a, vec![sig(), entry(X509_KEYS[0].0, text("x"))])],
+            "signature key",
+        );
+        refused(
+            vec![(a, vec![entry(X509_KEYS[1].0, text("x")), bare("k")])],
+            "X.509 key",
+        );
     }
 
     /// The bound of the input sizes is not less than the written size, for
@@ -2953,7 +3013,7 @@ mod tests {
         let stored = serialized(&signed(&refs[..half]));
         let incoming = serialized(&signed(&refs[half..]));
         let signature = vec![7u8; 300];
-        let signatures: [(&str, &[u8]); 1] = [(KEY, &signature)];
+        let signatures: [(&str, &[u8], Option<&X509Attachments>); 1] = [(KEY, &signature, None)];
         let mut all = refs.clone();
         all.push(&signature);
         let written = serialized(&signed(&all)).len() as u64;
@@ -2974,6 +3034,94 @@ mod tests {
             .unwrap(),
             Some(written)
         );
+    }
+
+    /// The bound of the input sizes is not less than the written size for a
+    /// signature with X.509 chains and CRLs, and the size check measures the
+    /// dict with the chains and the CRLs.
+    #[test]
+    fn the_size_bound_holds_with_x509_attachments() {
+        let x509 = X509Attachments::new(
+            vec![vec![vec![1; 300], vec![2; 500]], vec![vec![3; 100]]],
+            vec![vec![4; 700], vec![5; 20]],
+        )
+        .unwrap();
+        let signature = vec![7u8; 64];
+        let signatures: [(&str, &[u8], Option<&X509Attachments>); 1] =
+            [(KEY, &signature, Some(&x509))];
+        let mut dict = empty_dict();
+        append_signed(&mut dict, KEY, signature.clone(), Some(&x509)).unwrap();
+        let written = serialized(&dict).len() as u64;
+        let bound = size_bound(0, 0, [(signature.len(), Some(&x509))].into_iter());
+        assert!(bound >= written, "bound {bound} < written {written}");
+        assert_eq!(
+            size_over(written - 1, None, None, &signatures, None, &[]).unwrap(),
+            Some(written)
+        );
+        assert_eq!(
+            size_over(written, None, None, &signatures, None, &[]).unwrap(),
+            None
+        );
+    }
+
+    /// A union of the stored chains and the chain of a server key over the
+    /// limit of the dict is refused before the key signs.
+    #[test]
+    fn a_server_chain_over_the_limit_is_refused_before_a_signature() {
+        use crate::sign::{DummyVerifier, SignFuture, Signer, append_x509};
+
+        /// A signer that fails the test if it signs.
+        struct Unused(X509Attachments);
+        impl Signer for Unused {
+            fn name(&self) -> &str {
+                "dummy"
+            }
+            fn metadata_key(&self) -> &str {
+                "ostree.sign.dummy"
+            }
+            fn sign<'a>(&'a self, _data: &'a [u8]) -> SignFuture<'a> {
+                panic!("the key signed")
+            }
+            fn x509_attachments(&self) -> Option<&X509Attachments> {
+                Some(&self.0)
+            }
+        }
+
+        let chain = |i: u8| vec![vec![i; 4]];
+        let mut stored = empty_dict();
+        append_x509(
+            &mut stored,
+            &X509Attachments::new((0..16).map(chain).collect(), Vec::new()).unwrap(),
+        )
+        .unwrap();
+        let key = Arc::new(
+            SigningKey::new(
+                Box::new(Unused(
+                    X509Attachments::new(vec![chain(16)], Vec::new()).unwrap(),
+                )),
+                Box::new(DummyVerifier::new(Vec::<Vec<u8>>::new())),
+            )
+            .unwrap(),
+        );
+        let edit = Edit {
+            commit: Checksum::from_bytes([1; 32]),
+            payload: Payload::Borrowed(b"commit"),
+            stored: Some(Arc::new(serialized(&stored))),
+            incoming: None,
+            keep: Arc::default(),
+            signers: vec![&key],
+            signatures: Vec::new(),
+            oversize: None,
+        };
+        match ostrya_rt::block_on(prepare_signatures(vec![edit], true)) {
+            Err(Failure::Internal(Error::InvalidFormat(m))) => assert_eq!(
+                m,
+                "the merged detached metadata holds more than 16 different elements under \
+                 'ostrya.x509.chains'"
+            ),
+            Err(_) => panic!("another failure"),
+            Ok(_) => panic!("the edit passed"),
+        }
     }
 
     /// The signature of a server commit gives the commit bytes to the

@@ -94,13 +94,14 @@ API documentation: <https://docs.rs/ostrya>
   metadata, the keys `certificate-chain-file` and `crl-file` of a key group,
   the chain removal of `Repo::delete_signatures`, and the path check of the
   chains: `X509Trust`, `x509_certificates`, `SpkiVerifier::with_x509`,
-  `sign::load_x509_anchors`, and the remote keys `verification-spki-ca-file`,
+  `sign::load_x509_anchors`, and the keys `verification-spki-ca-file`,
   `verification-spki-intermediates-file`, `verification-spki-eku`, and
-  `verification-spki-identity`, and the revocation check:
-  `sign::load_x509_crls`, the X.509 CRL cache of `Repo::x509_crl_context`
-  and `Repo::cache_x509_crls`, and the remote keys
-  `verification-spki-crl-file` and `verification-spki-revocation`. A build
-  without the feature refuses these remote keys.
+  `verification-spki-identity` of a remote and of a trust group, and the
+  revocation check: `sign::load_x509_crls`, the X.509 CRL cache of
+  `Repo::x509_crl_context` and `Repo::cache_x509_crls`, and the keys
+  `verification-spki-crl-file` and `verification-spki-revocation` of a
+  remote and of a trust group. A build without the feature refuses these
+  keys.
 - `receive`: the `receive` module, the receive side of a push.
 - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push
   from a repository.

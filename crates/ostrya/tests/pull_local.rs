@@ -12509,6 +12509,46 @@ mod x509 {
         });
     }
 
+    /// A local pull with a trust group whose X.509 anchor is the fixture
+    /// root refuses a commit whose leaf certificate is expired, and imports
+    /// nothing. The refusal names the certificate and the system time. A
+    /// commit whose chain is valid lands.
+    #[test]
+    fn a_trust_group_refuses_an_expired_leaf() {
+        let tmp = TmpDir::new("pull-local-x509-trust-group");
+        let base = tmp.path();
+        block_on(async {
+            let (_src_path, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
+            sign_with_chain(&src, &c2, "expired").await;
+            let group = format!(
+                "sign-verify=spki\nverification-spki-ca-file={}\n\
+                 verification-spki-identity=uri:https://example.org/leaf-p256;\
+                 uri:https://example.org/leaf-expired\n",
+                x509_path("root.pem").display()
+            );
+            let dst = dest_with_group(base, &group).await;
+            let pull = || group_pull("t", None, PullVerify::default());
+            let err = pull_main_with(&dst, &src, pull()).await.unwrap_err();
+            let Error::Signature(message) = &err else {
+                panic!("{err}");
+            };
+            assert!(
+                message.contains(
+                    "no sign-api signature is from a trusted key: certificate \
+                     \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; \
+                     system time "
+                ),
+                "{message}"
+            );
+            assert_nothing_pulled(&dst, &c2).await;
+
+            src.write_commit_detached_metadata(&c2, None).await.unwrap();
+            sign_with_chain(&src, &c2, "p256").await;
+            pull_main_with(&dst, &src, pull()).await.unwrap();
+            assert_eq!(dst.resolve_rev("main", true).await.unwrap(), Some(c2));
+        });
+    }
+
     /// A local pull that names no remote and no trust group checks no spki
     /// signature, so it imports a commit with an expired leaf.
     #[test]

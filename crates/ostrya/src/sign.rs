@@ -40,9 +40,9 @@
 //! `certificate-chain-file` and `crl-file` of a key group. The writers are
 //! [`Repo::sign_commit`], [`Transaction::sign_commit`](crate::Transaction::sign_commit),
 //! [`Repo::sign_summary_all`], [`Repo::regenerate_summaries`], and
-//! [`Repo::generate_static_delta`]. A commit signature that the receive
-//! endpoint makes with a key group, for a pushed commit or a server commit,
-//! carries no chain and no CRL.
+//! [`Repo::generate_static_delta`]. The receive endpoint is a writer too: a
+//! commit signature that it makes with a server key, for a pushed commit or
+//! a server commit, carries the chains and the CRLs of that key.
 //!
 //! With the features `sign-spki` and `sign-x509`, `spki::X509Trust` holds
 //! X.509 trust anchors, and `spki::SpkiVerifier::with_x509` gives them to a
@@ -511,11 +511,10 @@ pub fn signatures_for(dict: &Value, metadata_key: &str) -> crate::Result<Vec<Vec
 /// Appends `signature` under `metadata_key` to the `a{sv}` dict `dict`, and
 /// then the chains and the CRLs of `x509`.
 ///
-/// The writers that the docs of this module list call this function, so the keys `ostrya.x509.chains` and `ostrya.x509.crls` come
-/// after the signature that carries them. A commit signature of the receive
-/// endpoint goes through [`append_signature`] alone, and carries no chain and
-/// no CRL. [`append_signature`] and [`append_x509`] state the
-/// rules and the errors.
+/// The writers that the docs of this module list call this function, the
+/// receive endpoint too, so the keys `ostrya.x509.chains` and
+/// `ostrya.x509.crls` come after the signature that carries them.
+/// [`append_signature`] and [`append_x509`] state the rules and the errors.
 pub(crate) fn append_signed(
     dict: &mut Value,
     metadata_key: &str,

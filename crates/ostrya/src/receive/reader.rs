@@ -62,7 +62,7 @@ pub(crate) async fn read(repo: &Repo) -> Result<(ClientAccess, Vec<Arc<ReceivePo
             }
             Group::Trust(name) => {
                 let section = Section::<trust::Group>::at(keyfile, group);
-                let policy = trust_group_policy(repo, name, &section, true, true).await?;
+                let policy = trust_group_policy(repo, name, &section, true, true, false).await?;
                 trusts.insert(name, Arc::new(TrustedKeys::from_policy(policy)));
             }
             _ => {}

@@ -907,8 +907,9 @@ impl Transaction {
     /// - A key of `keep` that the stored dict holds keeps the stored value.
     /// - Each other key takes the incoming value.
     ///
-    /// The signatures that [`append_signature`](Transaction::append_signature)
-    /// queues come after the merge. If the call runs twice for one checksum, the
+    /// The signatures that
+    /// [`append_signature_of`](Transaction::append_signature_of) queues come
+    /// after the merge. If the call runs twice for one checksum, the
     /// last dict and its `keep` stay.
     #[cfg(feature = "receive")]
     pub(crate) fn merge_commit_detached(
@@ -921,21 +922,23 @@ impl Transaction {
         Self::edit_for(&mut queue, checksum).merge = Some((incoming, keep));
     }
 
-    /// Queues `signature`, made before this call, for the engine metadata key
-    /// `key` of the detached metadata of `checksum`.
+    /// Queues `signature`, which `signer` made before this call, for the
+    /// detached metadata of `checksum`.
     ///
     /// The write at [`commit`](Transaction::commit) appends it as it appends a
-    /// signature from [`sign_commit`](Transaction::sign_commit).
+    /// signature from [`sign_commit`](Transaction::sign_commit), with the
+    /// X.509 chains and CRLs of `signer`.
     #[cfg(feature = "receive")]
-    pub(crate) fn append_signature(&self, checksum: &Checksum, key: &str, signature: Vec<u8>) {
+    pub(crate) fn append_signature_of(
+        &self,
+        checksum: &Checksum,
+        signer: &dyn crate::Signer,
+        signature: Vec<u8>,
+    ) {
         let mut queue = self.detached.lock().unwrap();
         Self::edit_for(&mut queue, checksum)
             .appends
-            .push(crate::commit::SignatureAppend {
-                key: key.to_owned(),
-                signature,
-                x509: None,
-            });
+            .push(crate::commit::SignatureAppend::of(signer, signature));
     }
 
     /// Signs a commit that this transaction wrote and queues the signature.
@@ -2105,9 +2108,9 @@ mod tests {
     #[cfg(feature = "receive")]
     #[test]
     fn a_queued_merge_applies_before_the_appended_signatures() {
-        use crate::sign::append_signature;
+        use crate::sign::{DummySigner, append_signature};
 
-        const KEY: &str = "ostree.sign.ed25519";
+        const KEY: &str = "ostree.sign.dummy";
         let scratch = Scratch::new("merge-edit");
         block_on(async {
             let repo = crate::Repo::create(
@@ -2137,7 +2140,7 @@ mod tests {
             crate::commit::append_dict_entry(&mut incoming, "other", str_variant("incoming"))
                 .unwrap();
             let txn = repo.transaction().await.unwrap();
-            txn.append_signature(&commit, KEY, b"C".to_vec());
+            txn.append_signature_of(&commit, &DummySigner::new(b"C".to_vec()), b"C".to_vec());
             txn.merge_commit_detached(
                 &commit,
                 crate::summary::serialize_signature_dict(&incoming).unwrap(),

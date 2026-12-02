@@ -917,8 +917,9 @@ of the readers stay out of `config set` and `config unset`:
 - the rules of a trust group: an engine name of `sign-verify` that is not
   `ed25519` or `spki`, a group that turns on no check, `gpgkeypath` without
   `gpg-verify=true`, `gpg-verify=true` with no keyring, an empty entry of
-  `gpgkeypath`, and a verification key of an engine that `sign-verify` does
-  not select;
+  `gpgkeypath`, a verification key of an engine that `sign-verify` does
+  not select, and `verification-spki-identity` with no
+  `verification-spki-ca-file`;
 - the rules of a key group: a group with no `type`, a key that the type does
   not take, an absent or empty `secret-key-file` or `gpg-key` that the type
   needs, and an empty `certificate-chain-file` or `crl-file`;
@@ -6851,6 +6852,14 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   group gets `error: invalid input: the config has no [ex-ostrya trust
   "NAME"] group`, and a bad group gets `error: MESSAGE`. Each refusal comes
   before the command opens its input, and the command exits 1.
+- A trust group of `--trust` with an X.509 trust (`ostrya-config(1)`,
+  "Trust keys") checks the chain of each commit at the system clock, with
+  the anchors of its `verification-spki-ca-file` alone, and follows its
+  `verification-spki-revocation`. A commit whose chain fails gets one line
+  `error: signature-required: MESSAGE`, where the message names the
+  certificate and the system time. The command writes the CRLs that the
+  check uses to the CRL cache of the repository, also for a stream that it
+  refuses.
 - `--allow-privileged` sets `StreamPolicy::allow_privileged`. Without it, a
   `bare` repository refuses a setuid or setgid mode bit and the
   `security.capability` and `security.selinux` extended attributes with
@@ -9029,9 +9038,12 @@ Observed by running the tool (2026.1).
 - A relative path of a key that names a file resolves against the
   repository root in the port, and against the remotes directory for a key
   of a `.conf` file. The keys are `gpgkeypath`, `verification-ENGINE-file`,
-  `tls-ca-path`, `tls-client-cert-path`, `tls-client-key-path`, and
-  `push-token-file` of a remote, `gpgkeypath` and `verification-ENGINE-file`
-  of a trust group, and `secret-key-file`, `certificate-chain-file`, and
+  `verification-spki-ca-file`, `verification-spki-intermediates-file`,
+  `verification-spki-crl-file`, `tls-ca-path`, `tls-client-cert-path`,
+  `tls-client-key-path`, and `push-token-file` of a remote, `gpgkeypath`,
+  `verification-ENGINE-file`, `verification-spki-ca-file`,
+  `verification-spki-intermediates-file`, and `verification-spki-crl-file` of
+  a trust group, and `secret-key-file`, `certificate-chain-file`, and
   `crl-file` of a key group. The port refuses a
   relative path with a `..` component at the read of the key, with ``invalid
   format: [GROUP] KEY VALUE has a `..` component, which a relative path in a

@@ -1355,6 +1355,14 @@ fn a_refused_plan_is_internal_and_writes_nothing() {
             "signature key",
         ),
         (
+            "X.509 key",
+            vec![(
+                fixture_commit(),
+                vec![entry("ostrya.x509.chains", text("x"), false)],
+            )],
+            "X.509 key",
+        ),
+        (
             "duplicate key",
             vec![(fixture_commit(), vec![ok(), ok()])],
             "two times",

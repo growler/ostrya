@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use ostrya_core::{ArrayIter, GvDecode, GvEncode, GvType, Type, Value, VariantBytes};
 
 use crate::error::{Error, Result};
+use crate::sign::X509Attachments;
 
 /// The detached-metadata keys whose value is a list of signatures, an `aay`.
 ///
@@ -331,6 +332,121 @@ fn check_x509_count(key: &str, lists: &[&[u8]], subject: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Checks that the merge of the serialized dict `incoming` into the
+/// serialized dict `stored`, and then the append of the X.509 chains and
+/// CRLs of each of `server`, accept the dicts under the keys of
+/// [`X509_KEYS`].
+///
+/// The rules are the rules of [`merge_detached`] and of
+/// [`append_x509`](crate::sign::append_x509). The check applies to a key
+/// that `incoming` holds, or that an element of `server` adds to. The first
+/// entry of each dict under the key must hold the type of the key. The list
+/// of the key is the stored elements, then each incoming element and each
+/// element of `server` that is not equal to an element before it. The list
+/// must hold at most the limit of the key.
+///
+/// The check builds no value, and copies no certificate and no CRL. The
+/// count stops at the first element over the limit. If a check fails, the
+/// function returns [`Error::InvalidFormat`].
+pub(crate) fn check_x509_union<'a>(
+    stored: Option<&'a [u8]>,
+    incoming: Option<&'a [u8]>,
+    server: &'a [X509Attachments],
+) -> Result<()> {
+    let stored = match stored {
+        Some(bytes) => x509_values(bytes, STORED)?,
+        None => [None; X509_KEYS.len()],
+    };
+    let incoming = match incoming {
+        Some(bytes) => x509_values(bytes, INCOMING)?,
+        None => [None; X509_KEYS.len()],
+    };
+    for (i, &(key, ty)) in X509_KEYS.iter().enumerate() {
+        let chains = key == crate::sign::X509_CHAINS_KEY;
+        let added: Vec<Vec<&'a [u8]>> = if chains {
+            server
+                .iter()
+                .flat_map(X509Attachments::chains)
+                .map(|chain| chain.iter().map(Vec::as_slice).collect())
+                .collect()
+        } else {
+            server
+                .iter()
+                .flat_map(X509Attachments::crls)
+                .map(|crl| vec![crl.as_slice()])
+                .collect()
+        };
+        if incoming[i].is_none() && added.is_empty() {
+            continue;
+        }
+        let limit = x509_limit(key);
+        // The list holds each stored element, also a duplicate, as the merge
+        // and the append count them. `held` holds each different element
+        // once.
+        let mut len = 0;
+        let mut held: Vec<Vec<&'a [u8]>> = Vec::with_capacity(limit);
+        let mut add = |element: Vec<&'a [u8]>, stored: bool| -> Result<()> {
+            let new = !held.contains(&element);
+            if stored || new {
+                if len == limit {
+                    return Err(over_x509_limit(key, MERGED));
+                }
+                len += 1;
+            }
+            if new {
+                held.push(element);
+            }
+            Ok(())
+        };
+        for (value, subject, stored) in [(stored[i], STORED, true), (incoming[i], INCOMING, false)]
+        {
+            let Some(value) = value else {
+                continue;
+            };
+            if value.signature() != ty {
+                return Err(not_of_type(key, ty, subject));
+            }
+            for element in
+                ArrayIter::<&[u8]>::decode(value.child()).map_err(|e| not_a_dict(subject, e))?
+            {
+                let element = element.map_err(|e| not_a_dict(subject, e))?;
+                let element = match chains {
+                    true => ArrayIter::<&[u8]>::decode(element)
+                        .map_err(|e| not_a_dict(subject, e))?
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|e| not_a_dict(subject, e))?,
+                    false => vec![element],
+                };
+                add(element, stored)?;
+            }
+        }
+        for element in added {
+            add(element, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the value of the first entry of the serialized dict `bytes` under
+/// each key of [`X509_KEYS`], in the order of the list.
+///
+/// `subject` names the dict in an error message.
+fn x509_values<'a>(
+    bytes: &'a [u8],
+    subject: &str,
+) -> Result<[Option<VariantBytes<'a>>; X509_KEYS.len()]> {
+    let mut values = [None; X509_KEYS.len()];
+    for entry in entries_in_place(bytes, subject)? {
+        let (key, value) = entry.map_err(|e| not_a_dict(subject, e))?;
+        if let Some(i) = X509_KEYS.iter().position(|(k, _)| *k == key)
+            && values[i].is_none()
+        {
+            values[i] = Some(value);
+        }
+    }
+    Ok(values)
 }
 
 /// Returns the number of elements that a dict holds at most under `key`, a
@@ -792,6 +908,75 @@ mod tests {
             "invalid format: the merged detached metadata holds more than 16 different \
              elements under 'ostrya.x509.crls'"
         );
+    }
+
+    /// The check of the union counts the stored, the incoming, and the server
+    /// elements, each element that is equal to one before it one time, and
+    /// each stored duplicate as the append counts it. It checks the type of
+    /// a stored value that a server element adds to.
+    #[test]
+    fn the_union_check_counts_the_server_elements() {
+        let chain = |i: u8| vec![vec![i], b"ca".to_vec()];
+        let server = |chains: Vec<Vec<Vec<u8>>>, crls: Vec<Vec<u8>>| {
+            vec![crate::sign::X509Attachments::new(chains, crls).unwrap()]
+        };
+        let stored_chains: Vec<Vec<Vec<u8>>> = (0..15).map(chain).collect();
+        let stored_chains: Vec<Vec<&[u8]>> = stored_chains
+            .iter()
+            .map(|c| c.iter().map(Vec::as_slice).collect())
+            .collect();
+        let stored_chains: Vec<&[&[u8]]> = stored_chains.iter().map(Vec::as_slice).collect();
+        let stored = bytes(&dict(vec![(CHAINS, chains(&stored_chains))]));
+        let incoming = bytes(&dict(vec![(CHAINS, chains(&[&[&[15], b"ca"]]))]));
+        // 15 stored, 1 incoming, and a server chain equal to a stored one.
+        check_x509_union(
+            Some(&stored),
+            Some(&incoming),
+            &server(vec![chain(3)], Vec::new()),
+        )
+        .unwrap();
+        let err = check_x509_union(
+            Some(&stored),
+            Some(&incoming),
+            &server(vec![chain(16)], Vec::new()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid format: the merged detached metadata holds more than 16 different \
+             elements under 'ostrya.x509.chains'"
+        );
+        // The server elements alone count, with no dict.
+        let names: Vec<Vec<u8>> = (0..17u8).map(|i| vec![i]).collect();
+        let two = [
+            server(Vec::new(), names[..9].to_vec()),
+            server(Vec::new(), names[8..].to_vec()),
+        ]
+        .concat();
+        let err = check_x509_union(None, None, &two).unwrap_err();
+        assert!(err.to_string().contains("'ostrya.x509.crls'"), "{err}");
+        check_x509_union(None, None, &two[..1]).unwrap();
+        // A stored duplicate counts, as the append counts it.
+        let mut repeated: Vec<&[u8]> = names[..15].iter().map(Vec::as_slice).collect();
+        repeated.push(&names[0]);
+        let stored = bytes(&dict(vec![(CRLS, sigs(&repeated))]));
+        let err = check_x509_union(
+            Some(&stored),
+            None,
+            &server(Vec::new(), vec![names[16].clone()]),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("'ostrya.x509.crls'"), "{err}");
+        // A stored value of another type is refused when a server CRL adds to
+        // it, and stays when nothing adds to it.
+        let wrong = bytes(&dict(vec![(CRLS, chains(&[&[b"A"]]))]));
+        let err = check_x509_union(Some(&wrong), None, &server(Vec::new(), vec![b"C".to_vec()]))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("the stored detached metadata"),
+            "{err}"
+        );
+        check_x509_union(Some(&wrong), None, &server(vec![chain(1)], Vec::new())).unwrap();
     }
 
     /// Another key takes the incoming value at the stored position. A key that

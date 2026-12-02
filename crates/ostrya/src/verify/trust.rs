@@ -10,7 +10,8 @@
 //! name of a group that its caller gives, and builds the keys of the group.
 
 use crate::config::{
-    RepoConfig, Section, SignVerify, TRUST_ENGINES, remote, trust, verification_engine,
+    RepoConfig, SPKI_X509_KEYS, Section, SignVerify, TRUST_ENGINES, remote, trust,
+    verification_engine,
 };
 use crate::error::{Error, Result};
 use crate::pull::PullVerify;
@@ -28,6 +29,10 @@ use super::{
 /// source of an axis that is off. Each call makes its own verifiers, so a
 /// policy of a group shares no verifier with a policy of a remote.
 ///
+/// If `best_effort` is `true`, the X.509 trust of the group reads its CRLs as
+/// [`X509Revocation::BestEffort`](crate::sign::X509Revocation::BestEffort)
+/// whatever `verification-spki-revocation` says, as a media import does.
+///
 /// The caller checks the group with [`check_trust`] first. As a result, the
 /// group turns on at least one axis, and an axis reads each key that the group
 /// holds.
@@ -37,6 +42,7 @@ pub(crate) async fn trust_group_policy(
     section: &Section<'_, trust::Group>,
     gpg_on: bool,
     sign_on: bool,
+    best_effort: bool,
 ) -> Result<Policy> {
     let gpg = gpg_on && section.get::<trust::GpgVerify>()?;
     let sign = if sign_on {
@@ -44,7 +50,16 @@ pub(crate) async fn trust_group_policy(
     } else {
         SignVerify::Off
     };
-    trust_group_build(repo, name, section, gpg, &sign, X509Check::Admission).await
+    trust_group_build(
+        repo,
+        name,
+        section,
+        gpg,
+        &sign,
+        X509Check::Admission,
+        best_effort,
+    )
+    .await
 }
 
 /// Returns the GPG switch and the sign-api switch of the trust group
@@ -59,6 +74,7 @@ pub(crate) fn trust_group_switches(
 
 /// Builds the policy of the trust group `name` from its section `section`,
 /// with the axes that `gpg` and `sign` turn on, and the X.509 check `check`.
+/// `best_effort` is the switch of [`trust_group_policy`].
 pub(crate) async fn trust_group_build(
     repo: &Repo,
     name: &str,
@@ -66,11 +82,13 @@ pub(crate) async fn trust_group_build(
     gpg: bool,
     sign: &SignVerify,
     check: X509Check,
+    best_effort: bool,
 ) -> Result<Policy> {
     let source = KeySource::Trust {
         name,
         section,
         check,
+        best_effort,
     };
     build_policy(repo, &source, &mut Verifiers::default(), gpg, sign).await
 }
@@ -88,16 +106,24 @@ impl TrustedKeys {
     /// - `sign-verify` turns on the sign-api axis and selects its engines.
     /// - `verification-ENGINE-key` and `verification-ENGINE-file` hold the
     ///   keys of the sign-api axis.
+    /// - `verification-spki-ca-file`, `verification-spki-intermediates-file`,
+    ///   `verification-spki-eku`, `verification-spki-identity`,
+    ///   `verification-spki-crl-file`, and `verification-spki-revocation` set
+    ///   the X.509 trust of the spki engine, with the rules of a remote.
     ///
     /// The keys are the keys that the group names, and no other key. The call
     /// reads no system key store, no revoked set, no per-remote keyring, and
-    /// no global GPG trusted directory. The axes are ANDed: a commit needs a
+    /// no global GPG trusted directory. So the call reads no anchor and no
+    /// CRL of the system key store, and the X.509 trust of the group needs
+    /// `verification-spki-ca-file`. The axes are ANDed: a commit needs a
     /// valid signature on each axis that the group turns on.
     ///
     /// The keys check the X.509 certificate chains of the spki engine with
-    /// [`X509Check::Admission`], as a receive admits a commit. The check
-    /// reports no warning. A trust group refuses the X.509 keys of a remote,
-    /// such as `verification-spki-ca-file`, as unknown keys.
+    /// [`X509Check::Admission`], as a receive admits a commit, and read the
+    /// CRLs as `verification-spki-revocation` sets. The check reports no
+    /// warning. A push to the receive endpoint and a one-way receive write
+    /// the CRLs that the check keeps to the X.509 CRL cache of the
+    /// repository, also for a commit that they refuse.
     ///
     /// The call reads the group from [`Repo::config`], the config that the
     /// open of `repo` read. Each [`Error::InvalidInput`],
@@ -118,17 +144,24 @@ impl TrustedKeys {
     ///   `[ex-ostrya trust "NAME"]`.
     /// - [`Error::InvalidFormat`] if the group holds a key that it does not
     ///   take, holds a key that no check reads, turns on no signature check,
-    ///   names an engine other than `ed25519` or `spki`, or sets
+    ///   names an engine other than `ed25519` or `spki`, sets
     ///   `gpg-verify=true` and its `gpgkeypath` names no keyring or holds an
-    ///   empty entry.
+    ///   empty entry, or breaks a rule of the X.509 keys of a remote. The
+    ///   group also refuses `verification-spki-identity` with no
+    ///   `verification-spki-ca-file`, with the text `[ex-ostrya trust "NAME"]
+    ///   holds 'verification-spki-identity', and no
+    ///   verification-spki-ca-file: a trust group reads no system anchor`.
     /// - [`Error::Unsupported`] if the group sets `gpg-verify=true` in a
-    ///   build with no `verify-gpg` feature, or names the spki engine in a
-    ///   build with no `sign-spki` feature.
+    ///   build with no `verify-gpg` feature, names the spki engine in a
+    ///   build with no `sign-spki` feature, or sets an X.509 key in a build
+    ///   with no `sign-x509` feature.
     /// - [`Error::Core`] if `gpg-verify` is not a boolean, if a value holds a
     ///   malformed escape sequence, or if a key is not valid base64.
     /// - [`Error::Signature`] if:
     ///   - a key source cannot be read
     ///   - an engine refuses a key
+    ///   - the path check refuses a certificate file or a CRL file of the
+    ///     X.509 keys
     ///   - an engine that `sign-verify` names has no trusted key, or no
     ///     engine has a trusted key
     ///   - the keyrings that `gpgkeypath` names hold no certificate.
@@ -167,7 +200,7 @@ impl TrustedKeys {
     /// ```
     pub async fn from_trust_group(repo: &Repo, name: &str) -> Result<TrustedKeys> {
         let section = named_group(repo.config(), GroupName::Group(name))?;
-        let policy = trust_group_policy(repo, name, &section, true, true).await?;
+        let policy = trust_group_policy(repo, name, &section, true, true, false).await?;
         Ok(TrustedKeys::from_policy(policy))
     }
 }
@@ -251,6 +284,11 @@ impl<'a> FieldGroup<'a> {
 /// same group and the same `verify` built it. In that case the call reads no
 /// key source of the group. Otherwise the call builds the policy after the
 /// checks and keeps it in `commit`.
+///
+/// `best_effort` is the switch of
+/// [`PullTrust::resolve`](super::PullTrust::resolve): with it, the X.509
+/// trust of the group and of the summary keys of the section read their CRLs
+/// as best-effort.
 pub(crate) async fn pull_trust(
     repo: &Repo,
     remote: Option<&str>,
@@ -258,6 +296,7 @@ pub(crate) async fn pull_trust(
     name: GroupName<'_>,
     verify: &PullVerify,
     commit: &mut Option<Policy>,
+    best_effort: bool,
 ) -> Result<PullTrust> {
     let value = name.value();
     let trust = named_group(repo.config(), name)?;
@@ -298,6 +337,7 @@ pub(crate) async fn pull_trust(
                     &trust,
                     verify.gpg != Some(false),
                     verify.sign != Some(false),
+                    best_effort,
                 )
                 .await?,
             )
@@ -312,7 +352,7 @@ pub(crate) async fn pull_trust(
                 system_keys: true,
                 roots: &SYSTEM_KEY_ROOTS,
                 check: X509Check::Admission,
-                best_effort: false,
+                best_effort,
             };
             build_policy(
                 repo,
@@ -493,7 +533,9 @@ fn void_commit_key(section: &Section<'_, remote::Group>) -> Result<Option<VoidKe
 /// Checks the trust group `section`.
 ///
 /// Each key must be one that an axis reads. The group must turn on at least
-/// one axis.
+/// one axis. The X.509 keys of the spki engine follow the rules of a remote,
+/// and `verification-spki-identity` needs `verification-spki-ca-file`,
+/// because a trust group reads no anchor of the system key store.
 pub(crate) fn check_trust(section: &Section<'_, trust::Group>) -> Result<()> {
     section.refuse_foreign_keys()?;
     let group = section.header();
@@ -538,6 +580,24 @@ pub(crate) fn check_trust(section: &Section<'_, trust::Group>) -> Result<()> {
         return Err(Error::Unsupported(format!(
             "[{group}] names the spki engine, which this build has no engine for; \
              build with the sign-spki feature"
+        )));
+    }
+    section.check_x509()?;
+    let x509 = engine_keys
+        .iter()
+        .any(|(key, _)| SPKI_X509_KEYS.contains(key));
+    if cfg!(not(feature = "sign-x509")) && x509 {
+        return Err(Error::Unsupported(format!(
+            "[{group}] sets an X.509 trust of the spki engine, which this build has no path \
+             check for; build with the sign-x509 feature"
+        )));
+    }
+    if section.contains::<trust::VerificationSpkiIdentity>()
+        && !section.contains::<trust::VerificationSpkiCaFile>()
+    {
+        return Err(Error::InvalidFormat(format!(
+            "[{group}] holds 'verification-spki-identity', and no verification-spki-ca-file: \
+             a trust group reads no system anchor"
         )));
     }
     for (key, engine) in engine_keys {
@@ -759,6 +819,7 @@ pub(crate) mod tests {
             &Section::at(&keyfile, group),
             true,
             true,
+            false,
         ))
         .unwrap();
         let own = ed25519_signed(SECRET_B64);
@@ -801,6 +862,7 @@ pub(crate) mod tests {
             &Section::at(&keyfile, group),
             true,
             true,
+            false,
         )) else {
             panic!("an engine with no key is refused");
         };
@@ -832,6 +894,7 @@ pub(crate) mod tests {
                 &Section::at(&keyfile, group),
                 gpg_on,
                 sign_on,
+                false,
             ))
         };
 
@@ -949,7 +1012,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
             ostrya_rt::block_on(async {
-                trust_group_policy(&repo, "t", &Section::at(&keyfile, group), true, true)
+                trust_group_policy(&repo, "t", &Section::at(&keyfile, group), true, true, false)
                     .await
                     .unwrap()
                     .check("commit", PAYLOAD, Some(&signed), &CrlScope::default())
@@ -1884,27 +1947,186 @@ pub(crate) mod tests {
         assert!(valid("named", &p384_signed), "the raw key stays trusted");
     }
 
-    /// A trust group refuses each X.509 key of the spki engine as an unknown
-    /// key.
+    /// The check of a trust group takes the X.509 keys of the spki engine
+    /// with the rules of a remote, and the texts of a remote with the header
+    /// of the group. A trust group reads no system anchor, so it refuses an
+    /// identity with no CA file. An X.509 key needs a `sign-verify` that
+    /// selects spki.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
     #[test]
-    fn a_trust_group_refuses_the_x509_keys_as_unknown_keys() {
+    fn a_trust_group_takes_the_x509_keys() {
+        let anchor = "verification-spki-ca-file=ca.pem\n\
+                      verification-spki-identity=dns:a.example.org\n";
+        check_group(&format!("sign-verify=spki\n{anchor}")).unwrap();
         for key in [
-            "verification-spki-ca-file=ca.pem",
             "verification-spki-intermediates-file=i.pem",
             "verification-spki-eku=1.3.6.1.5.5.7.3.3",
-            "verification-spki-identity=dns:a.example.org",
             "verification-spki-crl-file=crl.pem",
             "verification-spki-revocation=required",
         ] {
+            check_group(&format!("sign-verify=spki\n{anchor}{key}\n")).unwrap();
             let name = key.split('=').next().unwrap();
-            let err = check_group(&format!(
-                "sign-verify=spki\nverification-spki-key=AAAA\n{key}\n"
-            ))
-            .unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                format!("invalid format: [ex-ostrya trust \"t\"] holds the unknown key '{name}'")
+            let err = check_group(&format!("sign-verify=spki\n{key}\n")).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidFormat(m) if *m == format!(
+                    "[ex-ostrya trust \"t\"] holds '{name}', and no anchor source: set \
+                     verification-spki-ca-file or verification-spki-identity"
+                )),
+                "{key}: {err:?}"
             );
         }
+        let err = check_group("sign-verify=spki\nverification-spki-ca-file=ca.pem\n").unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] holds \
+                'verification-spki-ca-file', and no verification-spki-identity: an anchor \
+                needs an identity"),
+            "{err:?}"
+        );
+        let err = check_group("sign-verify=spki\nverification-spki-identity=dns:a.example.org\n")
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] holds \
+                'verification-spki-identity', and no verification-spki-ca-file: a trust group \
+                reads no system anchor"),
+            "{err:?}"
+        );
+        let err = check_group(&format!(
+            "sign-verify=ed25519\nverification-ed25519-key={PUBLIC_B64}\n{anchor}"
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] holds \
+                'verification-spki-ca-file', and sign-verify does not select spki, so no check \
+                reads it"),
+            "{err:?}"
+        );
+    }
+
+    /// Returns the key file of the trust group `t` that trusts the fixture
+    /// root for the leaves `p256` and `expired`.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    fn x509_group() -> KeyFile {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/x509");
+        KeyFile::parse(&format!(
+            "[{GROUP_T}]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=uri:https://example.org/leaf-p256;\
+             uri:https://example.org/leaf-expired\n",
+            root.join("root.pem").display()
+        ))
+        .unwrap()
+    }
+
+    /// The X.509 trust of a trust group checks a chain at admission: a valid
+    /// chain to the anchor of the group passes, and an expired leaf fails.
+    /// The refusal names the certificate and the system time.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn a_trust_group_x509_trust_checks_a_chain_at_admission() {
+        let scratch = Scratch::new("group-x509-admission");
+        let repo = scratch.repo();
+        let keyfile = x509_group();
+        let section = Section::at(&keyfile, GROUP_T);
+        check_trust(&section).unwrap();
+        let policy =
+            ostrya_rt::block_on(trust_group_policy(&repo, "t", &section, true, true, false))
+                .unwrap();
+        let (p256, expired) = (chain_signed("p256"), chain_signed("expired"));
+        let (valid, expired) = ostrya_rt::block_on(async {
+            (
+                policy
+                    .check("commit", PAYLOAD, Some(&p256), &CrlScope::default())
+                    .await,
+                policy
+                    .check("commit", PAYLOAD, Some(&expired), &CrlScope::default())
+                    .await,
+            )
+        });
+        valid.expect("a chain to the anchor of the group passes");
+        let err = expired.unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "no sign-api signature is from a trusted key: certificate \
+                 \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; system time "
+            ),
+            "{err}"
+        );
+    }
+
+    /// The builder of a trust group takes the X.509 check from its caller.
+    /// With the existing check, an expired leaf passes with a warning.
+    #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+    #[test]
+    fn a_trust_group_x509_trust_follows_the_check_of_its_caller() {
+        let scratch = Scratch::new("group-x509-existing");
+        let repo = scratch.repo();
+        let keyfile = x509_group();
+        let section = Section::at(&keyfile, GROUP_T);
+        let sign = SignVerify::Engines(vec!["spki".to_owned()]);
+        let policy = ostrya_rt::block_on(trust_group_build(
+            &repo,
+            "t",
+            &section,
+            false,
+            &sign,
+            X509Check::Existing,
+            false,
+        ))
+        .unwrap();
+        let outcome = policy.sign_axis().unwrap()[0]
+            .verify_metadata(PAYLOAD, Some(&chain_signed("expired")), &[])
+            .unwrap();
+        assert!(outcome.valid);
+        let info = &outcome.signatures[0];
+        assert!(info.expired);
+        assert_eq!(info.warnings.len(), 1, "{:?}", info.warnings);
+        assert!(
+            info.warnings[0].starts_with("certificate \"CN=ostrya test leaf expired\" expired at"),
+            "{:?}",
+            info.warnings
+        );
+    }
+
+    /// A build with the spki engine and no path check refuses the X.509 keys
+    /// of a trust group with `Error::Unsupported`, before it reads a key
+    /// source, so a CA file that does not exist gives the same refusal.
+    #[cfg(all(feature = "sign-spki", not(feature = "sign-x509")))]
+    #[test]
+    fn a_trust_group_needs_the_path_check() {
+        let scratch = Scratch::new("group-x509-unsupported");
+        let repo = repo_with_remotes(
+            &scratch,
+            "[ex-ostrya trust \"t\"]\nsign-verify=spki\n\
+             verification-spki-ca-file=/nonexistent/ca.pem\nverification-spki-identity=*\n",
+        );
+        let err = ostrya_rt::block_on(TrustedKeys::from_trust_group(&repo, "t")).unwrap_err();
+        assert!(
+            matches!(&err, Error::Unsupported(m) if m == "[ex-ostrya trust \"t\"] sets an X.509 \
+                trust of the spki engine, which this build has no path check for; build with \
+                the sign-x509 feature"),
+            "{err:?}"
+        );
+    }
+
+    /// A build with the spki engine and no path check refuses a break of
+    /// the rules of the X.509 keys of a remote before it refuses the X.509
+    /// keys with `Error::Unsupported`, as the build refuses the keys of a
+    /// remote: a CA file with no identity is `Error::InvalidFormat`.
+    #[cfg(all(feature = "sign-spki", not(feature = "sign-x509")))]
+    #[test]
+    fn a_trust_group_checks_the_x509_rules_before_the_path_check() {
+        let scratch = Scratch::new("group-x509-rules-first");
+        let repo = repo_with_remotes(
+            &scratch,
+            "[ex-ostrya trust \"t\"]\nsign-verify=spki\n\
+             verification-spki-ca-file=/nonexistent/ca.pem\n",
+        );
+        let err = ostrya_rt::block_on(TrustedKeys::from_trust_group(&repo, "t")).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidFormat(m) if m == "[ex-ostrya trust \"t\"] holds \
+                'verification-spki-ca-file', and no verification-spki-identity: an anchor needs \
+                an identity"),
+            "{err:?}"
+        );
     }
 }

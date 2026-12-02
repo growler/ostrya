@@ -421,6 +421,62 @@ impl<'a, G: Group> Section<'a, G> {
             _ => Ok(None),
         }
     }
+
+    /// Checks the rules of the X.509 keys of the spki engine that need more
+    /// than the value of one key.
+    ///
+    /// An anchor source is [`remote::VerificationSpkiCaFile`] or
+    /// [`remote::VerificationSpkiIdentity`]. The call reads no file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
+    /// header of the section:
+    ///
+    /// - `[HEADER] holds 'verification-spki-ca-file', and no
+    ///   verification-spki-identity: an anchor needs an identity` if the
+    ///   section sets the CA file and no identity.
+    /// - `[HEADER] holds 'KEY', and no anchor source: set
+    ///   verification-spki-ca-file or verification-spki-identity` if the
+    ///   section sets `verification-spki-intermediates-file`,
+    ///   `verification-spki-eku`, `verification-spki-crl-file`, or
+    ///   `verification-spki-revocation` and no anchor source.
+    pub(crate) fn check_x509(&self) -> Result<()>
+    where
+        remote::VerificationSpkiCaFile: Key<G>,
+        remote::VerificationSpkiIdentity: Key<G>,
+        remote::VerificationSpkiIntermediatesFile: Key<G>,
+        remote::VerificationSpkiEku: Key<G>,
+        remote::VerificationSpkiCrlFile: Key<G>,
+        remote::VerificationSpkiRevocation: Key<G>,
+    {
+        let header = self.header;
+        let ca_file = self.contains::<remote::VerificationSpkiCaFile>();
+        let identity = self.contains::<remote::VerificationSpkiIdentity>();
+        if ca_file && !identity {
+            return Err(Error::InvalidFormat(format!(
+                "[{header}] holds '{}', and no {}: an anchor needs an identity",
+                <remote::VerificationSpkiCaFile as Key<G>>::NAME,
+                <remote::VerificationSpkiIdentity as Key<G>>::NAME,
+            )));
+        }
+        if !ca_file && !identity {
+            for key in [
+                <remote::VerificationSpkiIntermediatesFile as Key<G>>::NAME,
+                <remote::VerificationSpkiEku as Key<G>>::NAME,
+                <remote::VerificationSpkiCrlFile as Key<G>>::NAME,
+                <remote::VerificationSpkiRevocation as Key<G>>::NAME,
+            ] {
+                if self.keyfile.get_value(header, key).is_some() {
+                    return Err(Error::InvalidFormat(format!(
+                        "[{header}] holds '{key}', and no anchor source: set \
+                         verification-spki-ca-file or verification-spki-identity"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The reads of a remote section.
@@ -482,54 +538,6 @@ impl<'a> Section<'a, remote::Group> {
         remote::check_file(self.keyfile, self.header)?;
         self.mirrored_collection_ids()?;
         self.check_x509()
-    }
-
-    /// Checks the rules of the X.509 keys of the spki engine that need more
-    /// than the value of one key.
-    ///
-    /// An anchor source is [`remote::VerificationSpkiCaFile`] or
-    /// [`remote::VerificationSpkiIdentity`]. The call reads no file.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidFormat`] with one of these texts, where `HEADER` is the
-    /// header of the section:
-    ///
-    /// - `[HEADER] holds 'verification-spki-ca-file', and no
-    ///   verification-spki-identity: an anchor needs an identity` if the
-    ///   section sets the CA file and no identity.
-    /// - `[HEADER] holds 'KEY', and no anchor source: set
-    ///   verification-spki-ca-file or verification-spki-identity` if the
-    ///   section sets `verification-spki-intermediates-file`,
-    ///   `verification-spki-eku`, `verification-spki-crl-file`, or
-    ///   `verification-spki-revocation` and no anchor source.
-    pub(crate) fn check_x509(&self) -> Result<()> {
-        let header = self.header;
-        let ca_file = self.contains::<remote::VerificationSpkiCaFile>();
-        let identity = self.contains::<remote::VerificationSpkiIdentity>();
-        if ca_file && !identity {
-            return Err(Error::InvalidFormat(format!(
-                "[{header}] holds '{}', and no {}: an anchor needs an identity",
-                <remote::VerificationSpkiCaFile as Key<remote::Group>>::NAME,
-                <remote::VerificationSpkiIdentity as Key<remote::Group>>::NAME,
-            )));
-        }
-        if !ca_file && !identity {
-            for key in [
-                <remote::VerificationSpkiIntermediatesFile as Key<remote::Group>>::NAME,
-                <remote::VerificationSpkiEku as Key<remote::Group>>::NAME,
-                <remote::VerificationSpkiCrlFile as Key<remote::Group>>::NAME,
-                <remote::VerificationSpkiRevocation as Key<remote::Group>>::NAME,
-            ] {
-                if self.keyfile.get_value(header, key).is_some() {
-                    return Err(Error::InvalidFormat(format!(
-                        "[{header}] holds '{key}', and no anchor source: set \
-                         verification-spki-ca-file or verification-spki-identity"
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Returns the value in effect of the key `key` of the section, as
@@ -632,7 +640,7 @@ impl Section<'_, client::Group> {
 pub(crate) const TRUST_ENGINES: &[&str] = &["ed25519", "spki"];
 
 /// The keys of the X.509 trust of the spki engine.
-const SPKI_X509_KEYS: &[&str] = &[
+pub(crate) const SPKI_X509_KEYS: &[&str] = &[
     "verification-spki-ca-file",
     "verification-spki-intermediates-file",
     "verification-spki-eku",
@@ -700,14 +708,20 @@ impl Section<'_, trust::Group> {
     /// Checks the section: first a key that [`trust::Group`] does not list,
     /// as [`refuse_foreign_keys`](Section::refuse_foreign_keys) does, then
     /// the value of each key of the group that the section sets, in the order
-    /// of the definition.
+    /// of the definition, then the rules of
+    /// [`check_x509`](Section::check_x509), with the texts of a remote
+    /// section.
+    ///
+    /// The call does not refuse [`trust::VerificationSpkiIdentity`] with no
+    /// [`trust::VerificationSpkiCaFile`]. The reader of the group refuses it.
     ///
     /// # Errors
     ///
     /// The first error that the call finds.
     pub(crate) fn check(&self) -> Result<()> {
         self.refuse_foreign_keys()?;
-        trust::check_file(self.keyfile, self.header)
+        trust::check_file(self.keyfile, self.header)?;
+        self.check_x509()
     }
 
     /// Returns the value in effect of the key `key` of the section, as

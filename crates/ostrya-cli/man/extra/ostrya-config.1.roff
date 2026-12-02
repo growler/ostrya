@@ -89,7 +89,7 @@ It does not read a group whose name starts with \fB\%ex\-\fR that ostrya does no
 \fB\%ostrya config set\fR writes such a key as given.
 In \fB\%[ex\-ostrya server]\fR, the check does not check that the key groups that \fB\%sign\-summary\fR names exist, and it does not apply the start checks of the server group.
 In a client group, the check does not check the group name, that the groups of \fB\%verify\fR and \fB\%sign\fR exist, that \fB\%auth\fR holds an item, that no auth item is in two client groups, that \fB\%tls\-accept\-claim\fR has a TLS item, that \fB\%tls\-accept\-claim=true\fR has no \fB\%summary=true\fR, or that \fB\%allow\-unsigned=false\fR has \fB\%verify\fR.
-In a trust group, the check does not check the group name, the engines of \fB\%sign\-verify\fR, that the group turns on a check, that \fB\%gpgkeypath\fR has \fB\%gpg\-verify=true\fR and the reverse, the empty entries of \fB\%gpgkeypath\fR, or that \fB\%sign\-verify\fR selects the engine of each verification key.
+In a trust group, the check does not check the group name, the engines of \fB\%sign\-verify\fR, that the group turns on a check, that \fB\%gpgkeypath\fR has \fB\%gpg\-verify=true\fR and the reverse, the empty entries of \fB\%gpgkeypath\fR, that \fB\%sign\-verify\fR selects the engine of each verification key, or that \fB\%verification\-spki\-identity\fR has \fB\%verification\-spki\-ca\-file\fR.
 In a key group, the check does not check the group name, that the group has a \fB\%type\fR, that the group holds no key of another type, or that the key that the type needs is set and not empty.
 The check does not refuse a trust group or a key group whose engine the build does not have.
 The check does not check that the trust group of the key \fB\%trust\fR of a remote exists.
@@ -475,14 +475,14 @@ The key needs \fB\%verification\-spki\-identity\fR.
 ostrya refuses a file with a block of another label, or with a certificate of another key type.
 A key in \fB\%revoked.spki\fR of the system key store removes each anchor and each intermediate certificate of the config that holds it, and a leaf certificate that holds it fails the check.
 A certificate of the chain below the leaf certificate that holds it also fails the check, and the refusal names that certificate.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
 .TP
 \fB\%verification\-spki\-intermediates\-file\fR (string)
 A file of \%X.509 intermediate certificates, a path by the rules of "Paths in keys", with PEM \fB\%CERTIFICATE\fR blocks.
 The path check builds a path through them and through the intermediate certificates of each chain.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
 .TP
 \fB\%verification\-spki\-eku\fR (string, default 1.3.6.1.5.5.7.3.3)
@@ -496,7 +496,7 @@ It is not 128, not in the range 16384 to 16511, and not in the range 2097152 to 
 The DER content of the OID is 3 to 38 bytes.
 Each intermediate certificate with an EKU extension also holds it, and \fB\%anyExtendedKeyUsage\fR is not the EKU.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
 .TP
 \fB\%verification\-spki\-identity\fR (list)
@@ -510,7 +510,8 @@ The anchors in \fB\%/usr/share/ostree\fR come with the OS image, so they change 
 A remote without the key reads no system anchor.
 A pull refuses the key when no source holds an anchor.
 Where a third party holds the key of an intermediate certificate, give that certificate a permitted \fB\%dNSName\fR name constraint, and use \fB\%dns:\fR identities.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
+A trust group reads no system anchor, so in a trust group the key needs \fB\%verification\-spki\-ca\-file\fR.
 The key is an extension of ostrya.
 .TP
 \fB\%verification\-spki\-crl\-file\fR (string)
@@ -523,7 +524,7 @@ ostrya refuses a file with a block of another label, or with a CRL that it does 
 The error is \fB\%the 'spki' CRL file '<path>': x509 CRL <n>: <reason>\fR.
 A pull ignores such a CRL in the detached metadata.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
 .TP
 \fB\%verification\-spki\-revocation\fR (string, default best\-effort)
@@ -535,8 +536,9 @@ A stale CRL then stops the updates, so the publisher attaches a fresh CRL, for e
 A remote with \fB\%required\fR needs a signed summary to get a fresh CRL.
 \fB\%ostrya media import\fR, \fB\%ostrya static\-delta apply\-offline\fR, and each verify of a commit, a summary, or a static delta read the CRLs as \fB\%best\-effort\fR with each value.
 \fB\%ostrya pull\-local\fR follows the key of its remote, so set \fB\%best\-effort\fR on the remote of carried media.
+A push and \fB\%ostrya receive \-\-one\-way \-\-trust=NAME\fR follow the key of the trust group.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
-A trust group refuses the key as an unknown key.
+A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
 .TP
 \fB\%trust\fR (string)
@@ -906,6 +908,7 @@ The quoted part of a group name is not empty and holds no \fB\%"\fR and no contr
 A repeated key takes the last value, so each list key is one line in a group.
 \fB\%ostrya config set\fR and \fB\%ostrya config unset\fR refuse an unknown key and a bad value of \fB\%[ex\-ostrya server]\fR, of a client group, of a trust group, and of a key group, and the key \fB\%collection\fR of a client group, and write nothing.
 They do not check a group name, a reference to another group, the start checks, or the rules of a trust group and a key group between their keys.
+They check the \%X.509 rules of a remote that a trust group takes.
 .PP
 \fB\%ostrya receive\fR and \fB\%ostrya send\fR without \fB\%\-\-one\-way\fR, and \fB\%ostrya serve\fR, read and check the client groups and the server group at start.
 \fB\%ostrya receive\fR without \fB\%\-\-one\-way\fR and \fB\%ostrya serve\fR also build each trust group and each key group one time, also a group that no client group names.
@@ -1310,11 +1313,17 @@ It runs these checks after each option replaces the key of its name:
 \fB\%\-\-tls\-client\-ca\fR is given, and \fB\%tls\-cert\fR and \fB\%trusted\-proxy\-client\-cert\fR are not set.
 .SS "Trust keys"
 A trust group takes the remote keys \fB\%gpg\-verify\fR (default false here), \fB\%gpgkeypath\fR, \fB\%sign\-verify\fR, \fB\%verification\-ENGINE\-key\fR, and \fB\%verification\-ENGINE\-file\fR.
+It also takes the \%X.509 keys of the \fB\%spki\fR engine: \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%verification\-spki\-eku\fR, \fB\%verification\-spki\-identity\fR, \fB\%verification\-spki\-crl\-file\fR, and \fB\%verification\-spki\-revocation\fR, with the rules and the errors of REMOTE KEYS.
 A \fB\%verification\-ENGINE\-key\fR and a \fB\%verification\-ENGINE\-file\fR have the form of the remote keys.
 A path of \fB\%gpgkeypath\fR and of \fB\%verification\-ENGINE\-file\fR follows "Paths in keys" of REMOTE KEYS: a relative path is relative to the repository root.
 An \fB\%spki\fR key is the base64 of a SubjectPublicKeyInfo DER, and it can hold line breaks.
 A \fB\%verification\-ENGINE\-file\fR holds base64 lines for \fB\%ed25519\fR, and PEM \fB\%PUBLIC KEY\fR blocks for \fB\%spki\fR.
 It trusts the keys that it names, and no system key store or keyring.
+A trust group reads no file of the system key store: no anchor, no CRL of \fB\%crl.x509\fR or \fB\%crl.x509.d/\fR, and no \fB\%revoked.spki\fR.
+So the anchors of the group are the certificates of \fB\%verification\-spki\-ca\-file\fR alone.
+\fB\%verification\-spki\-identity\fR without \fB\%verification\-spki\-ca\-file\fR is refused when ostrya reads the group, with the error \fB\%[ex\-ostrya trust "NAME"] holds 'verification\-spki\-identity', and no verification\-spki\-ca\-file: a trust group reads no system anchor\fR.
+A build without the \%X.509 support of the library refuses a group with an \%X.509 key.
+A push and \fB\%ostrya receive \-\-one\-way \-\-trust=NAME\fR check each chain at the system time, and write the CRLs that the check uses to the CRL cache of the repository, also for a commit that they refuse.
 A trust group that turns on no check is refused.
 \fB\%gpgkeypath\fR without \fB\%gpg\-verify=true\fR is refused, and so is \fB\%gpg\-verify=true\fR with no \fB\%gpgkeypath\fR.
 ostrya reads \fB\%gpgkeypath\fR as it reads the remote key: it reads the raw value, decodes no escape sequence, and splits the value at each \fB\%;\fR.
@@ -1326,7 +1335,8 @@ A \fB\%verification\-ENGINE\-key\fR or \fB\%verification\-ENGINE\-file\fR key of
 \fB\%gpg\-verify\-summary\fR and \fB\%sign\-verify\-summary\fR are refused, because a trust group sets a commit policy alone.
 A \fB\%verification\-ENGINE\-key\fR or a \fB\%verification\-ENGINE\-file\fR of an engine other than \fB\%ed25519\fR and \fB\%spki\fR is refused.
 \fB\%ostrya config set\fR refuses each key that a trust group does not take, with the same text, and a bad value of a key, for example \fB\%gpg\-verify=maybe\fR or a relative \fB\%gpgkeypath\fR with a \fB\%..\fR component.
-It writes a group that the rules between the keys refuse, for example \fB\%gpgkeypath\fR without \fB\%gpg\-verify=true\fR.
+It also refuses the \%X.509 keys with the rules of a remote, for example \fB\%verification\-spki\-ca\-file\fR with no \fB\%verification\-spki\-identity\fR.
+It writes a group that the rules between the keys refuse, for example \fB\%gpgkeypath\fR without \fB\%gpg\-verify=true\fR, or \fB\%verification\-spki\-identity\fR without \fB\%verification\-spki\-ca\-file\fR, so it can set the identity before the CA file.
 A trust group checks the new commits of a push that a client group with \fB\%verify=trust:NAME\fR accepts, the commits of a pull from a remote with \fB\%trust=NAME\fR, and the commits of \fB\%ostrya pull\-local \-\-trust=NAME\fR.
 Thus the keys that \fB\%ostrya remote gpg\-import NAME\fR writes to \fB\%<repo>/NAME.trustedkeys.gpg\fR check no commit of a pull with a trust group, from the key \fB\%trust\fR or from \fB\%\-\-trust\fR.
 The GPG check of the summary of the remote \fB\%NAME\fR still reads them.
@@ -1362,7 +1372,8 @@ It is optional.
 The file is a regular file of at most 1 MiB, and holds the PEM \fB\%CERTIFICATE\fR blocks of one chain: the leaf certificate first, then the intermediate certificates, at most 8 certificates of at most 16 KiB each.
 The key of the leaf certificate must be the key of a \fB\%PRIVATE KEY\fR block of \fB\%secret\-key\-file\fR.
 The summaries that the groups of \fB\%sign\-summary\fR sign carry the chain in the detached\-metadata key \fB\%ostrya.x509.chains\fR, if the array does not hold the chain.
-A commit that the group signs for \fB\%sign\fR of a client group gets no chain.
+A commit that the group signs for \fB\%sign\fR of a client group, a pushed commit or a server commit, carries the chain too, if the array does not hold the chain.
+A key that signed the commit before makes no signature and adds no chain.
 ostrya validates no chain.
 A path is relative as for \fB\%secret\-key\-file\fR.
 An empty value, a chain of another key, a file with no block, a block with another label, a block that holds no strict DER certificate, and a leaf key of a type that the spki engine does not have are refused.
@@ -1374,7 +1385,7 @@ For \fB\%spki\fR: the X.509 CRLs that the signatures of the group carry.
 It is optional, also with no \fB\%certificate\-chain\-file\fR.
 The file is a regular file of at most 1.5 MiB, and holds PEM \fB\%X509 CRL\fR blocks, at most 16 CRLs of at most 1 MiB each.
 The summaries that the groups of \fB\%sign\-summary\fR sign carry the CRLs in the detached\-metadata key \fB\%ostrya.x509.crls\fR, if the array does not hold them.
-A commit that the group signs for \fB\%sign\fR of a client group gets no CRL.
+A commit that the group signs for \fB\%sign\fR of a client group, a pushed commit or a server commit, carries the CRLs too, if the array does not hold them.
 ostrya checks no signature of a CRL.
 A path is relative as for \fB\%secret\-key\-file\fR.
 An empty value, a file with no block, a block with another label, and a block that holds no strict DER CRL are refused.

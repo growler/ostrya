@@ -53727,6 +53727,75 @@ fn receive_one_way_trust_verifies_each_new_commit() {
     assert_no_staging(&refusing, "nope");
 }
 
+/// `--trust=NAME` with a trust group whose X.509 anchor is the fixture root
+/// refuses a stream whose leaf certificate is expired, with one
+/// `signature-required` line that names the certificate and the system
+/// time, and the repository does not change. A stream whose chain is valid
+/// lands.
+#[cfg(all(
+    feature = "send",
+    feature = "push",
+    feature = "receive",
+    feature = "spki"
+))]
+#[test]
+fn receive_one_way_trust_refuses_an_expired_leaf() {
+    let tmp = TmpDir::new("receive-one-way-trust-x509");
+    let base = tmp.path();
+    let stream_of = |leaf: &str| {
+        let dir = base.join(leaf);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = commit_fixture(&dir);
+        ostrya(
+            &[
+                "sign",
+                &format!("--repo={}", src.display()),
+                COMMIT,
+                "--sign-type=spki",
+                &format!(
+                    "--keys-file={}",
+                    x509_fixture(&format!("leaf-{leaf}.key.pem"))
+                ),
+                &format!(
+                    "--x509-chain={}",
+                    x509_fixture(&format!("chain-{leaf}.pem"))
+                ),
+            ],
+            None,
+            &[],
+        )
+        .ok();
+        send_stream(base, &format!("{leaf}-stream"), &src, &[BRANCH])
+    };
+    let expired = stream_of("expired");
+    let valid = stream_of("p256");
+
+    let guest = guest(base, "guest", "archive");
+    append_config(
+        &guest,
+        &format!(
+            "\n[ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=uri:https://example.org/leaf-p256;\
+             uri:https://example.org/leaf-expired\n",
+            x509_fixture("root.pem")
+        ),
+    );
+    let before = commit_store_state(&guest);
+    let run = receive_from(&guest, Some(&expired), &["--trust=t"]);
+    refused_with(&run, "signature-required", &guest, &before, "expired");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains(
+            "certificate \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; \
+             system time "
+        ),
+        "{stderr}"
+    );
+
+    received(&receive_from(&guest, Some(&valid), &["--trust=t"]), "valid");
+    assert_eq!(resolve(&guest, BRANCH).as_deref(), Some(COMMIT));
+}
+
 /// A second stream of the commit that the ref holds passes and changes
 /// nothing.
 #[cfg(all(feature = "send", feature = "push", feature = "receive"))]
@@ -57648,6 +57717,47 @@ fn x509_sign_verify_trusts_a_chain_to_an_anchor() {
     );
 }
 
+/// `sign --verify --remote` of a remote with `trust=t` checks the chain
+/// with the X.509 keys of the trust group and the existing check: an
+/// expired leaf passes with a warning on standard error.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_sign_verify_remote_of_a_trust_group_warns_on_an_expired_leaf() {
+    let tmp = TmpDir::new("x509-verify-trust-group");
+    let repo = commit_fixture(tmp.path());
+    x509_sign_commit(&repo, "expired");
+    append_config(
+        &repo,
+        &format!(
+            "\n[ex-ostrya trust \"t\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+             verification-spki-identity=*\n\
+             [remote \"grouped\"]\nurl=https://example.org/\ntrust=t\n",
+            x509_fixture("root.pem")
+        ),
+    );
+    let run = ostrya(
+        &[
+            "sign",
+            "--verify",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "--remote=grouped",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    let stderr = x509_text(&run.stderr);
+    assert!(
+        stderr.starts_with(&format!("warning: {X509_EXPIRED}")),
+        "{stderr}"
+    );
+}
+
 /// `--x509-ca-file` is a key of the spki engine: it follows
 /// `--sign-type=spki`, puts the run in keyed mode, and needs
 /// `--x509-identity`. `--x509-eku` and `--x509-identity` need an anchor
@@ -58253,6 +58363,54 @@ fn config_set_refuses_the_x509_keys_with_no_anchor_source() {
             ),
         );
     }
+}
+
+/// `config set` checks the X.509 keys of a trust group with the rules and
+/// the texts of a remote. It refuses a CA file with no identity and a key
+/// with no anchor source. It writes an identity with no CA file, which the
+/// reader of the group refuses, and then the CA file.
+#[cfg(feature = "spki")]
+#[test]
+fn config_set_checks_the_x509_keys_of_a_trust_group() {
+    let tmp = TmpDir::new("config-set-x509-trust");
+    let repo = create_repo(tmp.path(), RepoMode::Archive);
+    append_config(&repo, "\n[ex-ostrya trust \"t\"]\nsign-verify=spki\n");
+    assert_config_refused(
+        &repo,
+        &[
+            "set",
+            "ex-ostrya trust \"t\".verification-spki-ca-file",
+            "ca.pem",
+        ],
+        "invalid format: [ex-ostrya trust \"t\"] holds 'verification-spki-ca-file', and no \
+         verification-spki-identity: an anchor needs an identity",
+    );
+    assert_config_refused(
+        &repo,
+        &[
+            "set",
+            "ex-ostrya trust \"t\".verification-spki-eku",
+            "1.3.6.1.5.5.7.3.3",
+        ],
+        "invalid format: [ex-ostrya trust \"t\"] holds 'verification-spki-eku', and no anchor \
+         source: set verification-spki-ca-file or verification-spki-identity",
+    );
+    assert_config_written(
+        &repo,
+        &[
+            "set",
+            "ex-ostrya trust \"t\".verification-spki-identity",
+            "dns:a.example",
+        ],
+    );
+    assert_config_written(
+        &repo,
+        &[
+            "set",
+            "ex-ostrya trust \"t\".verification-spki-ca-file",
+            "ca.pem",
+        ],
+    );
 }
 
 /// The variable that turns the skip of a test that needs a user namespace,

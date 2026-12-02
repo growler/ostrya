@@ -1833,6 +1833,150 @@ fn x509_keys_of_a_rule_refuse_an_expired_leaf() {
     );
 }
 
+/// The keys of a trust group with an X.509 anchor admit a commit whose
+/// chain reaches the anchor, and refuse a commit whose leaf certificate is
+/// expired. The refusal names the certificate and the system time, and
+/// nothing is published.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn trust_group_x509_keys_refuse_an_expired_leaf() {
+    use ostrya::Signer;
+    use ostrya::sign::{append_signature, append_x509};
+    use ostrya::spki::{X509Chain, spki_secret_keys};
+
+    let path = |name: &str| common::fixture_root().join("../x509").join(name);
+    let x509 = |name: &str| std::fs::read(path(name)).unwrap();
+    let core = format!(
+        "[ex-ostrya trust \"release\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+         verification-spki-identity=uri:https://example.org/leaf-p256;\
+         uri:https://example.org/leaf-expired\n",
+        path("root.pem").display()
+    );
+    let tmp = TmpDir::new("one-way-trust-group-x509");
+    let (repo, before) = empty_repo(&tmp, &core);
+    let keys = block_on(TrustedKeys::from_trust_group(&repo, "release")).unwrap();
+    let policy = StreamPolicy {
+        default_rule: StreamRule {
+            verify: ReceiveVerify::Keys(Arc::new(keys)),
+            ..StreamRule::default()
+        },
+        ..StreamPolicy::default()
+    };
+    let chain_signed = |commit: &Obj, leaf: &str| -> (Checksum, Vec<u8>) {
+        let signer = spki_secret_keys(x509(&format!("leaf-{leaf}.key.pem")), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&x509(&format!("chain-{leaf}.pem")), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], Vec::new()).unwrap();
+        let mut dict = Value::Array(Vec::new());
+        let blob = block_on(signer.sign(&commit.bytes)).unwrap();
+        append_signature(&mut dict, "ostree.sign.spki", blob).unwrap();
+        append_x509(&mut dict, signer.attachments()).unwrap();
+        let bytes = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict).unwrap();
+        (commit.checksum, bytes)
+    };
+    let target = commit_naming("target", &[]);
+    let objects = with_tree(&[&target]);
+    let updates = [("main", target.checksum)];
+
+    let bytes = attachment_stream(&objects, &[chain_signed(&target, "expired")], &updates);
+    match receive(&repo, &policy, &bytes) {
+        Err(Error::Remote(remote::Error::SignatureRequired(m))) => assert!(
+            m.contains(
+                "no sign-api signature is from a trusted key: certificate \
+                 \"CN=ostrya test leaf expired\" expired at 2001-01-01T00:00:00Z; system time "
+            ),
+            "{m}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_nothing_published(&repo, &before);
+
+    let bytes = attachment_stream(&objects, &[chain_signed(&target, "p256")], &updates);
+    receive_piped(&repo, &policy, bytes).unwrap();
+    assert_eq!(
+        block_on(repo.list_refs(None)).unwrap(),
+        [("main".to_owned(), target.checksum)]
+    );
+}
+
+/// The keys of a trust group with `verification-spki-revocation=required`
+/// refuse a commit whose chain carries a CRL past its `nextUpdate`, and
+/// nothing is published. A commit with a fresh CRL for each certificate
+/// below the anchor lands. Each stream goes to its own repository, so the
+/// CRL cache of one receive does not take part in the check of the other.
+#[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
+#[test]
+fn trust_group_x509_keys_with_required_revocation_refuse_a_stale_crl() {
+    use ostrya::Signer;
+    use ostrya::sign::{append_signature, append_x509};
+    use ostrya::spki::{X509Chain, spki_secret_keys, x509_crls};
+
+    let path = |name: &str| common::fixture_root().join("../x509").join(name);
+    let x509 = |name: &str| std::fs::read(path(name)).unwrap();
+    let core = format!(
+        "[ex-ostrya trust \"release\"]\nsign-verify=spki\nverification-spki-ca-file={}\n\
+         verification-spki-identity=*\nverification-spki-revocation=required\n",
+        path("root.pem").display()
+    );
+    let policy = |repo: &Repo| {
+        let keys = block_on(TrustedKeys::from_trust_group(repo, "release")).unwrap();
+        StreamPolicy {
+            default_rule: StreamRule {
+                verify: ReceiveVerify::Keys(Arc::new(keys)),
+                ..StreamRule::default()
+            },
+            ..StreamPolicy::default()
+        }
+    };
+    let chain_signed = |commit: &Obj, crls: &[&str]| -> (Checksum, Vec<u8>) {
+        let crls = crls
+            .iter()
+            .flat_map(|name| x509_crls(&x509(name), name).unwrap())
+            .collect();
+        let signer = spki_secret_keys(x509("leaf-p256.key.pem"), "k")
+            .unwrap()
+            .remove(0);
+        let chain = X509Chain::from_pem(&x509("chain-p256.pem"), "c").unwrap();
+        let signer = signer.with_x509(vec![chain], crls).unwrap();
+        let mut dict = Value::Array(Vec::new());
+        let blob = block_on(signer.sign(&commit.bytes)).unwrap();
+        append_signature(&mut dict, "ostree.sign.spki", blob).unwrap();
+        append_x509(&mut dict, signer.attachments()).unwrap();
+        let bytes = ostrya_core::to_bytes(&Type::parse("a{sv}").unwrap(), &dict).unwrap();
+        (commit.checksum, bytes)
+    };
+    let target = commit_naming("target", &[]);
+    let objects = with_tree(&[&target]);
+    let updates = [("main", target.checksum)];
+
+    let tmp = TmpDir::new("one-way-trust-group-x509-required");
+    let (repo, before) = empty_repo(&tmp, &core);
+    let stale = chain_signed(&target, &["root.crl.pem", "intermediate-stale.crl.pem"]);
+    let bytes = attachment_stream(&objects, &[stale], &updates);
+    match receive(&repo, &policy(&repo), &bytes) {
+        Err(Error::Remote(remote::Error::SignatureRequired(m))) => assert!(
+            m.contains(
+                "certificate \"CN=ostrya test leaf p256\" has no valid path to a trusted \
+                 anchor: CrlExpired"
+            ),
+            "{m}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_nothing_published(&repo, &before);
+
+    let tmp = TmpDir::new("one-way-trust-group-x509-required-fresh");
+    let (repo, _) = empty_repo(&tmp, &core);
+    let fresh = chain_signed(&target, &["root.crl.pem", "intermediate.crl.pem"]);
+    let bytes = attachment_stream(&objects, &[fresh], &updates);
+    receive_piped(&repo, &policy(&repo), bytes).unwrap();
+    assert_eq!(
+        block_on(repo.list_refs(None)).unwrap(),
+        [("main".to_owned(), target.checksum)]
+    );
+}
+
 /// A one-way receive writes the CRLs that the X.509 check selects to the CRL
 /// cache of the repository, also for a stream that it refuses. A CRL of the
 /// stream that revokes the leaf refuses the stream.

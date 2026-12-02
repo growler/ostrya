@@ -159,13 +159,15 @@ pub(super) fn cut(message: &mut String) {
 /// detached metadata.
 ///
 /// A host entry cannot have a signature key: `ostree.gpgsigs`,
-/// `ostree.sign.ed25519`, `ostree.sign.spki`, or `ostree.sign.dummy`. If the
-/// plan has one of these faults, the commit refuses the plan with `internal`
-/// before any merge, and no ref changes:
+/// `ostree.sign.ed25519`, `ostree.sign.spki`, or `ostree.sign.dummy`. It also
+/// cannot have a key of the X.509 chains or CRLs: `ostrya.x509.chains` or
+/// `ostrya.x509.crls`. If the plan has one of these faults, the commit
+/// refuses the plan with `internal` before any merge, and no ref changes:
 ///
 /// - a commit that is not the new commit of an update
 /// - a commit that the plan gives in two tuples
 /// - an entry under a signature key
+/// - an entry under a key of the X.509 chains or CRLs
 /// - a key that the plan gives two times for one commit
 /// - a value that is not a [`Value::Variant`]
 /// - an entry that does not encode:
@@ -176,7 +178,7 @@ pub(super) fn cut(message: &mut String) {
 ///     key is not a basic type
 ///   - a key with a NUL byte
 ///
-/// The first five checks run first over the whole plan. They run in the order
+/// The first six checks run first over the whole plan. They run in the order
 /// of the tuples and, in each tuple, in the order of its entries. Then the
 /// encode check runs over the plan in the same order. The first failure is the
 /// refusal.

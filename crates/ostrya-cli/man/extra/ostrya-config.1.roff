@@ -1367,7 +1367,7 @@ An empty file, a file with no block, a block with another label, and a block tha
 \fB\%certificate\-chain\-file\fR (string)
 For \fB\%spki\fR: the X.509 certificate chain of a key of the group.
 It is optional.
-The file is a regular file of at most 1 MiB, and holds the PEM \fB\%CERTIFICATE\fR blocks of one chain: the leaf certificate first, then the intermediate certificates, at most 8 certificates of at most 16 KiB each.
+The file is a regular file of at most 1 MiB, and holds the PEM \fB\%CERTIFICATE\fR blocks of one chain: the leaf certificate first, then the intermediate certificates, at most 8 certificates of at most 64 KiB each.
 The key of the leaf certificate must be the key of a \fB\%PRIVATE KEY\fR block of \fB\%secret\-key\-file\fR.
 The summaries that the groups of \fB\%sign\-summary\fR sign carry the chain in the detached\-metadata key \fB\%ostrya.x509.chains\fR, if the array does not hold the chain.
 A commit that the group signs for \fB\%sign\fR of a client group, a pushed commit or a server commit, carries the chain too, if the array does not hold the chain.

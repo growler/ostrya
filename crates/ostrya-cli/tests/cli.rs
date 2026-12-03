@@ -57906,6 +57906,66 @@ fn x509_sign_verify_trusts_a_chain_to_an_anchor() {
     );
 }
 
+/// `sign --verify` with `--x509-ca-file` trusts the key of an ML-DSA chain to
+/// the ML-DSA anchor. OpenSSL signed each certificate and the CRL with
+/// ML-DSA. A CRL of the ML-DSA intermediate in the payload revokes the leaf.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_sign_verify_trusts_an_ml_dsa_chain_and_its_crl() {
+    let ca = format!("--x509-ca-file={}", x509_fixture("mldsa-root.pem"));
+    let verify = |repo: &Path| {
+        ostrya(
+            &[
+                "sign",
+                "--verify",
+                "--repo",
+                repo.to_str().unwrap(),
+                COMMIT,
+                "-s",
+                "spki",
+                &ca,
+                "--x509-identity=uri:https://example.org/leaf-mldsa44",
+            ],
+            None,
+            &[],
+        )
+    };
+    let tmp = TmpDir::new("x509-verify-mldsa");
+    let repo = commit_fixture(tmp.path());
+    x509_sign_commit(&repo, "mldsa44");
+    let run = verify(&repo);
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    assert!(run.stderr.is_empty(), "{}", x509_text(&run.stderr));
+
+    let tmp = TmpDir::new("x509-verify-mldsa-crl");
+    let repo = commit_fixture(tmp.path());
+    ostrya(
+        &[
+            "sign",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "--sign-type=spki",
+            &format!("--keys-file={}", x509_fixture("leaf-mldsa44.key.pem")),
+            &format!("--x509-chain={}", x509_fixture("chain-mldsa44.pem")),
+            &format!("--x509-crl={}", x509_fixture("mldsa-intermediate.crl.pem")),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let run = verify(&repo);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stdout),
+        "signature 1: BAD\n  certificate \"CN=ostrya test leaf mldsa44\" is revoked by the \
+         CRL of \"CN=ostrya test ML-DSA intermediate\"\nverification FAILED\n"
+    );
+}
+
 /// `sign --verify --remote` of a remote with `trust=t` checks the chain
 /// with the X.509 keys of the trust group and the existing check: an
 /// expired leaf passes with a warning on standard error.

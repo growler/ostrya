@@ -234,7 +234,7 @@ impl X509Chain {
     /// - A certificate is larger than
     ///   [`MAX_X509_CERTIFICATE`](crate::MAX_X509_CERTIFICATE) bytes. The
     ///   message is `<subject>, line <n>: the certificate is larger than
-    ///   16384 bytes`.
+    ///   65536 bytes`.
     /// - The file holds more than
     ///   [`MAX_X509_CHAIN_CERTIFICATES`](crate::MAX_X509_CHAIN_CERTIFICATES)
     ///   certificates. The message is `<subject> holds <n> certificates, more
@@ -1180,7 +1180,7 @@ mod tests {
                 pem_of("CERTIFICATE", &[&big]).as_bytes(),
                 "chain"
             )),
-            "chain, line 1: the certificate is larger than 16384 bytes"
+            "chain, line 1: the certificate is larger than 65536 bytes"
         );
     }
 

@@ -2309,11 +2309,13 @@ constraints, the `basicConstraints` check, and the CRL check that a later
 step uses. It gives its own signature algorithms through the features
 `ring` and `aws-lc-rs`, which build C code. So the port takes it with the
 feature `alloc` alone, and gives it the certificate signature algorithms over
-the crates of the spki engine: `p256`, `p384`, `rsa`, `ed25519-dalek`, and `sha2`. A certificate
+the crates of the spki engine: `p256`, `p384`, `rsa`, `ed25519-dalek`, `ml-dsa`, and `sha2`. A certificate
 with another algorithm ends its path. The port reads the EKU, the `keyUsage`,
 and the identity of the leaf with `x509-cert` before webpki builds a path,
 because webpki gives one EKU rule to each certificate of the path and reads
-`keyUsage` for the issuer of a CRL alone.
+`keyUsage` for the issuer of a CRL alone. A certificate has at most 64 KiB.
+webpki parses a certificate of at most 65538 bytes, so the cap keeps each
+certificate that the port takes in the range of webpki.
 
 The operation selects the check kind, and no config key selects it:
 

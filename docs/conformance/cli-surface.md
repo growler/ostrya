@@ -6650,7 +6650,7 @@ no such option, so no matrix cell compares them with the tool.
 - `commit` reads the files after it stages the tree, and before it publishes
   the objects. Each other command reads them before its first write.
 - A chain file is a regular file of at most 1 MiB, with at most 8
-  certificates of at most 16 KiB each. A CRL file is a regular file of at
+  certificates of at most 64 KiB each. A CRL file is a regular file of at
   most 1.5 MiB, with at most 16 CRLs of at most 1 MiB each. The port refuses
   each block with another label, a body that is not one strict DER
   certificate or CRL, and a leaf key of a key type that the spki engine does

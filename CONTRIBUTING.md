@@ -257,8 +257,8 @@ and the tests that read them do not need the `ostree` tool.
   `spki/keys/generate.sh` writes them with OpenSSL 3, separately from the
   other generators. `spki/keys/` is not a key type of `spki/generate.sh`.
 - `x509/` -- the X.509 certificates, keys, and CRLs of the tests of the X.509
-  chains. `x509/generate.sh` writes them with OpenSSL 3, separately from the
-  other generators.
+  chains. `x509/generate.sh` writes them with OpenSSL 3.5 or later,
+  separately from the other generators.
 
 ### The fixture generator
 
@@ -544,17 +544,35 @@ directory holds these files:
   and no `cRLNumber`. The port does not use it, and refuses a file that
   holds it.
 
+The ML-DSA files are a second certificate authority of two levels:
+
+- `mldsa-root.pem` and `mldsa-root.key.pem` -- a self-signed root,
+  ML-DSA-87.
+- `mldsa-intermediate.pem` and `mldsa-intermediate.key.pem` -- an
+  intermediate that the ML-DSA root signs, ML-DSA-65, with
+  `pathLenConstraint` 0.
+- `leaf-mldsa44.pem`, `leaf-mldsa44.key.pem`, and `leaf-mldsa44.pub.pem` --
+  an ML-DSA-44 leaf that the ML-DSA intermediate signs, with the serial 0x20,
+  in the form of the other leaves.
+- `chain-mldsa44.pem` -- the chain of the leaf: the leaf, then the ML-DSA
+  intermediate.
+- `mldsa-intermediate.crl.pem` -- a CRL that the ML-DSA intermediate signs,
+  with `cRLNumber` 1, that revokes the serial 0x20 of `leaf-mldsa44`.
+
 Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes
 new keys, so the files are committed. Run the script only to replace them. It
-needs OpenSSL 3. The `OPENSSL` variable names the `openssl` command:
+needs OpenSSL 3.5 or later, for the ML-DSA files. The `OPENSSL` variable names
+the `openssl` command. With no argument, the script writes all the files. With
+the argument `mldsa`, it replaces the ML-DSA files alone:
 
 ```sh
-OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh
+OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh [mldsa]
 ```
 
-The script stops if `$OPENSSL version` does not start with `OpenSSL 3`, or
-if `openssl` does not verify a leaf or a CRL. The tests that read the files
-are in these places:
+Before it writes a file, the script stops if `$OPENSSL version` does not
+start with `OpenSSL 3.5` or a later version of OpenSSL 3. It also stops if
+`openssl` does not verify a leaf or a CRL. The tests that read the files are
+in these places:
 
 - the unit tests of `crates/ostrya/src/sign.rs`, `crates/ostrya/src/verify.rs`,
   and `crates/ostrya/src/verify/trust.rs`;

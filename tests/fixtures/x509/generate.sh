@@ -2,11 +2,15 @@
 #
 # Test fixtures for the X.509 chains of the spki engine.
 #
-# Usage: [OPENSSL=<path of openssl>] generate.sh
+# Usage: [OPENSSL=<path of openssl>] generate.sh [mldsa]
 #
 # The `OPENSSL` variable names the `openssl` command. The default is the
-# `openssl` command on PATH. The script needs OpenSSL 3, and it stops if
-# `$OPENSSL version` does not start with `OpenSSL 3`.
+# `openssl` command on PATH. The script needs OpenSSL 3.5 or later, for the
+# ML-DSA files. Before it writes a file, it stops if `$OPENSSL version` does
+# not start with `OpenSSL 3.5` or a later version of OpenSSL 3.
+#
+# With no argument, the script writes all the files below. With the argument
+# `mldsa`, it writes the ML-DSA files alone.
 #
 # The script writes a certificate authority of two levels into the directory
 # of the script:
@@ -39,9 +43,23 @@
 # - crl-no-number.pem: a CRL that the intermediate signs, with no entry and
 #   no cRLNumber. Its one extension is the authority key identifier.
 #
+# The ML-DSA files are a second certificate authority of two levels:
+#
+# - mldsa-root.pem and mldsa-root.key.pem: a self-signed root, ML-DSA-87.
+# - mldsa-intermediate.pem and mldsa-intermediate.key.pem: an intermediate
+#   that the root signs, ML-DSA-65, with pathLenConstraint 0.
+# - leaf-mldsa44.pem, leaf-mldsa44.key.pem, and leaf-mldsa44.pub.pem: an
+#   ML-DSA-44 leaf that the ML-DSA intermediate signs, with the serial 0x20,
+#   in the form of the other leaves.
+# - chain-mldsa44.pem: the chain of the leaf, the leaf first, then the ML-DSA
+#   intermediate.
+# - mldsa-intermediate.crl.pem: a CRL that the ML-DSA intermediate signs,
+#   cRLNumber 1, that revokes the serial 0x20 of leaf-mldsa44.
+#
 # Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes new
 # keys, so a run cannot give the same bytes again. The fixtures are
-# committed, and the script runs only to replace them.
+# committed, and the script runs only to replace them. Each key file has the
+# mode 0644.
 
 set -euo pipefail
 shopt -s inherit_errexit nullglob dotglob
@@ -50,6 +68,7 @@ export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 O="${OPENSSL:-openssl}"
 OUT="$SCRIPT_DIR"
+PART="${1:-all}"
 NOT_BEFORE=20000101000000Z
 NOT_AFTER=21000101000000Z
 
@@ -58,7 +77,9 @@ die() {
     exit 1
 }
 
-"$O" version | grep -q '^OpenSSL 3\.' || die "$O is not OpenSSL 3"
+"$O" version | grep -qE '^OpenSSL 3\.([5-9]|[1-9][0-9])' ||
+    die "$O is not OpenSSL 3.5 or later"
+[[ $PART == all || $PART == mldsa ]] || die "unknown argument $PART"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -117,17 +138,60 @@ issue() {
         -in "$WORK/$subject.csr" -out "$OUT/$subject.pem"
 }
 
-# The root.
-"$O" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 \
-    -pkeyopt ec_param_enc:named_curve -out "$OUT/root.key.pem"
-"$O" req -new -key "$OUT/root.key.pem" -subj "/CN=ostrya test root" \
-    -out "$WORK/root.csr"
+# Writes the ML-DSA certificate authority, its leaf, its chain, and its CRL.
+mldsa() {
+    "$O" genpkey -algorithm ML-DSA-87 -out "$OUT/mldsa-root.key.pem"
+    "$O" req -new -key "$OUT/mldsa-root.key.pem" -subj "/CN=ostrya test ML-DSA root" \
+        -out "$WORK/mldsa-root.csr"
+    "$O" x509 -req -in "$WORK/mldsa-root.csr" -signkey "$OUT/mldsa-root.key.pem" \
+        -not_before "$NOT_BEFORE" -not_after "$NOT_AFTER" -set_serial 1 \
+        -extfile "$WORK/root-ext.cnf" -extensions v3_root -out "$OUT/mldsa-root.pem"
+    ca_config mldsa-root
+
+    "$O" genpkey -algorithm ML-DSA-65 -out "$OUT/mldsa-intermediate.key.pem"
+    "$O" req -new -key "$OUT/mldsa-intermediate.key.pem" \
+        -subj "/CN=ostrya test ML-DSA intermediate" -out "$WORK/mldsa-intermediate.csr"
+    LEAF_SAN=URI:https://example.org/unused issue mldsa-root mldsa-intermediate \
+        v3_intermediate 02
+    ca_config mldsa-intermediate
+
+    "$O" genpkey -algorithm ML-DSA-44 -out "$OUT/leaf-mldsa44.key.pem"
+    "$O" pkey -in "$OUT/leaf-mldsa44.key.pem" -pubout -out "$OUT/leaf-mldsa44.pub.pem"
+    "$O" req -new -key "$OUT/leaf-mldsa44.key.pem" -subj "/CN=ostrya test leaf mldsa44" \
+        -out "$WORK/leaf-mldsa44.csr"
+    LEAF_SAN=URI:https://example.org/leaf-mldsa44 issue mldsa-intermediate leaf-mldsa44 \
+        v3_leaf 20
+    cat "$OUT/leaf-mldsa44.pem" "$OUT/mldsa-intermediate.pem" >"$OUT/chain-mldsa44.pem"
+    "$O" verify -CAfile "$OUT/mldsa-root.pem" -untrusted "$OUT/mldsa-intermediate.pem" \
+        -purpose any "$OUT/leaf-mldsa44.pem" >/dev/null || die "leaf-mldsa44 does not verify"
+
+    printf 'R\t%s\t%s\t20\tunknown\t/CN=ostrya test leaf mldsa44\n' \
+        21000101000000Z 000102000000Z >"$WORK/mldsa-intermediate/index.txt"
+    LEAF_SAN=URI:https://example.org/unused "$O" ca -config "$WORK/mldsa-intermediate.cnf" \
+        -gencrl -crlexts crl -out "$OUT/mldsa-intermediate.crl.pem"
+    "$O" crl -in "$OUT/mldsa-intermediate.crl.pem" -CAfile "$OUT/mldsa-intermediate.pem" \
+        -noout 2>/dev/null || die "mldsa-intermediate.crl.pem does not verify"
+    chmod 0644 "$OUT/mldsa-root.key.pem" "$OUT/mldsa-intermediate.key.pem" \
+        "$OUT/leaf-mldsa44.key.pem"
+}
+
 cat >"$WORK/root-ext.cnf" <<CNF
 [v3_root]
 basicConstraints = critical, CA:true
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 CNF
+
+if [[ $PART == mldsa ]]; then
+    mldsa
+    exit
+fi
+
+# The root.
+"$O" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 \
+    -pkeyopt ec_param_enc:named_curve -out "$OUT/root.key.pem"
+"$O" req -new -key "$OUT/root.key.pem" -subj "/CN=ostrya test root" \
+    -out "$WORK/root.csr"
 "$O" x509 -req -in "$WORK/root.csr" -signkey "$OUT/root.key.pem" \
     -not_before "$NOT_BEFORE" -not_after "$NOT_AFTER" -set_serial 1 \
     -extfile "$WORK/root-ext.cnf" -extensions v3_root -out "$OUT/root.pem"
@@ -225,4 +289,8 @@ done
 for key in "$OUT"/*.key.pem; do
     "$O" pkey -in "$key" -out "$WORK/key.pem"
     mv "$WORK/key.pem" "$key"
+    chmod 0644 "$key"
 done
+
+# OpenSSL writes each ML-DSA key in the PKCS#8 form.
+mldsa

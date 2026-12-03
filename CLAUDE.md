@@ -794,7 +794,10 @@ ML-DSA-87 (FIPS 204) to the spki engine in
 (`SigningKey::from_seed`), hedged signing with an empty context, the decode
 and the encode of the SubjectPublicKeyInfo, the decode of a signature, and
 verification with an empty context. The engine reads the PKCS#8 secret key
-itself. Each term below is measured on the resolved dependency graph.
+itself. With the feature `x509`, the path check and the CRL check verify
+the ML-DSA signature of a certificate and of a CRL with
+`VerifyingKey::decode` and verification with an empty context. Each term
+below is measured on the resolved dependency graph.
 
 - License `Apache-2.0 OR MIT`.
 - `default-features = false` is mandatory, with the features `alloc`,
@@ -1142,7 +1145,8 @@ and `spki`. Each term below is measured on the resolved dependency graph.
   `aws-lc-rs-fips`, and `aws-lc-rs-unstable` stay off: each turns on a
   cryptographic backend, and `aws-lc-rs` links C. Without a backend, the
   crate supplies no signature algorithm. The spki engine supplies its own
-  algorithms over `p256`, `p384`, `rsa`, `ed25519-dalek`, and `sha2`.
+  algorithms over `p256`, `p384`, `rsa`, `ed25519-dalek`, `ml-dsa`, and
+  `sha2`.
 - The feature `alloc` names the weak feature `ring?/alloc`. So `cargo
   metadata --format-version 1 --all-features` puts `ring` 0.17.14 in the
   closure, and no build compiles it: `cargo tree --all-features -i ring`

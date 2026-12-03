@@ -1467,7 +1467,7 @@ struct CommitArgs {
     /// key `ostrya.x509.chains`. The command does not append a chain that the
     /// array already holds. The option can occur more than once, and does not
     /// take the engine of a --sign-type. FILE is a regular file of at most 1
-    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// MiB, with at most 8 certificates of at most 64 KiB each, and the array
     /// holds at most 16 chains. The command validates no chain. It refuses a
     /// chain whose leaf key is not the key of an spki secret key of the run,
     /// and it then writes nothing. A build without the spki engine refuses
@@ -2702,7 +2702,7 @@ struct RemoteSummaryArgs {
     /// key `ostrya.x509.chains`. The command does not append a chain that the
     /// array already holds. The option can occur more than once, and does not
     /// take the engine of a --sign-type. FILE is a regular file of at most 1
-    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// MiB, with at most 8 certificates of at most 64 KiB each, and the array
     /// holds at most 16 chains. The command validates no chain. It refuses a
     /// chain whose leaf key is not the key of an spki secret key of the run,
     /// and it then writes nothing. A build without the spki engine refuses
@@ -3401,7 +3401,7 @@ struct SignArgs {
     /// key `ostrya.x509.chains`. The command does not append a chain that the
     /// array already holds. The option can occur more than once, and does not
     /// take the engine of a --sign-type. FILE is a regular file of at most 1
-    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// MiB, with at most 8 certificates of at most 64 KiB each, and the array
     /// holds at most 16 chains. The command validates no chain. It refuses a
     /// chain whose leaf key is not the key of an spki secret key of the run,
     /// and it then writes nothing. A build without the spki engine refuses
@@ -3671,7 +3671,7 @@ struct SummaryArgs {
     /// key `ostrya.x509.chains`. The command does not append a chain that the
     /// array already holds. The option can occur more than once, and does not
     /// take the engine of a --sign-type. FILE is a regular file of at most 1
-    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// MiB, with at most 8 certificates of at most 64 KiB each, and the array
     /// holds at most 16 chains. The command validates no chain. It refuses a
     /// chain whose leaf key is not the key of an spki secret key of the run,
     /// and it then writes nothing. A build without the spki engine refuses
@@ -4248,7 +4248,7 @@ struct DeltaGenerateArgs {
     /// key `ostrya.x509.chains`. The command does not append a chain that the
     /// array already holds. The option can occur more than once, and does not
     /// take the engine of a --sign-type. FILE is a regular file of at most 1
-    /// MiB, with at most 8 certificates of at most 16 KiB each, and the array
+    /// MiB, with at most 8 certificates of at most 64 KiB each, and the array
     /// holds at most 16 chains. The command validates no chain. It refuses a
     /// chain whose leaf key is not the key of an spki secret key of the run,
     /// and it then writes nothing. A build without the spki engine refuses

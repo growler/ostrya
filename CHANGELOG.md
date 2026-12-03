@@ -76,6 +76,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `X509ChainSigner::signer` gives the `SpkiSigner` of an X.509 chain signer.
   `SigningKey::spki` and `SigningKey::spki_x509` of `ostrya` make their
   verifiers with `from_signers`.
+- The X.509 path check and the CRL check of the spki engine verify
+  certificates and CRLs that an ML-DSA-44, ML-DSA-65, or ML-DSA-87 key
+  signs: pure ML-DSA with an empty context, with no parameters in the
+  `AlgorithmIdentifier` (RFC 9881).
+- `MAX_X509_CERTIFICATE` of `ostrya-sign` is 65536 bytes (0.18.0: 16384).
+  The writers and the verifier take a certificate of at most 64 KiB.
 
 ### CLI
 
@@ -84,6 +90,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   RUSTSEC-2023-0071.
 - `ostrya` signs and verifies with ML-DSA keys of the spki engine. The help
   text and `ostrya-config(1)` name them.
+- `--x509-chain` and `certificate-chain-file` take certificates of at most
+  64 KiB. The path check of `ostrya` takes certificates of at most 64 KiB, and
+  verifies ML-DSA certificate chains and CRLs. The help text and the man pages
+  state the new limit.
 
 ## [0.18.0] - 2026-12-03
 

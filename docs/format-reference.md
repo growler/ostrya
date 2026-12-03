@@ -3735,7 +3735,7 @@ validity period, so it needs no anchor:
 
 The limits:
 
-- 16 chains in a dict, 8 certificates in a chain, and 16 KiB in a
+- 16 chains in a dict, 8 certificates in a chain, and 64 KiB in a
   certificate;
 - 16 CRLs in a dict, and 1 MiB in a CRL;
 - a chain file of at most 1 MiB, and a CRL file of at most 1.5 MiB.
@@ -3785,7 +3785,7 @@ payload for a chain that it ignores:
 - A value that is not a variant of type `aaay`, or an array of more than 16
   chains, makes the verifier ignore each chain.
 - A chain with no certificate, with more than 8 certificates, or with a
-  certificate larger than 16 KiB is ignored.
+  certificate larger than 64 KiB is ignored.
 - A chain whose leaf certificate is not one strict DER certificate, or whose
   leaf key is not of a key type of the spki engine, is ignored.
 
@@ -3800,9 +3800,12 @@ extension. The certificate signatures of the check:
   `ecdsa-with-SHA384`);
 - RSA PKCS#1 v1.5 with SHA-256, SHA-384, and SHA-512, with `NULL` parameters,
   and a modulus of 2048 to 16384 bits;
-- Ed25519.
+- Ed25519;
+- ML-DSA-44, ML-DSA-65, and ML-DSA-87: pure ML-DSA with an empty context,
+  and no parameters in the `AlgorithmIdentifier` (RFC 9881).
 
-A certificate with another signature algorithm, RSA-PSS too, ends its path.
+A certificate with another signature algorithm, RSA-PSS too, or with an
+ML-DSA `AlgorithmIdentifier` that has parameters, ends its path.
 The port also applies the rules below. It reads the leaf certificate for
 them before it builds a path. The path build applies the EKU rule to the
 other certificates below the anchor.

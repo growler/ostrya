@@ -16,6 +16,7 @@ use der::Decode;
 use der::asn1::ObjectIdentifier;
 use der::oid::AssociatedOid;
 use der::referenced::OwnedToRef;
+use ml_dsa::{EncodedVerifyingKey, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, VerifyingKey};
 use ostrya_core::{Checksum, Value};
 use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
 use rustls_pki_types::{
@@ -77,9 +78,11 @@ const CHAINS_SIGNATURE: &str = "aaay";
 ///
 /// The certificate signatures that the check verifies are ECDSA P-256 and
 /// P-384 with SHA-256 and SHA-384, RSA PKCS#1 v1.5 with SHA-256, SHA-384, and
-/// SHA-512, and Ed25519. An RSA key has a modulus of 2048 to 16384 bits, and
-/// its `AlgorithmIdentifier` has `NULL` parameters. A certificate with
-/// another signature algorithm, RSA-PSS too, ends its path.
+/// SHA-512, Ed25519, and pure ML-DSA-44, ML-DSA-65, and ML-DSA-87 with an
+/// empty context. An RSA key has a modulus of 2048 to 16384 bits, and its
+/// `AlgorithmIdentifier` has `NULL` parameters. An ML-DSA
+/// `AlgorithmIdentifier` has no parameters. A certificate with another
+/// signature algorithm, RSA-PSS too, ends its path.
 ///
 /// A key in the revoked set of the trust, or in the revoked set of the
 /// verifier, removes each anchor and each intermediate certificate of the
@@ -1729,6 +1732,21 @@ pub(super) static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
         signature: alg_id::ED25519,
         verify: ed25519_verify,
     },
+    &Algorithm {
+        public_key: alg_id::ML_DSA_44,
+        signature: alg_id::ML_DSA_44,
+        verify: ml_dsa_with::<MlDsa44>,
+    },
+    &Algorithm {
+        public_key: alg_id::ML_DSA_65,
+        signature: alg_id::ML_DSA_65,
+        verify: ml_dsa_with::<MlDsa65>,
+    },
+    &Algorithm {
+        public_key: alg_id::ML_DSA_87,
+        signature: alg_id::ML_DSA_87,
+        verify: ml_dsa_with::<MlDsa87>,
+    },
 ];
 
 /// Returns `true` if `point` is a compressed or an uncompressed EC point, the
@@ -1782,6 +1800,18 @@ fn ed25519_verify(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     })
 }
 
+/// Verifies a pure ML-DSA signature of `message` with an empty context, with
+/// the raw public key `key` of the set `P`.
+fn ml_dsa_with<P: MlDsaParams>(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let (Ok(key), Ok(signature)) = (
+        EncodedVerifyingKey::<P>::try_from(key),
+        ml_dsa::Signature::<P>::try_from(signature),
+    ) else {
+        return false;
+    };
+    VerifyingKey::<P>::decode(&key).verify_with_context(message, &[], &signature)
+}
+
 #[cfg(test)]
 mod tests {
     use der::Encode;
@@ -1828,6 +1858,9 @@ mod tests {
         RsaSha384,
         RsaSha512,
         Ed25519,
+        MlDsa44,
+        MlDsa65,
+        MlDsa87,
     }
 
     impl Alg {
@@ -1840,6 +1873,9 @@ mod tests {
                 Alg::RsaSha384 => ("1.2.840.113549.1.1.12", true),
                 Alg::RsaSha512 => ("1.2.840.113549.1.1.13", true),
                 Alg::Ed25519 => ("1.3.101.112", false),
+                Alg::MlDsa44 => ("2.16.840.1.101.3.4.3.17", false),
+                Alg::MlDsa65 => ("2.16.840.1.101.3.4.3.18", false),
+                Alg::MlDsa87 => ("2.16.840.1.101.3.4.3.19", false),
             };
             AlgorithmIdentifierOwned {
                 oid: ObjectIdentifier::new_unwrap(oid),
@@ -1888,6 +1924,9 @@ mod tests {
                     }
                 }
                 (Secret::Ed25519(_), Alg::Ed25519) => block_on(key.sign(tbs)).unwrap(),
+                (Secret::MlDsa(_), Alg::MlDsa44 | Alg::MlDsa65 | Alg::MlDsa87) => {
+                    block_on(key.sign(tbs)).unwrap()
+                }
                 _ => panic!("the key does not sign with {self:?}"),
             }
         }
@@ -1911,6 +1950,21 @@ mod tests {
     fn ed25519_key(byte: u8) -> SpkiSigner {
         SpkiSigner {
             key: Secret::Ed25519(Box::new(ed25519_dalek::SigningKey::from_bytes(&[byte; 32]))),
+        }
+    }
+
+    /// Returns the ML-DSA key of the set of `alg` and the seed byte `byte`.
+    fn ml_dsa_key(alg: Alg, byte: u8) -> SpkiSigner {
+        use super::super::ml_dsa::Secret as MlDsaSecret;
+        let seed = ml_dsa::Seed::from([byte; 32]);
+        let key = match alg {
+            Alg::MlDsa44 => MlDsaSecret::MlDsa44(ml_dsa::SigningKey::from_seed(&seed)),
+            Alg::MlDsa65 => MlDsaSecret::MlDsa65(ml_dsa::SigningKey::from_seed(&seed)),
+            Alg::MlDsa87 => MlDsaSecret::MlDsa87(ml_dsa::SigningKey::from_seed(&seed)),
+            _ => panic!("{alg:?} is not an ML-DSA set"),
+        };
+        SpkiSigner {
+            key: Secret::MlDsa(key),
         }
     }
 
@@ -2705,14 +2759,30 @@ mod tests {
         assert!(!info(&verifier, &dict).valid);
         replace_chains(&mut dict, &[nine, good.clone()]);
         assert!(info(&verifier, &dict).valid);
-        // A certificate above 16 KiB ignores its chain. The large
-        // intermediate completes the path, so the chain passes with no limit.
-        let big = Cert {
-            names: vec![uri(&"x".repeat(MAX_X509_CERTIFICATE))],
-            ..pki.int()
-        }
-        .der();
-        assert!(big.len() > MAX_X509_CERTIFICATE);
+        // A certificate of the cap passes. A certificate above the cap
+        // ignores its chain.
+        // The DER of an intermediate of `len` bytes: the URI of its name
+        // grows until the DER has that length.
+        let sized = |len: usize| {
+            let mut uri_len = len - pki.int().der().len();
+            loop {
+                let cert = Cert {
+                    names: vec![uri(&"x".repeat(uri_len))],
+                    ..pki.int()
+                }
+                .der();
+                if cert.len() >= len {
+                    return cert;
+                }
+                uri_len += len - cert.len();
+            }
+        };
+        let near = sized(MAX_X509_CERTIFICATE - 100);
+        assert!(near.len() > MAX_X509_CERTIFICATE - 100 && near.len() <= MAX_X509_CERTIFICATE);
+        replace_chains(&mut dict, &[vec![pki.leaf().der(), near]]);
+        let result = info(&verifier, &dict);
+        assert!(result.valid, "{result:?}");
+        let big = sized(MAX_X509_CERTIFICATE + 1);
         replace_chains(&mut dict, &[vec![pki.leaf().der(), big]]);
         let result = info(&verifier, &dict);
         assert!(!result.valid && result.detail.is_none(), "{result:?}");
@@ -2761,6 +2831,9 @@ mod tests {
             (rsa.clone(), Alg::RsaSha384),
             (rsa, Alg::RsaSha512),
             (ed25519_key(4), Alg::Ed25519),
+            (ml_dsa_key(Alg::MlDsa44, 4), Alg::MlDsa44),
+            (ml_dsa_key(Alg::MlDsa65, 4), Alg::MlDsa65),
+            (ml_dsa_key(Alg::MlDsa87, 4), Alg::MlDsa87),
         ];
         let leaf_key = p256_key(3);
         for (ca_key, alg) in cases {
@@ -2822,8 +2895,58 @@ mod tests {
         };
         leaf.signature_algorithm = pss.clone();
         leaf.tbs_certificate.signature = pss;
+        // The key of the issuer signs the changed TBS, so the identifier
+        // alone ends the path.
+        leaf.signature = BitString::from_bytes(
+            &Alg::RsaSha256.sign(&ca_key, &leaf.tbs_certificate.to_der().unwrap()),
+        )
+        .unwrap();
         for info in both(&[root.der()], &leaf_key, vec![leaf.to_der().unwrap()]) {
             assert!(!info.valid && info.key_missing);
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_certificate_of_another_set_or_with_parameters_ends_its_path() {
+        let ca_key = ml_dsa_key(Alg::MlDsa65, 4);
+        let leaf_key = p256_key(3);
+        let root = Cert {
+            alg: Alg::MlDsa65,
+            ..Cert::ca(ROOT, &ca_key, ROOT, &ca_key)
+        };
+        let leaf = TestCertificate::from_der(
+            &Cert {
+                alg: Alg::MlDsa65,
+                ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
+            }
+            .der(),
+        )
+        .unwrap();
+        // The signature algorithm of another set: the key of the issuer is
+        // not of that set.
+        let mut other = leaf.clone();
+        other.signature_algorithm = Alg::MlDsa87.identifier();
+        other.tbs_certificate.signature = Alg::MlDsa87.identifier();
+        // NULL parameters, which RFC 9881 does not allow.
+        let mut null = leaf.clone();
+        let with_null = AlgorithmIdentifierOwned {
+            parameters: Some(Any::null()),
+            ..Alg::MlDsa65.identifier()
+        };
+        null.signature_algorithm = with_null.clone();
+        null.tbs_certificate.signature = with_null;
+        // The key of the issuer signs each changed TBS, so the identifier
+        // alone ends the path.
+        for bad in [&mut other, &mut null] {
+            bad.signature = BitString::from_bytes(
+                &Alg::MlDsa65.sign(&ca_key, &bad.tbs_certificate.to_der().unwrap()),
+            )
+            .unwrap();
+        }
+        for bad in [other, null] {
+            for info in both(&[root.der()], &leaf_key, vec![bad.to_der().unwrap()]) {
+                assert!(!info.valid && info.key_missing, "{info:?}");
+            }
         }
     }
 
@@ -3226,6 +3349,7 @@ mod tests {
     struct TestCrl<'a> {
         issuer: &'a str,
         signer: &'a SpkiSigner,
+        alg: Alg,
         /// The `cRLNumber`, or `None` for no extension.
         number: Option<Vec<u8>>,
         next_update: Option<u64>,
@@ -3241,6 +3365,7 @@ mod tests {
             TestCrl {
                 issuer,
                 signer,
+                alg: Alg::EcdsaSha256,
                 number: Some(vec![1]),
                 next_update: Some(Y2100),
                 entries: Vec::new(),
@@ -3292,7 +3417,7 @@ mod tests {
                         .map(|code| vec![extension(REASON_CODE, false, vec![0x0a, 0x01, code])]),
                 })
                 .collect();
-            let algorithm = Alg::EcdsaSha256.identifier();
+            let algorithm = self.alg.identifier();
             let tbs: TbsCertList = TbsCertList {
                 version: Version::V2,
                 signature: algorithm.clone(),
@@ -3302,7 +3427,7 @@ mod tests {
                 revoked_certificates: (!entries.is_empty()).then_some(entries),
                 crl_extensions: (!extensions.is_empty()).then_some(extensions),
             };
-            let signature = Alg::EcdsaSha256.sign(self.signer, &tbs.to_der().unwrap());
+            let signature = self.alg.sign(self.signer, &tbs.to_der().unwrap());
             CertificateList {
                 tbs_cert_list: tbs,
                 signature_algorithm: algorithm,
@@ -3391,6 +3516,102 @@ mod tests {
             // The CRL of a failed check is in the outcome.
             assert_eq!(ders(&outcome), std::slice::from_ref(&crl));
             assert!(outcome.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_chain_passes_and_an_ml_dsa_crl_revokes_its_leaf() {
+        let root_key = ml_dsa_key(Alg::MlDsa87, 1);
+        let int_key = ml_dsa_key(Alg::MlDsa65, 2);
+        let leaf_key = ml_dsa_key(Alg::MlDsa44, 3);
+        let root = Cert {
+            alg: Alg::MlDsa87,
+            ..Cert::ca(ROOT, &root_key, ROOT, &root_key)
+        };
+        let int = Cert {
+            alg: Alg::MlDsa87,
+            ..Cert::ca(INT, &int_key, ROOT, &root_key)
+        };
+        let leaf = Cert {
+            alg: Alg::MlDsa65,
+            ..Cert::leaf(LEAF, &leaf_key, INT, &int_key)
+        };
+        let chain = vec![leaf.der(), int.der()];
+        let crl = TestCrl {
+            alg: Alg::MlDsa65,
+            ..TestCrl::new(INT, &int_key).revoking(2)
+        }
+        .der();
+        let verifier = |check| {
+            let trust = X509Trust::new([root.der()], ["*"]).unwrap();
+            SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, check)
+        };
+        let plain = signed(&leaf_key, vec![chain]);
+        let mut dict = plain.clone();
+        append_x509(
+            &mut dict,
+            &X509Attachments::new(Vec::new(), vec![crl.clone()]).unwrap(),
+        )
+        .unwrap();
+        for check in CHECKS {
+            let passed = outcome(&verifier(check), &plain, &[]);
+            assert!(passed.valid, "{passed:?}");
+            let revoked = outcome(&verifier(check), &dict, &[]);
+            assert_revoked(&revoked.signatures[0], LEAF_REVOKED);
+            assert_eq!(ders(&revoked), std::slice::from_ref(&crl));
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_signature_of_another_key_ends_its_path_and_its_crl_takes_no_part() {
+        for alg in [Alg::MlDsa44, Alg::MlDsa65, Alg::MlDsa87] {
+            let ca_key = ml_dsa_key(alg, 4);
+            let other = ml_dsa_key(alg, 5);
+            let leaf_key = p256_key(3);
+            let root = Cert {
+                alg,
+                ..Cert::ca(ROOT, &ca_key, ROOT, &ca_key)
+            };
+            let forged = Cert {
+                alg,
+                ..Cert::leaf(LEAF, &leaf_key, ROOT, &other)
+            };
+            for info in both(&[root.der()], &leaf_key, vec![forged.der()]) {
+                assert!(!info.valid, "{alg:?}: {info:?}");
+            }
+        }
+        let root_key = ml_dsa_key(Alg::MlDsa87, 1);
+        let int_key = ml_dsa_key(Alg::MlDsa65, 2);
+        let other = ml_dsa_key(Alg::MlDsa65, 9);
+        let leaf_key = ml_dsa_key(Alg::MlDsa44, 3);
+        let root = Cert {
+            alg: Alg::MlDsa87,
+            ..Cert::ca(ROOT, &root_key, ROOT, &root_key)
+        };
+        let int = Cert {
+            alg: Alg::MlDsa87,
+            ..Cert::ca(INT, &int_key, ROOT, &root_key)
+        };
+        let leaf = Cert {
+            alg: Alg::MlDsa65,
+            ..Cert::leaf(LEAF, &leaf_key, INT, &int_key)
+        };
+        let forged = TestCrl {
+            alg: Alg::MlDsa65,
+            ..TestCrl::new(INT, &other).revoking(2)
+        }
+        .der();
+        let dict = signed_with(&leaf_key, vec![vec![leaf.der(), int.der()]], vec![forged]);
+        for check in CHECKS {
+            let trust = X509Trust::new([root.der()], ["*"]).unwrap();
+            let verifier = SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, check);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert!(outcome.valid, "{outcome:?}");
+            assert!(ders(&outcome).is_empty(), "{outcome:?}");
         }
     }
 

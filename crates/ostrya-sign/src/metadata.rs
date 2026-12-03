@@ -32,7 +32,7 @@ pub const MAX_X509_CHAINS: usize = 16;
 pub const MAX_X509_CHAIN_CERTIFICATES: usize = 8;
 
 /// The size of the DER of one certificate at most, in bytes.
-pub const MAX_X509_CERTIFICATE: usize = 16 * 1024;
+pub const MAX_X509_CERTIFICATE: usize = 64 * 1024;
 
 /// The number of CRLs that a detached-metadata dict holds at most under
 /// [`X509_CRLS_KEY`].
@@ -720,7 +720,7 @@ mod tests {
         let err = X509Attachments::new(vec![vec![b"a".to_vec(), big]], Vec::new()).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "signature: x509 chain 1: certificate 2 is larger than 16384 bytes"
+            "signature: x509 chain 1: certificate 2 is larger than 65536 bytes"
         );
         let err = X509Attachments::new(vec![Vec::new()], Vec::new()).unwrap_err();
         assert_eq!(

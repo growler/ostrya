@@ -130,7 +130,7 @@ impl SigningKey {
     ///
     /// The key signs on the blocking pool, because the spki signer does its
     /// work in the call to [`Signer::sign`]. An RSA signature with a
-    /// 16384-bit key takes about 0.5 seconds of CPU time. The signer that
+    /// 16384-bit key takes about 3.4 seconds of CPU time. The signer that
     /// [`signer`](Self::signer) returns also signs on the blocking pool.
     ///
     /// # Errors

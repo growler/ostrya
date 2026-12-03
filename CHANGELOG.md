@@ -33,8 +33,42 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   where 0.18.0 needed NULL parameters, and scrypt with the block size r = 1
   and a cost parameter N of 2^16 or more. This applies to the client key of
   `ostrya-fetch` and the server key of `ostrya-server`.
+- Fix: the RSA key type of the spki engine takes `rsa` 0.10.0, which fixes
+  RUSTSEC-2023-0071, the timing attack on RSA private-key operations. `rsa`
+  0.9.10 stays in the graph under the feature `gpg` of `ostrya-sign`
+  (`verify-gpg` of `ostrya`), which verifies GPG signatures with public keys
+  alone.
+- An RSA signature of the spki engine takes about 5.5 to 7.5 times as long
+  as in 0.18.0. In a release build, a signature of a 2048-bit key takes
+  about 7.8 ms (0.18.0: 1.4 ms), of an 8192-bit key about 418 ms (61 ms),
+  and of a 16384-bit key about 3.4 s (0.45 s). The engine keeps each prime
+  at the width of the modulus, so it signs with a key whose primes have
+  unequal widths, as the `ostree` command does.
+- An RSA secret key of the spki engine whose private exponent is not below
+  the modulus, or whose two primes are equal, is refused with a message that
+  contains `the RSA key is not valid`. The `ostree` command also refuses
+  to sign with a key whose private exponent is not below the modulus.
+- Breaking: the spki engine refuses a malformed PKCS#8 key that 0.18.0
+  accepted: a key whose `attributes` field is a primitive `[0]`, or a key
+  with two `[0]` fields. The spki engine refuses a malformed X.509
+  certificate that 0.18.0 accepted: a certificate whose `TBSCertificate`
+  holds the `subjectUniqueID` before the `issuerUniqueID`. `ostrya-server`
+  reads no subject CN and no URI SAN from such a client certificate. Encode
+  the key or the certificate again.
+- An Ed25519 signature of the spki engine and of the ed25519 engine takes
+  about 31 us in a release build (0.18.0: about 18 us).
+- A P-256 signature of the spki engine takes about 55 us in a release build
+  (0.18.0: about 142 us), and a P-384 signature about 155 us (542 us).
+- The messages of the X.509 path check name the subject attribute 2.5.4.42
+  `GN`, where 0.18.0 wrote `GIVENNAME`. They also name some PKCS#9
+  attributes, under 1.2.840.113549.1.9, that 0.18.0 wrote as a dotted OID
+  with a hex value.
 
 ### CLI
+
+- `ostrya-config(1)` drops the warning about the time of an RSA signature
+  at `secret-key-file`. The spki engine takes `rsa` 0.10.0, which fixes
+  RUSTSEC-2023-0071.
 
 ## [0.18.0] - 2026-12-03
 

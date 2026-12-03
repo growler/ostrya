@@ -87,10 +87,13 @@ impl ClientCert {
             digest,
             cn: cert
                 .as_ref()
-                .and_then(|cert| subject_cn(&cert.tbs_certificate.subject)),
-            not_after: cert
-                .as_ref()
-                .map(|cert| cert.tbs_certificate.validity.not_after.to_unix_duration()),
+                .and_then(|cert| subject_cn(cert.tbs_certificate().subject())),
+            not_after: cert.as_ref().map(|cert| {
+                cert.tbs_certificate()
+                    .validity()
+                    .not_after
+                    .to_unix_duration()
+            }),
             claims: cert
                 .as_ref()
                 .map_or(Err(ClaimFault::Unreadable(UNDECODABLE)), claims)
@@ -152,9 +155,9 @@ impl fmt::Display for ClaimFault {
 /// The claims of the URI SANs of `cert`.
 fn claims(cert: &Certificate) -> Result<Claims, ClaimFault> {
     let mut extensions = cert
-        .tbs_certificate
-        .extensions
-        .iter()
+        .tbs_certificate()
+        .extensions()
+        .into_iter()
         .flatten()
         .filter(|extension| extension.extn_id == ID_CE_SUBJECT_ALT_NAME);
     let Some(extension) = extensions.next() else {
@@ -345,11 +348,7 @@ impl ForwardedCerts {
 /// exactly one CN, of type UTF8String or PrintableString, with a valid value
 /// of that type.
 fn subject_cn(name: &Name) -> Option<String> {
-    let mut cns = name
-        .0
-        .iter()
-        .flat_map(|rdn| rdn.0.iter())
-        .filter(|attribute| attribute.oid == CN);
+    let mut cns = name.iter().filter(|attribute| attribute.oid == CN);
     let value = &cns.next()?.value;
     if cns.next().is_some() {
         return None;

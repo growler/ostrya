@@ -35,36 +35,39 @@ rustdoc-args = ["--cfg", "docsrs"]
 ostrya-core = { workspace = true }
 ostrya-rt = { workspace = true, optional = true }
 thiserror = "2"
-ed25519-dalek = { version = "2", default-features = false, features = [
-    "std",
+ed25519-dalek = { version = "3", default-features = false, features = [
+    "alloc",
     "zeroize",
 ] }
-p256 = { version = "0.13.2", default-features = false, features = [
+p256 = { version = "0.14.0", default-features = false, features = [
     "ecdsa",
     "pkcs8",
+    "precomputed-tables",
     "std",
 ], optional = true }
-p384 = { version = "0.13.1", default-features = false, features = [
+p384 = { version = "0.14.0", default-features = false, features = [
     "ecdsa",
     "pkcs8",
+    "precomputed-tables",
     "std",
 ], optional = true }
-der = { version = "0.7.10", default-features = false, features = [
+der = { version = "0.8.3", default-features = false, features = [
     "alloc",
     "oid",
     "zeroize",
 ], optional = true }
-spki = { version = "0.7.3", default-features = false, optional = true }
-pkcs8 = { version = "0.10.2", default-features = false, optional = true }
-pem-rfc7468 = { version = "0.7.0", default-features = false, features = ["alloc"], optional = true }
-# `getrandom` supplies the random source that blinds each RSA private-key
-# operation.
-rsa = { version = "0.9.10", default-features = false, features = [
-    "sha2",
-    "u64_digit",
+spki = { version = "0.8.1", default-features = false, optional = true }
+pkcs8 = { version = "0.11.0", default-features = false, optional = true }
+pem-rfc7468 = { version = "1.0.0", default-features = false, features = ["alloc"], optional = true }
+# `pkcs1v15` supplies the signer and the verifier, and `encoding` the `pkcs1`
+# decoders. `getrandom` supplies the random source that blinds each RSA
+# private-key operation.
+rsa = { version = "0.10.0", default-features = false, features = [
+    "encoding",
+    "pkcs1v15",
     "getrandom",
 ], optional = true }
-x509-cert = { version = "0.2.5", default-features = false, optional = true }
+x509-cert = { version = "0.3.1", default-features = false, optional = true }
 # webpki builds the certification paths of the X.509 chains. The engine gives
 # it the signature algorithms over the crates above, so no feature of webpki
 # turns on a cryptographic backend.
@@ -75,8 +78,8 @@ rustls-pki-types = { version = "1.15.1", default-features = false, features = [
     "alloc",
 ], optional = true }
 # SHA-384 and SHA-512 of the certificate signatures that the path check
-# verifies.
-sha2 = { version = "0.10", default-features = false, optional = true }
+# verifies. `oid` supplies the digest OIDs of the RSA signatures.
+sha2 = { version = "0.11", default-features = false, features = ["oid"], optional = true }
 # rPGP reads OpenPGP keyrings and signatures in the process. `default-features
 # = false` is mandatory: the `default` feature reaches `bzip2` and the C
 # library behind it, and the `asm` feature turns on assembly paths. A detached

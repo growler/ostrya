@@ -38,14 +38,11 @@ ostrya = { path = "crates/ostrya", version = "0.19.0", default-features = false 
 ostrya-mount = { path = "crates/ostrya-mount", version = "0.19.0" }
 ostrya-server = { path = "crates/ostrya-server", version = "0.19.0", default-features = false }
 
-# The RSA code of the spki engine computes with `num-bigint-dig`. The unit
+# The RSA code of the spki engine computes with `crypto-bigint`. The unit
 # test that signs and verifies with keys of 2048, 8192, and 16384 bits takes
-# about 10 seconds in a test build with no optimization of these two crates,
-# and less than 1 second with it.
-[profile.dev.package.num-bigint-dig]
-opt-level = 3
-
-[profile.dev.package.rsa]
+# about 26 seconds in a test build with no optimization of this crate, and
+# about 4 seconds with it.
+[profile.dev.package.crypto-bigint]
 opt-level = 3
 
 # `sha2` computes the SHA-256 checksum of each object, the fs-verity digest,

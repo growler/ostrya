@@ -94,9 +94,9 @@ jobs:
       # permissive license (`CLAUDE.md`, "Requirement: permissive licenses
       # only"), so the MIT library puts no copyleft obligation on a downstream
       # consumer. The expression normalizes the legacy slash forms `A/B` and
-      # `A / B` to `A OR B` before it matches, because nine packages in the
+      # `A / B` to `A OR B` before it matches, because 11 packages in the
       # graph state a permissive choice that way and an SPDX-strict match would
-      # reject all nine. It reads an expression as a set of `AND` terms and
+      # reject all 11. It reads an expression as a set of `AND` terms and
       # asks each term for one permissive option, so `MIT OR Apache-2.0 OR
       # LGPL-2.1-or-later` passes and `MIT AND GPL-3.0-only` fails. A null or an
       # empty license field fails as well, and such a package is inspected by

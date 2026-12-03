@@ -271,8 +271,8 @@ impl X509Chain {
             })?;
             if leaf_key.is_none() {
                 let info = certificate
-                    .tbs_certificate
-                    .subject_public_key_info
+                    .tbs_certificate()
+                    .subject_public_key_info()
                     .owned_to_ref();
                 let key = decode_public_key_info(info).map_err(|refusal| {
                     refusal.into_error(
@@ -364,7 +364,7 @@ pub fn x509_crls(text: &[u8], subject: &str) -> Result<Vec<Vec<u8>>> {
                 format!("line {line}: the CRL is larger than {MAX_X509_CRL} bytes"),
             ));
         }
-        CertificateList::from_der(&der)
+        <CertificateList>::from_der(&der)
             .map_err(|_| refuse(subject, format!("line {line}: expected X.509 CRL DER")))?;
         crls.push(der);
     }
@@ -425,8 +425,8 @@ pub fn x509_certificates(text: &[u8], subject: &str) -> Result<Vec<Vec<u8>>> {
             )
         })?;
         let info = certificate
-            .tbs_certificate
-            .subject_public_key_info
+            .tbs_certificate()
+            .subject_public_key_info()
             .owned_to_ref();
         decode_public_key_info(info).map_err(|refusal| {
             refusal.into_error(
@@ -640,8 +640,8 @@ where
 /// `number`.
 fn certificate_key(number: usize, certificate: &Certificate) -> Result<Public> {
     let info = certificate
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .owned_to_ref();
     decode_public_key_info(info).map_err(|refusal| {
         refusal.into_error(
@@ -659,14 +659,15 @@ mod tests {
     use der::asn1::{BitString, GeneralizedTime, ObjectIdentifier, UtcTime};
     use futures_lite::future::block_on;
     use pem_rfc7468::LineEnding;
+    use x509_cert::Version;
     use x509_cert::name::Name;
     use x509_cert::serial_number::SerialNumber;
     use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
-    use x509_cert::time::{Time, Validity};
-    use x509_cert::{TbsCertificate, Version};
+    use x509_cert::time::Time;
 
     use super::*;
     use crate::spki::SpkiSigner;
+    use crate::spki::test_x509::{TestCertificate, TestTbsCertificate, TestValidity};
     use crate::{SignatureInfo, Signer, Verifier};
 
     /// Returns the text of the TLS fixture file `$name`.
@@ -705,12 +706,12 @@ mod tests {
             parameters: None,
         };
         let name: Name = "CN=ostrya-sign test".parse().unwrap();
-        let tbs = TbsCertificate {
+        let tbs = TestTbsCertificate {
             version: Version::V3,
             serial_number: SerialNumber::new(&[1]).unwrap(),
             signature: algorithm.clone(),
             issuer: name.clone(),
-            validity: Validity {
+            validity: TestValidity {
                 not_before: Time::UtcTime(
                     UtcTime::from_unix_duration(Duration::from_secs(946_684_800)).unwrap(),
                 ),
@@ -727,7 +728,7 @@ mod tests {
             extensions: None,
         };
         let signature = block_on(signer.sign(&tbs.to_der().unwrap())).unwrap();
-        Certificate {
+        TestCertificate {
             tbs_certificate: tbs,
             signature_algorithm: algorithm,
             signature: BitString::from_bytes(&signature).unwrap(),
@@ -777,7 +778,7 @@ mod tests {
         // Returns `server.pem` with the SubjectPublicKeyInfo of the algorithm
         // `oid`, with no parameters, and the public key `key`.
         let with_key = |oid: &str, key: &[u8]| -> Vec<u8> {
-            let mut certificate = Certificate::from_der(&der_of(tls!("server.pem"))).unwrap();
+            let mut certificate = TestCertificate::from_der(&der_of(tls!("server.pem"))).unwrap();
             certificate.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
                 algorithm: AlgorithmIdentifierOwned {
                     oid: ObjectIdentifier::new_unwrap(oid),
@@ -845,11 +846,11 @@ mod tests {
             .remove(0);
         // The certificate holds the key of the signer as a compressed point,
         // so its SubjectPublicKeyInfo DER is not the DER of the signer.
-        let mut certificate = Certificate::from_der(&der_of(tls!("server.pem"))).unwrap();
+        let mut certificate = TestCertificate::from_der(&der_of(tls!("server.pem"))).unwrap();
         let info = &mut certificate.tbs_certificate.subject_public_key_info;
         let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(info.subject_public_key.raw_bytes())
             .unwrap();
-        let point = key.to_encoded_point(true);
+        let point = key.to_sec1_point(true);
         assert!(matches!(point.as_bytes().first(), Some(0x02 | 0x03)));
         info.subject_public_key = BitString::from_bytes(point.as_bytes()).unwrap();
         assert_ne!(info.to_der().unwrap(), signer.public_key_der());
@@ -1044,7 +1045,7 @@ mod tests {
             oid: ObjectIdentifier::new_unwrap(oid),
             parameters: None,
         };
-        let tbs = TbsCertList {
+        let tbs: TbsCertList = TbsCertList {
             version: Version::V2,
             signature: algorithm.clone(),
             issuer: "CN=ostrya-sign test".parse().unwrap(),
@@ -1138,7 +1139,7 @@ mod tests {
             message(X509Chain::from_pem(nine.as_bytes(), "chain")),
             "chain holds 9 certificates, more than 8"
         );
-        let mut big = Certificate::from_der(&server).unwrap();
+        let mut big = TestCertificate::from_der(&server).unwrap();
         big.signature = BitString::from_bytes(&[0; MAX_X509_CERTIFICATE]).unwrap();
         let big = big.to_der().unwrap();
         assert_eq!(
@@ -1153,7 +1154,7 @@ mod tests {
     #[test]
     fn a_chain_takes_a_leaf_of_each_key_type_of_the_engine() {
         // Ed448 is not a key type of the engine.
-        let mut ed448 = Certificate::from_der(&der_of(tls!("server.pem"))).unwrap();
+        let mut ed448 = TestCertificate::from_der(&der_of(tls!("server.pem"))).unwrap();
         ed448.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
             algorithm: AlgorithmIdentifierOwned {
                 oid: ObjectIdentifier::new_unwrap("1.3.101.113"),
@@ -1193,12 +1194,12 @@ mod tests {
     #[test]
     fn a_chain_compares_the_decoded_key_of_its_leaf() {
         let signer = server_signer();
-        let mut certificate = Certificate::from_der(&der_of(tls!("server.pem"))).unwrap();
+        let mut certificate = TestCertificate::from_der(&der_of(tls!("server.pem"))).unwrap();
         let info = &mut certificate.tbs_certificate.subject_public_key_info;
         let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(info.subject_public_key.raw_bytes())
             .unwrap();
         info.subject_public_key =
-            BitString::from_bytes(key.to_encoded_point(true).as_bytes()).unwrap();
+            BitString::from_bytes(key.to_sec1_point(true).as_bytes()).unwrap();
         let compressed = certificate.to_der().unwrap();
         let chain =
             X509Chain::from_pem(pem_of("CERTIFICATE", &[&compressed]).as_bytes(), "c").unwrap();

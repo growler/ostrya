@@ -14,7 +14,7 @@
 use der::zeroize::Zeroizing;
 use ed25519_dalek::pkcs8::EncodePublicKey as _;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
-use pkcs8::PrivateKeyInfo;
+use pkcs8::PrivateKeyInfoRef;
 use spki::SubjectPublicKeyInfoRef;
 
 use super::{Prehash, Refusal};
@@ -46,16 +46,16 @@ pub(super) fn public_key(
 /// `ed25519`. `KeypairBytes` wipes its copy of the seed only with the feature
 /// `zeroize` of `ed25519`, and the build does not turn it on.
 pub(super) fn pkcs8_secret_key(
-    info: PrivateKeyInfo<'_>,
+    info: PrivateKeyInfoRef<'_>,
 ) -> std::result::Result<SigningKey, Refusal> {
-    let [0x04, 0x20, seed @ ..] = info.private_key else {
+    let [0x04, 0x20, seed @ ..] = info.private_key.as_bytes() else {
         return Err(Refusal::Form);
     };
     let seed = Zeroizing::new(<[u8; 32]>::try_from(seed).map_err(|_| Refusal::Form)?);
     let key = SigningKey::from_bytes(&seed);
     if info
         .public_key
-        .is_some_and(|public| public != key.verifying_key().as_bytes())
+        .is_some_and(|public| public.raw_bytes() != key.verifying_key().as_bytes())
     {
         return Err(Refusal::Key(OTHER_PUBLIC_KEY.into()));
     }
@@ -333,6 +333,33 @@ mod tests {
                 "{der:02x?}"
             );
         }
+    }
+
+    #[test]
+    fn a_pkcs8_public_key_with_unused_bits_is_refused() {
+        let seed = from_hex(SEED_HEX);
+        let public = from_hex(PUBLIC_HEX);
+        // The `version` 1 (version 2), with a `publicKey` BIT STRING of one
+        // unused bit. The last byte of the key has its low bit clear.
+        assert_eq!(public[31] & 1, 0);
+        let der = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[1]),
+                ALGORITHM.to_vec(),
+                tlv(0x04, &tlv(0x04, &seed)),
+                tlv(0x81, &[&[1u8][..], &public].concat()),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            message(SpkiSigner::from_secret_key(&der)),
+            "spki secret key: expected PKCS#8 DER, SEC1 DER, or PKCS#1 DER"
+        );
+        assert_eq!(
+            message(SpkiSigner::from_pkcs8_pem(&pem_block("PRIVATE KEY", &der))),
+            "spki secret key: expected PKCS#8 DER"
+        );
     }
 
     #[test]

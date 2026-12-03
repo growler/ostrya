@@ -10,7 +10,7 @@ use ::p384::ecdsa::signature::hazmat::{PrehashSigner as _, PrehashVerifier as _}
 use ::p384::ecdsa::{Signature, SigningKey, VerifyingKey};
 use ::p384::pkcs8::EncodePublicKey as _;
 use ostrya_core::Checksum;
-use pkcs8::PrivateKeyInfo;
+use pkcs8::PrivateKeyInfoRef;
 use spki::SubjectPublicKeyInfoRef;
 
 use super::{Prehash, Refusal, SECP384R1, ec_point_form, inner_curve_is};
@@ -27,9 +27,9 @@ pub(super) fn public_key(
 /// Decodes the secret key of a P-384 PKCS#8 key. The caller checks the
 /// algorithm and the curve.
 pub(super) fn pkcs8_secret_key(
-    info: PrivateKeyInfo<'_>,
+    info: PrivateKeyInfoRef<'_>,
 ) -> std::result::Result<SigningKey, Refusal> {
-    inner_curve_is(info.private_key, SECP384R1)?;
+    inner_curve_is(info.private_key.as_bytes(), SECP384R1)?;
     ::p384::SecretKey::try_from(info)
         .map(|secret| (&secret).into())
         .map_err(|_| Refusal::Form)

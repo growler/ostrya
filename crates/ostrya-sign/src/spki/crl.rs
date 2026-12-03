@@ -34,7 +34,7 @@ const ISSUING_DISTRIBUTION_POINT: der::asn1::ObjectIdentifier =
 /// The tag of the `crlExtensions` field of a `TBSCertList`: `[0]`, explicit.
 const EXTENSIONS_TAG: Tag = Tag::ContextSpecific {
     constructed: true,
-    number: TagNumber::N0,
+    number: TagNumber(0),
 };
 
 /// The number of octets that a `cRLNumber` holds at most.
@@ -209,7 +209,6 @@ fn significant(number: &[u8]) -> &[u8] {
 /// Returns `content` with a `SEQUENCE` header.
 pub(super) fn sequence(content: &[u8]) -> Option<Vec<u8>> {
     let mut der = Header::new(Tag::Sequence, Length::try_from(content.len()).ok()?)
-        .ok()?
         .to_der()
         .ok()?;
     der.extend_from_slice(content);
@@ -231,14 +230,14 @@ pub(super) fn cache_dir(subject: &[u8], spki: &[u8]) -> Option<String> {
 fn signed_parts(der: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     let mut reader = SliceReader::new(der).ok()?;
     let (tbs, algorithm, signature) = reader
-        .sequence(|r| {
+        .sequence(|r| -> der::Result<_> {
             let tbs = r.tlv_bytes()?;
             let algorithm = AnyRef::from_der(r.tlv_bytes()?)?;
             let signature = BitStringRef::decode(r)?;
             Ok((tbs, algorithm, signature))
         })
         .ok()?;
-    reader.finish(()).ok()?;
+    reader.finish().ok()?;
     Some((tbs, algorithm.value(), signature.as_bytes()?))
 }
 
@@ -261,8 +260,8 @@ impl<'a> TbsParts<'a> {
         let (tbs, _, _) = signed_parts(der)?;
         let mut reader = SliceReader::new(tbs).ok()?;
         let parts = reader
-            .sequence(|r| {
-                if r.peek_tag()? == Tag::Integer {
+            .sequence(|r| -> der::Result<_> {
+                if Tag::peek(r)? == Tag::Integer {
                     r.tlv_bytes()?;
                 }
                 r.tlv_bytes()?;
@@ -270,7 +269,7 @@ impl<'a> TbsParts<'a> {
                 r.tlv_bytes()?;
                 let mut extensions = None;
                 while !r.is_finished() {
-                    let tag = r.peek_tag()?;
+                    let tag = Tag::peek(r)?;
                     let field = r.tlv_bytes()?;
                     if tag == EXTENSIONS_TAG {
                         extensions = Some(field);
@@ -279,7 +278,8 @@ impl<'a> TbsParts<'a> {
                 Ok(TbsParts { issuer, extensions })
             })
             .ok()?;
-        reader.finish(parts).ok()
+        reader.finish().ok()?;
+        Some(parts)
     }
 
     /// Decodes the CRL extensions. A CRL with no `[0]` field has none.
@@ -298,7 +298,7 @@ fn key_parts(spki: &[u8]) -> Option<(&[u8], &[u8])> {
     let mut reader = SliceReader::new(spki).ok()?;
     let algorithm = AnyRef::from_der(reader.tlv_bytes().ok()?).ok()?;
     let key = BitStringRef::decode(&mut reader).ok()?;
-    reader.finish(()).ok()?;
+    reader.finish().ok()?;
     Some((algorithm.value(), key.as_bytes()?))
 }
 

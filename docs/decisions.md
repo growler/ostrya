@@ -1851,7 +1851,7 @@ Rejected alternatives:
 The spki engine is pure Rust. It has four key types: ECDSA on NIST P-256
 with SHA-256 over `p256`, ECDSA on NIST P-384 with SHA-256 over `p384`,
 pure Ed25519 over `ed25519-dalek`, and RSA PKCS#1 v1.5 with SHA-256 over
-`rsa` 0.9.10. The engine signs ECDSA with RFC 6979 nonces, so one key and
+`rsa` 0.10.0. The engine signs ECDSA with RFC 6979 nonces, so one key and
 one data give the same signature bytes. The `ostree` command builds this engine only with OpenSSL,
 and it signs ECDSA with a random nonce. The two forms verify the same way.
 Ed25519 (RFC 8032) and RSASSA-PKCS1-v1_5 (RFC 8017) are deterministic on
@@ -1866,6 +1866,15 @@ bytes for one key and one data, and it differs from the RFC 6979 test vectors
 for P-384 with SHA-256, which use HMAC-SHA-256. The verify does not depend on
 the nonce. A round trip of the port alone does not find a wrong digest, so
 the P-384 fixtures that the `ostree` command signs are part of the tests.
+
+`p256` and `p384` take the feature `precomputed-tables`, a table of
+multiples of the base point. In a release build on the development host, a
+P-256 signature takes about 55 us with the table and about 215 us without
+it. A P-384 signature takes about 155 us with the table and about 518 us
+without it. The tables of the two crates cost about 90 KiB of the stripped
+`ostrya` binary. A build without the tables was rejected: a signature then
+takes 3 to 4 times as long, and a P-256 signature takes longer than with
+`p256` 0.13.2, about 142 us.
 
 An Ed25519 key signs the data itself, with no prehash and no context. The
 signature is 64 bytes, `R || S`. The verify is `VerifyingKey::verify` of
@@ -1883,32 +1892,85 @@ the `KeypairBytes` of `ed25519` wipes its copy of the seed only with a
 feature that the build does not turn on.
 
 The RSA signer blinds each private-key operation with a random value from the
-operating system. The blinding does not change the signature. RUSTSEC-2023-0071
-applies to `rsa` 0.9.10, and `CLAUDE.md`, "Advisory exceptions", states the
-terms of the exception. `roadmap.md` records the move to a release of `rsa`
-with the fix.
+operating system. The blinding does not change the signature. `rsa` 0.10.0
+holds the fix of RUSTSEC-2023-0071. `rsa` 0.9.10 stays in the graph under the
+feature `gpg`, through `pgp`, which verifies with public keys alone.
+`CLAUDE.md`, "Advisory exceptions", states the terms of the exception.
 
 The engine takes an RSA modulus of 2048 to 16384 bits. OpenSSL verifies no
 signature of a modulus above 16384 bits: `openssl dgst -verify` writes
 `modulus too large`. The `ostree` command signs with such a key, and its
 verify then fails. The `ostree` command signs and verifies with a 512-bit
-key, and the port refuses it. `RsaPublicKey::new` of `rsa` 0.9.10 caps the
-modulus at 4096 bits, and the SubjectPublicKeyInfo decoder of the crate calls
-it. The private-key decoders of the crate apply no cap. They give general
-errors, such as `KeyMalformed`, that do not state the reason of a refusal. So
-the engine does not use the decoders of the crate. It reads the
+key, and the port refuses it. The public-key decoders of `rsa` 0.10.0 cap
+the modulus at 8192 bits (`PublicKey::MAX_SIZE`). The private-key decoders of
+the crate call `PrivateKey::from_components`, which refuses a two-prime key
+when a prime does not fit in half the bits of the modulus, rounded up. The
+decoders give general errors, such as `KeyMalformed`, that do not state the
+reason of a refusal. So the engine does not use the decoders of the crate. It reads the
 `RSAPublicKey` and `RSAPrivateKey` structures with the `pkcs1` crate that
 `rsa` exports, checks the size of the modulus and the number of primes, and
 gives a message for each refusal. It then calls
-`RsaPublicKey::new_with_max_size` with 16384 bits or
-`RsaPrivateKey::from_components`. A direct dependency on `pkcs1` was
-rejected, because the re-export gives the same crate.
+`PublicKey::new_with_size_limits` with the range of 2048 to 16384 bits or
+`PrivateKey::from_components_with_wide_primes`. A signature of a 16384-bit
+key has 2048 bytes, and `Signature::try_from` of the crate takes 1024 bytes
+at most. So the engine and the X.509 path check decode a signature with
+`Signature::from_bytes_with_max_len` and 2048 bytes. A direct dependency on
+`pkcs1` was rejected, because the re-export gives the same crate.
+
+The engine makes each RSA secret key with
+`PrivateKey::from_components_with_wide_primes`. The `ostree` command signs
+with a key whose two primes have unequal widths, for example 1100 and 948
+bits for a 2048-bit modulus, and the port signs with such a key too.
+`PrivateKey::from_components` refuses a two-prime key when a prime does not
+fit in half the bits of the modulus, rounded up, so it refuses this key. The
+wide form takes the key, and the engine takes each key that passes the other
+checks of `rsa`. The wide form keeps each prime and
+each CRT exponent at the width of the modulus, so a signature takes longer.
+In a release build on the development host, a signature of a 2048-bit key
+takes about 7.8 ms, of an 8192-bit key about 418 ms, and of a 16384-bit
+key about 3.4 s. With `from_components`, the same signatures take about
+1.7 ms, 61 ms, and 0.43 s. A retry with the wide form after a refusal of
+`from_components` was rejected: the choice then depends on the widths of
+the secret primes, and the documentation of `rsa` forbids that.
+The receive endpoint signs each push with the key of its group, so a
+16384-bit RSA key adds about 3.4 s to each push.
+
+The engine checks an RSA secret key before it calls
+`PrivateKey::from_components_with_wide_primes`. The function checks the
+modulus, the primes, and the private exponent before it makes the key. When
+one of these checks fails, the function drops the secret integers and does
+not wipe them. So the engine checks the public exponent and the modulus
+first. Then it checks that each prime is above 1, that the product of the
+primes is the modulus, and that the private exponent is not wider than the
+modulus. Until the call, it keeps the private exponent and the primes in
+storage that it wipes. After these checks, a refusal of the function comes
+from a key that the function made, and the key wipes its integers when it
+drops. A key with more than one fault gets the message of the first check
+that fails. Each check gives the message of `rsa`: for example, a prime of
+0 or 1 gives `the RSA key is not valid: invalid prime value`, and a public
+exponent of more than 64 bits gives `public exponent too large`. The public
+key gets the checks of the public exponent and the modulus too.
+
+`pkcs1` 0.8.0 refuses a PKCS#1 key of the version 1 whose `otherPrimeInfos`
+field is empty. The engine refuses this key as a key of more than two
+primes.
+
+`rsa` makes copies of the primes that it does not wipe, and the engine cannot
+prevent them. `PrivateKey::precompute` copies the primes into temporary
+values, and each signature copies the parameters of the primes.
+
+`rsa` 0.10.0 refuses a secret key whose private exponent is not below the
+modulus, with the message `the RSA key is not valid: invalid exponent`, and
+a key whose two primes are equal. The `ostree` command also refuses to sign
+with a key whose private exponent is not below the modulus: it writes
+`Failed to sign`.
 
 The engine refuses a secret key of more than two primes. The `ostree` command
-signs with keys of 3, 4, and 5 primes. `RsaPrivateKey::from_components` takes
-more than two primes, so the engine reads the version of the `RSAPrivateKey`
-before the call. The public key of a multi-prime key is a modulus and an
-exponent, and the engine takes it. The engine refuses an `rsaEncryption` key
+signs with keys of 3, 4, and 5 primes.
+`PrivateKey::from_components_with_wide_primes` takes more than two primes,
+so the engine reads the version of the `RSAPrivateKey` before the call. The
+public key of a multi-prime key is a modulus and an exponent, and the engine
+takes it. The engine refuses an `rsaEncryption` key
 whose parameters are not `NULL`. The `ostree` command verifies with a key
 with no parameters field, and with a key with an OID in the field.
 
@@ -1925,10 +1987,7 @@ takes them as direct dependencies. A build of `ostrya-sign` with neither
 `spki` nor `gpg` has no ECDSA crate tree. One feature for each key type was
 rejected: each gate of the shared code named each key feature, and a build
 without a key type needed code, tests, and CI builds of its own that refused
-a key of that type. Each build with `spki` holds `rsa`, so RUSTSEC-2023-0071
-is in the graph of a consumer that only verifies. The advisory covers RSA
-private-key operations, and `CLAUDE.md`, "Advisory exceptions", states the
-terms.
+a key of that type.
 
 The algorithm OID of a key selects its key type, and the curve OID selects the
 curve of an EC key. The engine refuses each key type and each curve outside
@@ -1974,7 +2033,7 @@ at once, so a program with no async runtime can sign. `Verifier::verify` is
 synchronous: each verifier does its work in the call, so a program with no
 async runtime can verify. The call holds its thread for the time of the
 verification, and the caller selects the thread. An RSA signature with a
-16384-bit key takes about 0.5 seconds of CPU time. The receive endpoint of
+16384-bit key takes about 3.4 seconds of CPU time. The receive endpoint of
 `ostrya` signs with the spki key of an `[ex-ostrya key]` group on the
 blocking pool, through `ostrya_rt::unblock`, so the signature does not hold
 the async executor.
@@ -2059,8 +2118,8 @@ an Ed25519 certificate.
 The engine decodes a certificate with `x509-cert`, which reads strict DER. A
 hand-written walk of the ASN.1 structure to the SubjectPublicKeyInfo was
 rejected: a strict decode of the full structure refuses each malformed
-certificate, and a walk to one field does not. `x509-cert` 0.2.5 was in the
-graph through `ostrya-server`, so no package enters `Cargo.lock`.
+certificate, and a walk to one field does not. `ostrya-sign` and
+`ostrya-server` take `x509-cert` 0.3.1.
 
 The feature `spki` does not turn on `x509`. `X509SpkiSigner` and
 `SpkiVerifier::from_certificates` need `x509` and `spki`. `x509` alone gives
@@ -2350,6 +2409,20 @@ union of the stored and the incoming chains does. The count builds no value
 and comes before a server key signs, so a session that the limit refuses
 makes no signature. As a result, the count takes the chains and the CRLs of
 each server key of the commit, also a key that then makes no signature.
+
+`x509-cert` 0.3.1 makes a certificate from a decode of DER alone: the fields
+of `Certificate` and `TbsCertificate` are private. So the unit tests of
+`ostrya-sign` build and change test certificates with test-only structures
+that derive the `der` traits, in `crates/ostrya-sign/src/spki/test_x509.rs`.
+A decode and an encode of such a structure give the same DER. The test
+`Validity` keeps the form of each time, so a test can write a
+`GeneralizedTime` before 2050. The CRL types of the crate keep public fields,
+and the tests build a CRL with them. The test certificates of `ostrya-server`
+need an encode alone, and the crate has no direct `der` dependency. So its
+tests assemble the DER with two helpers over the `der` re-export of
+`x509-cert`, which write a `SEQUENCE` and an `EXPLICIT` field. The feature
+`builder` of `x509-cert` was rejected: it pulls `sha1`, and `signature` with
+`rand_core`, into the graph.
 
 ## The signature limit of one engine
 

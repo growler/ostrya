@@ -11,20 +11,23 @@ use std::time::Duration;
 
 use ostrya::{Ed25519Signer, Signer};
 use x509_cert::Certificate;
-use x509_cert::TbsCertificate;
 use x509_cert::Version;
-use x509_cert::der::asn1::{BitString, GeneralizedTime, Ia5String, OctetString, UtcTime};
+use x509_cert::der::asn1::{
+    BitString, ContextSpecific, GeneralizedTime, Ia5String, OctetString, UtcTime,
+};
 use x509_cert::der::oid::AssociatedOid;
 use x509_cert::der::oid::db::rfc5280::ID_KP_CLIENT_AUTH;
 use x509_cert::der::oid::db::rfc8410::ID_ED_25519;
-use x509_cert::der::{Decode, Encode};
+use x509_cert::der::{
+    Decode, Encode, EncodeValue, Header, Length, Tag, TagMode, TagNumber, Tagged,
+};
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, SubjectAltName};
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
-use x509_cert::time::{Time, Validity};
+use x509_cert::time::Time;
 
 /// The seed and the public key of test 1 of RFC 8032.
 const SECRET: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\
@@ -83,8 +86,29 @@ pub(crate) fn spki_of(cert_pem: &str) -> SubjectPublicKeyInfoOwned {
     let der = ostrya::base64::decode(&base64).unwrap();
     Certificate::from_der(&der)
         .unwrap()
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
+        .clone()
+}
+
+/// The DER of a `SEQUENCE` of the DER fields `fields`.
+fn sequence(fields: &[Vec<u8>]) -> Vec<u8> {
+    let content = fields.concat();
+    let length = Length::try_from(content.len()).unwrap();
+    let mut der = Header::new(Tag::Sequence, length).to_der().unwrap();
+    der.extend(content);
+    der
+}
+
+/// The DER of the `EXPLICIT` field `[number]` that holds `value`.
+fn explicit<T: EncodeValue + Tagged>(number: u32, value: T) -> Vec<u8> {
+    ContextSpecific {
+        tag_number: TagNumber(number),
+        tag_mode: TagMode::Explicit,
+        value,
+    }
+    .to_der()
+    .unwrap()
 }
 
 impl TestCa {
@@ -156,34 +180,26 @@ impl TestCa {
         spki: SubjectPublicKeyInfoOwned,
         extensions: Vec<Extension>,
     ) -> Vec<u8> {
-        let tbs = TbsCertificate {
-            version: Version::V3,
-            serial_number: SerialNumber::new(&[serial]).unwrap(),
-            signature: ed25519(),
-            issuer: self.name.clone(),
-            validity: Validity {
-                not_before: Time::UtcTime(
-                    UtcTime::from_unix_duration(Duration::from_secs(946_684_800)).unwrap(),
-                ),
-                not_after: Time::GeneralTime(
-                    GeneralizedTime::from_unix_duration(Duration::from_secs(4_102_444_800))
-                        .unwrap(),
-                ),
-            },
-            subject,
-            subject_public_key_info: spki,
-            issuer_unique_id: None,
-            subject_unique_id: None,
-            extensions: Some(extensions),
-        };
-        let signature =
-            futures_lite::future::block_on(self.signer.sign(&tbs.to_der().unwrap())).unwrap();
-        Certificate {
-            tbs_certificate: tbs,
-            signature_algorithm: ed25519(),
-            signature: BitString::from_bytes(&signature).unwrap(),
-        }
-        .to_der()
-        .unwrap()
+        let not_before =
+            Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(946_684_800)).unwrap());
+        let not_after = Time::GeneralTime(
+            GeneralizedTime::from_unix_duration(Duration::from_secs(4_102_444_800)).unwrap(),
+        );
+        let tbs = sequence(&[
+            explicit(0, Version::V3),
+            <SerialNumber>::new(&[serial]).unwrap().to_der().unwrap(),
+            ed25519().to_der().unwrap(),
+            self.name.to_der().unwrap(),
+            sequence(&[not_before.to_der().unwrap(), not_after.to_der().unwrap()]),
+            subject.to_der().unwrap(),
+            spki.to_der().unwrap(),
+            explicit(3, extensions),
+        ]);
+        let signature = futures_lite::future::block_on(self.signer.sign(&tbs)).unwrap();
+        sequence(&[
+            tbs,
+            ed25519().to_der().unwrap(),
+            BitString::from_bytes(&signature).unwrap().to_der().unwrap(),
+        ])
     }
 }

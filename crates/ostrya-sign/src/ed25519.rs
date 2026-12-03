@@ -26,6 +26,16 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
+/// Returns the text of the signature error `error`, then `: ` and the text
+/// of its source if it has one, for example
+/// `signature error: Mismatched Keypair detected`.
+pub(crate) fn signature_error_text(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(source) => format!("{error}: {source}"),
+        None => error.to_string(),
+    }
+}
+
 /// The signer of the ed25519 engine.
 ///
 /// The engine name is `ed25519`. The key of the engine in the detached
@@ -61,8 +71,9 @@ impl Ed25519Signer {
                 secret.len()
             ))
         })?;
-        let signing_key = SigningKey::from_keypair_bytes(&bytes)
-            .map_err(|e| Error::Signature(format!("ed25519 secret key: {e}")))?;
+        let signing_key = SigningKey::from_keypair_bytes(&bytes).map_err(|e| {
+            Error::Signature(format!("ed25519 secret key: {}", signature_error_text(&e)))
+        })?;
         Ok(Ed25519Signer { signing_key })
     }
 
@@ -161,8 +172,9 @@ impl Ed25519Verifier {
             if revoked.contains(&raw) {
                 continue;
             }
-            let vk = VerifyingKey::from_bytes(&raw)
-                .map_err(|e| Error::Signature(format!("ed25519 public key: {e}")))?;
+            let vk = VerifyingKey::from_bytes(&raw).map_err(|e| {
+                Error::Signature(format!("ed25519 public key: {}", signature_error_text(&e)))
+            })?;
             keys.push(TrustedKey::new(vk, &raw));
         }
         Ok(Ed25519Verifier { trusted: keys })

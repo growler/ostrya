@@ -198,9 +198,9 @@ struct About {
 impl About {
     /// Reads the subject and the validity period of `certificate`.
     fn of(certificate: &Certificate) -> About {
-        let validity = &certificate.tbs_certificate.validity;
+        let validity = &certificate.tbs_certificate().validity();
         About {
-            subject: certificate.tbs_certificate.subject.to_string(),
+            subject: certificate.tbs_certificate().subject().to_string(),
             not_before: validity.not_before.to_unix_duration().as_secs(),
             not_after: not_after(certificate),
         }
@@ -238,8 +238,8 @@ impl About {
 /// Returns the `notAfter` of `certificate` in seconds since the Unix epoch.
 fn not_after(certificate: &Certificate) -> u64 {
     certificate
-        .tbs_certificate
-        .validity
+        .tbs_certificate()
+        .validity()
         .not_after
         .to_unix_duration()
         .as_secs()
@@ -395,9 +395,6 @@ impl X509Trust {
     /// - The DER content of the OID is 3 to 38 bytes. The first two arcs
     ///   take 1 byte. Each other arc takes 1 byte below 128, 2 bytes below
     ///   16384, 3 bytes below 2097152, and 4 bytes from 2097152.
-    ///
-    /// The OID type of the certificate decoder cannot hold another OID
-    /// exactly.
     ///
     /// # Errors
     ///
@@ -566,8 +563,8 @@ fn certificate_and_key(der: &[u8], what: &str) -> Result<(Certificate, Public)> 
     let certificate = Certificate::from_der(der)
         .map_err(|_| Error::Signature(format!("{what}: expected X.509 certificate DER")))?;
     let info = certificate
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .owned_to_ref();
     let key = decode_public_key_info(info)
         .map_err(|refusal| refusal.into_error(what, "the certificate holds no valid public key"))?;
@@ -614,13 +611,10 @@ where
 
 /// Parses the dotted OID `oid` by the rules of [`X509Trust::with_eku`].
 ///
-/// `const-oid` 0.9.6 holds an arc in a `u32`, and its parser overflows on a
-/// larger arc. Its encoder writes a wrong DER for an arc whose base-128
-/// digits start with the value 128. Its decoder refuses an arc of 5 base-128
-/// digits whose last digit has one of the bits 0x70 set, and a DER content
-/// of fewer than 3 bytes. Its encoder refuses a DER content of more than 38
-/// bytes, a first arc above 2, and a second arc above 39. The rules refuse
-/// each of these OIDs before the call to `const-oid`.
+/// The rules apply before the call to `const-oid`. `const-oid` 0.10.3 takes
+/// each OID that the rules accept, and also some OIDs that the rules refuse.
+/// The rules are the rules of the key `verification-spki-eku` of the config,
+/// so the config and the path check accept the same OIDs.
 fn parse_oid(oid: &str) -> Result<ObjectIdentifier> {
     let refused = || Error::Signature(format!("x509 EKU '{oid}' is not a dotted OID"));
     let mut arcs = Vec::new();
@@ -982,7 +976,9 @@ impl PathCheck {
         let end_entity = EndEntityCert::try_from(&leaf_der)
             .map_err(|e| format!("certificate \"{subject}\" does not parse: {e}"))?;
         // The certificates of the chain below the leaf. A certificate of a
-        // revoked key fails the chain.
+        // revoked key fails the chain. With no revoked key, the key of a
+        // certificate is not decoded.
+        let any_revoked = !trust.revoked.is_empty() || !revoked.is_empty();
         let mut below = Vec::with_capacity(chain.len() - 1);
         for (index, der) in chain.iter().enumerate().skip(1) {
             let certificate = Certificate::from_der(der).map_err(|_| {
@@ -991,19 +987,23 @@ impl PathCheck {
                     index + 1
                 )
             })?;
-            let key = decode_public_key_info(
-                certificate
-                    .tbs_certificate
-                    .subject_public_key_info
-                    .owned_to_ref(),
-            )
-            .ok()
-            .map(|key| key.canonical_der());
+            let key = any_revoked
+                .then(|| {
+                    decode_public_key_info(
+                        certificate
+                            .tbs_certificate()
+                            .subject_public_key_info()
+                            .owned_to_ref(),
+                    )
+                    .ok()
+                })
+                .flatten()
+                .map(|key| key.canonical_der());
             if key.is_some_and(|key| is_revoked(&key)) {
                 return Err(Failure {
                     detail: format!(
                         "certificate \"{}\" of the chain of \"{subject}\" holds a revoked key",
-                        certificate.tbs_certificate.subject
+                        certificate.tbs_certificate().subject()
                     ),
                     revoked: true,
                 });
@@ -1369,8 +1369,8 @@ impl Leaf {
         let certificate = Certificate::from_der(der).ok()?;
         let key = decode_public_key_info(
             certificate
-                .tbs_certificate
-                .subject_public_key_info
+                .tbs_certificate()
+                .subject_public_key_info()
                 .owned_to_ref(),
         )
         .ok()?;
@@ -1384,7 +1384,12 @@ impl Leaf {
             digital_signature: None,
             names: Vec::new(),
         };
-        for extension in certificate.tbs_certificate.extensions.iter().flatten() {
+        for extension in certificate
+            .tbs_certificate()
+            .extensions()
+            .into_iter()
+            .flatten()
+        {
             let value = extension.extn_value.as_bytes();
             if extension.extn_id == ExtendedKeyUsage::OID {
                 leaf.ekus = ExtendedKeyUsage::from_der(value).ok()?.0;
@@ -1563,7 +1568,7 @@ fn revoked_failure(leaf: &[u8], on_paths: &[Vec<u8>], kept: &[Kept]) -> Option<F
             continue;
         };
         let subject = Certificate::from_der(der)
-            .map(|c| c.tbs_certificate.subject.to_string())
+            .map(|c| c.tbs_certificate().subject().to_string())
             .ok()?;
         return Some(Failure {
             detail: format!(
@@ -1764,7 +1769,8 @@ where
         return false;
     };
     let key = ::rsa::pkcs1v15::VerifyingKey::<D>::new(key);
-    ::rsa::pkcs1v15::Signature::try_from(signature).is_ok_and(|s| key.verify(message, &s).is_ok())
+    ::rsa::pkcs1v15::Signature::from_bytes_with_max_len(signature, super::rsa::MAX_SIGNATURE_LEN)
+        .is_ok_and(|s| key.verify(message, &s).is_ok())
 }
 
 /// Verifies a pure Ed25519 signature of `message`.
@@ -1784,6 +1790,7 @@ mod tests {
     use der::Encode;
     use der::asn1::{Any, BitString, GeneralizedTime, Ia5String, OctetString, Uint, UtcTime};
     use futures_lite::future::block_on;
+    use x509_cert::Version;
     use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
     use x509_cert::ext::pkix::crl::CrlNumber;
     use x509_cert::ext::pkix::{BasicConstraints, KeyUsages};
@@ -1791,11 +1798,11 @@ mod tests {
     use x509_cert::name::Name;
     use x509_cert::serial_number::SerialNumber;
     use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
-    use x509_cert::time::{Time, Validity};
-    use x509_cert::{TbsCertificate, Version};
+    use x509_cert::time::Time;
 
     use super::*;
     use crate::spki::Secret;
+    use crate::spki::test_x509::{TestCertificate, TestTbsCertificate, TestValidity};
     use crate::{
         Ed25519Verifier, Signer, SpkiSigner, Verifier, X509Attachments, X509KeptCrl,
         append_signature, append_x509,
@@ -1868,7 +1875,7 @@ mod tests {
                     s.to_der().to_bytes().into_vec()
                 }
                 (Secret::Rsa(key), _) => {
-                    let private: &::rsa::RsaPrivateKey = (**key).as_ref();
+                    let private: &::rsa::PrivateKey = (**key).as_ref();
                     let private = private.clone();
                     match self {
                         Alg::RsaSha256 => ::rsa::pkcs1v15::SigningKey::<Sha256>::new(private)
@@ -2016,12 +2023,12 @@ mod tests {
                 extensions.push(extension(SubjectAltName::OID, san.to_der().unwrap()));
             }
             let algorithm = self.alg.identifier();
-            let tbs = TbsCertificate {
+            let tbs = TestTbsCertificate {
                 version: Version::V3,
                 serial_number: SerialNumber::new(&[self.serial]).unwrap(),
                 signature: algorithm.clone(),
                 issuer: self.issuer.parse::<Name>().unwrap(),
-                validity: Validity {
+                validity: TestValidity {
                     not_before: time(self.valid.0),
                     not_after: time(self.valid.1),
                 },
@@ -2035,7 +2042,7 @@ mod tests {
                 extensions: (!extensions.is_empty()).then_some(extensions),
             };
             let signature = self.alg.sign(self.signer, &tbs.to_der().unwrap());
-            Certificate {
+            TestCertificate {
                 tbs_certificate: tbs,
                 signature_algorithm: algorithm,
                 signature: BitString::from_bytes(&signature).unwrap(),
@@ -2775,6 +2782,27 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_signature_of_a_16384_bit_rsa_key_verifies() {
+        // The signature has 2048 bytes.
+        let pem = include_str!("../../../../tests/fixtures/spki/keys/rsa-16384.pem");
+        let ca_key = crate::spki_secret_keys(pem.as_bytes().to_vec(), "k")
+            .unwrap()
+            .remove(0);
+        let leaf_key = p256_key(3);
+        let root = Cert {
+            alg: Alg::RsaSha256,
+            ..Cert::ca(ROOT, &ca_key, ROOT, &ca_key)
+        };
+        let leaf = Cert {
+            alg: Alg::RsaSha256,
+            ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
+        };
+        for info in both(&[root.der()], &leaf_key, vec![leaf.der()]) {
+            assert!(info.valid, "{info:?}");
+        }
+    }
+
+    #[test]
     fn an_rsa_pss_certificate_ends_its_path() {
         let ca_key = rsa_key();
         let leaf_key = p256_key(3);
@@ -2782,7 +2810,7 @@ mod tests {
             alg: Alg::RsaSha256,
             ..Cert::ca(ROOT, &ca_key, ROOT, &ca_key)
         };
-        let mut leaf = Certificate::from_der(
+        let mut leaf = TestCertificate::from_der(
             &Cert {
                 alg: Alg::RsaSha256,
                 ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
@@ -2955,7 +2983,7 @@ mod tests {
             )),
             "ca, line 1: unexpected label \"X509 CRL\""
         );
-        let mut ed448 = Certificate::from_der(&root).unwrap();
+        let mut ed448 = TestCertificate::from_der(&root).unwrap();
         ed448.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
             algorithm: AlgorithmIdentifierOwned {
                 oid: ObjectIdentifier::new_unwrap("1.3.101.113"),
@@ -3268,7 +3296,7 @@ mod tests {
                 })
                 .collect();
             let algorithm = Alg::EcdsaSha256.identifier();
-            let tbs = TbsCertList {
+            let tbs: TbsCertList = TbsCertList {
                 version: Version::V2,
                 signature: algorithm.clone(),
                 issuer: self.issuer.parse::<Name>().unwrap(),

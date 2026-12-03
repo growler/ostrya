@@ -11,6 +11,8 @@ mod p384;
 #[cfg(feature = "x509")]
 mod path;
 mod rsa;
+#[cfg(all(test, feature = "x509"))]
+mod test_x509;
 #[cfg(feature = "x509")]
 mod x509;
 
@@ -22,7 +24,7 @@ use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef, UintR
 use der::zeroize::Zeroizing;
 use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use ostrya_core::{Checksum, base64};
-use pkcs8::PrivateKeyInfo;
+use pkcs8::PrivateKeyInfoRef;
 use spki::{AlgorithmIdentifierRef, SubjectPublicKeyInfoRef};
 
 use p256::ecdsa::signature::{Signer as _, hazmat::PrehashVerifier as _};
@@ -112,7 +114,7 @@ const EXPLICIT_PARAMETERS: &str = "the EC key has explicit curve parameters";
 /// signs in the call to [`Signer::sign`], so the future that this call
 /// returns is ready at once, and the call blocks for the CPU time of the
 /// signature. The time of an RSA signature increases with the size of the
-/// modulus: with a 16384-bit key, a signature takes about 0.5 seconds on an
+/// modulus: with a 16384-bit key, a signature takes about 3.4 seconds on an
 /// x86-64 host. A caller on an async runtime can run the call on a thread
 /// for blocking work.
 ///
@@ -239,8 +241,9 @@ impl SpkiSigner {
     ///   raw 32-byte scalar or seed is in no accepted form. A PKCS#8 key with
     ///   the `version` 0 (version 1) and a public key, and a PKCS#8 key with
     ///   the `version` 1 (version 2) and no public key, are in no accepted
-    ///   form. An Ed25519 key whose `privateKey` is not an `OCTET STRING` of
-    ///   32 bytes is in no accepted form.
+    ///   form. A PKCS#8 key whose `publicKey` has unused bits is in no
+    ///   accepted form. An Ed25519 key whose `privateKey` is not an
+    ///   `OCTET STRING` of 32 bytes is in no accepted form.
     pub fn from_secret_key(bytes: &[u8]) -> Result<SpkiSigner> {
         let key = decode_secret_key(bytes).map_err(|refusal| {
             refusal.into_error(
@@ -1212,7 +1215,7 @@ fn public_key(der: &[u8]) -> Result<Public> {
 /// SEC1 `ECPrivateKey` holds an `OCTET STRING`. So at most one of the three
 /// structures reads the bytes.
 fn decode_secret_key(bytes: &[u8]) -> std::result::Result<Secret, Refusal> {
-    if let Ok(info) = PrivateKeyInfo::from_der(bytes) {
+    if let Ok(info) = PrivateKeyInfoRef::from_der(bytes) {
         return decode_pkcs8(info);
     }
     if is_pkcs1_private_key(bytes) {
@@ -1239,18 +1242,18 @@ fn decode_secret_key(bytes: &[u8]) -> std::result::Result<Secret, Refusal> {
 fn is_pkcs1_private_key(bytes: &[u8]) -> bool {
     let read = || -> der::Result<()> {
         let mut reader = SliceReader::new(bytes)?;
-        reader.sequence(|seq| {
+        reader.sequence(|seq| -> der::Result<()> {
             let version = u8::decode(seq)?;
             if version > 1 {
-                return Err(Tag::Integer.value_error());
+                return Err(Tag::Integer.value_error().into());
             }
             for _ in 0..8 {
                 UintRef::decode(seq)?;
             }
             if version == 1 {
-                seq.sequence(|infos| {
+                seq.sequence(|infos| -> der::Result<()> {
                     while !infos.is_finished() {
-                        infos.sequence(|info| {
+                        infos.sequence(|info| -> der::Result<()> {
                             for _ in 0..3 {
                                 UintRef::decode(info)?;
                             }
@@ -1262,21 +1265,28 @@ fn is_pkcs1_private_key(bytes: &[u8]) -> bool {
             }
             Ok(())
         })?;
-        reader.finish(())
+        reader.finish()
     };
     read().is_ok()
 }
 
 /// Decodes a PKCS#8 `PrivateKeyInfo` DER.
 fn decode_pkcs8_key(der: &[u8]) -> std::result::Result<Secret, Refusal> {
-    decode_pkcs8(PrivateKeyInfo::from_der(der).map_err(|_| Refusal::Form)?)
+    decode_pkcs8(PrivateKeyInfoRef::from_der(der).map_err(|_| Refusal::Form)?)
 }
 
 /// Decodes the secret key of a PKCS#8 `PrivateKeyInfo`.
-fn decode_pkcs8(info: PrivateKeyInfo<'_>) -> std::result::Result<Secret, Refusal> {
+///
+/// A `publicKey` field is a `BIT STRING` with no unused bits. The decoder of
+/// `pkcs8` also takes a field with unused bits, so the function refuses such
+/// a key itself.
+fn decode_pkcs8(info: PrivateKeyInfoRef<'_>) -> std::result::Result<Secret, Refusal> {
+    if info.public_key.is_some_and(|key| key.as_bytes().is_none()) {
+        return Err(Refusal::Form);
+    }
     match key_type(&info.algorithm)? {
         KeyType::P256 => {
-            inner_curve_is(info.private_key, SECP256R1)?;
+            inner_curve_is(info.private_key.as_bytes(), SECP256R1)?;
             p256::SecretKey::try_from(info)
                 .map(|secret| Secret::P256((&secret).into()))
                 .map_err(|_| Refusal::Form)
@@ -1285,7 +1295,9 @@ fn decode_pkcs8(info: PrivateKeyInfo<'_>) -> std::result::Result<Secret, Refusal
         KeyType::Ed25519 => {
             ed25519::pkcs8_secret_key(info).map(|key| Secret::Ed25519(Box::new(key)))
         }
-        KeyType::Rsa => rsa::secret_key(info.private_key).map(|key| Secret::Rsa(Box::new(key))),
+        KeyType::Rsa => {
+            rsa::secret_key(info.private_key.as_bytes()).map(|key| Secret::Rsa(Box::new(key)))
+        }
     }
 }
 
@@ -1315,16 +1327,17 @@ fn inner_curve_is(der: &[u8], curve: ObjectIdentifier) -> std::result::Result<()
 /// field, and does not check the value of the field.
 fn sec1_parameters(bytes: &[u8]) -> der::Result<Option<AnyRef<'_>>> {
     let mut reader = SliceReader::new(bytes)?;
-    let parameters = reader.sequence(|seq| {
+    let parameters = reader.sequence(|seq| -> der::Result<_> {
         if u8::decode(seq)? != 1 {
-            return Err(Tag::Integer.value_error());
+            return Err(Tag::Integer.value_error().into());
         }
-        OctetStringRef::decode(seq)?;
-        let parameters = ContextSpecific::<AnyRef<'_>>::decode_explicit(seq, TagNumber::N0)?;
+        <&OctetStringRef>::decode(seq)?;
+        let parameters = ContextSpecific::<AnyRef<'_>>::decode_explicit(seq, TagNumber(0))?;
         seq.read_slice(seq.remaining_len())?;
         Ok(parameters.map(|field| field.value))
     })?;
-    reader.finish(parameters)
+    reader.finish()?;
+    Ok(parameters)
 }
 
 #[cfg(test)]
@@ -1550,8 +1563,18 @@ mod tests {
     #[test]
     fn a_sec1_key_with_no_curve_is_refused() {
         let secret = SecretKey::from_slice(&[7u8; 32]).unwrap();
-        // This encoder writes no `parameters` field.
-        let der = secret.to_sec1_der().unwrap();
+        // The fields `version`, `privateKey`, and `publicKey`, with no
+        // `parameters` field.
+        let point = secret.public_key().to_sec1_bytes();
+        let der = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[1]),
+                tlv(0x04, &secret.to_bytes()),
+                tlv(0xa1, &tlv(0x03, &[&[0u8][..], &point].concat())),
+            ]
+            .concat(),
+        );
         assert_eq!(sec1_curve(&der), None);
         assert_eq!(
             message(SpkiSigner::from_secret_key(&der)),
@@ -1613,7 +1636,7 @@ mod tests {
         // The SubjectPublicKeyInfo of the compressed point: the header of the
         // P-256 key, then a BIT STRING of 34 bytes.
         let mut compressed = base64::decode("MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgA=").unwrap();
-        compressed.extend_from_slice(key.to_encoded_point(true).as_bytes());
+        compressed.extend_from_slice(key.to_sec1_point(true).as_bytes());
         for der in [&uncompressed, &compressed] {
             assert!(
                 !SpkiVerifier::new([der], Vec::<&[u8]>::new())
@@ -1623,8 +1646,8 @@ mod tests {
         }
 
         let refused = "spki public key: expected SubjectPublicKeyInfo DER";
-        let point = key.to_encoded_point(false);
-        let point_compressed = key.to_encoded_point(true);
+        let point = key.to_sec1_point(false);
+        let point_compressed = key.to_sec1_point(true);
         let pkcs8 = base64::decode(SECRET_PKCS8_B64).unwrap();
         let pem_text = pem_block("PUBLIC KEY", &uncompressed);
         for bytes in [
@@ -1646,7 +1669,7 @@ mod tests {
 
     #[test]
     fn a_pem_block_with_a_sec1_point_is_refused() {
-        let point = verifying_key(&signer(7)).to_encoded_point(false);
+        let point = verifying_key(&signer(7)).to_sec1_point(false);
         let text = pem_block("PUBLIC KEY", point.as_bytes());
         assert_eq!(
             message(SpkiVerifier::from_pem(&text)),
@@ -2036,7 +2059,7 @@ mod tests {
     #[test]
     fn a_compact_point_is_refused() {
         // The compact form gives the x coordinate alone, after the byte 0x05.
-        let point = verifying_key(&signer(7)).to_encoded_point(false);
+        let point = verifying_key(&signer(7)).to_sec1_point(false);
         let compact = [&[0x05][..], point.x().unwrap().as_slice()].concat();
         let spki = spki_of(&p256_algorithm(), &compact);
         assert_eq!(
@@ -2263,7 +2286,7 @@ mod tests {
     fn compressed_fixture_spki() -> Vec<u8> {
         let uncompressed = base64::decode(PUBLIC_SPKI_B64).unwrap();
         let key = VerifyingKey::from_sec1_bytes(&uncompressed[26..]).unwrap();
-        spki_of(&p256_algorithm(), key.to_encoded_point(true).as_bytes())
+        spki_of(&p256_algorithm(), key.to_sec1_point(true).as_bytes())
     }
 
     #[test]

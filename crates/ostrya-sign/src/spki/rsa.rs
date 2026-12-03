@@ -2,21 +2,30 @@
 //!
 //! The module reads the `RSAPublicKey` and `RSAPrivateKey` structures with
 //! the `pkcs1` crate that `rsa` exports, and does not use the key decoders of
-//! `rsa`. The SubjectPublicKeyInfo decoder of `rsa` caps the modulus at 4096
-//! bits. The private-key decoders of `rsa` apply no cap, and give general
-//! errors, such as `KeyMalformed`, that do not state the reason.
-//! `RsaPrivateKey::from_components` takes more than two primes. So the
-//! module checks the size of the modulus and the number of primes itself,
-//! before it computes with the key, and gives a message for each refusal.
+//! `rsa`. The public-key decoders of `rsa` cap the modulus at 8192 bits
+//! (`PublicKey::MAX_SIZE`). The private-key decoders of `rsa` call
+//! `PrivateKey::from_components`, which refuses a two-prime key when a prime
+//! does not fit in half the bits of the modulus, rounded up. The decoders
+//! give general errors, such as `KeyMalformed`, that do not state the
+//! reason. `PrivateKey` takes more than two primes. So the module checks the
+//! size of the modulus and the number of primes itself, before it computes
+//! with the key, and gives a message for each refusal.
+//!
+//! The module makes a public key with `PublicKey::new_with_size_limits` and
+//! the range of 2048 to 16384 bits. It makes a secret key with
+//! `PrivateKey::from_components_with_wide_primes`, which keeps each prime at
+//! the width of the modulus, so it also takes a key that `from_components`
+//! refuses. A signature of a 16384-bit key has 2048 bytes, and
+//! `Signature::try_from` takes 1024 bytes at most, so the module decodes a
+//! signature with `Signature::from_bytes_with_max_len`.
 
 use ::rsa::pkcs1::{self, Version};
 use ::rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
-use ::rsa::rand_core::OsRng;
 use ::rsa::sha2::Sha256;
+use ::rsa::signature::Signer as _;
 use ::rsa::signature::hazmat::PrehashVerifier as _;
-use ::rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
 use ::rsa::traits::PublicKeyParts as _;
-use ::rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
+use ::rsa::{BoxedUint, PrivateKey, PublicKey};
 use der::Decode;
 use der::asn1::UintRef;
 use der::zeroize::Zeroizing;
@@ -29,6 +38,8 @@ use crate::{Error, Result};
 const MIN_BITS: usize = 2048;
 /// The largest modulus, in bits, that the engine takes.
 const MAX_BITS: usize = 16384;
+/// The length, in bytes, of a signature of a key of [`MAX_BITS`] bits.
+pub(super) const MAX_SIGNATURE_LEN: usize = MAX_BITS / 8;
 
 /// Returns the number of bits of the unsigned big-endian integer `be`.
 fn bits(be: &[u8]) -> usize {
@@ -54,21 +65,59 @@ fn not_valid(error: ::rsa::Error) -> Refusal {
     Refusal::Key(format!("the RSA key is not valid: {error}"))
 }
 
-/// Returns the integer of the DER `INTEGER` `value`.
-fn uint(value: UintRef<'_>) -> BigUint {
-    BigUint::from_bytes_be(value.as_bytes())
+/// Returns the refusal of a secret key of more than two primes.
+fn multi_prime() -> Refusal {
+    Refusal::Key("the RSA key has more than two primes".into())
 }
 
-/// Returns the integer of the DER `INTEGER` `value` of a secret key.
+/// Checks the public exponent `e` and the modulus `n` of a key, with the
+/// messages of `rsa`. The caller checks the size of the modulus first, so
+/// an exponent of at most 64 bits is below the modulus.
 ///
-/// `BigUint::from_bytes_be` reverses a copy of the bytes that it does not
-/// wipe. This function reverses a copy that it wipes, and gives the copy to
-/// `BigUint::from_bytes_le`, which reads the bytes into the integer with no
-/// other copy.
-fn secret_uint(value: UintRef<'_>) -> BigUint {
-    let mut le = Zeroizing::new(value.as_bytes().to_vec());
-    le.reverse();
-    BigUint::from_bytes_le(&le)
+/// The checks are in a fixed order, and a key with more than one fault gets
+/// the message of the first check that fails: an exponent of more than 64
+/// bits, an even modulus, an even exponent, and an exponent outside the
+/// range of `rsa`.
+fn check_public(n: &[u8], e: &[u8]) -> std::result::Result<(), Refusal> {
+    let error = if bits(e) > 64 {
+        ::rsa::Error::PublicExponentTooLarge
+    } else if n.last().is_none_or(|byte| byte & 1 == 0) {
+        ::rsa::Error::InvalidModulus
+    } else {
+        let e = e.iter().fold(0u64, |e, &byte| e << 8 | u64::from(byte));
+        if e & 1 == 0 {
+            ::rsa::Error::InvalidExponent
+        } else if e < PublicKey::MIN_PUB_EXPONENT {
+            ::rsa::Error::PublicExponentTooSmall
+        } else if e > PublicKey::MAX_PUB_EXPONENT {
+            ::rsa::Error::PublicExponentTooLarge
+        } else {
+            return Ok(());
+        }
+    };
+    Err(not_valid(error))
+}
+
+/// Returns the integer of the DER `INTEGER` `value`, a public value.
+fn uint(value: UintRef<'_>) -> BoxedUint {
+    BoxedUint::from_be_slice_vartime(value.as_bytes())
+}
+
+/// Returns the integer of the DER `INTEGER` `value` of a secret key, with
+/// the precision of `bits` bits. The value has at most `bits` bits.
+///
+/// The function reads the bytes into the integer with no other copy, and
+/// the caller keeps the integer in storage that it wipes. With the
+/// precision of the modulus, `PrivateKey` keeps the storage of the integer,
+/// and it wipes the integer when it drops. `rsa` also makes copies of the
+/// primes that it does not wipe, and the engine cannot prevent them:
+/// `PrivateKey::precompute` copies the primes into temporary values, and
+/// each signature copies the parameters of the primes.
+fn secret_uint(value: UintRef<'_>, bits: usize) -> Zeroizing<BoxedUint> {
+    Zeroizing::new(
+        BoxedUint::from_be_slice(value.as_bytes(), bits as u32)
+            .expect("the precision holds the value"),
+    )
 }
 
 /// Decodes the public key of an `rsaEncryption` SubjectPublicKeyInfo. The
@@ -83,27 +132,73 @@ pub(super) fn public_key(
 /// Decodes the `RSAPublicKey` DER `der`, the `subjectPublicKey` of an
 /// `rsaEncryption` SubjectPublicKeyInfo, with the modulus range of the
 /// engine.
-pub(super) fn rsa_public_key(der: &[u8]) -> std::result::Result<RsaPublicKey, Refusal> {
-    let key = pkcs1::RsaPublicKey::from_der(der).map_err(|_| Refusal::Form)?;
+pub(super) fn rsa_public_key(der: &[u8]) -> std::result::Result<PublicKey, Refusal> {
+    let key = pkcs1::RsaPublicKeyRef::from_der(der).map_err(|_| Refusal::Form)?;
     check_size(key.modulus.as_bytes())?;
-    RsaPublicKey::new_with_max_size(uint(key.modulus), uint(key.public_exponent), MAX_BITS)
-        .map_err(not_valid)
+    check_public(key.modulus.as_bytes(), key.public_exponent.as_bytes())?;
+    PublicKey::new_with_size_limits(
+        uint(key.modulus),
+        uint(key.public_exponent),
+        MIN_BITS..=MAX_BITS,
+    )
+    .map_err(not_valid)
 }
 
 /// Decodes a PKCS#1 `RSAPrivateKey` DER. The key has two primes.
 pub(super) fn secret_key(der: &[u8]) -> std::result::Result<SigningKey<Sha256>, Refusal> {
-    let key = pkcs1::RsaPrivateKey::from_der(der).map_err(|_| Refusal::Form)?;
+    let key = match pkcs1::RsaPrivateKeyRef::from_der(der) {
+        Ok(key) => key,
+        // `pkcs1` refuses a key of the version 1 whose `otherPrimeInfos`
+        // field is empty. This key is the one key in the PKCS#1 form that
+        // `pkcs1` refuses, and it is a multi-prime key.
+        Err(_) if super::is_pkcs1_private_key(der) => return Err(multi_prime()),
+        Err(_) => return Err(Refusal::Form),
+    };
     if key.version() != Version::TwoPrime {
-        return Err(Refusal::Key("the RSA key has more than two primes".into()));
+        return Err(multi_prime());
     }
-    check_size(key.modulus.as_bytes())?;
+    let modulus = key.modulus.as_bytes();
+    check_size(modulus)?;
+    check_public(modulus, key.public_exponent.as_bytes())?;
+    let bits = bits(modulus);
+    // `PrivateKey::from_components_with_wide_primes` checks the modulus, the
+    // primes, and the private exponent before it makes the key, and when one
+    // of these checks fails, it drops the secret integers and does not wipe
+    // them. So the engine makes these checks first, and keeps the secret
+    // integers in storage that it wipes. After the checks, a refusal of the
+    // function comes from a key that it made, and the key wipes its integers
+    // when it drops. The checks are in a fixed order, and a key with more
+    // than one fault gets the message of the first check that fails.
+    let (p, q) = (key.prime1.as_bytes(), key.prime2.as_bytes());
+    if self::bits(p) <= 1 || self::bits(q) <= 1 {
+        return Err(not_valid(::rsa::Error::InvalidPrime));
+    }
+    // A prime wider than the modulus makes a product above the modulus.
+    if self::bits(p) > bits || self::bits(q) > bits {
+        return Err(not_valid(::rsa::Error::InvalidModulus));
+    }
+    let mut p = secret_uint(key.prime1, bits);
+    let mut q = secret_uint(key.prime2, bits);
+    // The product has twice the precision of the modulus, so it does not
+    // wrap. The modulus is odd, so two primes whose product is the modulus
+    // are odd.
+    let wide = secret_uint(key.prime1, 2 * bits);
+    if *Zeroizing::new(wide.wrapping_mul(&*q)) != uint(key.modulus) {
+        return Err(not_valid(::rsa::Error::InvalidModulus));
+    }
+    if self::bits(key.private_exponent.as_bytes()) > bits {
+        return Err(not_valid(::rsa::Error::InvalidExponent));
+    }
+    let mut d = secret_uint(key.private_exponent, bits);
     // The function computes the CRT values from the primes, and does not read
-    // them from the DER. `RsaPrivateKey` wipes its integers when it drops.
-    let key = RsaPrivateKey::from_components(
+    // them from the DER. The tool accepts a key with a prime that does not
+    // fit in half the bits of the modulus, so the engine takes the
+    // wide-prime form for each key.
+    let key = PrivateKey::from_components_with_wide_primes(
         uint(key.modulus),
         uint(key.public_exponent),
-        secret_uint(key.private_exponent),
-        vec![secret_uint(key.prime1), secret_uint(key.prime2)],
+        std::mem::take(&mut *d),
+        vec![std::mem::take(&mut *p), std::mem::take(&mut *q)],
     )
     .map_err(not_valid)?;
     Ok(SigningKey::new(key))
@@ -120,9 +215,14 @@ pub(super) fn public_of(key: &SigningKey<Sha256>) -> VerifyingKey<Sha256> {
 /// The blinding does not change the signature, so the function gives the
 /// same bytes for the same key and the same data.
 pub(super) fn sign(key: &SigningKey<Sha256>, data: &[u8]) -> Result<Vec<u8>> {
-    key.try_sign_with_rng(&mut OsRng, data)
-        .map(|signature| signature.to_vec())
-        .map_err(|e| Error::Signature(format!("spki: the RSA signature failed: {e}")))
+    key.try_sign(data)
+        .map(|signature| Box::<[u8]>::from(signature).into_vec())
+        .map_err(|e| {
+            Error::Signature(format!(
+                "spki: the RSA signature failed: {}",
+                crate::ed25519::signature_error_text(&e)
+            ))
+        })
 }
 
 /// Returns `true` if `key` verifies `blob` as the signature of the data of
@@ -132,7 +232,7 @@ pub(super) fn sign(key: &SigningKey<Sha256>, data: &[u8]) -> Result<Vec<u8>> {
 /// verify of the data does.
 pub(super) fn verifies(key: &VerifyingKey<Sha256>, prehash: &Prehash<'_>, blob: &[u8]) -> bool {
     blob.len() == key.as_ref().size()
-        && Signature::try_from(blob)
+        && Signature::from_bytes_with_max_len(blob, MAX_SIGNATURE_LEN)
             .is_ok_and(|signature| key.verify_prehash(prehash.get(), &signature).is_ok())
 }
 
@@ -142,7 +242,7 @@ mod tests {
 
     use futures_lite::future::block_on;
     use ostrya_core::{Checksum, base64};
-    use pkcs8::PrivateKeyInfo;
+    use pkcs8::PrivateKeyInfoRef;
 
     use super::*;
     use crate::{
@@ -164,6 +264,38 @@ mod tests {
     const FINGERPRINT_2048: &str =
         "e2d83e58fabfb0e5acba74cccf136b03d71794c9fd3921786461435680833875";
 
+    /// A 2048-bit PKCS#8 RSA key whose primes have 1100 and 948 bits.
+    const UNEQUAL_PRIMES: &str = concat!(
+        "-----BEGIN PRIVATE KEY-----\n",
+        "MIIExQIBADANBgkqhkiG9w0BAQEFAASCBK8wggSrAgEAAoIBAQCvyNoka+9ZC2g7\n",
+        "Ucz9ObQxcAXnTSXu4QaA13y8ISiEUw9dTGRoCe5WP70aPS8aFE09Mn9DXZ8dniDG\n",
+        "6Sv1OYBMlmghlWWa47ERP1e5U1ahldYuvC9g0McsQ3E6Wa7R52zmWC1gSLL97vmd\n",
+        "6xQ48BIz47K09Wsf61HFLCTLz5vWUORGpxnuvJMTDKmibsFJVagheEYjAHoOd7kz\n",
+        "G09UAKjbY4q64CNr6H055/oF0CUIo73hW5pTldImQENlQfwJZZASOiSqPfPHs8Lp\n",
+        "/SQvDikFwbZw/Lg/h5kg8aT1X4YvL20aoMUmrTlsb7/kCdI254+bTKXmzs7vN0sb\n",
+        "jVpw6FL5AgMBAAECggEBAJ+Ic6HWa1Su65vac2Xl9slfV5xCAgk4JETOTKAYn8Ln\n",
+        "9uu/puhdCvcvxZmIqbTLdAX0TFeBIiUpG6oqeACIfQ4E+uBvy9S0jECQ8jZ5kgf4\n",
+        "CnhDxePh1sEvPBWuyuApXkX3BMd7cybOubA+Zw39oyeAoPFmQiCb3YaSF/YXF5N7\n",
+        "Rm3K86c6uG1gd6nnYMPc9eCgszifTYJ7pdERYXk/vKOc8TU/IM6u0e3QXBKz+Smh\n",
+        "qcUbnTGau867ykA4EKzwEgmMBA5ScV84tjpqMd9B9uy8vIuuUdffwnHJg/vd+yym\n",
+        "jRTaPZ7IxdARudGB1XeibXMsFZ3nOunZNlcQHN+VkPkCgYoNNZxe/7PXVO3C2Qdv\n",
+        "xR+hNd9sAKVIhkYGbGlfgNAh9BdqKqQURwXXy2A8DT4JwDvXRXmeDm+tEFkLhZgQ\n",
+        "FO5zZn3G1SCbIA2ljaPGCYaDRy2Vnkr/IKX2Xl4xFpbhysh0q80/vthsxqjePb8U\n",
+        "OmYdH/sekQM5Cy6iZG/A/Q7+prJN6wDzqKgd1e8Cdw1OuZm3HFV+cesQqT8V+jIY\n",
+        "PMelbubz8lkbxQh1N/7FQ1gUeJzaPqvL+HNNznVcozpgtGM5EC6rt9Hs10xCnWIz\n",
+        "D3y93uP1r6Avlvli/h6enMrhGqAlHT5+Ug5BcYvVbsmLo353njdPNh/0gCy1pmlF\n",
+        "PlpVrg2XAoGKAoRPeg5QbtvgvXpqn1I415eTLVnmJC5pUzn+zdKWVZHTkEf1oWNy\n",
+        "6o32lRqU0njNLhQvuvzXLGtr+/UFZzMFx/kkR+k94DC4SO324XnZJlQ+jD5v3bKT\n",
+        "zKBoZAQA1Z60mP5PCjFLvVYQwN+U8764zB3W1BkfOxQ1W321iVjuLXkHii8XrFVb\n",
+        "SuwDAncGOQgFX2D6gZRXrYTXITnL7xWM7kk76lsrXBb464dxtWDWcUwtXMjtoQXf\n",
+        "NUUUEGurwsjXlTmB+X6Nxcivun7KCsJ1PHxb8OldaKOanrXiL512KWk/9dsE/CD2\n",
+        "1Zd5IicaTBf57Ymop3vR2Y2OWqskkuKjb2lipQKBigm6W58E+QWpTCYxC6zpFr1m\n",
+        "C8CfQZBnhULGNIso1jpE0QuVYi8krl00qdn6IutFXtGavJG0dVJQfKi9Jn/3GdOj\n",
+        "0uZxF0SVkz2QlC3z/aXNht+pqgjIOemtDcoYrBMMym2geYKJ+Aw/mz7R9J/mk30q\n",
+        "jnICjPHxsKDGSdg9h15O4Uzw1AeblhNaJg==\n",
+        "-----END PRIVATE KEY-----\n",
+    );
+
     /// Returns the DER of the one PEM block of `pem`.
     fn der_of(pem: &str) -> Vec<u8> {
         pem_rfc7468::decode_vec(pem.as_bytes()).unwrap().1
@@ -172,7 +304,11 @@ mod tests {
     /// Returns the PKCS#1 `RSAPrivateKey` DER in the PKCS#8 key of `pem`.
     fn pkcs1_of(pem: &str) -> Vec<u8> {
         let der = der_of(pem);
-        PrivateKeyInfo::from_der(&der).unwrap().private_key.to_vec()
+        PrivateKeyInfoRef::from_der(&der)
+            .unwrap()
+            .private_key
+            .as_bytes()
+            .to_vec()
     }
 
     /// Returns the message of a signature error.
@@ -455,6 +591,99 @@ mod tests {
         }
     }
 
+    /// Returns the PKCS#1 `RSAPrivateKey` DER of the version `version`, of
+    /// the eight integers `integers`, and of the DER `tail` after them.
+    fn rsa_private_key(version: u8, integers: &[&[u8]; 8], tail: &[u8]) -> Vec<u8> {
+        let mut fields = integer(&[version]);
+        for value in integers {
+            fields.extend(integer(value));
+        }
+        fields.extend_from_slice(tail);
+        tlv(0x30, &fields)
+    }
+
+    /// Returns the eight integers of the PKCS#1 key `rsa-2048.pkcs1.pem`.
+    fn rsa_2048_integers() -> [Vec<u8>; 8] {
+        let der = der_of(key!("rsa-2048.pkcs1.pem"));
+        let key = pkcs1::RsaPrivateKeyRef::from_der(&der).unwrap();
+        [
+            key.modulus,
+            key.public_exponent,
+            key.private_exponent,
+            key.prime1,
+            key.prime2,
+            key.exponent1,
+            key.exponent2,
+            key.coefficient,
+        ]
+        .map(|value| value.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_multi_prime_key_with_no_other_prime_is_refused_as_multi_prime() {
+        let integers = rsa_2048_integers();
+        let integers = integers.each_ref().map(Vec::as_slice);
+        // An empty `otherPrimeInfos` field.
+        let der = rsa_private_key(1, &integers, &tlv(0x30, &[]));
+        assert_eq!(
+            message(SpkiSigner::from_secret_key(&der)),
+            "spki secret key: the RSA key has more than two primes"
+        );
+    }
+
+    #[test]
+    fn a_fault_of_the_integers_of_a_secret_key_gets_its_message() {
+        let mut integers = rsa_2048_integers();
+        let refusal = |integers: &[Vec<u8>; 8]| {
+            let der = rsa_private_key(0, &integers.each_ref().map(Vec::as_slice), &[]);
+            message(SpkiSigner::from_secret_key(&der))
+        };
+        for prime2 in [[1u8], [0]] {
+            integers[4] = prime2.to_vec();
+            assert_eq!(
+                refusal(&integers),
+                "spki secret key: the RSA key is not valid: invalid prime value"
+            );
+        }
+        // An even exponent and a prime of 1. The exponent is checked first.
+        integers[1] = vec![4];
+        integers[4] = vec![1];
+        assert_eq!(
+            refusal(&integers),
+            "spki secret key: the RSA key is not valid: invalid exponent"
+        );
+    }
+
+    #[test]
+    fn a_public_exponent_of_more_than_64_bits_is_too_large() {
+        let key = rsa_2048_integers();
+        let mut exponent = vec![1u8];
+        exponent.extend([0; 8]);
+        let public = tlv(0x30, &[integer(&key[0]), integer(&exponent)].concat());
+        assert_eq!(
+            message(SpkiVerifier::new(
+                [rsa_spki(&[0x05, 0x00], &public)],
+                Vec::<&[u8]>::new()
+            )),
+            "spki public key: the RSA key is not valid: public exponent too large"
+        );
+    }
+
+    #[test]
+    fn a_key_whose_primes_do_not_fit_in_half_the_modulus_signs_and_verifies() {
+        let der = pkcs1_of(UNEQUAL_PRIMES);
+        let key = pkcs1::RsaPrivateKeyRef::from_der(&der).unwrap();
+        assert_eq!(bits(key.modulus.as_bytes()), 2048);
+        assert_eq!(bits(key.prime1.as_bytes()), 1100);
+        assert_eq!(bits(key.prime2.as_bytes()), 948);
+        let signer = signer(UNEQUAL_PRIMES);
+        let signature = block_on(signer.sign(b"data")).unwrap();
+        assert_eq!(signature.len(), 256);
+        let verifier = SpkiVerifier::new([signer.public_key_der()], Vec::<&[u8]>::new()).unwrap();
+        assert!(outcome(&verifier, b"data", &signature).valid);
+        assert!(!outcome(&verifier, b"other data", &signature).valid);
+    }
+
     #[test]
     fn an_rsa_pss_key_is_refused() {
         let reason = "the key type RSASSA-PSS is not supported";
@@ -504,7 +733,7 @@ mod tests {
     /// engine refuses the key, so the test builds it with `rsa`.
     fn three_prime_signer() -> SigningKey<Sha256> {
         let der = der_of(key!("rsa-3prime.pkcs1.pem"));
-        let key = pkcs1::RsaPrivateKey::from_der(&der).unwrap();
+        let key = pkcs1::RsaPrivateKeyRef::from_der(&der).unwrap();
         let mut primes = vec![uint(key.prime1), uint(key.prime2)];
         primes.extend(
             key.other_prime_infos
@@ -514,7 +743,7 @@ mod tests {
         );
         let n = uint(key.modulus);
         let (e, d) = (uint(key.public_exponent), uint(key.private_exponent));
-        SigningKey::new(RsaPrivateKey::from_components(n, e, d, primes).unwrap())
+        SigningKey::new(PrivateKey::from_components(n, e, d, primes).unwrap())
     }
 
     #[test]
@@ -559,7 +788,10 @@ mod tests {
                 let prehash = Prehash::new(data);
                 let want = blob.len() == key.as_ref().size()
                     && key
-                        .verify(data, &Signature::try_from(blob.as_slice()).unwrap())
+                        .verify(
+                            data,
+                            &Signature::from_bytes_with_max_len(blob, MAX_SIGNATURE_LEN).unwrap(),
+                        )
                         .is_ok();
                 assert_eq!(verifies(&key, &prehash, blob), want, "{data:?}");
                 // A blob of another length leaves the hash not computed.

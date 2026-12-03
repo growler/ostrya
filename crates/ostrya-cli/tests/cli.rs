@@ -46221,7 +46221,7 @@ fn superblock_with_recursion(bytes: &[u8], recursion: &[u8]) -> Vec<u8> {
     }
     let z = [1usize, 2, 4]
         .into_iter()
-        .find(|z| out.len() + new_ends.len() * z <= (1usize << (8 * z)) - 1)
+        .find(|z| out.len() + new_ends.len() * z < (1usize << (8 * z)))
         .unwrap_or(8);
     for end in new_ends.iter().rev() {
         out.extend_from_slice(&end.to_le_bytes()[..z]);

@@ -416,10 +416,9 @@ impl MutableTree {
     pub(crate) fn take_child(&mut self, name: &str) -> Option<TakenEntry> {
         let inner = if let Some(checksum) = self.files.remove(name) {
             TakenInner::File(checksum)
-        } else if let Some(child) = self.dirs.remove(name) {
-            TakenInner::Dir(child)
         } else {
-            return None;
+            let child = self.dirs.remove(name)?;
+            TakenInner::Dir(child)
         };
         self.clean = None;
         Some(TakenEntry { inner })

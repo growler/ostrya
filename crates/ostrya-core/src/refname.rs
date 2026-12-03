@@ -23,8 +23,8 @@ use crate::Checksum;
 /// `ostree` tool refuses in a ref name, as inclusive ranges in ascending
 /// order. They are spacing combining marks, enclosed and circled letters, and
 /// letters of a Unicode version that the tool does not know. The table is the
-/// result of a probe of each alphanumeric character of the Unicode version of
-/// the standard library of Rust 1.92 against the tool.
+/// result of a probe of each alphanumeric character of Unicode 17.0.0 against
+/// the tool. Rust 1.97.1 gives this version in `char::UNICODE_VERSION`.
 const REFUSED_ALPHANUMERIC: &[(u32, u32)] = &[
     (0x903, 0x903),
     (0x93b, 0x93b),

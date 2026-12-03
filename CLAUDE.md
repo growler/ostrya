@@ -336,7 +336,7 @@ reaches it through its feature `verify-gpg`, which turns on `gpg` of
 on the resolved dependency graph.
 
 - License `MIT OR Apache-2.0`.
-- Minimum supported Rust version 1.88. The workspace pins 1.92, so the
+- Minimum supported Rust version 1.88. The workspace pins 1.97.1, so the
   requirement holds.
 - `default-features = false` is mandatory, and no feature is turned on.
 - The `default` feature stays off. It pulls `bzip2` 0.6, whose own default
@@ -405,7 +405,7 @@ term below is measured on the resolved dependency graph.
   `synstructure` states `MIT`, and `unicode-ident` states
   `(MIT OR Apache-2.0) AND Unicode-3.0`.
 - The highest minimum supported Rust version in the graph is 1.88, stated by
-  the ICU4X packages. The workspace pins 1.92, so the requirement holds.
+  the ICU4X packages. The workspace pins 1.97.1, so the requirement holds.
 - The call costs about 235 KiB of the stripped `target/release/ostrya`, the
   binary `cargo build --release -p ostrya-cli` writes with its default feature
   set. Two builds of one tree under one toolchain are compared. The second
@@ -445,7 +445,7 @@ term below is measured on the resolved dependency graph.
   and `version_check` states the legacy `MIT/Apache-2.0` form the CI license
   guard normalizes.
 - The highest minimum supported Rust version in the graph is 1.85. The
-  workspace pins 1.92, so the requirement holds.
+  workspace pins 1.97.1, so the requirement holds.
 
 `pkcs8` 0.10.2 is also authorized for `crates/ostrya-sign`, behind the
 feature `spki`, which turns on the spki engine with each key type. It reads
@@ -523,7 +523,7 @@ dependency graph.
   `zerocopy-derive` states `BSD-2-Clause OR Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `base64ct`, `zeroize`, and `zeroize_derive`. `rsa` states 1.65. The
-  workspace pins 1.92, so the requirement holds.
+  workspace pins 1.97.1, so the requirement holds.
 - `rsa` holds no `unsafe` code. `num-bigint-dig` holds two
   `String::from_utf8_unchecked` calls in its text conversion.
 - The crate was in the graph through `pgp`, under `verify-gpg` of
@@ -578,7 +578,7 @@ resolved dependency graph.
   states `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `base64ct`, `zeroize`, and `zeroize_derive`. `p384` states 1.65. The
-  workspace pins 1.92, so the requirement holds.
+  workspace pins 1.97.1, so the requirement holds.
 - `p384`, `primeorder`, `ecdsa`, and `elliptic-curve` set
   `#![forbid(unsafe_code)]`. `rfc6979` holds no `unsafe` code.
 - The crate was in the graph through `pgp`, under `verify-gpg` of
@@ -638,7 +638,7 @@ Each term below is measured on the resolved dependency graph.
   `unicode-ident` states `(MIT OR Apache-2.0) AND Unicode-3.0`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `base64ct` and `zeroize`. `ed25519-dalek` states 1.81 and `ed25519`
-  states 1.60. The workspace pins 1.92, so the requirement holds.
+  states 1.60. The workspace pins 1.97.1, so the requirement holds.
 - `ed25519-dalek` sets `#![cfg_attr(not(test), forbid(unsafe_code))]`, and
   `ed25519` sets `#![forbid(unsafe_code)]`. `curve25519-dalek` holds
   `unsafe` code for its backends, and it was already in the graph.
@@ -681,7 +681,7 @@ system. Each term below is measured on the resolved dependency graph.
   MIT`.
 - The highest minimum supported Rust version in the graph is 1.87.0,
   stated by `wasip2`, which no Linux build compiles. On the host target it
-  is 1.65, stated by `libc`. The workspace pins 1.92, so the requirement
+  is 1.65, stated by `libc`. The workspace pins 1.97.1, so the requirement
   holds.
 - `ostrya-server` builds on Linux alone, so the exception in "Exception:
   system libraries of macOS and Windows" does not change.
@@ -716,7 +716,7 @@ term below is measured on the resolved dependency graph.
   `MIT OR Apache-2.0`, and `portable-atomic` and `encode_unicode` state
   `Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
-  by `indicatif`. The workspace pins 1.92, so the requirement holds.
+  by `indicatif`. The workspace pins 1.97.1, so the requirement holds.
 - Six packages entered `Cargo.lock` with it: `indicatif`, `console`,
   `portable-atomic`, `unicode-width`, `unit-prefix`, and `encode_unicode`.
 
@@ -749,7 +749,7 @@ it directly. Each term below is measured on the resolved dependency graph.
   `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.71, stated
   by `terminal_size`, `windows-sys`, and `windows-link`. On the host target
-  `terminal_size` alone states it. The workspace pins 1.92, so the
+  `terminal_size` alone states it. The workspace pins 1.97.1, so the
   requirement holds.
 - One package entered `Cargo.lock` with it: `terminal_size`.
 
@@ -797,7 +797,7 @@ dependency graph.
   states `(MIT OR Apache-2.0) AND Unicode-3.0`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `base64ct`, `zeroize`, and `zeroize_derive`. `x509-cert`, `der_derive`,
-  and `flagset` state 1.65. The workspace pins 1.92, so the requirement
+  and `flagset` state 1.65. The workspace pins 1.97.1, so the requirement
   holds.
 - Three packages enter `Cargo.lock` with it: `x509-cert` 0.2.5,
   `der_derive` 0.7.3, and `flagset` 0.4.7.
@@ -914,7 +914,7 @@ and `spki`. Each term below is measured on the resolved dependency graph.
   closure of `cargo metadata`, `ring` states `Apache-2.0 AND ISC`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `zeroize` and `zeroize_derive`. `rustls-webpki` states 1.71, and
-  `untrusted` states none. The workspace pins 1.92, so the requirement
+  `untrusted` states none. The workspace pins 1.97.1, so the requirement
   holds.
 - `rustls-webpki` and `untrusted` hold no `unsafe` code.
 - The crate was in the graph through `rustls` under `ostrya-fetch`, so no
@@ -999,7 +999,7 @@ feature `std`. Each term below is measured on the resolved dependency graph.
   `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
   by `zeroize` and `zeroize_derive`. `hmac` states none. The workspace pins
-  1.92, so the requirement holds.
+  1.97.1, so the requirement holds.
 - The crate was in the graph through `pbkdf2`, under `pkcs8` of
   `crates/ostrya-fetch`, so no package entered `Cargo.lock` with it. The one
   change to the lock file is the two entries `hmac` and `sha2` in the
@@ -1056,7 +1056,7 @@ Each term below is measured on the resolved dependency graph.
   permissive licenses only": `quick-xml` states `MIT`, and `memchr` states
   `Unlicense OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.86, stated
-  by `quick-xml`. `memchr` states 1.61. The workspace pins 1.92, so the
+  by `quick-xml`. `memchr` states 1.61. The workspace pins 1.97.1, so the
   requirement holds.
 - `quick-xml` sets `#![forbid(unsafe_code)]`. `memchr` holds `unsafe` code
   for its SIMD paths, and it was already in the graph.

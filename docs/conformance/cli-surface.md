@@ -641,8 +641,8 @@ recorded in `../format-reference.md`, "Ref name validation":
   tables of the tool do not hold). So the port never writes a name that the
   tool might skip, and the difference is a refusal alone. The set of characters
   that the port refuses over `char::is_alphanumeric` stands in a table in
-  `ostrya-core`, taken from a probe of the tool 2026.1 against the Unicode
-  version of Rust 1.92.
+  `ostrya-core`, taken from a probe of the tool 2026.1 against Unicode 17.0.0,
+  the Unicode version of Rust 1.97.1.
 
 Done, Phase 17d:
 

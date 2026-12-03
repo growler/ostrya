@@ -6,7 +6,7 @@ changes the related document in the same commit.
 
 ## Development environment
 
-The workspace builds on stable Rust, edition 2024, minimum version 1.92.
+The workspace builds on stable Rust, edition 2024, minimum version 1.97.1.
 
 The Nix flake supplies the development shell:
 
@@ -14,7 +14,7 @@ The Nix flake supplies the development shell:
 nix develop
 ```
 
-The shell holds Rust 1.92, the `ostree` tool, GnuPG, and the other binaries
+The shell holds Rust 1.97.1, the `ostree` tool, GnuPG, and the other binaries
 that the test suite runs.
 
 ## Tests

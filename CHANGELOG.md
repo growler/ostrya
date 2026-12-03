@@ -16,6 +16,9 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### Library
 
+- Breaking: the minimum supported Rust version of the published crates is
+  1.97.1.
+
 ### CLI
 
 ## [0.18.0] - 2026-12-03

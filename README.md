@@ -329,7 +329,7 @@ The project is a Cargo workspace of these crates:
 
 ## Building and installing
 
-The workspace builds on stable Rust, edition 2024, minimum version 1.92.
+The workspace builds on stable Rust, edition 2024, minimum version 1.97.1.
 
 To build and install the `ostrya` command with Cargo:
 

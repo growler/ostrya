@@ -113,7 +113,7 @@
           # default pins the version CI enforces, which is the workspace's
           # `rust-version`. stable and nightly are there when you need them.
           devShells = {
-            default = mkDevShell (pkgs.rust-bin.stable."1.92.0".default.override rustExtensions);
+            default = mkDevShell (pkgs.rust-bin.stable."1.97.1".default.override rustExtensions);
             stable = mkDevShell (pkgs.rust-bin.stable.latest.default.override rustExtensions);
             nightly = mkDevShell (
               pkgs.rust-bin.selectLatestNightlyWith (toolchain: toolchain.default.override rustExtensions)

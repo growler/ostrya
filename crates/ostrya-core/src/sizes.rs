@@ -86,7 +86,7 @@ pub fn unpack_entry(buf: &[u8]) -> Result<SizeEntry> {
 /// ASCII order. The function sorts by [`Checksum`] value, because the
 /// [order of `Checksum` values](Checksum#order) is the same order.
 pub fn pack_sizes(mut entries: Vec<SizeEntry>) -> Vec<Vec<u8>> {
-    entries.sort_by(|a, b| a.checksum.cmp(&b.checksum));
+    entries.sort_by_key(|a| a.checksum);
     entries
         .iter()
         .map(|e| {

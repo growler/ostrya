@@ -12,10 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust 1.92
+      - name: Install Rust 1.97
         run: |
-          rustup toolchain install 1.92 --profile minimal -c rustfmt -c clippy
-          rustup default 1.92
+          rustup toolchain install 1.97 --profile minimal -c rustfmt -c clippy
+          rustup default 1.97
 
       - name: Format check
         run: cargo fmt --all -- --check

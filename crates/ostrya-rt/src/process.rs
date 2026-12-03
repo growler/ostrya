@@ -587,10 +587,7 @@ mod tests {
         let _ = std::fs::remove_file(&pid_file);
         let pid = pid.expect("the child did not write its pid");
         let start = Instant::now();
-        loop {
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                break;
-            };
+        while let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
             if state.is_some_and(|s| s.starts_with('Z')) {
                 break;

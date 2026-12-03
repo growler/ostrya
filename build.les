@@ -12,7 +12,7 @@
 # Run:  debles check build.les   (then: debles lock / fetch / build / cp)
 
 _SNAPSHOT = datetime.from_iso("2026-11-01").to_iso()
-RUST_VERSION = ["1.92.0", "2025-12-11"]
+RUST_VERSION = ["1.97.1", "2026-07-16"]
 _DEBEMAIL = "Alexey Naidyonov <alexey.naidyonov@gmail.com>"
 
 # The apt universe for one release: the main Debian archive (release, -updates,

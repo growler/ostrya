@@ -21,10 +21,10 @@ jobs:
             exit 1
           fi
 
-      - name: Install Rust 1.92
+      - name: Install Rust 1.97
         run: |
-          rustup toolchain install 1.92 --profile minimal
-          rustup default 1.92
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
 
       - name: Build
         run: cargo build --release --workspace --locked

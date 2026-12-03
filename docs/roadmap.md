@@ -81,6 +81,14 @@ for it.
 
 ## Gaps in the library
 
+- A check of `/` over the encoded bytes of a path in the path rules of the
+  typed config. The value types `RemotesConfigPath`, `ConfigPath`,
+  `KeyringPaths`, and `PemPath` of `ostrya_core::config` find a relative
+  path and a `..` component with `std::path`. So the check follows the path
+  rules of the target platform. On Windows, `\` also separates the
+  components, and `/etc/../x` is a relative path, so the check refuses it.
+  On Unix, the check accepts it. A check over the bytes of the path, with
+  `/` as the one separator, gives the same result on each platform.
 - The full support of the system repository. The open detects no system
   repository, so a program for an ostree host gives the remotes directory
   with `OpenOptions::default_remotes_dir` and the fallback value

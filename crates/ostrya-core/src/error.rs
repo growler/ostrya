@@ -13,8 +13,11 @@ use std::fmt;
 /// [`Ref::validate`](crate::Ref::validate) and the parse of a
 /// [`Ref`](crate::Ref) return [`ParseRefError`](crate::ParseRefError). The
 /// I/O trait methods of [`DeflateSink`](crate::DeflateSink) and
-/// [`DeflateReader`](crate::DeflateReader) return [`std::io::Error`]. Most
-/// variants hold a fixed message that names the reason.
+/// [`DeflateReader`](crate::DeflateReader) return [`std::io::Error`]. The
+/// typed config of [`config`](crate::config) returns
+/// [`ConfigError`](crate::config::ConfigError), and the parse of a value
+/// returns [`ValueError`](crate::config::ValueError). Most variants hold a
+/// fixed message that names the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// An encode or decode error of the GVariant codec.

@@ -302,8 +302,8 @@ The project is a Cargo workspace of these crates:
 
 - `ostrya-gvariant`: the byte-exact GVariant codec for the types that ostree
   uses.
-- `ostrya-core`: the object model, checksums, and the serialization of the
-  format.
+- `ostrya-core`: the object model, checksums, the serialization of the
+  format, and the typed config API.
 - `ostrya-rt`: the internal async runtime layer, for `smol` or `tokio`.
 - `ostrya-sys`: wrappers for the Linux fs-verity ioctls, a read-only memory
   map, the loop device, a sealed memory file, namespace descriptors, ID-mapped

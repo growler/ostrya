@@ -4,11 +4,21 @@ use std::fmt;
 
 /// An error of the typed config API.
 ///
-/// The config code of this crate gives this error when it maps a
-/// [`ValueError`](super::ValueError), a value that a key cannot read, with
-/// its group and its key. Each variant prints the same text as the variant
-/// of `ostrya::Error` with the same name, and the `ostrya` crate converts
-/// each variant to that variant.
+/// The typed reads and edits of this crate give this error. These are the
+/// sources:
+///
+/// - A [`ValueError`](super::ValueError), a value that a key cannot read,
+///   gives a variant with the group and the key of the value.
+/// - A required key with no value and an unknown key of a closed group give
+///   [`InvalidFormat`](ConfigError::InvalidFormat).
+/// - A section name that a key file cannot hold gives
+///   [`InvalidInput`](ConfigError::InvalidInput).
+/// - A value text that a key file cannot hold gives
+///   [`Core`](ConfigError::Core).
+///
+/// Each variant prints the same text as the variant of `ostrya::Error` with
+/// the same name, and the `ostrya` crate converts each variant to that
+/// variant.
 ///
 /// The enum is `#[non_exhaustive]`, so a release can add a variant without a
 /// breaking change.

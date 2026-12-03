@@ -42,7 +42,8 @@ API documentation: <https://docs.rs/ostrya>
   media.
 - `Repo::import_media` pulls collection refs from removable media, under the
   trust of their remotes.
-- `Error` is the error of each fallible operation of the crate.
+- `Error` is the error of each fallible operation of `Repo`, `Transaction`, and
+  the other handles.
 
 ## Modules
 
@@ -148,7 +149,11 @@ project.
   `FileReader` of `ostrya-rt`, over a descriptor that the `rustix` layer opened.
 - To cancel an operation, drop its future. To cancel on a signal, race the future
   against that signal.
-- Each fallible operation returns `ostrya::Error`, one enum for the crate.
+- Each fallible operation of `Repo`, `Transaction`, and the other handles
+  returns `ostrya::Error`. The signing engines, the fetcher, and the typed
+  reads and edits of `config::Section`, `config::ConfigView`,
+  `config::ConfigEdit`, and `config::SectionMut` have their own error types.
+  `?` converts each of them into `ostrya::Error`.
 - File content is never whole in memory. Hashing, compression, storing, checkout,
   and transfer read and write async streams in chunks of bounded size. Only a
   metadata object is held whole, because the format caps its size.
@@ -161,7 +166,7 @@ The public documentation of libostree describes a C API with GLib types. This
 crate maps that API to Rust as follows:
 
 - Cancellation is the drop of a future. The crate has no `GCancellable`.
-- A result comes back in `Result<T>`. The crate has no out-parameters.
+- A result comes back in a `Result`. The crate has no out-parameters.
 - Options are builders and structs. The dynamic `Value` of `ostrya-gvariant` holds
   commit metadata, which is an arbitrary `a{sv}`.
 - A descriptor is a `BorrowedFd` or an `OwnedFd`. The crate has no raw `dfd: i32`.

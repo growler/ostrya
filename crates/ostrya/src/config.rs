@@ -1,5 +1,14 @@
 //! The typed view of the repository `config` file.
 //!
+//! This module re-exports each documented item of `ostrya_core::config`.
+//! These items are the traits, [`Value`], [`ValueError`], the codec, the
+//! groups `[core]` and `[ex-integrity]`, and the value types. The other items
+//! are [`Lookup`], [`ConfigView`], [`Section`], [`RemoteSource`],
+//! [`ConfigEdit`], [`SectionMut`], and [`ConfigError`]. The module adds
+//! [`RepoConfig`], the other groups of the port, their value types, and the
+//! extension traits of a section. A program that links `ostrya-core` and not
+//! this crate takes the items from `ostrya_core::config`.
+//!
 //! - [`RepoConfig`] reads the keys of the repository groups.
 //!   [`get`](RepoConfig::get), [`file_value`](RepoConfig::file_value), and
 //!   [`lookup`](RepoConfig::lookup) read one key through its key type.
@@ -23,31 +32,38 @@
 //!   a group of a library user.
 //! - [`config_group!`](crate::config_group) defines a group and its keys.
 //! - [`Value`] is the text form of a value, and [`ValueError`] is its parse
-//!   error. The value types [`LockTimeout`], [`FreeSpacePercent`],
-//!   [`CollectionIdValue`], [`RemotesConfigPath`], [`ConfigPath`],
-//!   [`KeyringPaths`], and [`CollectionIdList`] hold a checked value. The
-//!   value types [`ListenAddrs`], [`TrustedNets`], [`HeaderName`],
+//!   error. The value types [`Tristate`], [`SizeSpec`], [`SizeUnit`],
+//!   [`LockTimeout`], [`FreeSpacePercent`], [`CollectionIdValue`],
+//!   [`RemotesConfigPath`], [`ConfigPath`], [`KeyringPaths`], and
+//!   [`CollectionIdList`] hold a checked value. The value types
+//!   [`ListenAddrs`], [`TrustedNets`], [`HeaderName`],
 //!   [`PemPath`], [`PositiveInt`], [`UploadStreams`], and [`KeyGroupNames`]
 //!   hold a checked value of [`server`]. The value types [`AuthItems`],
 //!   [`AllowItems`], [`DenyItems`], and [`TrustRef`] hold a checked value of
 //!   [`client`], and so does [`KeyGroupNames`]. The value type
 //!   [`TrustGroupName`] holds a checked value of [`remote`], and
-//!   [`SigningKeyType`] holds a checked value of [`key`].
+//!   [`SigningKeyType`] holds a checked value of [`key`]. The value types
+//!   [`SignVerify`], [`DottedOid`], and [`X509Identities`] hold a checked
+//!   value of [`remote`] and of [`trust`].
 //! - [`decode_string`], [`encode_string`], [`decode_bool`], [`encode_bool`],
 //!   [`decode_integer`], [`encode_integer`], [`decode_string_list`], and
 //!   [`encode_string_list`] read and write the text of the key file.
 //! - [`Section`] reads one section of a named group, and [`GroupRef`] names
 //!   a section. [`Lookup`] gives a value and its source. A section of
 //!   [`remote::Group`] comes from `config` or from a `.conf` file of the
-//!   remotes directory.
+//!   remotes directory. [`RemoteSource`] names the file that holds a
+//!   section.
 //! - [`RemoteSectionExt`] and [`ClientSectionExt`] give the reads of a
 //!   remote section and of a client section that the key types do not give
 //!   alone. A caller imports the trait to call its method.
-//! - [`ConfigView`] reads the keys of a key file through the key types, with
-//!   no override and no remotes directory.
+//! - [`ConfigView`] reads the keys of a [`KeyFile`] through the key types,
+//!   with no override and no remotes directory.
 //! - [`ConfigEdit`] and [`SectionMut`] edit the document of `config` through
 //!   the key types.
-//! - [`RemoteSource`] names the file that holds a remote.
+//!   [`UpdateGuard::edit_config`](crate::UpdateGuard::edit_config) edits the
+//!   `config` of a repository.
+//! - [`ConfigError`] is the error of the reads of [`ConfigView`] and
+//!   [`Section`], and of the writes of [`ConfigEdit`] and [`SectionMut`].
 //! - [`Repo::write_config`] writes an edited config back to the repository.
 //! - [`valid_remote_name`] checks a remote name.
 //!
@@ -140,6 +156,57 @@
 //! assert_eq!(cfg.get::<debles::Parallel>()?, 8);
 //! # Ok::<(), ostrya::Error>(())
 //! ```
+//!
+//! # Reads with no repository handle
+//!
+//! [`ConfigView`] reads a [`KeyFile`] through the key types. It has no
+//! override and no remotes directory, so a lookup gives [`Lookup::File`] or
+//! [`Lookup::Default`].
+//!
+//! ```
+//! use ostrya::KeyFile;
+//! use ostrya::config::{ConfigView, Lookup, repo};
+//!
+//! let text = "[core]\nrepo_version=1\nmode=bare\nfsync=false\n";
+//! let kf = KeyFile::parse(text)?;
+//! let view = ConfigView::new(&kf);
+//! assert_eq!(view.lookup::<repo::Fsync>()?, Some(Lookup::File(false)));
+//! # Ok::<(), ostrya::Error>(())
+//! ```
+//!
+//! # Edits
+//!
+//! [`UpdateGuard::edit_config`](crate::UpdateGuard::edit_config) gives a
+//! [`ConfigEdit`] of the `config` of a repository to a closure, and writes
+//! the edited document. It writes the file also when the closure changes
+//! nothing. The closure returns [`Result`], and `?` converts the
+//! [`ConfigError`] of each write. [`ConfigEdit::new`] gives an edit of a
+//! [`KeyFile`] in memory.
+//!
+//! ```no_run
+//! # async fn run(handle: &ostrya::Repo) -> ostrya::Result<()> {
+//! use ostrya::config::{Tristate, ex_integrity, repo};
+//!
+//! let guard = handle.begin_update().await?;
+//! guard
+//!     .edit_config(|edit| {
+//!         edit.set::<repo::Fsync>(false)?;
+//!         edit.set::<ex_integrity::Fsverity>(Tristate::No)?;
+//!         Ok(())
+//!     })
+//!     .await?;
+//! guard.finish().await?;
+//! # Ok(()) }
+//! ```
+//!
+//! # Errors
+//!
+//! The reads of [`RepoConfig`] and the methods of the extension traits
+//! return [`Error`]. The reads of [`ConfigView`] and [`Section`], and the
+//! writes of [`ConfigEdit`] and [`SectionMut`], return [`ConfigError`].
+//! [`Error`] converts each variant of [`ConfigError`] to its variant with the
+//! same name and the same text. Thus `?` in a function that returns
+//! [`Result`] gives the same error as the same read through [`RepoConfig`].
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, BorrowedFd};

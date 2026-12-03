@@ -1,6 +1,6 @@
 [package]
 name = "ostrya-core"
-description = "ostree object model, checksums, and on-disk format primitives"
+description = "ostree object model, checksums, on-disk format primitives, and typed config"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -28,7 +28,7 @@
 //! - [`Repo::pull_collection`] copies the refs of a collection from the remotes that serve it.
 //! - [`Repo::export_media`] copies the commits of collection refs onto removable media.
 //! - [`Repo::import_media`] pulls collection refs from removable media, under the trust of their remotes.
-//! - [`Error`] is the error of each fallible operation of the crate.
+//! - [`Error`] is the error of each fallible operation of `Repo`, `Transaction`, and the other handles.
 //!
 //! # Modules
 //! - Read: [`read`], [`file`](mod@file), [`tree`], [`refs`], and [`traverse`].

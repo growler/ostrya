@@ -365,8 +365,8 @@ This form was rejected:
 
 ## Typed config keys
 
-The module `ostrya::config` reads and writes each key of `config` through a
-type. The rules:
+The modules `ostrya_core::config` and `ostrya::config` read and write each
+key of `config` through a type. The rules:
 
 - Keys. Each key is a zero-sized type that implements `Key<G>`. The impl
   states the key name, the value type, the built-in default, and the type
@@ -381,13 +381,13 @@ type. The rules:
 - Text. `Value::parse` takes the raw text of a value, as the key file holds
   it, and `Value::format` gives raw text. The value types of the port that
   hold text decode the escape sequences first. `SizeSpec` reads the raw
-  text, as the `ostree` command does. The helper functions
+  text, as the `ostree` command does. The helper functions give the codec
+  of the key file to a value type of a library user. The functions are
   `decode_string`, `encode_string`, `decode_bool`, `encode_bool`,
   `decode_integer`, `encode_integer`, `decode_string_list`, and
-  `encode_string_list` give the codec of the key file to a value type of a
-  library user. They call hidden functions of `ostrya_core::KeyFile`, and
-  the getters of `KeyFile` call the same functions, so the crate has one
-  copy of the codec.
+  `encode_string_list`. They call hidden functions of
+  `ostrya_core::KeyFile`, and the getters of `KeyFile` call the same
+  functions, so `ostrya-core` has one copy of the codec.
 - Ranged values. A ranged value is a newtype with `TryFrom`, so a value
   out of range cannot be built: `LockTimeout`, `FreeSpacePercent`,
   `CollectionIdValue`, `RemotesConfigPath`, `ConfigPath`,
@@ -402,19 +402,21 @@ type. The rules:
   not empty and holds no `"` and no control character. `SigningKeyType`, the
   value of `type` of a key group, is an enum of `ed25519`, `spki`, and `gpg`,
   with each variant in each build.
-- Groups. `Group` is sealed. The crate implements it for its own groups. A
-  library user implements `UserGroup`, and a blanket impl makes it a
-  `Group`. The blanket impl checks the group name and the key list in a
-  `const` block: the name starts with `ex-`, it is not `ex-integrity`,
-  `ex-ostrya`, or a name that starts with `ex-ostrya` and a space, and it
-  holds no `[`, `]`, `"`, or line break. Each key name is a key that a key
-  file can hold, and no key name occurs two times. A name that breaks a
-  rule fails the build with error E0080. A direct impl of `Group` fails
-  with error E0277.
+- Groups. `Group` is sealed. `ostrya-core` and `ostrya` implement it for
+  their own groups. A library user implements `UserGroup`, and a blanket
+  impl makes it a `Group`. The blanket impl checks the group name and the
+  key list in a `const` block. The name starts with `ex-`. It is not
+  `ex-integrity`, `ex-ostrya`, or a name that starts with `ex-ostrya` and a
+  space. It holds no `[`, `]`, `"`, or line break. Each key name is a
+  key that a key file can hold, and no key name occurs two times. A name
+  that breaks a rule fails the build with error E0080. A direct impl of
+  `Group` that does not name the hidden module `sealed` fails with error
+  E0277.
 - Single keys. `Key<G>` is generic over its group, so a turbofish with the
   key alone cannot name the group. The trait `SingleKey` names the group of
-  a key of a single group, and `RepoConfig::get::<K>()` takes it. A key of
-  a named group does not implement it, so its read on `RepoConfig` does not
+  a key of a single group, and `RepoConfig::get::<K>()` and
+  `ConfigView::get::<K>()` take it. A key of a named group does not
+  implement it, so its read on `RepoConfig` or `ConfigView` does not
   compile. A read of a section, `Section<'_, G>::get::<K>()`, takes a key
   of `G` alone.
 - Key lists. Each typed read and write checks at compile time that the key
@@ -439,8 +441,8 @@ type. The rules:
   `overridable` adds `Overridable`. Each key of a single group implements
   `Settable`, and `fixed` removes it. A key of a named group takes no
   `overridable` and no `fixed`. A key line takes doc comments alone as
-  attributes. The grammar of the macro is part of the semver surface of the
-  crate. The `@builtin` arm of a named group also takes the line `use
+  attributes. The grammar of the macro is part of the semver surface of
+  `ostrya-core`. The `@builtin` arm of a named group also takes the line `use
   MODULE::KeyType: TYPE = "key-name", default EXPR;` or `use
   MODULE::KeyType: Option<TYPE> = "key-name";`. Such a line re-exports a key
   type of another group of the port and implements `Key` of this group for
@@ -448,12 +450,14 @@ type. The rules:
   grammar does not change.
 - Errors. A value that does not parse gives the error of its kind. A text
   that is not a boolean or an integer, and a malformed escape sequence,
-  give `Error::Core` with the text of the getters of `KeyFile`. A
+  give `ConfigError::Core` with the text of the getters of `KeyFile`. A
   `ValueError` of `ValueError::malformed_item` or
-  `ValueError::malformed_value` gives `Error::InvalidFormat` with the text
-  `malformed [GROUP] KEY item 'TEXT': WHY` or `malformed [GROUP] KEY value
-  'TEXT': WHY`. Each other refusal gives `Error::InvalidFormat` with the
-  text `[GROUP] KEY REASON`, where `GROUP` is the group header.
+  `ValueError::malformed_value` gives `ConfigError::InvalidFormat` with the
+  text `malformed [GROUP] KEY item 'TEXT': WHY` or `malformed [GROUP] KEY
+  value 'TEXT': WHY`. Each other refusal gives `ConfigError::InvalidFormat`
+  with the text `[GROUP] KEY REASON`, where `GROUP` is the group header. A
+  read through `ostrya` gives the variant of `ostrya::Error` with the same
+  name and the same text.
 - Modules. The groups of the port are the modules `config::repo` for
   `[core]`, `config::archive`, `config::ex_integrity`, `config::ex_ostrya`,
   `config::remote` for `[remote "NAME"]`, `config::server` for
@@ -587,17 +591,18 @@ type. The rules:
   keep their collection id as text in the value type. The reader puts an
   item of the own collection id in the rules of the local refs, because the
   parse reads the value alone.
-- The closed check. `Section::refuse_unknown_keys` and
-  `RepoConfig::refuse_unknown_keys` are public, and apply to each `Group`:
-  they check nothing for an open group. The first checks one section. The
-  second checks a single group, or each section of a named group in
-  `config`. `RepoConfig::check` and the readers of the port call the check
-  for the closed groups of the port. No call of the crate checks a group of
-  a library user, so a library user with a `closed` group calls one of the
-  two methods. The two methods check against the key list of the group
-  alone, so they give the unknown-key text for the removed key `collection`
-  of a client group. `RepoConfig::check` and `ClientAccess::from_config`
-  give the removed-key text for this key.
+- The closed check. `Section::refuse_unknown_keys`,
+  `ConfigView::refuse_unknown_keys`, and `RepoConfig::refuse_unknown_keys`
+  are public, and apply to each `Group`: they check nothing for an open
+  group. The first checks one section. The second and the third check a
+  single group, or each section of a named group in `config`.
+  `RepoConfig::check` and the readers of the port call the check for the
+  closed groups of the port. No call of `ostrya-core` or `ostrya` checks a
+  group of a library user. So a library user with a `closed` group calls
+  one of the three methods. The three methods check against the key list of
+  the group alone. So they give the unknown-key text for the removed key
+  `collection` of a client group. `RepoConfig::check` and
+  `ClientAccess::from_config` give the removed-key text for this key.
 - Mirrored collections. The value of `mirrored-collection-ids` is a
   `CollectionIdList`: the parse refuses an empty list and an id that fails
   the collection-id rule, and keeps one copy of an id that occurs again.
@@ -607,17 +612,18 @@ type. The rules:
   `CollectionIdList` and checks the own id with the same texts.
 - Edits. `ConfigEdit` edits the document of `config` in memory, through the
   key types. A write takes each key of a single group, also a key that is
-  not `Settable`. `UpdateGuard::edit_config` reads `config` under the config
-  lock of the guard, runs a closure on a `ConfigEdit` of it, and writes the
+  not `Settable`. `ConfigEdit::new` gives an edit of any `KeyFile`.
+  `UpdateGuard::edit_config` reads `config` under the config lock of the
+  guard and runs a closure on a `ConfigEdit` of it. Then it writes the
   document as `UpdateGuard::write_config` writes it. It writes the file also
   when the closure changes nothing, and an error of the closure writes
   nothing. The handle keeps the config that it read at open. The edit does
-  not check the values of the other keys, so a bad value of one key does not
+  not check the values of the other keys. So a bad value of one key does not
   stop an edit of another key. The exception is the `[core]` keys that the
-  parse of `config` checks: a missing or bad `repo_version`, a missing or bad
-  `mode`, and a malformed escape in `collection-id` stop each edit. The edit
-  does not call `RepoConfig::check`. The `ostrya config set` and `ostrya
-  config unset` commands call it on the edited document.
+  parse of `config` checks. A missing or bad `repo_version`, a missing or
+  bad `mode`, and a malformed escape in `collection-id` stop each edit. The
+  edit does not call `RepoConfig::check`. The `ostrya config set` and
+  `ostrya config unset` commands call it on the edited document.
 - Check. `RepoConfig::check` parses the value of each key of `[core]`,
   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]` that the file sets, then
   applies the rule of `gc_weak_references`, then checks each section of
@@ -755,8 +761,10 @@ These alternatives were rejected:
 - A named getter for each key next to the typed read. Two read paths of one
   key can give two values or two error texts, and each new key would need a
   new method.
-- A raw read on `Section`. `RepoConfig::keyfile` is the one raw path to the
-  text of a key.
+- A raw read on `Section`. The documented API of `Section` has no raw
+  read. The raw paths to the text of a key are `RepoConfig::keyfile`, the
+  `KeyFile` that a caller gives to `ConfigView::new`, and
+  `ConfigEdit::keyfile_mut`.
 - A type `Remote` that wraps a `Section<'_, remote::Group>`. Two types of
   one section give two read paths of one key.
 - A public read of a verification key by the engine name, as a string
@@ -768,7 +776,8 @@ These alternatives were rejected:
   check of the name.
 - A public type for the overrides of a handle. The builder calls of
   `OpenOptions` and `CreateOptions` set each override, and a public type
-  would add a second path to set one.
+  would add a second path to set one. `Overrides` of `ostrya-core` is
+  public and hidden from the documentation, for `ostrya` alone.
 - A store of the overrides as typed values in `Box<dyn Any>`. A read would
   need the value type of the call to match the stored type, and a key type
   of a library user can name a key of the port with another value type. The
@@ -779,6 +788,99 @@ These alternatives were rejected:
 - `CreateOptions::force`. The create writes the keys of the new `config`,
   so `set` gives the value of the file, and `fallback` gives a value in
   memory.
+
+## The typed config in `ostrya-core`
+
+A program that links `ostrya-core` and not `ostrya` reads and edits the
+keys of a `KeyFile` through key types. An example is a program of an
+initrd. It reads `[core] repo_version` and `[core] mode`, writes
+`[ex-integrity] fsverity`, and defines its own group. Such a program has no
+async runtime and no repository handle.
+
+`ostrya_core::config` holds each part of the typed config that uses `std`
+and `ostrya-core` alone. These parts are the traits with their `const`
+checks, `Value`, `ValueError`, the codec functions, `Lookup`, and
+`config_group!`. They are also the groups `repo` and `ex_integrity`, each
+value type that uses no item of `ostrya`, `ConfigView`, `Section`,
+`RemoteSource`, `ConfigEdit`, `SectionMut`, and `ConfigError`.
+
+`ostrya` holds `RepoConfig`, the groups `archive`, `ex_ostrya`, `remote`,
+`server`, `client`, `trust`, and `key`, and `MinFreeSpace`. It also holds
+the value types that use `ostrya::access` or name `trust::Group`. It holds
+the impls of `Value` for `access::ForwardedHeader` and `ReceiveSelector`,
+and the reads and writes of the `config` file. It re-exports each
+documented item of `ostrya_core::config` under `ostrya::config`, and the
+macro as `ostrya::config_group!`.
+
+- Read type. `ConfigView` borrows a `KeyFile` and holds nothing else. It
+  has no override and no remotes directory, so a lookup gives
+  `Lookup::File` or `Lookup::Default`. `RepoConfig` calls the same read
+  helpers with its overrides and its remote files, so both types give the
+  same texts.
+- Errors. `ConfigError` is `#[non_exhaustive]` and has the variants
+  `Core`, `InvalidFormat`, and `InvalidInput`. Each variant prints the same
+  text as the variant of `ostrya::Error` with the same name.
+  `ostrya::Error` converts each variant to that variant with `From`, as it
+  converts `ostrya_sign::Error`. The extension traits of a section and
+  `RepoConfig` return `ostrya::Error`.
+- Sections. `Section::source` is a method of each section. A section of a
+  group other than `remote` gives `RemoteSource::Config`.
+  `mirrored_collection_ids` and `allow_unsigned` need the groups `remote`
+  and `client` of `ostrya`. Rust allows an inherent method only in the
+  crate of the type. So these two methods are in the sealed traits
+  `RemoteSectionExt` and `ClientSectionExt` of `ostrya::config`. A caller
+  imports the trait.
+- Edits. `ConfigEdit::new` gives an edit of a `KeyFile` in memory, with no
+  file I/O. A program that links `ostrya-core` alone writes the file with
+  its own writer. `ostrya` reads and writes `config` with a cap of 1 MiB
+  (1048576 bytes). A program that links `ostrya-core` alone reads at most
+  that many bytes before `KeyFile::parse`. It does not write a larger
+  document, because the open of `ostrya` refuses such a file.
+- Hidden items. `ostrya` calls some items of `ostrya-core` across the crate
+  boundary. Each such item is public and `#[doc(hidden)]`, and it is not
+  part of the stable API. The items are `Overrides` and its helpers, the
+  read helpers, `Section::from_parts`, `Section::keyfile`,
+  `Section::header`, `sealed`, `ValueOf`, and `OutputOf`. They are also
+  `lists`, `str_eq`, `value_error`, `relative_with_parent`,
+  `__config_group!`, and the functions `check_file` and `text_in_effect` of
+  `repo` and `ex_integrity`. A downstream crate can name `sealed`, and
+  then implement `Group` for its own type with no `const` check. Such an
+  impl uses a hidden item, so it is outside the stable API. Each group of
+  `config_group!` implements `UserGroup`, and the blanket impl applies the
+  `const` checks to it.
+- `X509Revocation`. The impl of `Value` for `ostrya_sign::X509Revocation`
+  is in `ostrya-sign`, below the enum. The orphan rule allows the impl only
+  in the crate of the trait or in the crate of the type.
+- Documentation. The docs of the items of `ostrya-core` name the items of
+  `ostrya` as plain text. The examples that use `RepoConfig` or a group of
+  `ostrya` are in `ostrya`.
+  - These re-exports of `ostrya::config` are `#[doc(no_inline)]`:
+    `config_group!`, the groups, the value types, `Section`,
+    `RemoteSource`, `ConfigView`, `ConfigEdit`, and `SectionMut`. Each
+    example then shows under the crate whose paths it uses.
+  - The traits, `Value`, `ValueError`, `Lookup`, `ConfigError`, and the
+    codec functions show inline.
+
+Rejected alternatives:
+
+- `RepoConfig` in `ostrya-core`, with its remote files and its overrides as
+  plain data. Its methods that give types of `ostrya`, such as
+  `gc_weak_references` and `min_free_space`, cannot be inherent methods of
+  a type of `ostrya-core`. Also, the remote files come from the remotes
+  directory, which `ostrya` reads.
+- A new variant of `ostrya_core::Error`. The enum is not
+  `#[non_exhaustive]`, so a new variant breaks an exhaustive `match`. A
+  separate enum with the same variant names keeps the map to
+  `ostrya::Error` one-to-one.
+- An error type parameter on `Section`, `ConfigEdit`, and `SectionMut`. The
+  parameter goes into each signature and each type annotation of a caller,
+  and `?` already converts `ConfigError`.
+- `fsverity` on `ConfigView`. `RepoConfig::fsverity` gives a derived
+  value, and "Typed config keys" keeps such a value as a method of
+  `RepoConfig`.
+- These value types in `ostrya-core`: `TrustedNets`, `HeaderName`,
+  `AuthItems`, `AllowItems`, `DenyItems`, `ForwardedHeader`, `TrustRef`,
+  and `TrustGroupName`. Each uses `ostrya::access` or names `trust::Group`.
 
 ## The bare-user-private mode
 
@@ -6788,10 +6890,12 @@ when the port owns its set of members and expects the set to grow.
   `Default::default()` and sets the fields, so a later field is additive.
 - `ostrya_server::ServeOptions` and `ostrya_mount::MountOptions` have the
   attribute. A caller starts from `Default::default()` and sets the fields.
-- `ostrya::config::Lookup` does not have the attribute. Its four sources
-  are the full set of sources of a value in effect. `ostrya::config::ValueError`
-  is a struct with private fields, and a new kind of refusal does not change
-  its form.
+- `ostrya_core::config::Lookup` does not have the attribute. Its four
+  sources are the full set of sources of a value in effect.
+  `ostrya_core::config::ValueError` is a struct with private fields, and a
+  new kind of refusal does not change its form.
+- `ostrya_core::config::ConfigError` has the attribute. A later version can
+  add a kind of config error.
 - `ostrya_core::RepoMode` does not have the attribute. An exhaustive
   `match` over the enum makes each site answer for a new repository mode. A
   new variant is a breaking change, and it takes a minor version before 1.0.

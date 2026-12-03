@@ -1,7 +1,8 @@
 //! The error type of this crate.
 //!
-//! [`Error`](enum@Error) is the error of each fallible operation of the
-//! crate. [`Result`] is the result type with that error.
+//! [`Error`](enum@Error) is the error of each fallible operation of `Repo`,
+//! `Transaction`, and the other handles. [`Result`] is the result type with
+//! that error.
 
 use ostrya_core::{Checksum, ObjectType};
 use thiserror::Error;
@@ -9,7 +10,8 @@ use thiserror::Error;
 /// The result type of this crate, with [`Error`](enum@Error) as the error.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// The error of each fallible operation of this crate.
+/// The error of each fallible operation of `Repo`, `Transaction`, and the
+/// other handles.
 ///
 /// The enum is `#[non_exhaustive]`, so a release can add a variant without a
 /// breaking change. The signing engines, the fetcher, and the typed config

@@ -1,8 +1,8 @@
-//! The typed config API: the traits of the groups and the keys, the text
-//! form of a value, the error of a value with its group and its key, the
-//! macro that defines a group, the groups `[core]` and `[ex-integrity]`, the
-//! value types of the keys of the port, and the typed reads and edits of a
-//! key file.
+//! The typed config API. It holds the traits of the groups and the keys, the
+//! text form of a value, and the error of the typed reads and edits. The
+//! module also holds the macro that defines a group, the groups `[core]` and
+//! `[ex-integrity]`, and the typed reads and edits of a key file. It holds
+//! the value types of the keys of the port that use no item of `ostrya`.
 //!
 //! - [`Group`], [`Key`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait
@@ -18,9 +18,10 @@
 //! - [`ConfigEdit`] and [`SectionMut`] edit a key file through the key
 //!   types.
 //! - [`Lookup`] gives a value and its source.
-//! - [`ConfigError`] is the error of a [`ValueError`] with its group and its
-//!   key. The `ostrya` crate converts each variant to the variant of
-//!   `ostrya::Error` with the same name, with the same text.
+//! - [`ConfigError`] is the error of the typed reads and edits, for example
+//!   a [`ValueError`] with its group and its key. The `ostrya` crate converts
+//!   each variant to the variant of `ostrya::Error` with the same name, with
+//!   the same text.
 //! - [`config_group!`](crate::config_group) defines a group and its keys.
 //! - The modules [`repo`] and [`ex_integrity`] hold one key type for each key
 //!   that the port reads in `[core]` and `[ex-integrity]`.

@@ -610,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_of_the_four_key_types_verifies_a_signature_of_each() {
+    fn a_store_of_each_key_type_verifies_a_signature_of_each() {
         // A P-256 key and a P-384 key, base64 of the PKCS#8 DER.
         let p256 = SpkiSigner::from_base64(concat!(
             "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg2L708EsnnzHER0SYasMNIUcG",
@@ -630,16 +630,31 @@ mod tests {
             .unwrap()
             .remove(0);
         let ed25519 = signer();
-        let text: String = [&p256, &p384, &ed25519, &rsa]
-            .iter()
-            .map(|signer| pem_block("PUBLIC KEY", &signer.public_key_der()))
-            .collect();
+        // An ML-DSA-44 key, ML-DSA-65 key, and ML-DSA-87 key in the form
+        // `seed` of the PKCS#8 DER, with the seed `00 01 .. 1f`.
+        let [ml_dsa_44, ml_dsa_65, ml_dsa_87] = [0x11, 0x12, 0x13].map(|set| {
+            let mut der = vec![
+                0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+                0x03, 0x04, 0x03, set, 0x04, 0x22, 0x80, 0x20,
+            ];
+            der.extend(0..32u8);
+            SpkiSigner::from_secret_key(&der).unwrap()
+        });
+        let text: String = [
+            &p256, &p384, &ed25519, &rsa, &ml_dsa_44, &ml_dsa_65, &ml_dsa_87,
+        ]
+        .iter()
+        .map(|signer| pem_block("PUBLIC KEY", &signer.public_key_der()))
+        .collect();
         let verifier = SpkiVerifier::from_pem(&text).unwrap();
         for (signer, algorithm) in [
             (&p256, "p256"),
             (&p384, "p384"),
             (&ed25519, "ed25519"),
             (&rsa, "rsa"),
+            (&ml_dsa_44, "ml-dsa-44"),
+            (&ml_dsa_65, "ml-dsa-65"),
+            (&ml_dsa_87, "ml-dsa-87"),
         ] {
             let signature = block_on(signer.sign(b"data")).unwrap();
             let outcome = outcome(&verifier, b"data", &signature);

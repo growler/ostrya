@@ -12,8 +12,8 @@ use x509_cert::Certificate;
 use x509_cert::crl::CertificateList;
 
 use super::{
-    Public, Secret, SpkiSigner, SpkiVerifier, TrustedKey, decode_public_key_info, labeled_blocks,
-    refuse,
+    Public, Secret, SpkiSigner, SpkiVerifier, TrustedKey, canonical_info_der,
+    decode_public_key_info, labeled_blocks, refuse,
 };
 use crate::{
     Error, MAX_X509_CERTIFICATE, MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CRL, MAX_X509_CRLS, Result,
@@ -132,6 +132,8 @@ impl SpkiSigner {
     ///
     /// - The key of the signer is an Ed25519 key. The message is
     ///   `spki certificate: an Ed25519 key takes no X.509 signer`.
+    /// - The key of the signer is an ML-DSA key. The message is
+    ///   `spki certificate: an ML-DSA key takes no X.509 signer`.
     /// - [`SpkiVerifier::from_certificates`] refuses an item for its form.
     /// - `certificates` holds no certificate. The message is
     ///   `spki certificate: the list of certificates is empty`.
@@ -153,6 +155,11 @@ impl SpkiSigner {
             Secret::Ed25519(_) => {
                 return Err(Error::Signature(
                     "spki certificate: an Ed25519 key takes no X.509 signer".into(),
+                ));
+            }
+            Secret::MlDsa(_) => {
+                return Err(Error::Signature(
+                    "spki certificate: an ML-DSA key takes no X.509 signer".into(),
                 ));
             }
         };
@@ -274,13 +281,13 @@ impl X509Chain {
                     .tbs_certificate()
                     .subject_public_key_info()
                     .owned_to_ref();
-                let key = decode_public_key_info(info).map_err(|refusal| {
+                let key = canonical_info_der(info).map_err(|refusal| {
                     refusal.into_error(
                         &format!("{subject}, line {line}"),
                         "the certificate holds no valid public key",
                     )
                 })?;
-                leaf_key = Some(key.canonical_der());
+                leaf_key = Some(key);
             }
             certificates.push(der);
         }
@@ -468,6 +475,16 @@ impl X509ChainSigner {
     /// Returns the chains and the CRLs of this signer.
     pub fn attachments(&self) -> &X509Attachments {
         &self.attachments
+    }
+
+    /// Returns the [`SpkiSigner`] of this signer, which signs each
+    /// signature.
+    ///
+    /// The signer holds the key that [`SpkiSigner::with_x509`] took.
+    /// [`SpkiVerifier::from_signers`] makes a verifier from it, with no
+    /// decode of the key DER.
+    pub fn signer(&self) -> &SpkiSigner {
+        &self.signer
     }
 }
 
@@ -1021,6 +1038,22 @@ mod tests {
         assert_eq!(
             message(signer.with_certificates([&certificate])),
             "spki certificate: an Ed25519 key takes no X.509 signer"
+        );
+    }
+
+    #[test]
+    fn an_ml_dsa_key_takes_no_x509_signer() {
+        // The PKCS#8 DER of an ML-DSA-44 key in the form `seed`, with the
+        // seed `00 01 .. 1f`.
+        let mut der = vec![
+            0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+            0x03, 0x04, 0x03, 0x11, 0x04, 0x22, 0x80, 0x20,
+        ];
+        der.extend(0..32u8);
+        let signer = SpkiSigner::from_secret_key(&der).unwrap();
+        assert_eq!(
+            message(signer.with_certificates(Vec::<Vec<u8>>::new())),
+            "spki certificate: an ML-DSA key takes no X.509 signer"
         );
     }
 

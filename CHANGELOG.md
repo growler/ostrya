@@ -63,12 +63,27 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `GN`, where 0.18.0 wrote `GIVENNAME`. They also name some PKCS#9
   attributes, under 1.2.840.113549.1.9, that 0.18.0 wrote as a dotted OID
   with a hex value.
+- The spki engine signs and verifies with ML-DSA-44, ML-DSA-65, and
+  ML-DSA-87 of FIPS 204: pure ML-DSA over the data, with an empty context.
+  Each signature is hedged with random bytes of the operating system, so two
+  signatures of one key and one data differ. A secret key is a PKCS#8 key in
+  the form `seed` or `both` of RFC 9881. `SignatureInfo::pubkey_algorithm`
+  names the key types `ml-dsa-44`, `ml-dsa-65`, and `ml-dsa-87`.
+- `SpkiSigner::with_certificates` refuses an ML-DSA key with the message
+  `spki certificate: an ML-DSA key takes no X.509 signer`.
+- `SpkiVerifier::from_signers` of `ostrya-sign` makes a verifier that trusts
+  the public keys of spki signers, with no decode of a key DER.
+  `X509ChainSigner::signer` gives the `SpkiSigner` of an X.509 chain signer.
+  `SigningKey::spki` and `SigningKey::spki_x509` of `ostrya` make their
+  verifiers with `from_signers`.
 
 ### CLI
 
 - `ostrya-config(1)` drops the warning about the time of an RSA signature
   at `secret-key-file`. The spki engine takes `rsa` 0.10.0, which fixes
   RUSTSEC-2023-0071.
+- `ostrya` signs and verifies with ML-DSA keys of the spki engine. The help
+  text and `ostrya-config(1)` name them.
 
 ## [0.18.0] - 2026-12-03
 

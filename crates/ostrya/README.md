@@ -78,8 +78,9 @@ API documentation: <https://docs.rs/ostrya>
 - `smol` (default): the `smol` backend of `ostrya-rt`.
 - `tokio`: the `tokio` backend of `ostrya-rt`.
 - `sign-spki`: the `spki` module, the spki signing engine with each of its
-  key types: ECDSA P-256, ECDSA P-384, Ed25519, and RSA. It turns on the
-  feature `spki` of `ostrya-sign`.
+  key types: ECDSA P-256, ECDSA P-384, Ed25519, RSA, and ML-DSA-44,
+  ML-DSA-65, and ML-DSA-87. It turns on the feature `spki` of
+  `ostrya-sign`.
 - `verify-gpg`: the `gpg` module: the GPG verifier of `ostrya-sign` with
   the trait `FromOstreeKeyrings`, which reads the keyrings of a remote and
   the `gpgkeys.gpg` keyring of a repository through a repository handle,

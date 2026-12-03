@@ -15,8 +15,8 @@ default = ["smol"]
 smol = ["ostrya-rt?/smol"]
 tokio = ["ostrya-rt?/tokio"]
 # The spki engine with each of its key types: ECDSA P-256, ECDSA P-384,
-# Ed25519, and RSA.
-spki = ["dep:p256", "dep:p384", "ed25519-dalek/pkcs8", "dep:rsa", "dep:der", "dep:spki", "dep:pkcs8", "dep:pem-rfc7468", "dep:sha2"]
+# Ed25519, RSA, and ML-DSA.
+spki = ["dep:p256", "dep:p384", "ed25519-dalek/pkcs8", "dep:rsa", "dep:ml-dsa", "dep:der", "dep:spki", "dep:pkcs8", "dep:pem-rfc7468", "dep:sha2"]
 # The GPG verifier and the keyring functions, over rPGP. The feature holds
 # no runtime.
 gpg = ["dep:pgp"]
@@ -66,6 +66,16 @@ rsa = { version = "0.10.0", default-features = false, features = [
     "encoding",
     "pkcs1v15",
     "getrandom",
+], optional = true }
+# ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204. `getrandom` supplies the
+# random source of the hedged signature, `pkcs8` the decode and the encode of
+# a SubjectPublicKeyInfo, `alloc` keeps the matrices of a key on the heap, and
+# `zeroize` wipes the expanded key when it drops.
+ml-dsa = { version = "0.1.2", default-features = false, features = [
+    "alloc",
+    "getrandom",
+    "pkcs8",
+    "zeroize",
 ], optional = true }
 x509-cert = { version = "0.3.1", default-features = false, optional = true }
 # webpki builds the certification paths of the X.509 chains. The engine gives

@@ -35,6 +35,8 @@ const ED25519_SECRET_LEN: usize = 64;
 /// The search for a signature of this key verifies each signature with the
 /// verifier and makes no byte comparison. A GPG signature holds the time of
 /// signing, so two GPG signatures from one key over one commit have different
+/// bytes. The spki engine hedges an ML-DSA signature with random bytes, so
+/// two ML-DSA signatures from one key over one commit also have different
 /// bytes.
 ///
 /// The search reads the signatures under the detached-metadata key of the
@@ -127,6 +129,8 @@ impl SigningKey {
     ///
     /// The verifier is a [`SpkiVerifier`](crate::spki::SpkiVerifier) that
     /// trusts the public key of `signer` alone.
+    /// [`SpkiVerifier::from_signers`](crate::spki::SpkiVerifier::from_signers)
+    /// makes it from the public key that `signer` holds.
     ///
     /// The key signs on the blocking pool, because the spki signer does its
     /// work in the call to [`Signer::sign`]. An RSA signature with a
@@ -135,21 +139,23 @@ impl SigningKey {
     ///
     /// # Errors
     ///
-    /// - [`Error::Signature`] if the verifier does not accept the DER public
-    ///   key of `signer`. The message is
-    ///   `spki public key: expected SubjectPublicKeyInfo DER`.
+    /// The function gives no error.
     #[cfg(feature = "sign-spki")]
     pub fn spki(signer: crate::spki::SpkiSigner) -> Result<SigningKey> {
-        let der = signer.public_key_der();
-        SigningKey::unblocked(Arc::new(signer), der)
+        let verifier = crate::spki::SpkiVerifier::from_signers([&signer]);
+        Ok(SigningKey::unblocked(Arc::new(signer), verifier))
     }
 
     /// Creates a signing key from an spki signer that carries X.509
     /// certificate chains and CRLs.
     ///
     /// The verifier is a [`SpkiVerifier`](crate::spki::SpkiVerifier) that
-    /// trusts the public key of `signer` alone. The key signs on the blocking
-    /// pool, as the key of [`spki`](Self::spki) does. The signer that
+    /// trusts the public key of `signer` alone.
+    /// [`SpkiVerifier::from_signers`](crate::spki::SpkiVerifier::from_signers)
+    /// makes it from the public key that the
+    /// [`SpkiSigner`](crate::spki::SpkiSigner) of `signer` holds. The key
+    /// signs on the blocking pool, as the key of [`spki`](Self::spki) does.
+    /// The signer that
     /// [`signer`](Self::signer) returns gives the chains and the CRLs of
     /// `signer` through [`Signer::x509_attachments`]. The writers that the
     /// docs of the `sign` module list append them after each signature of
@@ -157,23 +163,21 @@ impl SigningKey {
     ///
     /// # Errors
     ///
-    /// The errors of [`spki`](Self::spki).
+    /// The function gives no error.
     #[cfg(all(feature = "sign-spki", feature = "sign-x509"))]
     pub fn spki_x509(signer: crate::spki::X509ChainSigner) -> Result<SigningKey> {
-        let der = signer.public_key_der();
-        SigningKey::unblocked(Arc::new(signer), der)
+        let verifier = crate::spki::SpkiVerifier::from_signers([signer.signer()]);
+        Ok(SigningKey::unblocked(Arc::new(signer), verifier))
     }
 
     /// Returns the signing key of the spki signer `signer`, which signs on
-    /// the blocking pool, with a verifier that trusts the public key `der`
-    /// alone.
+    /// the blocking pool, with the verifier `verifier`.
     #[cfg(feature = "sign-spki")]
-    fn unblocked(signer: Arc<dyn Signer>, der: Vec<u8>) -> Result<SigningKey> {
-        let verifier = crate::spki::SpkiVerifier::new([der], Vec::<Vec<u8>>::new())?;
-        Ok(SigningKey {
+    fn unblocked(signer: Arc<dyn Signer>, verifier: crate::spki::SpkiVerifier) -> SigningKey {
+        SigningKey {
             signer: Box::new(Unblocked { inner: signer }),
             verifier: Arc::new(verifier),
-        })
+        }
     }
 
     /// Creates a signing key from the one secret key that a GPG signer

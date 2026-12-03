@@ -490,9 +490,9 @@ directory holds these files:
   root signs, ECDSA P-256, with `pathLenConstraint` 0.
 - `leaf-<type>.pem`, `leaf-<type>.key.pem`, and `leaf-<type>.pub.pem` -- a
   leaf that the intermediate signs, its PKCS#8 `PRIVATE KEY`, and its
-  `PUBLIC KEY`, for each key type of the spki engine: `p256`, `p384`,
-  `ed25519`, and `rsa` (2048 bits). Each leaf has the EKU codeSigning, the
-  `keyUsage` digitalSignature, and the URI SAN
+  `PUBLIC KEY`, for the P-256, P-384, Ed25519, and RSA key types of the
+  spki engine: `p256`, `p384`, `ed25519`, and `rsa` (2048 bits). Each leaf
+  has the EKU codeSigning, the `keyUsage` digitalSignature, and the URI SAN
   `https://example.org/leaf-<type>`.
 - `chain-<type>.pem` -- the chain of the leaf: the leaf, then the
   intermediate.
@@ -625,7 +625,8 @@ test:
 - `OSTRYA_REQUIRE_OSTREE_SPKI` -- the spki engine of the `ostree` tool,
   which `ostree --version` shows as `openssl` and `sign-spki`. The spki
   cross-checks include the verify by the tool of a commit, a summary, and a
-  static delta that the port signs with each key type.
+  static delta that the port signs with a P-256, a P-384, an Ed25519, and an
+  RSA key.
 - `OSTRYA_REQUIRE_GNUPG` -- `gpg` and `gpgv`, for each GPG test.
 - `OSTRYA_REQUIRE_MULTIGROUP` -- a second group of the process, for the
   ownership tests of `pull-local`. These tests are the only coverage of the

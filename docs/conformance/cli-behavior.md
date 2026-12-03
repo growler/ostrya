@@ -7455,6 +7455,50 @@ The tool reads these PKCS#8 forms of the secret key:
 
 `cli-surface.md`, "P2", `sign`, records the port side.
 
+#### spki ML-DSA keys
+
+The `ostree` 2026.1 build with OpenSSL on the NixOS development host signs
+and verifies with ML-DSA keys of the spki engine. Observed on 2026-12-03.
+OpenSSL 3.6.5 makes the keys from the seed `00 01 .. 1f`. Each probe signs
+the commit of a new `archive` repository with `sign -s spki
+--keys-file=<path>` and a PEM `PRIVATE KEY` file of an ML-DSA-44 key, and
+verifies it with `sign --verify -s spki --keys-file=<path>` and the PEM
+`PUBLIC KEY` file of the key:
+
+- The signature is 2420 bytes, under the key `ostree.sign.spki`. It is pure
+  ML-DSA over the bytes of the commit object, with an empty context. Two
+  runs with one key and one commit write two different signatures, and the
+  key verifies each of them. So the tool hedges the signature with random
+  bytes.
+- The verify writes `spki: Signature verified successfully with key
+  '<hex>'` at exit 0, where `<hex>` is the SubjectPublicKeyInfo DER of the
+  key. The base64 of the PKCS#8 DER as a positional key of `sign` signs at
+  exit 0.
+- The PEM `PUBLIC KEY` file of an ML-DSA-65 key does not verify the
+  signature. The verify writes `error: spki: Signature couldn't be verified
+  with: key '<hex>'` at exit 1.
+- A PEM `PUBLIC KEY` file whose SubjectPublicKeyInfo has `NULL` parameters
+  refuses the verify with `error: openssl: Failed to initialize spki key`.
+
+The tool reads these forms of the `privateKey` field of the PKCS#8 key. Each
+key below that signs gives a signature that the public key of the seed
+verifies:
+
+- The forms of RFC 9881: `seed`, the seed with the tag `[0]`; `both`, a
+  `SEQUENCE` of the seed and the expanded key; and `expandedKey`, an `OCTET
+  STRING` of the expanded key alone. Each signs at exit 0.
+- Three forms that RFC 9881 does not define sign at exit 0: an `OCTET
+  STRING` of the expanded key and the public key, the raw 32-byte seed with
+  no tag, and the raw expanded key with no tag.
+- A key of the form `both` whose expanded key has one changed byte refuses
+  the run at exit 1 with `error: Not able to sign the cobject: openssl:
+  Failed to initialize spki key`, and writes no signature.
+- A key with the `version` 1 (version 2) and the public key of the seed in
+  its `[1]` field signs at exit 0. A key with the `version` 1 and the
+  public key of another key also signs at exit 0, with the seed.
+
+`cli-surface.md`, "P2", `sign`, records the port side.
+
 #### spki key store and verify report
 
 The `ostree` 2026.1 build with OpenSSL on the NixOS development host reads the

@@ -47,12 +47,13 @@ API documentation: <https://docs.rs/ostrya-sign>
 - `smol` (default): with `gpg-sign`, `GpgSigner` runs `gpg` on `smol`.
 - `tokio`: with `gpg-sign`, `GpgSigner` runs `gpg` on `tokio`.
 - `spki`: the spki engine with each of its key types: ECDSA P-256, ECDSA
-  P-384 with SHA-256, pure Ed25519 of RFC 8032, and RSA PKCS#1 v1.5 with
-  SHA-256. The engine is `SpkiSigner` and `SpkiVerifier`,
-  `spki_public_keys`, which reads the keys of a public key file,
-  `spki_secret_keys`, which reads the signers of a PEM secret key file,
-  and `spki_secret_key_lines`, which reads the signers of a file of base64
-  key lines. The ed25519 engine needs no feature.
+  P-384 with SHA-256, pure Ed25519 of RFC 8032, RSA PKCS#1 v1.5 with
+  SHA-256, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204, hedged
+  with random bytes of the operating system. The engine is `SpkiSigner`
+  and `SpkiVerifier`, `spki_public_keys`, which reads the keys of a
+  public key file, `spki_secret_keys`, which reads the signers of a PEM
+  secret key file, and `spki_secret_key_lines`, which reads the signers
+  of a file of base64 key lines. The ed25519 engine needs no feature.
 - `gpg`: `GpgVerifier`, which verifies GPG signatures in the process
   with rPGP, and the keyring functions `gpg_keyring_keys`,
   `gpg_offered_keys`, and `gpg_merge_keyring`, with `GpgKey`,

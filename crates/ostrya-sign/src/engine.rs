@@ -42,7 +42,9 @@ pub trait Signer: Send + Sync {
     ///
     /// The dummy and ed25519 engines never return an error. The spki engine
     /// returns an error for an RSA key if the check of the private-key
-    /// operation fails. The `GpgSigner` type states its failure conditions.
+    /// operation fails, and for an ML-DSA key if the random source of the
+    /// operating system fails. The `GpgSigner` type states its failure
+    /// conditions.
     ///
     /// [`Error::Signature`]: crate::Error::Signature
     fn sign<'a>(&'a self, data: &'a [u8]) -> SignFuture<'a>;
@@ -477,8 +479,8 @@ pub struct SignatureInfo {
     /// The name of the public-key algorithm, if the engine gives one.
     ///
     /// The GPG engine gives the algorithm of the key. The spki engine gives
-    /// the key type, `p256`, `p384`, `ed25519`, or `rsa`, for a valid
-    /// signature alone.
+    /// the key type, `p256`, `p384`, `ed25519`, `rsa`, `ml-dsa-44`,
+    /// `ml-dsa-65`, or `ml-dsa-87`, for a valid signature alone.
     pub pubkey_algorithm: Option<String>,
     /// The name of the digest algorithm, if the engine gives one (GPG).
     pub hash_algorithm: Option<String>,

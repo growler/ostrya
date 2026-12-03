@@ -155,8 +155,8 @@ operating system:
   `getrandom` 0.2.17 through `pgp` alone, under the feature `gpg`, and that
   version links `bcrypt` and `advapi32` with `#[link]` attributes. With
   the feature `spki`, `ostrya-sign` reaches `getrandom` 0.4.3 through
-  `crypto-bigint` and `crypto-common`, which `p256`, `p384`, and `rsa`
-  take. `getrandom` 0.4.3 links `advapi32` with `#[link]` only on a target
+  `crypto-bigint` and `crypto-common`, which `p256`, `p384`, `rsa`, and
+  `ml-dsa` take. `getrandom` 0.4.3 links `advapi32` with `#[link]` only on a target
   of the vendor `win7` or under the cfg
   `getrandom_backend = "windows_legacy"`.
 
@@ -454,7 +454,7 @@ term below is measured on the resolved dependency graph.
   `crypto-bigint` under `ostrya-sign` also takes it. `sign-spki` reaches
   `pkcs8` 0.11.0, `der` 0.8.3, `spki` 0.8.1, `const-oid` 0.10.3,
   `pem-rfc7468` 1.0.0, and `rand_core` 0.10.1 through `ostrya-sign`, `p256`,
-  `p384`, `rsa`, and `ed25519`. `verify-gpg` reaches `pkcs8` 0.10.2 through
+  `p384`, `rsa`, `ed25519`, and `ml-dsa`. `verify-gpg` reaches `pkcs8` 0.10.2 through
   `pgp` alone.
 - The graph holds 45 packages under 45 distinct names on the host target,
   measured with `cargo tree -p pkcs8@0.11.0 -e normal,build`, which reads
@@ -586,13 +586,13 @@ dependency graph.
   1.0.0, and `syn` 3.0.3, and no feature set in this workspace turns it
   on. The graph holds the PBES2 path of `pkcs5` 0.8.1, because
   `ostrya-fetch` turns on the feature `encryption` of `pkcs8` 0.11.0.
-- A build of `ostrya-sign` with `spki` alone holds 60 packages under 60
+- A build of `ostrya-sign` with `spki` alone holds 65 packages under 65
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
   -e normal,build`. The count includes `ostrya-sign` and its other
-  dependencies. With `--target all` it holds 62. The feature `spki` turns
+  dependencies. With `--target all` it holds 67. The feature `spki` turns
   on each key type of the spki engine, so the graph also holds `p256`,
-  `p384`, and the feature `pkcs8` of `ed25519-dalek`. Against a build with
+  `p384`, `ml-dsa`, and the feature `pkcs8` of `ed25519-dalek`. Against a build with
   the other key types, `rsa` adds 3 packages: `rsa` 0.10.0, `pkcs1` 0.8.0,
   and `crypto-primes` 0.7.2.
 - No package in the graph declares a `links` key, and no package name in it
@@ -743,15 +743,15 @@ Each term below is measured on the resolved dependency graph.
   `alloc` and `pkcs8`. The feature `zeroize` of `ed25519` is off, so
   `ed25519::KeypairBytes` does not wipe its seed, and the engine does not
   use it.
-- A build of `ostrya-sign` with `spki` alone holds 60 packages under 60
+- A build of `ostrya-sign` with `spki` alone holds 65 packages under 65
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
   -e normal,build`. The count includes `ostrya-sign`, `ostrya-core`, and
-  `ostrya-gvariant`. With `--target all` it holds 62, adding `fiat-crypto`
+  `ostrya-gvariant`. With `--target all` it holds 67, adding `fiat-crypto`
   0.3.0 and `r-efi` 6.0.0. Against a build of `ostrya-sign` with no
-  feature, the build adds 30 packages. The feature `pkcs8` of
-  `ed25519-dalek` adds no package to the build: `p256`, `p384`, and `rsa`
-  already reach `pkcs8`, `der`, `spki`, and `pem-rfc7468`.
+  feature, the build adds 35 packages. The feature `pkcs8` of
+  `ed25519-dalek` adds no package to the build: `p256`, `p384`, `rsa`, and
+  `ml-dsa` already reach `pkcs8`, `der`, `spki`, and `pem-rfc7468`.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
 - Seven packages carry a build script: `curve25519-dalek`, `getrandom`,
@@ -760,8 +760,8 @@ Each term below is measured on the resolved dependency graph.
   `curve25519-dalek` 4.1.3 stays through `pgp`. The other six were in
   `Cargo.lock` before the move.
 - Every license in the graph is permissive by the rule in "Requirement:
-  permissive licenses only". With `--target all`, 25 packages state
-  `Apache-2.0 OR MIT`, 23 state `MIT OR Apache-2.0`, `curve25519-dalek`,
+  permissive licenses only". With `--target all`, 28 packages state
+  `Apache-2.0 OR MIT`, 25 state `MIT OR Apache-2.0`, `curve25519-dalek`,
   `ed25519-dalek`, and `subtle` state `BSD-3-Clause`,
   `curve25519-dalek-derive`, `ff`, and `group` state the legacy
   `MIT/Apache-2.0` form the CI license guard normalizes, the three
@@ -784,6 +784,110 @@ Each term below is measured on the resolved dependency graph.
   `ed25519-dalek` 2.2.0, `ed25519` 2.2.3, `curve25519-dalek` 4.1.3, and
   `signature` 2.2.0 stay through `pgp`. The entry of `ostrya-sign` names
   `ed25519-dalek 3.0.0`. The entry `ed25519` 3.0.0 lists `pkcs8`.
+
+### Authorized: the `ml-dsa` crate
+
+`ml-dsa` 0.1.2 is authorized for `crates/ostrya-sign` alone, as an optional
+dependency behind the feature `spki`. It supplies ML-DSA-44, ML-DSA-65, and
+ML-DSA-87 (FIPS 204) to the spki engine in
+`crates/ostrya-sign/src/spki/ml_dsa.rs`: the key from a seed
+(`SigningKey::from_seed`), hedged signing with an empty context, the decode
+and the encode of the SubjectPublicKeyInfo, the decode of a signature, and
+verification with an empty context. The engine reads the PKCS#8 secret key
+itself. Each term below is measured on the resolved dependency graph.
+
+- License `Apache-2.0 OR MIT`.
+- `default-features = false` is mandatory, with the features `alloc`,
+  `getrandom`, `pkcs8`, and `zeroize`:
+  - `pkcs8` supplies the decode of a SubjectPublicKeyInfo, with the check
+    of the OID, the absent parameters, the unused bits, and the length, and
+    the OIDs of the three sets.
+  - `alloc` supplies the encode of the SubjectPublicKeyInfo
+    (`EncodePublicKey`), and keeps the matrices of a key on the heap.
+  - `getrandom` turns on `rand_core`, which supplies
+    `ExpandedSigningKey::sign_randomized`. It also turns on the feature
+    `getrandom` of `crypto-common`, which supplies the random source of the
+    operating system as `ml_dsa::common::getrandom::SysRng`.
+  - `zeroize` wipes the seed of a `SigningKey` and the secret parts of its
+    expanded key when they drop. The public matrix `A_hat` is not wiped.
+- The default feature set is `alloc`, `getrandom`, and `pkcs8`. The set
+  above adds `zeroize`. Without `rand_core`, the crate signs deterministic
+  alone: the `Signer` of `SigningKey` and of `ExpandedSigningKey` signs
+  with no randomness.
+- The resolved features are `alloc`, `getrandom`, `pkcs8`, `rand_core`, and
+  `zeroize`. In a build of `ostrya-sign` with `spki` alone, the crate also
+  turns on the feature `db` of `const-oid` and the features `ctutils` and
+  `extra-sizes` of `hybrid-array`.
+- `SigningKey` has no randomized signer. The engine signs with the
+  expanded key of the `SigningKey`, which the doc-hidden method
+  `SigningKey::expanded_key` gives. One key generation then gives the seed,
+  the expanded key, and the public key. A release of the crate can change
+  or remove the method, and `Cargo.lock` holds the crate at 0.1.2.
+- The check of the PKCS#8 form `both` compares the stored expanded key with
+  the encoding of `ExpandedSigningKey::to_expanded`, which is deprecated.
+  The engine calls it at one site. It never calls
+  `ExpandedSigningKey::from_expanded`, which is deprecated too and can
+  panic on a malformed key.
+- The PKCS#8 decoder of the crate reads the form `seed [0]` alone, and
+  copies the seed into a buffer that it does not wipe. The engine does not
+  use it.
+- The graph holds 54 packages under 54 distinct names on the host target,
+  measured with `cargo tree -p ml-dsa -e normal,build`, which reads the
+  features the workspace resolves. With `--target all` it holds 55, adding
+  `r-efi` 6.0.0. `cargo metadata --format-version 1 --all-features`
+  counts the same 55 for the closure. The graph holds the PBES2 path of
+  `pkcs5` 0.8.1, because `ostrya-fetch` turns on the feature `encryption`
+  of `pkcs8` 0.11.0.
+- A build of `ostrya-sign` with `spki` alone holds 65 packages under 65
+  distinct names on the host target, measured with
+  `cargo tree -p ostrya-sign --no-default-features --features spki
+  -e normal,build`. With `--target all` it holds 67. Against the same
+  build without the crate, `ml-dsa` adds 5 packages: `ml-dsa` 0.1.2,
+  `module-lattice` 0.2.4, `shake` 0.1.0, `keccak` 0.2.2, and
+  `sponge-cursor` 0.1.0. A build with `x509` and `spki` gets the same 5
+  and holds 71 packages, 73 with `--target all`.
+- No package in the graph declares a `links` key, and no package name in it
+  ends in `-sys`.
+- Six packages carry a build script: `getrandom`, `libc`, `libm`,
+  `num-traits`, `proc-macro2`, and `quote`. All six were in `Cargo.lock`
+  before the crate.
+- Every license in the graph is permissive by the rule in "Requirement:
+  permissive licenses only". On the host target, 30 packages state
+  `MIT OR Apache-2.0`, 20 state `Apache-2.0 OR MIT`, `flagset` states
+  `Apache-2.0`, `libm` states `MIT`, `subtle` states `BSD-3-Clause`, and
+  `unicode-ident` states `(MIT OR Apache-2.0) AND Unicode-3.0`. With
+  `--target all`, `r-efi` states `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
+  `ml-dsa`, `module-lattice`, and `keccak` state `Apache-2.0 OR MIT`, and
+  `shake` and `sponge-cursor` state `MIT OR Apache-2.0`.
+- The highest minimum supported Rust version in the graph is 1.89, stated
+  by `aes` 0.9.4 on the PBES2 path. `ml-dsa`, `module-lattice`, and
+  `ctutils` state 1.87, and `shake`, `keccak`, and `sponge-cursor` state
+  1.85. In the build of `ostrya-sign` with `spki` alone, the highest apart
+  from the workspace crates is 1.88, stated by `sha2` 0.11.3. The workspace
+  pins 1.97.1, so the requirement holds.
+- `ml-dsa` sets `unsafe_code = "forbid"` in its manifest. `module-lattice`
+  sets `unsafe_code = "deny"` and holds no `unsafe` code. `shake` sets
+  `#![forbid(unsafe_code)]`. `keccak` holds 10 `unsafe` sites for its
+  backends, and `sponge-cursor` holds 5.
+- RUSTSEC-2025-0144 (a timing side channel in the signing) applies to the
+  versions before 0.1.0-rc.3, CVE-2026-24850 (repeated hint indices in the
+  verification) to the versions before 0.1.0-rc.4, and GHSA-h37v-hp6w-2pp8
+  (`use_hint` with a zero `r0`) to the versions before 0.1.0-rc.5. Version
+  0.1.2 is not affected.
+- Five packages enter `Cargo.lock` with it: `ml-dsa` 0.1.2,
+  `module-lattice` 0.2.4, `shake` 0.1.0, `keccak` 0.2.2, and
+  `sponge-cursor` 0.1.0. `keccak` 0.1.6 stays through `sha3` under `pgp`,
+  so `keccak` is in the lock file at two versions, and the entry of `sha3`
+  names `keccak 0.1.6`. The entry of `hybrid-array` gains `ctutils`. The
+  lock file also gains the entry `ml-dsa` in the dependency list of
+  `ostrya-sign`.
+- The crate is in the binary of `ostrya-cli`, which turns on the feature
+  `spki` in its default set. The ML-DSA support costs 286,976 bytes of the
+  stripped `target/release/ostrya`, the binary
+  `cargo build --release -p ostrya-cli` writes with its default feature
+  set. Two trees under one toolchain are compared: the tree without the
+  ML-DSA support measures 27,925,152 bytes, and the tree with it
+  28,212,128.
 
 ### Authorized: the `getrandom` crate
 
@@ -920,7 +1024,8 @@ dependency graph.
   attribute of each RDN.
 - The crate turns on the features `alloc`, `derive`, `flagset`, and `oid`
   of `der` 0.8.3, the feature `alloc` of `spki` 0.8.1, and the feature
-  `db` of `const-oid` 0.10.3.
+  `db` of `const-oid` 0.10.3. `ml-dsa` under `ostrya-sign` also turns on
+  the feature `db` of `const-oid`.
 - The crate takes `der` 0.8, `spki` 0.8, and `const-oid` 0.10, the
   versions of the signing stack of `ostrya-sign`. `der` 0.7.10, `spki`
   0.7.3, and `const-oid` 0.9.6 stay in the graph through `pgp` alone.
@@ -984,10 +1089,10 @@ certificates with test-only structures that derive the `der` traits.
   `const-oid`. The derive of the test structures takes the feature
   `derive` of `der` from it, so the manifest of `ostrya-sign` names no
   other feature of `der`.
-- A build of `ostrya-sign` with `x509` and `spki` holds 66 packages under 66
+- A build of `ostrya-sign` with `x509` and `spki` holds 71 packages under 71
   distinct names on the host target, measured with `cargo tree -p
   ostrya-sign --no-default-features --features x509,spki -e normal,build`.
-  With `--target all` it holds 68. Against a build with `spki` alone, the
+  With `--target all` it holds 73. Against a build with `spki` alone, the
   build adds `x509-cert` 0.3.1, `der_derive` 0.8.0, and `flagset` 0.4.7, and
   the three packages of `rustls-webpki` that the record of that crate names.
   A build with `x509` alone also adds `der`, `spki`, and `const-oid`.
@@ -1059,8 +1164,8 @@ and `spki`. Each term below is measured on the resolved dependency graph.
 - A build of `ostrya-sign` with `x509` alone holds 39 packages under 39
   distinct names on the host target, measured with `cargo tree -p
   ostrya-sign --no-default-features --features x509 -e normal,build`. With
-  `--target all` it holds 40. A build with `x509` and `spki` holds 66
-  packages under 66 distinct names, and 68 with `--target all`. Against
+  `--target all` it holds 40. A build with `x509` and `spki` holds 71
+  packages under 71 distinct names, and 73 with `--target all`. Against
   these builds without the crate, `rustls-webpki`, `rustls-pki-types`, and
   `untrusted` enter.
 - No package in the graph of the build declares a `links` key, and no

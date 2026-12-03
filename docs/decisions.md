@@ -1848,14 +1848,16 @@ Rejected alternatives:
 
 ## The spki sign engine
 
-The spki engine is pure Rust. It has four key types: ECDSA on NIST P-256
+The spki engine is pure Rust. It has these key types: ECDSA on NIST P-256
 with SHA-256 over `p256`, ECDSA on NIST P-384 with SHA-256 over `p384`,
-pure Ed25519 over `ed25519-dalek`, and RSA PKCS#1 v1.5 with SHA-256 over
-`rsa` 0.10.0. The engine signs ECDSA with RFC 6979 nonces, so one key and
-one data give the same signature bytes. The `ostree` command builds this engine only with OpenSSL,
-and it signs ECDSA with a random nonce. The two forms verify the same way.
-Ed25519 (RFC 8032) and RSASSA-PKCS1-v1_5 (RFC 8017) are deterministic on
-both sides.
+pure Ed25519 over `ed25519-dalek`, RSA PKCS#1 v1.5 with SHA-256 over `rsa`
+0.10.0, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204 over `ml-dsa`
+0.1.2. The engine signs ECDSA with RFC 6979 nonces, so one ECDSA key and
+one data give the same signature bytes. The `ostree` command builds this
+engine only with OpenSSL, and it signs ECDSA with a random nonce. The two
+forms verify the same way. Ed25519 (RFC 8032) and RSASSA-PKCS1-v1_5 (RFC
+8017) are deterministic on both sides. ML-DSA is hedged on both sides, so
+two ML-DSA signatures of one key and one data differ.
 
 The `ostree` command signs ECDSA with SHA-256 on each curve, also on P-384.
 The default `Signer` and `Verifier` of `p384` hash the data with SHA-384, so
@@ -1974,6 +1976,101 @@ takes it. The engine refuses an `rsaEncryption` key
 whose parameters are not `NULL`. The `ostree` command verifies with a key
 with no parameters field, and with a key with an OID in the field.
 
+An ML-DSA key signs pure ML-DSA over the data itself, with an empty context,
+through `ExpandedSigningKey::sign_randomized` of `ml-dsa` and the random
+source of the operating system, `SysRng` of the crate. The engine signs with
+the expanded key that the `SigningKey` of the key holds. FIPS 204 makes the
+hedged variant the default, and the `ostree` command hedges its ML-DSA
+signatures too. The deterministic `Signer` of `ml-dsa` was rejected: it
+selects the variant that FIPS 204 makes optional, and the tool does not
+use it. The search of `SigningKey::has_signed` for a signature of its own
+key verifies each signature and makes no byte comparison, so it finds a
+hedged signature. A failure of the random source gives `spki: the ML-DSA
+signature failed: <reason>`.
+
+An ML-DSA secret key is a PKCS#8 key in the form `seed` or `both` of RFC
+9881. The engine expands the seed of the form `both` and compares the result
+with the stored expanded key, and refuses a key whose bytes differ. The
+`ostree` command refuses such a key too. The engine refuses the form
+`expandedKey`, the expanded key with no seed. The engine cannot check an
+expanded key with no seed against a seed, and
+`ExpandedSigningKey::from_expanded` of the crate can panic on bytes that are
+not a valid expanded key. The engine never calls `from_expanded`. It also
+refuses the forms of the key that RFC 9881 does not define, which the tool
+takes. `conformance/cli-surface.md`, `sign`, records the forms.
+
+The engine reads the `privateKey` field of an ML-DSA key itself. The
+`TryFrom<PrivateKeyInfoRef>` of `ml-dsa` reads the seed into a local copy
+that it does not wipe. The engine copies the 32-byte seed into storage that
+it wipes, and borrows the other bytes of the key DER.
+
+The engine makes the `SigningKey` of the seed one time, with
+`SigningKey::from_seed`, when it reads the key. One key generation gives the
+seed, the expanded key, `ExpandedSigningKey`, and the public key,
+`VerifyingKey`, and the `SigningKey` holds the three. With the feature
+`alloc`, `ml-dsa` keeps the seed, the expanded key, and the matrices of the
+public key on the heap. The expanded key holds the matrix of the key and is
+24 to 47 KiB, and a `SigningKey` is 64 bytes, so the engine does not box
+it. With the feature `zeroize`, `ml-dsa` wipes the seed and the secrets of
+the expanded key when the `SigningKey` drops. The engine encodes the public
+key from the `SigningKey`, and does not copy the key. In a release build on
+the development host, a key load of the form `seed` takes about 152 us for
+ML-DSA-44, 239 us for ML-DSA-65, and 368 us for ML-DSA-87, and the load
+uses at most 120, 164, and 212 KiB of stack.
+
+These alternatives were rejected:
+
+- A key of the expanded key and the public key alone, from
+  `ExpandedSigningKey::from_seed` and `ExpandedSigningKey::verifying_key`.
+  `ExpandedSigningKey::from_seed` makes a full `SigningKey` and drops its
+  public key, and `verifying_key` computes the public key again. A key load
+  takes about 34 to 37 % longer: 203 us for ML-DSA-44, 319 us for ML-DSA-65, and
+  503 us for ML-DSA-87. The load uses at most 180, 224, and 276 KiB of
+  stack, because the expanded key is on the stack before the engine boxes
+  it.
+- A key that keeps the seed alone and expands it for each signature. A
+  signature then takes 30 to 40 % longer.
+
+The `Signer` of `SigningKey` is the deterministic variant, and `SigningKey`
+has no randomized signer. So the engine signs with the expanded key that
+`SigningKey::expanded_key` gives. `ml-dsa` hides this item from its docs,
+and gives it no semver promise. The engine calls it at one site. A release
+of `ml-dsa` can change or remove the item, and the build then fails. The
+lock file pins `ml-dsa` 0.1.2, so a move to another release checks the item
+again.
+
+A key generation leaves copies of key values on the stack, and a move of a
+key value leaves copies too. `ml-dsa` does not wipe them, and the engine
+cannot prevent them.
+
+The compare of the form `both` encodes the expanded key of the `SigningKey`
+with `ExpandedSigningKey::to_expanded`, which the crate marks as deprecated,
+because the seed is the form of a key to keep. The engine calls it at one
+site, with `#[allow(deprecated)]`, and wipes the encoding when it drops.
+
+A signature blob carries no set. The signature lengths of the three sets
+differ: 2420 bytes for ML-DSA-44, 3309 bytes for ML-DSA-65, and 4627 bytes
+for ML-DSA-87. An ML-DSA key tries a blob only when the length of the blob
+is the signature length of its set. The first key of the set that tries a
+blob decodes it one time for the verify call, and the other keys of the set
+verify with this decoded signature. `Signature::try_from` of the crate
+checks the length, the hint, and the norm of `z`.
+
+The engine reads the canonical DER of an ML-DSA public key with no decode of
+the key, where it compares keys alone: a revoked key, the key of an X.509
+anchor or intermediate, the leaf key of a chain file, and the key of a
+certificate of a chain below the leaf. It checks the OID, the absent
+parameters, the unused bits, and the length of the key, and encodes the
+SubjectPublicKeyInfo again. Each byte string of the length of the set is
+the encoding of one public key, and the key encodes to the same bytes. So
+the DER is the DER of the decoded key, and the engine accepts and refuses
+the same keys. A decode of the key computes its matrix, and takes about 54
+to 160 us. For the same reason, `SpkiVerifier::from_signers` makes a
+verifier from the public keys that signers hold, with no decode.
+`SigningKey::spki` and `SigningKey::spki_x509` of `ostrya` make their
+verifiers with it. `X509ChainSigner::signer` gives the `SpkiSigner` of a
+chain signer.
+
 The engine tells the three secret key forms apart by their ASN.1 structure.
 After the version, a PKCS#8 `PrivateKeyInfo` holds an `AlgorithmIdentifier`,
 a PKCS#1 `RSAPrivateKey` holds an `INTEGER`, and a SEC1 `ECPrivateKey` holds
@@ -1981,7 +2078,8 @@ an `OCTET STRING`. A PKCS#1 key is RSA. The version of a PKCS#1 key is 0 or
 1, so a multi-prime PKCS#1 key gets the refusal of its primes.
 
 The engine has one feature, `spki` of `ostrya-sign`, with each key type:
-P-256, P-384, Ed25519, and RSA. `ostrya` forwards it as `sign-spki`. The
+P-256, P-384, Ed25519, RSA, and ML-DSA. `ostrya` forwards it as
+`sign-spki`. The
 code of the engine names `der`, `spki`, `pkcs8`, and `pem-rfc7468`, so it
 takes them as direct dependencies. A build of `ostrya-sign` with neither
 `spki` nor `gpg` has no ECDSA crate tree. One feature for each key type was
@@ -2004,7 +2102,8 @@ records the observed results.
 The revocation compare and the fingerprint use one rule. The port encodes the
 SubjectPublicKeyInfo DER of a key again from the decoded key, with an
 uncompressed EC point, with `id-Ed25519` and no parameters for an Ed25519
-key, or with `rsaEncryption` and `NULL` parameters for an RSA key. The DER of
+key, with `rsaEncryption` and `NULL` parameters for an RSA key, or with the
+OID of its set, no parameters, and the raw key for an ML-DSA key. The DER of
 an Ed25519 key holds the 32 bytes of the key as they were given: the port
 does not encode the point again, so a non-canonical encoding of a point is a
 key of its own. A trusted key whose DER is in the revoked set is not
@@ -2022,7 +2121,8 @@ fingerprint under the GPG engine alone.
 
 The OpenSSL build of the `ostree` command on the development host has the
 spki engine. The tests in `crates/ostrya/tests/sign_spki_fixtures.rs` compare
-the engine with this build in both directions for each key type: the port
+the engine with this build in both directions for the P-256, P-384,
+Ed25519, and RSA key types: the port
 verifies the signatures of the fixtures that the tool wrote, and the tool
 verifies a commit, a summary, and a static delta that the port signs. Without
 this build, the second direction skips. The test `spki_openssl_interop`
@@ -2103,7 +2203,8 @@ signs with SHA-256 on each curve. The digest algorithm is SHA-256 with
 
 Ed25519 is outside the trait. An Ed25519 key signs the data and not a hash,
 and Authenticode for UEFI does not use Ed25519. `with_certificates` refuses
-an Ed25519 signer.
+an Ed25519 signer. ML-DSA is outside the trait too: an ML-DSA key signs the
+data and not a hash. `with_certificates` refuses an ML-DSA signer.
 
 The port builds no CMS structure and no Authenticode structure, and it reads
 no PE file. The caller builds these structures with the values of the trait.

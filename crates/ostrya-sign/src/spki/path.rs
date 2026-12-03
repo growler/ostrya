@@ -34,8 +34,8 @@ use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName};
 
 use super::crl::{Crl, Kept, Known, Memo, Signer, cache_dir, select, sequence};
 use super::{
-    Prehash, Public, SPKI_METADATA_KEY, SignatureForms, SpkiVerifier, decode_public_key_info,
-    public_key,
+    Prehash, Public, SPKI_METADATA_KEY, SignatureForms, SpkiVerifier, canonical_info_der,
+    canonical_key_der, decode_public_key_info,
 };
 use crate::{
     Error, MAX_X509_CERTIFICATE, MAX_X509_CHAIN_CERTIFICATES, MAX_X509_CHAINS, Result,
@@ -322,14 +322,14 @@ impl X509Trust {
             if !seen.insert(der) {
                 continue;
             }
-            let (certificate, key) = certificate_and_key(der, &what)?;
+            let (certificate, key) = certificate_and_key_der(der, &what)?;
             let anchor = webpki::anchor_from_trusted_cert(&CertificateDer::from(der))
                 .map_err(|e| Error::Signature(format!("{what}: webpki refuses the anchor: {e}")))?
                 .to_owned();
             read.push(anchor);
             anchor_data.push(Anchor {
                 about: About::of(&certificate),
-                key: key.canonical_der(),
+                key,
             });
         }
         Ok(X509Trust {
@@ -368,11 +368,11 @@ impl X509Trust {
         for (index, der) in certificates.into_iter().enumerate() {
             let what = format!("x509 intermediate {}", index + 1);
             let der = der.as_ref();
-            let (certificate, key) = certificate_and_key(der, &what)?;
+            let (certificate, key) = certificate_and_key_der(der, &what)?;
             inner.intermediates.push(Intermediate {
                 der: CertificateDer::from(der.to_vec()),
                 about: About::of(&certificate),
-                key: key.canonical_der(),
+                key,
             });
         }
         Ok(X509Trust {
@@ -428,9 +428,7 @@ impl X509Trust {
     {
         let mut inner = Arc::unwrap_or_clone(self.inner);
         for key in keys {
-            inner
-                .revoked
-                .push(public_key(key.as_ref())?.canonical_der());
+            inner.revoked.push(canonical_key_der(key.as_ref())?);
         }
         Ok(X509Trust {
             inner: Arc::new(inner),
@@ -557,16 +555,16 @@ impl std::fmt::Debug for X509Trust {
     }
 }
 
-/// Decodes the certificate `der` and its key, and refuses the certificate
-/// as `what`.
-fn certificate_and_key(der: &[u8], what: &str) -> Result<(Certificate, Public)> {
+/// Decodes the certificate `der`, and returns it with the canonical
+/// SubjectPublicKeyInfo DER of its key. Refuses the certificate as `what`.
+fn certificate_and_key_der(der: &[u8], what: &str) -> Result<(Certificate, Vec<u8>)> {
     let certificate = Certificate::from_der(der)
         .map_err(|_| Error::Signature(format!("{what}: expected X.509 certificate DER")))?;
     let info = certificate
         .tbs_certificate()
         .subject_public_key_info()
         .owned_to_ref();
-    let key = decode_public_key_info(info)
+    let key = canonical_info_der(info)
         .map_err(|refusal| refusal.into_error(what, "the certificate holds no valid public key"))?;
     Ok((certificate, key))
 }
@@ -989,7 +987,7 @@ impl PathCheck {
             })?;
             let key = any_revoked
                 .then(|| {
-                    decode_public_key_info(
+                    canonical_info_der(
                         certificate
                             .tbs_certificate()
                             .subject_public_key_info()
@@ -997,8 +995,7 @@ impl PathCheck {
                     )
                     .ok()
                 })
-                .flatten()
-                .map(|key| key.canonical_der());
+                .flatten();
             if key.is_some_and(|key| is_revoked(&key)) {
                 return Err(Failure {
                     detail: format!(

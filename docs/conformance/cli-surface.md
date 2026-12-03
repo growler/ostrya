@@ -5350,7 +5350,7 @@ hold PEM `PUBLIC KEY` blocks, the form that the `ostree` 2026.1 build with
 OpenSSL on the NixOS development host reads. The key-file entries under
 `static-delta` above, the spki entries included, also hold for `sign --verify`.
 Under `spki`, a signing `--keys-file` holds PEM `PRIVATE KEY` blocks, each a
-PKCS#8 DER, and each block adds one signature. Twenty-six differences stand.
+PKCS#8 DER, and each block adds one signature. Twenty-eight differences stand.
 
 - the verdict report. The exit status agrees. The two reports part as
   follows:
@@ -5602,14 +5602,14 @@ PKCS#8 DER, and each block adds one signature. Twenty-six differences stand.
   on 2026-10-24 with the build above: the tool signs and verifies with each
   signature key type of OpenSSL 3.6.4, ECDSA on 85 named curves, SM2,
   Ed25519, Ed448, RSA, RSA-PSS, DSA, ML-DSA, and SLH-DSA. The port takes
-  ECDSA on the P-256 and the P-384 curves, Ed25519, and RSA with the key
-  type `rsaEncryption`. It
-  refuses another key at exit 1 before it signs or verifies, with `error:
+  ECDSA on the P-256 and the P-384 curves, Ed25519, RSA with the key type
+  `rsaEncryption`, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 with absent
+  parameters. It refuses another key at exit 1 before it signs or verifies, with `error:
   signature: spki public key: the key type <name> is not supported` or
   `error: signature: spki public key: the curve <name> is not supported`,
   and with `spki secret key` for a secret key. `<name>` is a name such as
   `RSASSA-PSS`, `Ed448`, or `P-521`, or the dotted OID. The `ostrya`
-  command carries the four key types. A key file and a key-store file give
+  command carries these key types. A key file and a key-store file give
   the reason after `error:
   signature: the key file '<path>', line <n>: `, also when the other blocks
   of the file are valid. A line of the `--keys-file` of `static-delta
@@ -5639,14 +5639,33 @@ PKCS#8 DER, and each block adds one signature. Twenty-six differences stand.
   SPKI that has an OID in the field. The port refuses such a key at exit 1
   before it verifies, with the reason `the rsaEncryption parameters are not
   NULL`. It refuses a PKCS#8 secret key with such parameters the same way;
-- an Ed25519 PKCS#8 secret key of version 2 whose public key is not the
-  public key of its seed. Observed on 2026-10-26 with the build above
-  (`cli-behavior.md`, "CLI output formats", `static-delta`, "spki Ed25519
-  keys"): the tool signs with the seed at exit 0, and the public key of the
-  seed verifies the signature. The port compares the 32 bytes of the two
-  keys, and refuses such a key at exit 1 before it signs, with the reason
-  `the public key of the PKCS#8 key is not the key of its secret key`, in
-  the forms of the entries above;
+- an Ed25519 or an ML-DSA PKCS#8 secret key of version 2 whose public key
+  is not the public key of its seed. Observed on 2026-10-26 with the build
+  above for Ed25519 (`cli-behavior.md`, "CLI output formats",
+  `static-delta`, "spki Ed25519 keys"), and on 2026-12-03 for ML-DSA-44
+  ("spki ML-DSA keys"): the tool signs with the seed at exit 0, and the
+  public key of the seed verifies the signature. The port compares the
+  bytes of the two keys, and refuses such a key at exit 1 before it signs,
+  with the reason `the public key of the PKCS#8 key is not the key of its
+  secret key`, in the forms of the entries above;
+- an ML-DSA PKCS#8 secret key in the form `expandedKey` of RFC 9881, the
+  expanded key with no seed. Observed on 2026-12-03 with the build above,
+  with an ML-DSA-44 key ("spki ML-DSA keys"): the tool signs at exit 0,
+  and the public key of the key verifies the signature. The port refuses
+  such a key at exit 1 before it signs, with the reason `the ML-DSA private
+  key holds no seed`, in the forms of the entries above;
+- an ML-DSA PKCS#8 secret key whose `privateKey` field holds a form that
+  RFC 9881 does not define: an `OCTET STRING` of the expanded key and the
+  public key, the raw 32-byte seed with no tag, or the raw expanded key
+  with no tag. Observed on 2026-12-03 with the build above, with an
+  ML-DSA-44 key ("spki ML-DSA keys"): the tool signs with each form at exit
+  0, and the public key of the key verifies the signature. The port refuses
+  such a key at exit 1 before it signs, with the reason `the ML-DSA private
+  key is not in a form of RFC 9881`, in the forms of the entries above. The
+  port gives this reason for content of 32 bytes or of the length of the
+  expanded key that is not one DER TLV (`format-reference.md`, "Signing
+  details", "spki"). Content of these lengths that is one DER TLV is in no
+  accepted form;
 - a PKCS#8 secret key with the `version` 1 (version 2) and no public key.
   Observed on 2026-10-26 with the build above, with an Ed25519 key ("spki
   Ed25519 keys"): the tool signs at exit 0, and the public key of the key

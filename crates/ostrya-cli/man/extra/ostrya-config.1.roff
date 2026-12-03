@@ -1360,7 +1360,7 @@ For \fB\%ed25519\fR and \fB\%spki\fR: a regular file of at most 1 MiB.
 A relative path is relative to the repository root, and a relative path with a \fB\%..\fR component is refused when ostrya reads the key group, in a command and in a program that uses the ostrya library.
 The read follows a symlink, and a FIFO, a device, or a socket at the path is refused.
 For \fB\%ed25519\fR, the file holds exactly one line that is not blank, the base64 of the 64\-byte seed and public key.
-For \fB\%spki\fR, the file holds PEM \fB\%PRIVATE KEY\fR blocks, each a PKCS#8 DER of a P\-256, a P\-384, an Ed25519, or an RSA key, as \fB\%ostrya sign \-\-keys\-file\fR takes them.
+For \fB\%spki\fR, the file holds PEM \fB\%PRIVATE KEY\fR blocks, each a PKCS#8 DER of a P\-256, a P\-384, an Ed25519, an RSA, or an ML\-DSA key, as \fB\%ostrya sign \-\-keys\-file\fR takes them.
 Each block gives one signing key, in the order of the file.
 An empty file, a file with no block, a block with another label, and a block that holds no valid PKCS#8 key are refused.
 .TP

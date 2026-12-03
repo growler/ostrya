@@ -303,7 +303,7 @@ _GATES_STEPS = r"""
     cargo test -p ostrya-sign --no-default-features --features spki --lib
     STEP
     step "The spki tests pass with the sign-spki feature alone" <<'STEP'
-    cargo test -p ostrya --no-default-features --features smol,sign-spki --test sign_spki --test sign_spki_p384 --test sign_spki_ed25519 --test sign_spki_rsa --test sign_spki_fixtures
+    cargo test -p ostrya --no-default-features --features smol,sign-spki --test sign_spki --test sign_spki_p384 --test sign_spki_ed25519 --test sign_spki_rsa --test sign_spki_ml_dsa --test sign_spki_fixtures
     STEP
     step "ostrya-sign with the X.509 feature alone compiles" <<'STEP'
     cargo clippy -p ostrya-sign --no-default-features --features x509 --all-targets -- -D warnings

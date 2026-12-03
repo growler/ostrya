@@ -12,6 +12,12 @@ first.
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
 
+## [0.19.0] - unreleased
+
+### Library
+
+### CLI
+
 ## [0.18.0] - 2026-12-03
 
 ### Library

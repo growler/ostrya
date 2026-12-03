@@ -1192,3 +1192,39 @@ until the maintainer asks for that step in words.
    It refuses an uncommitted tracked file, so it comes after the commit. Fix
    a failure with `git commit --amend`.
 10. Make a signed tag: `git tag -s -m 'ostrya <version>' v<version>`.
+
+## New release initialization
+
+A new release cycle starts after the release commit of the release before
+it. The cycle start sets the next version in the tree, so each change of the
+cycle builds and is packaged as the next version. All steps are local.
+
+1. Set the new version in `[workspace.package] version` and in the path
+   versions of `[workspace.dependencies]` in the root `Cargo.toml`.
+2. Run `cargo update --workspace`, so that `Cargo.lock` has the new version
+   of each member.
+3. Add an entry for the new version at the top of
+   `crates/ostrya-cli/debian/changelog` and of
+   `crates/ostrya-mountd/debian/changelog`. The first line is
+   `<source> (<version>) UNRELEASED; urgency=medium`, where `<source>` is
+   `ostrya` or `ostrya-mountd`. The one item is `New upstream release.` The
+   last line is the line of the maintainer with the date in the `date -R`
+   format.
+4. Add a section `## [<version>] - unreleased` at the top of the release
+   list of `CHANGELOG.md`, with an empty part `### Library` and an empty part
+   `### CLI`.
+5. Lock `build.les` and `test.les` again for amd64 and arm64:
+
+   ```sh
+   for les in build.les test.les; do
+     for arch in amd64 arm64; do debles lock "$les" --arch "$arch"; done
+   done
+   ```
+
+6. Commit as `chore(release): new release started`. The commit includes
+   `Cargo.toml`, `Cargo.lock`, the two Debian changelogs, `CHANGELOG.md`,
+   and the four lock files.
+
+The steps of "Release sequence" then complete these entries: the Debian
+entries get the items of the release and the distribution `unstable`, and
+the `CHANGELOG.md` section gets its items and the date of the release.

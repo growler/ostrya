@@ -2789,7 +2789,8 @@ Each line gives one signer, in the order of the file, after the signers of
 `--sign`. Each `--keys-file` adds its signers.
 
 Observed behavior: the spki signatures are checked against the `ostree`
-command in both directions, for ECDSA P-256, ECDSA P-384, Ed25519, and RSA.
+command in both directions, for ECDSA P-256, ECDSA P-384, Ed25519, RSA, and
+ML-DSA-44, ML-DSA-65, and ML-DSA-87.
 The port verifies the signatures of a commit, a summary, and a static delta
 that the tool wrote. The tool verifies the signatures of a commit, a summary,
 and a static delta that the port wrote. The fixtures are in
@@ -2797,7 +2798,8 @@ and a static delta that the port wrote. The fixtures are in
 the key DER containers are the standard OpenSSL and RFC forms. The RSA
 signature and the RSA key structures are those of RFC 8017. The Ed25519
 signature is that of RFC 8032, and the Ed25519 key structures are those of
-RFC 8410.
+RFC 8410. The ML-DSA signature is that of FIPS 204, and the ML-DSA key
+structures are those of RFC 9881.
 
 ### GPG
 

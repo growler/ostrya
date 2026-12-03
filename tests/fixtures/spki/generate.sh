@@ -4,8 +4,9 @@
 #
 # Usage: [OPENSSL=<path of openssl>] generate.sh <key type>
 #
-# The key type is p256, p384, ed25519, or rsa. The `OPENSSL` variable names the
-# `openssl` command. The default is the `openssl` command on PATH.
+# The key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, or mldsa87. The
+# `OPENSSL` variable names the `openssl` command. The default is the `openssl`
+# command on PATH. The ML-DSA key types need OpenSSL 3.5 or later.
 #
 # The script drives the `ostree` tool as a black box. It signs the commit of
 # tests/fixtures/generated/archive/repo with a new key, writes a signed static
@@ -23,6 +24,11 @@
 # commit carries one signature. The signature is deterministic, so `openssl`
 # signs each payload again with the same key and must write the same bytes as
 # the tool.
+#
+# For mldsa44, mldsa65, and mldsa87 (pure ML-DSA of FIPS 204, with an empty
+# context), the commit carries one signature. The tool hedges each signature
+# with random bytes, so `openssl` verifies each signature and does not sign
+# the payload again.
 #
 # The tool verifies some blobs that no key signed. For this reason `openssl`
 # verifies each signature again over the bytes that it signs.
@@ -43,8 +49,8 @@ die() {
 }
 
 # One case for each key type. `kind` is the signature algorithm, `ecdsa`,
-# `ed25519`, or `rsa`. `param` is the parameter of the blob check: for ECDSA
-# the order n of the curve in hex, for Ed25519 and RSA the length of a
+# `ed25519`, `rsa`, or `mldsa`. `param` is the parameter of the blob check: for
+# ECDSA the order n of the curve in hex, for the other kinds the length of a
 # signature in bytes.
 case "${1:-}" in
     p256)
@@ -70,8 +76,23 @@ case "${1:-}" in
         genkey=(genpkey -algorithm RSA -pkeyopt "rsa_keygen_bits:$bits")
         param=$((bits / 8))
         ;;
+    mldsa44)
+        kind=mldsa
+        genkey=(genpkey -algorithm ML-DSA-44)
+        param=2420
+        ;;
+    mldsa65)
+        kind=mldsa
+        genkey=(genpkey -algorithm ML-DSA-65)
+        param=3309
+        ;;
+    mldsa87)
+        kind=mldsa
+        genkey=(genpkey -algorithm ML-DSA-87)
+        param=4627
+        ;;
     *)
-        echo "usage: $0 <key type>, where the key type is p256, p384, ed25519, or rsa" >&2
+        echo "usage: $0 <key type>, where the key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, or mldsa87" >&2
         exit 2
         ;;
 esac
@@ -97,8 +118,8 @@ export OPENSSL_CONF=/dev/null
 # for a superblock it writes the signed superblock bytes to <dir>/payload. It
 # prints one class for each blob, in blob order. For `ecdsa`, it reads each
 # blob as a strict DER ECDSA-Sig-Value, and the class is the s class, `low` or
-# `high`. For `ed25519` and `rsa`, the class is the length of the blob in
-# bytes, and the helper fails if the length is not the signature length.
+# `high`. For the other kinds, the class is the length of the blob in bytes,
+# and the helper fails if the length is not the signature length.
 cat >"$WORK/sigs.py" <<'PY'
 import sys
 
@@ -195,27 +216,30 @@ classify() {
 # Prints the classes of the blobs in the file $1, after `openssl` verifies
 # each blob over the file $2. Without $2, the data is the signed superblock
 # payload. For Ed25519 and RSA, `openssl` also signs the data, and its
-# signature must be the same bytes as each blob. Ed25519 signs the data
-# itself, with `pkeyutl -rawin`. ECDSA and RSA sign the SHA-256 of the data.
+# signature must be the same bytes as each blob. Ed25519 and ML-DSA sign the
+# data itself. `openssl` verifies them with `pkeyutl -verify -rawin`, and
+# signs Ed25519 again with `pkeyutl -sign -rawin`. ECDSA and RSA sign the
+# SHA-256 of the data.
 verify() {
     local classes sig data=${2:-$WORK/blobs/payload}
     classes=$(classify "$1")
     for sig in "$WORK"/blobs/sig*.der; do
-        if [ "$kind" = ed25519 ]; then
+        if [ "$kind" = ed25519 ] || [ "$kind" = mldsa ]; then
             [ "$("$O" pkeyutl -verify -rawin -pubin -inkey "$WORK/public.pem" \
                 -sigfile "$sig" -in "$data")" = "Signature Verified Successfully" ] ||
                 die "openssl does not verify $sig of $1"
-            "$O" pkeyutl -sign -rawin -inkey "$WORK/secret.pem" -in "$data" \
-                -out "$WORK/openssl.sig"
         else
             [ "$("$O" dgst -sha256 -verify "$WORK/public.pem" -signature "$sig" \
                 "$data")" = "Verified OK" ] ||
                 die "openssl does not verify $sig of $1"
         fi
-        if [ "$kind" = rsa ]; then
+        if [ "$kind" = ed25519 ]; then
+            "$O" pkeyutl -sign -rawin -inkey "$WORK/secret.pem" -in "$data" \
+                -out "$WORK/openssl.sig"
+        elif [ "$kind" = rsa ]; then
             "$O" dgst -sha256 -sign "$WORK/secret.pem" -out "$WORK/openssl.sig" "$data"
         fi
-        if [ "$kind" != ecdsa ]; then
+        if [ "$kind" = ed25519 ] || [ "$kind" = rsa ]; then
             cmp -s "$WORK/openssl.sig" "$sig" ||
                 die "the openssl signature is not the same as $sig of $1"
         fi
@@ -242,14 +266,16 @@ B64=$(sed '1d;$d' "$WORK/secret.pem" | tr -d '\n')
 
 REPO="$WORK/repo"
 cp -a "$ARCHIVE" "$REPO"
+# Git does not keep the empty directories of the repository.
+mkdir -p "$REPO/refs/mirrors" "$REPO/refs/remotes"
 C=$(cat "$REPO/refs/heads/$BRANCH")
 OBJ="$REPO/objects/${C:0:2}/${C:2}.commit"
 META="$REPO/objects/${C:0:2}/${C:2}.commitmeta"
 sign() { ostree --repo="$REPO" sign -s spki --keys-file="$WORK/secret.pem" "$C"; }
 
 # The commit signatures. For ECDSA: one with a low s, then one with a high s.
-# The tool appends each signature to the detached metadata. For Ed25519 and
-# RSA: one signature.
+# The tool appends each signature to the detached metadata. For the other
+# kinds: one signature.
 if [ "$kind" = ecdsa ]; then
     for ((i = 1; ; i++)); do
         ((i <= TRIES)) || die "no low-s signature in $TRIES tries"
@@ -312,9 +338,14 @@ for entry in config objects refs deltas delta-indexes summary summary.sig; do
         cp -a "$REPO/$entry" "$OUT/repo/"
     fi
 done
+# Git does not keep an empty directory, so the output holds none.
+find "$OUT/repo" -type d -empty -delete
 cp "$WORK/secret.pem" "$WORK/public.pem" "$OUT/"
+chmod 0644 "$OUT/secret.pem"
 if [ "$kind" = ecdsa ]; then
     random="The key and the ECDSA nonces are random"
+elif [ "$kind" = mldsa ]; then
+    random="The key and the hedged ML-DSA signatures are random"
 else
     random="The key is random"
 fi

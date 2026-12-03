@@ -6664,6 +6664,195 @@ fn static_delta_generate_spki_keys_file_signs_with_an_ed25519_key() {
     }
 }
 
+/// The ML-DSA-44 key with the seed `00 01 .. 1f`: the secret key as base64 of
+/// the PKCS#8 DER in the form `seed` of RFC 9881, and in a PEM `PRIVATE KEY`
+/// block.
+#[cfg(feature = "spki")]
+mod ml_dsa_44_key {
+    use std::path::{Path, PathBuf};
+
+    pub const SECRET_SEED_B64: &str =
+        "MDQCAQAwCwYJYIZIAWUDBAMRBCKAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    pub const SECRET_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MDQCAQAwCwYJYIZIAWUDBAMRBCKAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZ
+GhscHR4f
+-----END PRIVATE KEY-----
+";
+
+    /// Returns the public key of `SECRET_PEM` in a PEM `PUBLIC KEY` block.
+    pub fn public_pem() -> String {
+        let der = ostrya::spki::spki_secret_keys(SECRET_PEM.as_bytes().to_vec(), "the key")
+            .unwrap()
+            .remove(0)
+            .public_key_der();
+        let body = ostrya::base64::encode(&der);
+        let lines: Vec<&str> = body
+            .as_bytes()
+            .chunks(64)
+            .map(|line| std::str::from_utf8(line).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            lines.join("\n")
+        )
+    }
+
+    /// Returns the path of the file `name` of the ML-DSA-44 tool fixture.
+    /// OpenSSL wrote its secret key in the form `both` of RFC 9881.
+    pub fn tool_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/spki/mldsa44")
+            .join(name)
+    }
+}
+
+/// `ostrya sign` signs with an ML-DSA-44 key of the spki engine, from a PEM
+/// `PRIVATE KEY` file and from the inline base64 of a PKCS#8 DER in the form
+/// `seed`. ML-DSA signatures are hedged, so the two signatures are not the
+/// same bytes. `sign --verify` verifies each signature with the PEM `PUBLIC
+/// KEY` file, and refuses the commit at exit 1 with the file of another
+/// ML-DSA-44 key.
+#[cfg(all(feature = "spki", unix))]
+#[test]
+fn spki_signs_and_verifies_with_an_ml_dsa_key() {
+    let tmp = TmpDir::new("spki-ml-dsa");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let repo_arg = format!("--repo={}", repo.to_str().unwrap());
+    let secret = base.join("secret.pem");
+    std::fs::write(&secret, ml_dsa_44_key::SECRET_PEM).unwrap();
+    let public = base.join("public.pem");
+    std::fs::write(&public, ml_dsa_44_key::public_pem()).unwrap();
+    let other = ml_dsa_44_key::tool_fixture("public.pem");
+    let verify = |file: &Path| {
+        let keys_file = format!("--keys-file={}", file.display());
+        ostrya(
+            &[
+                "sign", &repo_arg, "--verify", "-s", "spki", &keys_file, COMMIT,
+            ],
+            None,
+            &[],
+        )
+    };
+    let keys_file = format!("--keys-file={}", secret.display());
+    ostrya(
+        &["sign", &repo_arg, "-s", "spki", &keys_file, COMMIT],
+        None,
+        &[],
+    )
+    .ok();
+    ostrya(
+        &[
+            "sign",
+            &repo_arg,
+            "-s",
+            "spki",
+            COMMIT,
+            ml_dsa_44_key::SECRET_SEED_B64,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(
+        verify(&public).ok().stdout_trimmed(),
+        "signature 1: good\nsignature 2: good\nverification OK"
+    );
+    assert_eq!(verify(&other).status.code(), Some(1));
+    let stored = block_on(async {
+        Repo::open(&repo)
+            .await
+            .unwrap()
+            .read_commit_detached_metadata(&Checksum::from_hex(COMMIT).unwrap())
+            .await
+            .unwrap()
+    })
+    .expect("the commit has detached metadata");
+    let value = stored.dict_get("ostree.sign.spki").unwrap();
+    let array = value.as_variant().map_or(value, |(_, inner)| inner);
+    let blobs: Vec<&[u8]> = array
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blob| blob.as_bytes().unwrap())
+        .collect();
+    assert_eq!(blobs.len(), 2);
+    assert_eq!(blobs[0].len(), 2420);
+    assert_eq!(blobs[1].len(), 2420);
+    assert_ne!(blobs[0], blobs[1]);
+}
+
+/// `static-delta generate --keys-file` signs with an ML-DSA-44 key of the
+/// spki engine, from a line of the base64 of a PKCS#8 DER in the form `seed`
+/// and from a line of the base64 of a PKCS#8 DER in the form `both`.
+/// `static-delta verify --keys-file` verifies the superblock with the PEM
+/// `PUBLIC KEY` file of the key, and refuses it at exit 1 with the file of
+/// another ML-DSA-44 key.
+#[cfg(feature = "spki")]
+#[test]
+fn static_delta_generate_spki_keys_file_signs_with_an_ml_dsa_key() {
+    let tmp = TmpDir::new("delta-spki-ml-dsa");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let repo_s = repo.to_str().unwrap();
+    let seed_public = base.join("seed-public.pem");
+    std::fs::write(&seed_public, ml_dsa_44_key::public_pem()).unwrap();
+    let both_public = ml_dsa_44_key::tool_fixture("public.pem");
+    let both_secret = std::fs::read_to_string(ml_dsa_44_key::tool_fixture("secret.pem")).unwrap();
+    let both_b64: String = both_secret
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    for (name, line, public, other) in [
+        (
+            "seed",
+            ml_dsa_44_key::SECRET_SEED_B64,
+            &seed_public,
+            &both_public,
+        ),
+        ("both", both_b64.as_str(), &both_public, &seed_public),
+    ] {
+        let _ = std::fs::remove_dir_all(repo.join("deltas"));
+        let lines = base.join("lines");
+        std::fs::write(&lines, format!("{line}\n")).unwrap();
+        let keys_file = format!("--keys-file={}", lines.display());
+        ostrya(
+            &[
+                "static-delta",
+                "--repo",
+                repo_s,
+                "generate",
+                "--empty",
+                "--to",
+                COMMIT,
+                "--sign-type=spki",
+                &keys_file,
+            ],
+            None,
+            &[],
+        )
+        .ok();
+        let verify = |keys: &Path| {
+            let keys_file = format!("--keys-file={}", keys.display());
+            ostrya(
+                &[
+                    "static-delta",
+                    "--repo",
+                    repo_s,
+                    "verify",
+                    "--sign-type=spki",
+                    &keys_file,
+                    COMMIT,
+                ],
+                None,
+                &[],
+            )
+        };
+        verify(public).ok();
+        assert_eq!(verify(other).status.code(), Some(1), "{name}");
+    }
+}
+
 /// A `static-delta generate --keys-file` of the spki engine holds one base64
 /// secret key on each line. The run signs once with each line, and with each
 /// file. An empty file, an empty line, a line with white space, and a line

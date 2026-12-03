@@ -249,8 +249,8 @@ and the tests that read them do not need the `ostree` tool.
   `tls/generate.sh` writes them, separately from `generate.sh`. Run it only
   to replace the certificates. Their validity is 100 years.
 - `spki/<type>/` -- the spki signature fixtures of one key type, now `p256`,
-  `p384`, `ed25519`, and `rsa`. `spki/generate.sh` writes them, separately
-  from `generate.sh`.
+  `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, and `mldsa87`.
+  `spki/generate.sh` writes them, separately from `generate.sh`.
   `spki/.gitattributes` marks the repository objects, the deltas, the delta
   indexes, and the two `summary` files as binary.
 - `spki/keys/` -- the key files of the tests of the spki engine.
@@ -288,12 +288,13 @@ checksums are different.
 Each `spki/<type>/` directory holds one key type. It holds these files:
 
 - `secret.pem` -- the secret key, one PKCS#8 `PRIVATE KEY` block. The key
-  is a test key and signs nothing else.
+  is a test key and signs nothing else. For the ML-DSA key types, the key
+  is in the form `both` of RFC 9881, the form that OpenSSL writes.
 - `public.pem` -- the public key, one `PUBLIC KEY` block.
 - `repo/` -- a copy of `generated/archive/repo`, to which the tool added
   these items:
   - the `.commitmeta` of the commit, with two spki signatures for `p256`
-    and `p384`, and one for `ed25519` and `rsa`;
+    and `p384`, and one for `ed25519`, `rsa`, and the ML-DSA key types;
   - a signed static delta from scratch to the commit, in the layout of a
     superblock and one part;
   - the delta index in `delta-indexes/`;
@@ -304,7 +305,9 @@ Each `spki/<type>/` directory holds one key type. It holds these files:
   `p384`, the class is the s class (`low` or `high`). For `ed25519`, the
   class is the length of the signature in bytes, `64`. For `rsa`, the class
   is the length of the signature in bytes, `256`, and `modulus_bits` gives
-  the size of the key, 2048 bits.
+  the size of the key, 2048 bits. For `mldsa44`, `mldsa65`, and `mldsa87`,
+  the class is the length of the signature in bytes: `2420`, `3309`, and
+  `4627`.
 
 The tool read a different signing input for each signature. For the commit,
 `ostree sign --keys-file` read `secret.pem`. For the delta and the summary,
@@ -312,8 +315,9 @@ The tool read a different signing input for each signature. For the commit,
 
 These fixtures are separate from `generate.sh`. Each run makes a new key,
 and ECDSA takes a random nonce for each signature. Ed25519 and RSA PKCS#1
-v1.5 are deterministic, but their key is also new in each run. Thus a run cannot write
-the same bytes again. Run the script only to replace the fixtures of one key
+v1.5 are deterministic, but their key is also new in each run. The tool
+hedges each ML-DSA signature with random bytes. Thus a run cannot write the
+same bytes again. Run the script only to replace the fixtures of one key
 type. The script deletes and writes `spki/<type>/` alone:
 
 ```sh
@@ -321,16 +325,22 @@ tests/fixtures/spki/generate.sh p256
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh p384
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh ed25519
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh rsa
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa44
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa65
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa87
 ```
 
 The `OPENSSL` variable names the `openssl` command. The default is the
-`openssl` command on `PATH`. Run `p384`, `ed25519`, and `rsa` with OpenSSL
-3.6.4, the library that the tool on the NixOS development host links.
+`openssl` command on `PATH`. Run `p384`, `ed25519`, `rsa`, `mldsa44`,
+`mldsa65`, and `mldsa87` with the OpenSSL 3 library that the tool on the
+NixOS development host links. `MANIFEST` records the version that wrote each
+fixture.
 
 The script needs an `ostree` build that shows `openssl` and `sign-spki` in
 `ostree --version`. The build on the NixOS development host has both. If one
 of the two is absent, the script stops before it writes anything. The script
-also runs `openssl` (OpenSSL 3 or LibreSSL) and `python3`. It reads
+also runs `openssl` (OpenSSL 3 or LibreSSL) and `python3`. The ML-DSA key
+types need OpenSSL 3.5 or later. LibreSSL cannot make their keys. It reads
 `generated/archive/repo`. If that directory is absent, the script stops
 before it writes anything.
 
@@ -340,9 +350,9 @@ The script makes these checks, and it stops if one fails:
   object, the `summary` file, and the superblock bytes in the signed
   envelope. The `ostree` verify accepts blobs that no key signed, so this
   check does not use the tool.
-- For `ed25519`, `openssl pkeyutl -verify -rawin` verifies each signature
-  over the bytes themselves. ECDSA and RSA verify with `openssl dgst
-  -sha256`.
+- For `ed25519` and the ML-DSA key types, `openssl pkeyutl -verify -rawin`
+  verifies each signature over the bytes themselves. ECDSA and RSA verify
+  with `openssl dgst -sha256`.
 - For `ed25519`, `openssl pkeyutl -sign -rawin` signs the same bytes with
   `secret.pem`. For `rsa`, `openssl dgst -sha256 -sign` signs them. The
   signature must be the same bytes as the signature of the tool.
@@ -350,6 +360,9 @@ The script makes these checks, and it stops if one fails:
   signature.
 - For `rsa`, the key has 2048 bits, each signature is 256 bytes, and the
   commit holds one signature.
+- For the ML-DSA key types, each signature has the length of its set, and
+  the commit holds one signature. `openssl` does not sign the bytes again,
+  because the tool hedges each signature.
 - The delta and the summary each hold one signature.
 - `ostree static-delta verify` verifies the delta with `public.pem`.
 - `ostree fsck` accepts the repository. The script runs it before it writes
@@ -357,6 +370,8 @@ The script makes these checks, and it stops if one fails:
 
 Git does not keep the empty `refs/mirrors` and `refs/remotes` directories.
 Before you run the tool on `spki/<type>/repo` in a checkout, create them.
+The script makes them in its copy of `generated/archive/repo`. It writes no
+empty directory and no file of mode 0600 into `spki/<type>/`.
 
 ECDSA gives a signature with a low s or with a high s, where a high s is
 greater than n/2 and n is the order of the curve. The first commit signature
@@ -378,6 +393,8 @@ as a key that signed no fixture.
 Ed25519 and RSA have no s class. The `ed25519` case of the script sets
 `kind=ed25519`, and the `rsa` case sets `kind=rsa`. The script signs the
 commit one time, and the class of each signature is its length in bytes.
+The ML-DSA cases set `kind=mldsa`. The script signs the commit one time, and
+the class of each signature is its length in bytes.
 
 A later ECDSA curve adds these items:
 
@@ -389,8 +406,9 @@ A later ECDSA curve adds these items:
 
 The tests are in `crates/ostrya/tests/sign_spki_fixtures.rs`, under the
 `cfg` of the feature `sign-spki`. The tests of each key type are in one
-module, `p256`, `p384`, `ed25519`, or `rsa`. The items that the modules
-share are at the top level of the file. Run the tests:
+module, `p256`, `p384`, `ed25519`, `rsa`, or `ml_dsa`. The `ml_dsa` module
+holds the tests of the three ML-DSA sets. The items that the modules share
+are at the top level of the file. Run the tests:
 
 ```sh
 cargo test -p ostrya --no-default-features --features smol,sign-spki \
@@ -411,7 +429,9 @@ the tool:
 The key of the `rsa` fixture is not one of the keys in `spki/keys/`. The
 `rsa` tests use `spki/keys/rsa-2048.pub.pem` as a key that signed no
 fixture. The `ed25519` tests use the public key of test 1 in RFC 8032, a
-constant in the tests, as a key that signed no fixture.
+constant in the tests, as a key that signed no fixture. The ML-DSA tests use
+the keys of the seed `00 01 .. 1f`, the keys of `sign_spki_ml_dsa.rs`, as
+keys that signed no fixture.
 
 The test `<type>_tool_verifies_port_signatures` of each module checks the
 other direction. The port signs a copy of `generated/archive/repo` with
@@ -436,6 +456,9 @@ Without this build, the tool part skips. The variable
 OSTRYA_REQUIRE_OSTREE=1 OSTRYA_REQUIRE_OSTREE_SPKI=1 \
     cargo test -p ostrya --features sign-spki --test sign_spki_fixtures
 ```
+
+The ML-DSA tests also need a tool that links OpenSSL 3.5 or later. With an
+earlier OpenSSL, these tests fail.
 
 ### The spki key fixtures
 

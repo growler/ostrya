@@ -2,13 +2,14 @@
 //! both directions.
 //!
 //! The fixtures are in `tests/fixtures/spki/<key type>/`, where the key type is
-//! `p256`, `p384`, `ed25519`, or `rsa`. Each fixture holds a key pair and a copy of the `archive`
-//! fixture repository. The `ostree` tool signed the commit of the repository,
-//! and wrote a signed static delta and a signed summary. The script
+//! `p256`, `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, or `mldsa87`. Each
+//! fixture holds a key pair and a copy of the `archive` fixture repository.
+//! The `ostree` tool signed the commit of the repository, and wrote a signed
+//! static delta and a signed summary. The script
 //! `tests/fixtures/spki/generate.sh` wrote the fixtures.
 //!
-//! The tests of each key type are in one module, under the `cfg` of its key
-//! feature:
+//! The tests of each key type are in one module. All modules are under the
+//! `cfg` of the feature `sign-spki` of this file:
 //!
 //! - `p256` and `p384`: the tool signed the commit two times. The first
 //!   signature has a low s, and the second has a high s. The tests verify
@@ -17,6 +18,10 @@
 //!   RSA PKCS#1 v1.5 are deterministic. Thus the tests also sign the commit,
 //!   the summary, and the superblock with the port, and compare the bytes with
 //!   the signatures of the tool.
+//! - `mldsa44`, `mldsa65`, and `mldsa87`: the tool signed the commit one time.
+//!   ML-DSA signatures are hedged, so the tests verify each signature and do
+//!   not compare bytes. The tests of the three sets are in the module
+//!   `ml_dsa`.
 //!
 //! The tests do not make the fixtures again. Each run of the script makes a
 //! new key, so a run gives new bytes. The fixtures are committed, and the
@@ -29,7 +34,9 @@
 //! and refuses each signature with a key of the same type that signed nothing.
 //! This part needs a build of the tool with the features `openssl` and
 //! `sign-spki` in `ostree --version`. Without such a build the part skips, and
-//! `OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure.
+//! `OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure. The ML-DSA
+//! tests also need a tool that links OpenSSL 3.5 or later. With an earlier
+//! OpenSSL, these tests fail.
 
 #![cfg(feature = "sign-spki")]
 
@@ -1029,5 +1036,254 @@ mod rsa {
             assert_eq!(tool.len(), 1, "{}", regenerate(TYPE));
             assert_eq!(signer.sign(&payload).await.unwrap(), tool[0]);
         });
+    }
+}
+
+mod ml_dsa {
+    use super::*;
+    use common::wrap_pem;
+    use ostrya::base64;
+    use std::sync::OnceLock;
+
+    /// The fixture type, the `pubkey_algorithm` value, and the signature
+    /// length in bytes of each ML-DSA set, with the base64 of a PKCS#8 key of
+    /// the set that signed no fixture. Each such key is in the form `seed` of
+    /// RFC 9881, with the seed `00 01 .. 1f`, the keys of the tests in
+    /// `sign_spki_ml_dsa.rs`.
+    const SETS: [(&str, &str, usize, &str); 3] = [
+        (
+            "mldsa44",
+            "ml-dsa-44",
+            2420,
+            "MDQCAQAwCwYJYIZIAWUDBAMRBCKAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+        ),
+        (
+            "mldsa65",
+            "ml-dsa-65",
+            3309,
+            "MDQCAQAwCwYJYIZIAWUDBAMSBCKAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+        ),
+        (
+            "mldsa87",
+            "ml-dsa-87",
+            4627,
+            "MDQCAQAwCwYJYIZIAWUDBAMTBCKAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+        ),
+    ];
+
+    /// Returns the `pubkey_algorithm` value, the signature length, and the
+    /// key that signed no fixture, of the fixture type `ty`.
+    fn set(ty: &str) -> (&'static str, usize, &'static str) {
+        let (_, name, len, other) = SETS
+            .into_iter()
+            .find(|(fixture, ..)| *fixture == ty)
+            .expect("an ML-DSA fixture type");
+        (name, len, other)
+    }
+
+    /// The SubjectPublicKeyInfo DER of the key of each set that signed no
+    /// fixture, in the order of `SETS`. The parse of a key in the form `seed`
+    /// makes the key from the seed, so each key is made one time.
+    static STRANGER_DERS: [OnceLock<Vec<u8>>; 3] = [const { OnceLock::new() }; 3];
+
+    /// Returns the SubjectPublicKeyInfo DER of the key of the set of `ty`
+    /// that signed no fixture.
+    fn stranger_der(ty: &str) -> &'static [u8] {
+        let index = SETS
+            .iter()
+            .position(|(fixture, ..)| *fixture == ty)
+            .expect("an ML-DSA fixture type");
+        STRANGER_DERS[index].get_or_init(|| {
+            let pem = wrap_pem("PRIVATE KEY", set(ty).2);
+            let mut signers = spki_secret_keys(pem.into_bytes(), "the key").unwrap();
+            assert_eq!(signers.len(), 1);
+            signers.remove(0).public_key_der()
+        })
+    }
+
+    /// Returns a verifier that trusts a key of the set of `ty` that signed no
+    /// fixture.
+    fn stranger_verifier(ty: &str) -> SpkiVerifier {
+        SpkiVerifier::new([stranger_der(ty)], Vec::<Vec<u8>>::new()).unwrap()
+    }
+
+    /// The tool signed the commit of the fixture of `ty` one time. The blob
+    /// has the signature length of the set, and the public key of the
+    /// fixture verifies it. A key of the same set that signed no fixture
+    /// does not.
+    fn assert_tool_commit_verifies(ty: &str) {
+        let (name, len, _) = set(ty);
+        block_on(async {
+            let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
+            let dict = repo
+                .read_commit_detached_metadata(&commit())
+                .await
+                .unwrap()
+                .expect("the commit has detached metadata");
+            let blobs = spki_blobs(&dict);
+            assert_eq!(blobs.len(), 1, "{}", regenerate(ty));
+            assert_eq!(blobs[0].len(), len, "{}", regenerate(ty));
+
+            let fingerprint = Checksum::sha256(&fixture_signer(ty).public_key_der()).to_hex();
+            let outcome = repo
+                .verify_commit(&commit(), &[Arc::new(fixture_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(outcome.valid);
+            assert_eq!(outcome.signatures.len(), 1);
+            let info = &outcome.signatures[0];
+            assert!(info.valid);
+            assert_eq!(info.pubkey_algorithm.as_deref(), Some(name));
+            assert_eq!(info.fingerprint.as_deref(), Some(fingerprint.as_str()));
+
+            let outcome = repo
+                .verify_commit(&commit(), &[Arc::new(stranger_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(
+                !outcome.valid,
+                "a key that signed no fixture must not verify"
+            );
+            assert_eq!(outcome.signatures.len(), 1);
+            assert!(outcome.signatures[0].key_missing);
+            assert!(!outcome.signatures[0].valid);
+        });
+    }
+
+    /// The public key of the fixture of `ty` verifies the summary signature
+    /// of the tool, and a key of the same set that signed no fixture does not.
+    fn assert_tool_summary_verifies(ty: &str) {
+        block_on(async {
+            let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
+            let outcome = repo
+                .verify_summary(&[Arc::new(fixture_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(outcome.valid);
+            assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
+            assert!(outcome.signatures[0].valid);
+
+            let outcome = repo
+                .verify_summary(&[Arc::new(stranger_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(
+                !outcome.valid,
+                "a key that signed no fixture must not verify"
+            );
+            assert_eq!(outcome.signatures.len(), 1);
+            assert!(!outcome.signatures[0].valid);
+        });
+    }
+
+    /// The public key of the fixture of `ty` verifies the delta signature of
+    /// the tool, and a key of the same set that signed no fixture does not.
+    fn assert_tool_delta_verifies(ty: &str) {
+        block_on(async {
+            let root = fixture_dir(ty).join("repo");
+            let repo = Repo::open(&root).await.unwrap();
+            let dir = root.join(static_delta_relative_dir(None, &commit()));
+            let outcome = repo
+                .verify_static_delta(&dir, &[Arc::new(fixture_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(outcome.valid);
+            assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
+            assert!(outcome.signatures[0].valid);
+
+            let outcome = repo
+                .verify_static_delta(&dir, &[Arc::new(stranger_verifier(ty))])
+                .await
+                .unwrap();
+            assert!(
+                !outcome.valid,
+                "a key that signed no fixture must not verify"
+            );
+            assert_eq!(outcome.signatures.len(), 1);
+            assert!(!outcome.signatures[0].valid);
+        });
+    }
+
+    /// The port signs with the fixture key of `ty`. The tool verifies each
+    /// signature, and refuses it with a key of the same set that signed no
+    /// fixture.
+    fn assert_tool_verifies_port_ml_dsa(ty: &str) {
+        let spki = base64::encode(stranger_der(ty));
+        assert_tool_verifies_port_signatures(ty, &wrap_pem("PUBLIC KEY", &spki));
+    }
+
+    #[test]
+    fn mldsa44_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("mldsa44");
+    }
+
+    #[test]
+    fn mldsa44_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_ml_dsa("mldsa44");
+    }
+
+    #[test]
+    fn mldsa44_tool_commit_verifies() {
+        assert_tool_commit_verifies("mldsa44");
+    }
+
+    #[test]
+    fn mldsa44_tool_summary_verifies() {
+        assert_tool_summary_verifies("mldsa44");
+    }
+
+    #[test]
+    fn mldsa44_tool_delta_verifies() {
+        assert_tool_delta_verifies("mldsa44");
+    }
+
+    #[test]
+    fn mldsa65_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("mldsa65");
+    }
+
+    #[test]
+    fn mldsa65_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_ml_dsa("mldsa65");
+    }
+
+    #[test]
+    fn mldsa65_tool_commit_verifies() {
+        assert_tool_commit_verifies("mldsa65");
+    }
+
+    #[test]
+    fn mldsa65_tool_summary_verifies() {
+        assert_tool_summary_verifies("mldsa65");
+    }
+
+    #[test]
+    fn mldsa65_tool_delta_verifies() {
+        assert_tool_delta_verifies("mldsa65");
+    }
+
+    #[test]
+    fn mldsa87_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("mldsa87");
+    }
+
+    #[test]
+    fn mldsa87_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_ml_dsa("mldsa87");
+    }
+
+    #[test]
+    fn mldsa87_tool_commit_verifies() {
+        assert_tool_commit_verifies("mldsa87");
+    }
+
+    #[test]
+    fn mldsa87_tool_summary_verifies() {
+        assert_tool_summary_verifies("mldsa87");
+    }
+
+    #[test]
+    fn mldsa87_tool_delta_verifies() {
+        assert_tool_delta_verifies("mldsa87");
     }
 }

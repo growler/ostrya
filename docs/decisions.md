@@ -2122,7 +2122,7 @@ fingerprint under the GPG engine alone.
 The OpenSSL build of the `ostree` command on the development host has the
 spki engine. The tests in `crates/ostrya/tests/sign_spki_fixtures.rs` compare
 the engine with this build in both directions for the P-256, P-384,
-Ed25519, and RSA key types: the port
+Ed25519, RSA, ML-DSA-44, ML-DSA-65, and ML-DSA-87 key types: the port
 verifies the signatures of the fixtures that the tool wrote, and the tool
 verifies a commit, a summary, and a static delta that the port signs. Without
 this build, the second direction skips. The test `spki_openssl_interop`

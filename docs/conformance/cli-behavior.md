@@ -7497,6 +7497,14 @@ verifies:
   its `[1]` field signs at exit 0. A key with the `version` 1 and the
   public key of another key also signs at exit 0, with the seed.
 
+On 2026-12-03, `tests/fixtures/spki/generate.sh` made a key of each set with
+OpenSSL 3.6.5, in the form `both`. The tool signed the commit with `sign -s
+spki --keys-file=<path>`, and a static delta and the summary with the base64
+of the PKCS#8 DER in `--sign`. Each signature is 2420, 3309, or 4627 bytes,
+one for each set. `static-delta verify --sign-type=spki --keys-file=<path>`
+prints `Verification OK`, and `openssl pkeyutl -verify -rawin` verifies each
+signature over the bytes that it signs.
+
 `cli-surface.md`, "P2", `sign`, records the port side.
 
 #### spki key store and verify report
@@ -7557,9 +7565,10 @@ side.
 #### spki signatures of the port
 
 The `ostree` 2026.1 build with OpenSSL on the NixOS development host verifies
-the spki signatures that the port writes. Observed on 2026-10-26. The port
-signs a copy of the `archive` fixture with `secret.pem` of each fixture in
-`tests/fixtures/spki/`: P-256, P-384, Ed25519, and RSA. It signs the commit,
+the spki signatures that the port writes. Observed on 2026-10-26, and on
+2026-12-03 for ML-DSA. The port signs a copy of the `archive` fixture with
+`secret.pem` of each fixture in `tests/fixtures/spki/`: P-256, P-384,
+Ed25519, RSA, ML-DSA-44, ML-DSA-65, and ML-DSA-87. It signs the commit,
 writes a signed static delta from scratch to the commit, and writes a signed
 summary. With `public.pem` of the fixture:
 

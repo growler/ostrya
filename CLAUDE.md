@@ -418,34 +418,66 @@ term below is measured on the resolved dependency graph.
 
 ### Authorized: the `pkcs8` crate
 
-`pkcs8` 0.10.2 is authorized for `crates/ostrya-fetch` alone. It decrypts an
+`pkcs8` 0.11.0 is authorized for `crates/ostrya-fetch` alone. It decrypts an
 encrypted PKCS#8 client key in `crates/ostrya-fetch/src/tls.rs` alone. Each
 term below is measured on the resolved dependency graph.
 
 - License `Apache-2.0 OR MIT`.
-- `default-features = false` is mandatory, with the features `encryption`,
-  `pem`, and `std`. `pem` reads the PEM armor, `encryption` supplies the PBES2
-  decryption path, and `std` supplies the standard error trait.
-- The `3des` and `des-insecure` features stay off. `pkcs5` resolves with
-  `alloc` and `pbes2` alone, so no DES or 3DES decryption path is compiled.
-  `des` 0.8.1 is in `Cargo.lock` through `pgp`, and no path from `pkcs8`
-  reaches it.
-- Five packages enter the graph with it: `pkcs5` 0.7.1, `cbc` 0.1.2, `pbkdf2`
-  0.12.2, `salsa20` 0.10.2, and `scrypt` 0.11.0. No other crate in the
-  workspace reaches any of the five. `sign-spki` and `verify-gpg` already
-  reached `pkcs8` itself through `p256` and `pgp`.
-- The graph holds 35 packages under 35 distinct names. No package in it
-  declares a `links` key, and no package name in it ends in `-sys`. Four carry
-  a build script -- `generic-array`, `libc`, `proc-macro2`, and `quote` -- and
-  all four were already in the graph.
+- `default-features = false` is mandatory, with the features `encryption`
+  and `pem`. `pem` reads the PEM armor, and `encryption` supplies the PBES2
+  decryption path. The crate implements the standard error trait with no
+  feature, so the feature `std` stays off.
+- The features `3des`, `des-insecure`, `sha1-insecure`, and `getrandom` stay
+  off. `pkcs5` 0.8.1 resolves with `alloc`, `pbes2`, and `rand_core`, so no
+  DES or 3DES cipher and no PBKDF2 with HMAC-SHA-1 is compiled. `des` 0.8.1
+  and `sha1` 0.10.7 are in `Cargo.lock` through `pgp`, and no path from
+  `pkcs8` reaches them.
+- The resolved features of `pkcs8` 0.11.0 are `alloc`, `encryption`, `pem`,
+  and `pkcs5`. `der` 0.8.3, `spki` 0.8.1, and `pkcs5` 0.8.1 resolve no
+  feature `std`.
+- The feature `pbes2` of `pkcs5` 0.8.1 takes AES-CBC and AES-GCM. The
+  fetcher decrypts a key under AES-128-GCM and AES-256-GCM, with the nonce
+  as a bare OCTET STRING.
+- 16 packages are in the graph through `pkcs5` alone: `pkcs5` 0.8.1, `aead`
+  0.6.1, `aes` 0.9.4, `aes-gcm` 0.11.1, `block-padding` 0.4.2, `cbc` 0.2.1,
+  `cipher` 0.5.2, `cpubits` 0.1.1, `ctr` 0.10.1, `ghash` 0.6.0, `inout`
+  0.2.6, `pbkdf2` 0.13.0, `polyval` 0.7.3, `salsa20` 0.11.0, `scrypt`
+  0.12.0, and `universal-hash` 0.6.1. No other crate in the workspace
+  reaches any of the 16. `der` 0.8.3, `spki` 0.8.1, `const-oid` 0.10.3,
+  `pem-rfc7468` 1.0.0, and `rand_core` 0.10.1 are in the graph through
+  `pkcs8` 0.11.0 alone. `sign-spki` and `verify-gpg` reach `pkcs8` 0.10.2
+  through `p256`, `p384`, `rsa`, and `pgp`.
+- The graph holds 40 packages under 40 distinct names on the host target,
+  measured with `cargo tree -p pkcs8@0.11.0 -e normal,build`. With
+  `--target all` it holds 41, adding `libc` 0.2.186, which `cpufeatures`
+  0.3.1 takes on aarch64. `cargo metadata --format-version 1
+  --all-features` counts the same 41 for the closure. No package in the
+  graph declares a `links` key, and no package name in it ends in `-sys`.
+- Two packages of the host graph carry a build script: `proc-macro2` and
+  `quote`. With `--target all`, `libc` carries one too. All three were in
+  `Cargo.lock` before the move to 0.11.0.
 - Every license in the graph is permissive by the rule in "Requirement:
-  permissive licenses only": 22 packages state `MIT OR Apache-2.0`, 9 state
-  `Apache-2.0 OR MIT`, `generic-array` states `MIT`, `subtle` states
-  `BSD-3-Clause`, `unicode-ident` states `(MIT OR Apache-2.0) AND Unicode-3.0`,
-  and `version_check` states the legacy `MIT/Apache-2.0` form the CI license
-  guard normalizes.
-- The highest minimum supported Rust version in the graph is 1.85. The
+  permissive licenses only": in the closure of 41, 26 packages state
+  `MIT OR Apache-2.0`, 14 state `Apache-2.0 OR MIT`, and `unicode-ident`
+  states `(MIT OR Apache-2.0) AND Unicode-3.0`.
+- The highest minimum supported Rust version in the graph is 1.89, stated
+  by `aes` 0.9.4. `sha2` 0.11.3 states 1.88, and `pkcs8` states 1.85. The
   workspace pins 1.97.1, so the requirement holds.
+- `pkcs8` and `pkcs5` set `#![forbid(unsafe_code)]`.
+- With the move to 0.11.0, `pkcs8` 0.11.0 and the 21 packages above enter
+  `Cargo.lock`. `pkcs5`, `cbc`, `pbkdf2`, `salsa20`, and `scrypt` change to
+  the versions above, and their old versions leave the lock file. `pkcs8`
+  0.10.2 stays. `aead`, `aes`, `aes-gcm`, `block-padding`, `cipher`, `ctr`,
+  `ghash`, `inout`, `polyval`, `universal-hash`, `der`, `spki`, `const-oid`,
+  `pem-rfc7468`, and `rand_core` stay at their old versions too, so each is
+  in the lock file at two versions. The entry of `ostrya-fetch` names
+  `pkcs8 0.11.0`. The same change moves `sha2` to 0.11 in `ostrya-core`,
+  `ostrya-composefs`, `ostrya`, and `ostrya-remote`, so `sha2` 0.11.3,
+  `digest` 0.11.3, `block-buffer` 0.12.1, `crypto-common` 0.2.2,
+  `hybrid-array` 0.4.15, `ctutils` 0.4.8, `cmov` 0.5.4, and `cpufeatures`
+  0.3.1 enter `Cargo.lock` with it. The graph of `pkcs8` 0.11.0 holds these
+  eight packages too: `pkcs5` and `scrypt` take `sha2` 0.11.3, `pbkdf2`
+  takes `digest` 0.11.3, and `aes` and `polyval` take `cpufeatures` 0.3.1.
 
 `pkcs8` 0.10.2 is also authorized for `crates/ostrya-sign`, behind the
 feature `spki`, which turns on the spki engine with each key type. It reads
@@ -648,41 +680,41 @@ Each term below is measured on the resolved dependency graph.
 
 ### Authorized: the `getrandom` crate
 
-`getrandom` 0.3.4 is authorized for `crates/ostrya-server` alone. It
+`getrandom` 0.4.3 is authorized for `crates/ostrya-server` alone. It
 supplies the one `getrandom::fill` call in
 `crates/ostrya-server/src/session.rs`, which fills the 32 random bytes of a
 session id of the receive endpoint from the random source of the operating
 system. Each term below is measured on the resolved dependency graph.
 
 - License `MIT OR Apache-2.0`.
-- No feature is turned on. The default feature set is empty, and the two
-  features of the crate, `std` and `wasm_js`, stay off. `cargo tree -i
-  getrandom@0.3.4 -e features --workspace` shows the feature `default`
-  alone.
-- The crate is in the graph through `graviola`, under `rustls-graviola` of
-  `crates/ostrya-fetch`, so no package entered `Cargo.lock` with it. The one
-  line the lock file gains is the entry `getrandom 0.3.4` in the dependency
-  list of `ostrya-server`. `Cargo.lock` also holds `getrandom` 0.2.17,
-  through `rand_core`, and 0.4.3, through `jobserver` under the build
-  dependency `cc`. The authorization names 0.3.4 alone.
+- No feature is turned on. The default feature set is empty, and the three
+  features of the crate, `std`, `sys_rng`, and `wasm_js`, stay off.
+  `cargo tree -i getrandom@0.4.3 -e features --workspace` shows the feature
+  `default` alone.
+- The crate is in the graph through `graviola` 0.4.5, under
+  `rustls-graviola` of `crates/ostrya-fetch`, and through `jobserver` under
+  the build dependency `cc`, so no package entered `Cargo.lock` with it.
+  `Cargo.lock` also holds `getrandom` 0.2.17, through `rand_core` 0.6.4 and
+  `ring`. The authorization names 0.4.3 alone.
 - The graph holds 3 packages under 3 distinct names on the host target,
-  measured with `cargo tree -p getrandom@0.3.4 -e normal,build`:
+  measured with `cargo tree -p getrandom@0.4.3 -e normal,build`:
   `getrandom`, `cfg-if` 1.0.4, and `libc` 0.2.186. With `--target all` it
-  holds 6, adding `r-efi` 5.3.0, `wasip2` 1.0.4+wasi-0.2.12, and
-  `wit-bindgen` 0.57.1. No package in the graph declares a `links` key, and
-  no package name in it ends in `-sys`.
-- Three packages carry a build script: `getrandom`, `libc`, and
-  `wit-bindgen`. All three were already in the graph.
+  holds 4, adding `r-efi` 6.0.0. `cargo metadata --format-version 1
+  --all-features` counts the same 4 for the closure. No package in the
+  graph declares a `links` key, and no package name in it ends in `-sys`.
+- Two packages carry a build script: `getrandom` and `libc`. Both were
+  already in the graph.
 - Every license in the graph is permissive by the rule in "Requirement:
   permissive licenses only": `getrandom`, `cfg-if`, and `libc` state `MIT
-  OR Apache-2.0`, `r-efi` states `MIT OR Apache-2.0 OR LGPL-2.1-or-later`,
-  which qualifies through its permissive options, and `wasip2` and
-  `wit-bindgen` state `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR
-  MIT`.
-- The highest minimum supported Rust version in the graph is 1.87.0,
-  stated by `wasip2`, which no Linux build compiles. On the host target it
-  is 1.65, stated by `libc`. The workspace pins 1.97.1, so the requirement
-  holds.
+  OR Apache-2.0`, and `r-efi` states `MIT OR Apache-2.0 OR
+  LGPL-2.1-or-later`, which qualifies through its permissive options.
+- The highest minimum supported Rust version in the graph is 1.85, stated
+  by `getrandom`. `r-efi` states 1.68, and `libc` states 1.65. The
+  workspace pins 1.97.1, so the requirement holds.
+- With the move to 0.4.3, the entry `getrandom 0.4.3` replaces
+  `getrandom 0.3.4` in the dependency list of `ostrya-server`, and
+  `graviola` goes from 0.4.1 to 0.4.5. `getrandom` 0.3.4, `r-efi` 5.3.0,
+  `wasip2` 1.0.4+wasi-0.2.12, and `wit-bindgen` 0.57.1 leave `Cargo.lock`.
 - `ostrya-server` builds on Linux alone, so the exception in "Exception:
   system libraries of macOS and Windows" does not change.
 
@@ -962,59 +994,49 @@ resolved dependency graph.
 
 ### Authorized: the `hmac` crate
 
-`hmac` 0.12.1 is authorized for `crates/ostrya-remote` alone, as an optional
+`hmac` 0.13.0 is authorized for `crates/ostrya-remote` alone, as an optional
 dependency behind the feature `s3`. It supplies HMAC-SHA256 to the SigV4
 signer in `crates/ostrya-remote/src/s3/sigv4.rs`, which derives the signing
-key and the signature with it. `sha2` 0.10, a foundation crate, enters the
-same manifest behind the same feature with `default-features = false` and the
-feature `std`. Each term below is measured on the resolved dependency graph.
+key and the signature with it. `sha2` 0.11, a foundation crate, enters the
+same manifest behind the same feature with `default-features = false` and no
+feature. `sha2` 0.11 has no feature `std`. Each term below is measured on the
+resolved dependency graph.
 
 - License `MIT OR Apache-2.0`.
-- No feature is turned on. The resolved set holds the feature `reset`,
-  which `rfc6979` under `pgp` turns on.
-- The crate takes `digest` alone. The graph holds 19 packages under 19
-  distinct names on the host target, measured with
-  `cargo tree -p hmac -e normal,build`, which reads the features the
-  workspace resolves: `hmac` 0.12.1, `digest` 0.10.7, `block-buffer` 0.10.4,
-  `generic-array` 0.14.7, `typenum` 1.20.1, `zeroize` 1.9.0,
-  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106, `quote` 1.0.46, `syn`
-  2.0.118, `unicode-ident` 1.0.24, `version_check` 0.9.5, `const-oid` 0.9.6,
-  `crypto-common` 0.1.7, `rand_core` 0.6.4, `getrandom` 0.2.17, `cfg-if`
-  1.0.4, `libc` 0.2.186, and `subtle` 2.6.1. Other crates of the workspace
-  turn on the features of `digest`, `crypto-common`, and `generic-array` that
-  pull in `const-oid`, `rand_core`, and `zeroize`. With `--target all` it
-  holds 20, adding `wasi` 0.11.1+wasi-snapshot-preview1, which `getrandom`
-  reaches on a WASI target. `cargo metadata --format-version 1
-  --all-features` counts the same 20 for the closure.
+- No feature is turned on. The one feature of the crate is `zeroize`, and
+  the default feature set is empty. The resolved set is empty.
+- The crate takes `digest` 0.11.3 alone. The graph holds 8 packages under 8
+  distinct names, measured with `cargo tree -p hmac@0.13.0 -e
+  normal,build`: `hmac` 0.13.0, `digest` 0.11.3, `block-buffer` 0.12.1,
+  `crypto-common` 0.2.2, `hybrid-array` 0.4.15, `typenum` 1.20.1, `ctutils`
+  0.4.8, and `cmov` 0.5.4. With `--target all` it holds the same 8, and
+  `cargo metadata --format-version 1 --all-features` counts the same 8 for
+  the closure.
 - No package in the graph declares a `links` key, and no package name in it
-  ends in `-sys`.
-- Four packages carry a build script: `generic-array`, `libc`,
-  `proc-macro2`, and `quote`. All four were already in the graph.
+  ends in `-sys`. No package in the graph carries a build script.
 - Every license in the graph is permissive by the rule in "Requirement:
-  permissive licenses only": 12 packages state `MIT OR Apache-2.0`, 3 state
-  `Apache-2.0 OR MIT`, `generic-array` states `MIT`, `subtle` states
-  `BSD-3-Clause`, `unicode-ident` states `(MIT OR Apache-2.0) AND Unicode-3.0`,
-  `version_check` states the legacy `MIT/Apache-2.0` form the CI license
-  guard normalizes, and `wasi` states
-  `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`.
-- The highest minimum supported Rust version in the graph is 1.85, stated
-  by `zeroize` and `zeroize_derive`. `hmac` states none. The workspace pins
-  1.97.1, so the requirement holds.
-- The crate was in the graph through `pbkdf2`, under `pkcs8` of
-  `crates/ostrya-fetch`, so no package entered `Cargo.lock` with it. The one
-  change to the lock file is the two entries `hmac` and `sha2` in the
-  dependency list of `ostrya-remote`.
+  permissive licenses only": 6 packages state `MIT OR Apache-2.0`, and
+  `ctutils` and `cmov` state `Apache-2.0 OR MIT`.
+- The highest minimum supported Rust version in the graph is 1.87, stated
+  by `ctutils`. `hmac` states 1.85. The workspace pins 1.97.1, so the
+  requirement holds.
+- `hmac` sets `unsafe_code = "forbid"` in its manifest.
+- With the move to 0.13.0, `hmac` 0.13.0 enters `Cargo.lock`. `pbkdf2`
+  0.13.0, under `pkcs8` 0.11.0 of `crates/ostrya-fetch`, also takes it.
+  `hmac` 0.12.1 stays in `Cargo.lock` through `hkdf` under `pgp` and through
+  `rfc6979` 0.4.0 under `ecdsa` 0.16.9. The entries of `ostrya-remote` name
+  `hmac 0.13.0` and `sha2 0.11.3`.
 - The signer is in the binary of `ostrya-cli`, which turns on the feature
   `s3` in its default set. The cost of `hmac` alone is not measured.
-  The feature `s3` costs 1,054,848 bytes of the stripped
+  The feature `s3` costs 1,913,088 bytes of the stripped
   `target/release/ostrya`, the binary `cargo build --release -p ostrya-cli`
   writes with its default feature set, which holds `s3`. Two builds of one
   tree under one toolchain are compared. The second build takes the default
   set without `s3`: `--no-default-features --features
   smol,spki,gpg,receive,push,serve,send,lzma-static`. `cargo tree -p
   ostrya-cli -i quick-xml` with these features reaches no `quick-xml`
-  package. The first binary measures 22,756,264 bytes and the second
-  21,701,416. A rebuild of the first tree gives the same byte count. The
+  package. The first binary measures 27,338,648 bytes and the second
+  25,425,560. A rebuild of the first tree gives the same byte count. The
   cost covers each part of the S3 support: the signer, the XML reader, the
   bucket client, the pull, the push, the writer lock, and the commands.
 
@@ -1067,15 +1089,15 @@ Each term below is measured on the resolved dependency graph.
 - The reader is in the binary of `ostrya-cli`, which turns on the feature
   `s3` in its default set. In a test program, the reader of the S3 listing
   and the S3 error costs 45,528 bytes of a stripped release binary.
-  The feature `s3` costs 1,054,848 bytes of the stripped
+  The feature `s3` costs 1,913,088 bytes of the stripped
   `target/release/ostrya`, the binary `cargo build --release -p ostrya-cli`
   writes with its default feature set, which holds `s3`. Two builds of one
   tree under one toolchain are compared. The second build takes the default
   set without `s3`: `--no-default-features --features
   smol,spki,gpg,receive,push,serve,send,lzma-static`. `cargo tree -p
   ostrya-cli -i quick-xml` with these features reaches no `quick-xml`
-  package. The first binary measures 22,756,264 bytes and the second
-  21,701,416. A rebuild of the first tree gives the same byte count. The
+  package. The first binary measures 27,338,648 bytes and the second
+  25,425,560. A rebuild of the first tree gives the same byte count. The
   cost covers each part of the S3 support: the signer, the XML reader, the
   bucket client, the pull, the push, the writer lock, and the commands.
 

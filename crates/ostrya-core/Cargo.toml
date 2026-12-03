@@ -10,7 +10,7 @@ readme = "README.md"
 
 [dependencies]
 ostrya-gvariant = { workspace = true }
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
 futures-io = "0.3"
 # The raw-DEFLATE encoder behind archive-mode content objects. The direct
 # dependency on the compressor holds the stored `.filez` bytes for a given

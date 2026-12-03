@@ -33,7 +33,7 @@
 #                     through `openssl ca`, which takes an explicit
 #                     `-startdate` and `-enddate`.
 #
-# Three more copies of the client key carry the same key under an encryption
+# Four more copies of the client key carry the same key under an encryption
 # the fetcher has to read or refuse:
 #
 #   client.key.enc.pem     PKCS#8 under PBES2 with AES-256-CBC. The fetcher
@@ -43,8 +43,11 @@
 #                          this form and names the conversion.
 #   client.key.pbes1.pem   PKCS#8 under PBES1 with pbeWithMD5AndDES-CBC. The
 #                          fetcher refuses this form and names PBES1.
+#   client.key.salt64.pem  PKCS#8 under PBES2 with AES-256-CBC and a PBKDF2
+#                          salt of 64 bytes. The fetcher refuses a salt longer
+#                          than 32 bytes when it decodes the key.
 #
-# All three take the passphrase `ostrya test passphrase`, which the tests
+# All four take the passphrase `ostrya test passphrase`, which the tests
 # supply.
 #
 # `ca.pem`, `server.pem`, and `client.pem` were committed before the subject
@@ -59,7 +62,7 @@ cd "$(dirname "$0")"
 
 days=36500
 
-# The passphrase of the three encrypted copies of the client key. The tests
+# The passphrase of the four encrypted copies of the client key. The tests
 # hold the same text.
 passphrase='ostrya test passphrase'
 
@@ -219,9 +222,21 @@ openssl pkcs8 -topk8 -v1 PBE-MD5-DES -in client.key.pem \
     -out client.key.pbes1.pem -passout "pass:$passphrase" \
     "${pbes1_provider[@]}"
 
+# The fourth copy is PKCS#8 under PBES2 with a salt of 64 bytes. LibreSSL has
+# no `-saltlen` option, so a run under LibreSSL keeps the committed copy. The
+# fetcher refuses this copy before it decrypts, so the key in it does not have
+# to agree with `client.key.pem`.
+if openssl version | grep -q LibreSSL; then
+    echo "LibreSSL has no -saltlen: client.key.salt64.pem is not written" >&2
+else
+    openssl pkcs8 -topk8 -v2 aes-256-cbc -saltlen 64 -in client.key.pem \
+        -out client.key.salt64.pem -passout "pass:$passphrase"
+fi
+
 rm -f openssl.cnf backdate.cnf
 echo "wrote ca.pem server.pem server.key.pem client.pem client.key.pem" \
     "client.key.enc.pem client.key.legacy.pem client.key.pbes1.pem" \
+    "client.key.salt64.pem" \
     "server-othername.pem server-othername.key.pem" \
     "server-untrusted.pem server-untrusted.key.pem" \
     "server-expired.pem server-expired.key.pem"

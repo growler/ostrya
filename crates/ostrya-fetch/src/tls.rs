@@ -123,7 +123,10 @@ pub struct ClientIdentity {
     ///
     /// # Algorithms
     ///
-    /// - Ciphers: AES-128-CBC, AES-192-CBC, and AES-256-CBC.
+    /// - Ciphers: AES-128-CBC, AES-192-CBC, AES-256-CBC, AES-128-GCM, and
+    ///   AES-256-GCM.
+    /// - GCM parameters: a 12-byte nonce as a bare OCTET STRING. The 16-byte
+    ///   tag is at the end of the ciphertext.
     /// - Key derivation functions: PBKDF2 with an HMAC-SHA-2 pseudorandom
     ///   function, and scrypt.
     ///
@@ -151,6 +154,10 @@ pub struct ClientIdentity {
     ///   PBES1 OIDs, and an OID outside that set gives a DER decoding failure.
     ///   A corrupted document gives the same failure, so the two cases look
     ///   the same.
+    /// - The parameters of a GCM cipher are the RFC 5084 `GCMParameters`
+    ///   SEQUENCE. The message is a DER decoding failure.
+    /// - The salt of PBKDF2 or scrypt is longer than 32 bytes. The message is
+    ///   a DER decoding failure. The OpenSSL default salt is 16 bytes.
     /// - The key is in the legacy OpenSSL traditional PEM format, with a
     ///   `Proc-Type: 4,ENCRYPTED` header line in the section. The message
     ///   names the `openssl pkcs8 -topk8` conversion, which gives a PKCS#8
@@ -716,17 +723,29 @@ fn decrypt_pkcs8(section: &[u8], passphrase: &str) -> Result<PrivateKeyDer<'stat
     // The decoder refuses an OID that it has no implementation for. DES and
     // 3DES are compiled out, so a PBES2 key under either stops here.
     let info = document
-        .decode_msg::<pkcs8::EncryptedPrivateKeyInfo<'_>>()
+        .decode_msg::<pkcs8::EncryptedPrivateKeyInfoRef<'_>>()
         .map_err(|e| match e.kind() {
             pkcs8::der::ErrorKind::OidUnknown { oid } => unsupported_algorithm(&oid),
             _ => Error::Fetch(format!("encrypted private key pem: {e}")),
         })?;
+    // `pkcs5` panics on a scrypt cost parameter of 0 when it computes the
+    // base-2 logarithm of the parameter. The check gives the refusal of an
+    // invalid scrypt parameter first.
+    let scrypt = info
+        .encryption_algorithm
+        .pbes2()
+        .and_then(|parameters| parameters.kdf.scrypt());
+    if scrypt.is_some_and(|scrypt| scrypt.cost_parameter == 0) {
+        let invalid = pkcs8::pkcs5::Error::AlgorithmParametersInvalid {
+            oid: pkcs8::pkcs5::pbes2::SCRYPT_OID,
+        };
+        return Err(Error::Fetch(format!("encrypted private key: {invalid}")));
+    }
     let key = info.decrypt(passphrase).map_err(|e| match e {
-        // A wrong passphrase derives a wrong key, and the plaintext of that
-        // key carries invalid padding. `pkcs5` reports a padding failure as
-        // `EncryptFailed` on the decryption path and on the encryption path.
-        // It constructs `DecryptFailed` nowhere.
-        pkcs8::Error::EncryptedPrivateKey(pkcs8::pkcs5::Error::EncryptFailed) => {
+        // A wrong passphrase derives a wrong key. Under CBC the plaintext of
+        // that key carries invalid padding, and under GCM the tag does not
+        // match. `pkcs5` reports both failures as `DecryptFailed`.
+        pkcs8::Error::EncryptedPrivateKey(pkcs8::pkcs5::Error::DecryptFailed) => {
             Error::Fetch("the passphrase does not decrypt the private key".into())
         }
         // A PBES2 pseudorandom function that is compiled out gives this
@@ -773,8 +792,12 @@ mod tests {
     /// The same key, in PKCS#8 under PBES1 with pbeWithMD5AndDES-CBC.
     const CLIENT_KEY_PBES1_PEM: &[u8] =
         include_bytes!("../../../tests/fixtures/tls/client.key.pbes1.pem");
+    /// The same key, in PKCS#8 under PBES2 with AES-256-CBC and a PBKDF2 salt
+    /// of 64 bytes.
+    const CLIENT_KEY_SALT64_PEM: &[u8] =
+        include_bytes!("../../../tests/fixtures/tls/client.key.salt64.pem");
     /// The passphrase that `tests/fixtures/tls/generate.sh` encrypts all
-    /// three with.
+    /// four with.
     const KEY_PASSPHRASE: &str = "ostrya test passphrase";
 
     /// Builds the configurations from a client key and its passphrase, so a
@@ -992,6 +1015,94 @@ mod tests {
                  format. convert the key to pkcs#8 with `openssl pkcs8 -topk8`"
             );
         }
+    }
+
+    /// A PKCS#8 key under PBES2 with AES-128-GCM or AES-256-GCM is decrypted,
+    /// and a wrong passphrase gives the refusal of the CBC path. OpenSSL
+    /// writes no PKCS#8 key under an AEAD cipher, so the test encrypts the
+    /// plain client key with `pkcs5`.
+    #[test]
+    fn a_gcm_encrypted_client_key_is_decrypted() {
+        use pkcs8::pkcs5::pbes2::{EncryptionScheme, Parameters, Pbkdf2Params};
+
+        let text = std::str::from_utf8(CLIENT_KEY_PEM).unwrap();
+        let (_, plain) = pkcs8::SecretDocument::from_pem(text).unwrap();
+        let info: pkcs8::PrivateKeyInfoRef<'_> = plain.decode_msg().unwrap();
+        for encryption in [
+            EncryptionScheme::Aes128Gcm { nonce: [7; 12] },
+            EncryptionScheme::Aes256Gcm { nonce: [7; 12] },
+        ] {
+            let parameters = Parameters {
+                kdf: Pbkdf2Params::hmac_sha256(1000, b"ostrya test salt")
+                    .unwrap()
+                    .into(),
+                encryption,
+            };
+            let pem = info
+                .encrypt_with_params(parameters, KEY_PASSPHRASE)
+                .unwrap()
+                .to_pem("ENCRYPTED PRIVATE KEY", pkcs8::LineEnding::LF)
+                .unwrap();
+
+            let configs = configs_for_key(pem.as_bytes(), Some(KEY_PASSPHRASE)).unwrap();
+            assert!(!Arc::ptr_eq(
+                &configs.with_identity,
+                &configs.without_identity
+            ));
+
+            let err = configs_for_key(pem.as_bytes(), Some("not the passphrase")).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "fetch: the passphrase does not decrypt the private key"
+            );
+        }
+    }
+
+    /// A PBKDF2 salt longer than 32 bytes gives a DER decoding failure. The
+    /// decoder of `pkcs5` holds a salt of at most 32 bytes.
+    #[test]
+    fn a_salt_longer_than_32_bytes_is_refused() {
+        let err = configs_for_key(CLIENT_KEY_SALT64_PEM, Some(KEY_PASSPHRASE)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "fetch: encrypted private key pem: incorrect length for OCTET STRING \
+             at DER byte 2"
+        );
+    }
+
+    /// A scrypt cost parameter of 0 is refused before the key derivation, and
+    /// the refusal names the scrypt OID. `pkcs5` encodes the parameter and
+    /// does not derive a key from it, so the test writes the document with an
+    /// encrypted part that is never read.
+    #[test]
+    fn a_scrypt_cost_of_zero_is_refused() {
+        use pkcs8::pkcs5::pbes2::{EncryptionScheme, Parameters, Salt, ScryptParams};
+
+        let kdf = ScryptParams {
+            salt: Salt::new(b"ostrya test salt").unwrap(),
+            cost_parameter: 0,
+            block_size: 8,
+            parallelization: 1,
+            key_length: None,
+        };
+        let info = pkcs8::EncryptedPrivateKeyInfoRef {
+            encryption_algorithm: pkcs8::pkcs5::EncryptionScheme::Pbes2(Parameters {
+                kdf: kdf.into(),
+                encryption: EncryptionScheme::Aes256Cbc { iv: [7; 16] },
+            }),
+            encrypted_data: pkcs8::der::asn1::OctetStringRef::new(&[0; 32]).unwrap(),
+        };
+        let pem = pkcs8::SecretDocument::encode_msg(&info)
+            .unwrap()
+            .to_pem("ENCRYPTED PRIVATE KEY", pkcs8::LineEnding::LF)
+            .unwrap();
+
+        let err = configs_for_key(pem.as_bytes(), Some(KEY_PASSPHRASE)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "fetch: encrypted private key: PKCS#5 parameters for algorithm \
+             1.3.6.1.4.1.11591.4.11 are invalid"
+        );
     }
 
     /// The formatted identity carries neither the private key nor the

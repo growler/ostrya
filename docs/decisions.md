@@ -2814,11 +2814,12 @@ has no SHA-256 code. A streamed body reaches the signer as
 ## SigV4 and the AWS credentials
 
 `ostrya_remote::s3::SigV4` is the AWS Signature Version 4 code, written in
-the tree over `sha2` and the `hmac` crate 0.12.1. The algorithm is a fixed
+the tree over `sha2` and the `hmac` crate 0.13.0. The algorithm is a fixed
 sequence of hashes and string joins, and the AWS documentation gives worked
 examples with full inputs and outputs. The unit tests check the signer
-against these examples. `hmac` was in `Cargo.lock` before the feature, so no
-package entered the graph. Two alternatives were rejected:
+against these examples. `hmac` 0.13.0 is in the graph through `pbkdf2`, under
+`pkcs8` of `ostrya-fetch`, so the feature adds no package to the graph. Two
+alternatives were rejected:
 
 - HMAC-SHA256 written in the tree too, over `sha2`. It adds no manifest
   entry, but it is cryptographic code that the RustCrypto crate `hmac`

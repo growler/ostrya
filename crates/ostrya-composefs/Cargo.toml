@@ -9,4 +9,4 @@ repository.workspace = true
 readme = "README.md"
 
 [dependencies]
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }

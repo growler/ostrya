@@ -18,6 +18,21 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 - Breaking: the minimum supported Rust version of the published crates is
   1.97.1.
+- Breaking: `HashingReader::new`, `HashingWriter::new`, and
+  `VerifyingReader::new` of `ostrya` take a `Sha256` of `sha2` 0.11. A caller
+  that passes a hasher of `sha2` 0.10 moves to `sha2` 0.11.
+- Breaking: an encrypted PKCS#8 key whose PBKDF2 or scrypt salt is longer
+  than 32 bytes is refused: the client key of `ostrya-fetch` and the server
+  key of `ostrya-server`. Encrypt the key again with a salt of at most 32
+  bytes. The OpenSSL default salt is 16 bytes.
+- An encrypted PKCS#8 key under PBES2 with AES-128-GCM or AES-256-GCM, with
+  the nonce as a bare OCTET STRING, is decrypted: the client key of
+  `ostrya-fetch` and the server key of `ostrya-server`.
+- An encrypted PKCS#8 key is decrypted in two forms that 0.18.0 refused: a
+  PBKDF2 pseudorandom function whose AlgorithmIdentifier has no parameters,
+  where 0.18.0 needed NULL parameters, and scrypt with the block size r = 1
+  and a cost parameter N of 2^16 or more. This applies to the client key of
+  `ostrya-fetch` and the server key of `ostrya-server`.
 
 ### CLI
 

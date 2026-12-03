@@ -47,3 +47,9 @@ opt-level = 3
 
 [profile.dev.package.rsa]
 opt-level = 3
+
+# `sha2` computes the SHA-256 checksum of each object, the fs-verity digest,
+# and the key derivation of an encrypted PKCS#8 key. The tests run each of
+# these, so a test build optimizes the crate.
+[profile.dev.package.sha2]
+opt-level = 3

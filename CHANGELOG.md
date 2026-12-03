@@ -12,6 +12,123 @@ first.
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
 
+## [0.18.0] - 2026-12-03
+
+### Library
+
+- `ostrya-core` has the typed config API in the new module
+  `ostrya_core::config`. A crate that depends on `ostrya-core` alone defines
+  its own groups with `ostrya_core::config_group!`, implements
+  `config::Value` for its own value types, and reads and edits a `KeyFile`
+  through the key types. The module holds the traits `Group`, `Key`,
+  `SingleKey`, `Overridable`, `Settable`, and `UserGroup`, `Value` and
+  `ValueError` with the codec functions, `Lookup`, the groups `repo` for
+  `[core]` and `ex_integrity` for `[ex-integrity]`, `Section`,
+  `RemoteSource`, `ConfigEdit`, `SectionMut`, and the value types
+  `Tristate`, `SignVerify`, `SizeSpec`, `SizeUnit`, `LockTimeout`,
+  `FreeSpacePercent`, `CollectionIdValue`, `RemotesConfigPath`,
+  `ConfigPath`, `KeyringPaths`, `CollectionIdList`, `ListenAddrs`,
+  `PemPath`, `PositiveInt`, `UploadStreams`, `KeyGroupNames`, `DottedOid`,
+  `X509Identities`, `SigningKeyType`, and `GroupRef`. `ostrya` re-exports
+  each of these items in `ostrya::config`, and the macro as
+  `ostrya::config_group!`. Each item of 0.17.0 keeps its path in
+  `ostrya::config`. `DottedOid` and `X509Identities` are new in 0.18.0. A
+  group of a library user that compiles with 0.17.0 compiles with no
+  change.
+- `config::ConfigView` reads the keys of a `KeyFile` through the key types,
+  with no repository handle. It has no override and no remotes directory,
+  so `ConfigView::lookup` gives `Lookup::File` or `Lookup::Default`.
+- `config::ConfigEdit::new` gives an edit of a `KeyFile` in memory.
+- `config::ConfigError` is the error of the typed reads and edits of
+  `ostrya-core`, with the variants `Core`, `InvalidFormat`, and
+  `InvalidInput`. `ostrya::Error` converts each variant to its variant with
+  the same name and the same text. A typed read of `RepoConfig` gives the
+  same variant and the same text as in 0.17.0.
+- `config::Section::source` is a method of each section. A section of a
+  group other than `config::remote::Group` gives `RemoteSource::Config`.
+- Breaking: `config::Section::get`, `file_value`, `lookup`, and
+  `refuse_unknown_keys`, `config::ConfigEdit::set` and `section_mut`, and
+  `config::SectionMut::set` return `config::ConfigError` in place of
+  `ostrya::Error`. The text of each error does not change. `?` converts the
+  error in a function that returns `ostrya::Result`. A closure of
+  `UpdateGuard::edit_config` that ends with `edit.set::<K>(value)` does not
+  compile. It ends with `edit.set::<K>(value)?; Ok(())`. A `match` on the
+  error of one of these calls names the variants of `ConfigError`.
+- Breaking: `mirrored_collection_ids` of a remote section is a method of the
+  new trait `config::RemoteSectionExt`, and `allow_unsigned` of a client
+  section is a method of the new trait `config::ClientSectionExt`. A caller
+  imports the trait, for example `use ostrya::config::RemoteSectionExt;`.
+- An spki signature carries X.509 certificate chains and CRLs in the
+  detached-metadata keys `ostrya.x509.chains` (`aaay`) and
+  `ostrya.x509.crls` (`aay`) of a commit, of `summary.sig`, and of the
+  signed envelope of a static delta. `X509Chain`, `X509ChainSigner`,
+  `X509SpkiSigner`, `x509_crls`, and `SigningKey::spki_x509` write them. A
+  writer appends a chain or a CRL only once, and refuses more than 16
+  chains, 8 certificates in a chain, 16 KiB in a certificate, 16 CRLs, or
+  1 MiB in a CRL. An `[ex-ostrya key]` group of type `spki` takes
+  `certificate-chain-file` and `crl-file`.
+- `Repo::delete_signatures` removes each chain whose leaf key verifies no
+  signature that is left, and keeps the CRLs.
+- `X509Trust` and `SpkiVerifier::with_x509` check the chain of an spki
+  signature to a trusted anchor, with `rustls-webpki` over the signature
+  algorithms of the spki engine. The leaf needs the EKU, a `keyUsage` with
+  `digitalSignature`, and a matching identity. `X509Check` selects the
+  check at the system time, for the admission of a pull, a local pull, a
+  media import, a remote fsck, and a receive, or the check at the
+  `notBefore` time of the leaf, which warns on expiry. `revoked.spki`
+  applies to the leaf, the intermediates, and the anchors.
+- A remote and an `[ex-ostrya trust]` group take the keys
+  `verification-spki-ca-file`, `verification-spki-intermediates-file`,
+  `verification-spki-crl-file`, `verification-spki-eku`,
+  `verification-spki-identity`, and `verification-spki-revocation`. A
+  remote with `verification-spki-identity` reads the system anchors
+  `trusted.x509` and `trusted.x509.d/` with `load_x509_anchors`. A trust
+  group reads no system anchor, no system CRL, and no `revoked.spki`.
+- The check selects one CRL for each issuer and signer key from the config
+  files, the system store, the repository cache, the `summary.sig` dict,
+  and the payload, and keeps the CRL with the highest `cRLNumber` whose
+  signature a trusted signer verifies. A revoked certificate fails the
+  check. A pull, a local pull, a media import, an offline delta apply, and
+  a receive keep the selected CRLs under `extensions/ostrya/x509-crl/`.
+  `Repo::verify_commit`, `Repo::verify_summary`, and
+  `Repo::verify_static_delta` read this cache.
+- `Verifier::verify_metadata` gives a verifier the whole detached-metadata
+  dict and the dicts of the other signed objects of the operation. Its
+  default calls `Verifier::verify`. `Verifier::x509_crl_cache_dirs` is a
+  provided method too. `BucketFsckOptions` gets the field
+  `x509_crl_cache`, and `DeltaSuperblock::signature_dict` is public.
+  `MAX_SIGNATURES_PER_ENGINE` moves to `ostrya-sign`, and `ostrya::sign`
+  re-exports it.
+- Breaking: `SignatureInfo` and `VerifyOutcome` of `ostrya-sign` are
+  `#[non_exhaustive]`. Code outside `ostrya-sign` makes them with `Default`
+  and sets the fields. `SignatureInfo` gets the fields `warnings` and
+  `detail`, and `VerifyOutcome` gets the fields `crls`
+  (`Vec<X509KeptCrl>`) and `warnings`.
+- Breaking: `sign::verify_all` and `DeltaSuperblock::verify` take a
+  `context` parameter, the dicts of the other signed objects of the
+  operation.
+- Each commit signature that the receive endpoint makes with a key group,
+  for a pushed commit or a server commit, carries the chain and the CRLs of
+  the key group. The union limit of 16 is checked before any signature.
+
+### CLI
+
+- `commit`, `sign`, `summary -u`, `remote summary -u`, and `static-delta
+  generate` take `--x509-chain` and `--x509-crl`. A chain whose leaf key is
+  not the key of an spki secret key of the run refuses the run, and the run
+  writes nothing.
+- `sign --verify`, `summary --verify`, `static-delta verify`, and
+  `static-delta apply-offline` take `--x509-ca-file`, `--x509-identity`, and
+  `--x509-eku`. They check a chain at the `notBefore` time of the leaf and
+  write a warning on expiry.
+- `pull`, `pull-local`, `media import`, `remote fsck`, `receive`, and
+  `serve` check the chain of an spki signature at the system time, through
+  the X.509 keys of the remote or of the trust group.
+- `receive`, `serve`, and `receive --one-way --trust=NAME` take the X.509
+  keys of a trust group. Each commit signature that they make with a key
+  group carries the chain and the CRLs of the key group.
+- The feature `spki` of `ostrya-cli` turns on `sign-x509` of `ostrya`.
+
 ## [0.17.0] - 2026-12-01
 
 ### Library

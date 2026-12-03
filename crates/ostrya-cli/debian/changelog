@@ -1,8 +1,41 @@
-ostrya (0.18.0) UNRELEASED; urgency=medium
+ostrya (0.18.0) unstable; urgency=medium
 
-  * New upstream release.
+  * commit, sign, summary -u, remote summary -u, and static-delta
+    generate take --x509-chain and --x509-crl. Each spki signature of
+    the run carries the X.509 chains and CRLs in the detached-metadata
+    keys ostrya.x509.chains and ostrya.x509.crls. A chain whose leaf key
+    is not the key of an spki secret key of the run refuses the run, and
+    the run writes nothing.
+  * An [ex-ostrya key] group of type spki takes certificate-chain-file
+    and crl-file.
+  * A remote and an [ex-ostrya trust] group take
+    verification-spki-ca-file, verification-spki-intermediates-file,
+    verification-spki-crl-file, verification-spki-eku,
+    verification-spki-identity, and verification-spki-revocation. A
+    signature passes the spki axis when its leaf key has a chain to a
+    trusted anchor.
+  * pull, pull-local, media import, remote fsck, receive, and serve
+    check the chain at the system time. sign --verify, summary --verify,
+    static-delta verify, and static-delta apply-offline check it at the
+    notBefore time of the leaf, and warn on expiry.
+  * sign --verify, summary --verify, static-delta verify, and
+    static-delta apply-offline take --x509-ca-file, --x509-identity, and
+    --x509-eku.
+  * A remote with verification-spki-identity reads the system anchors
+    trusted.x509 and trusted.x509.d/ in /etc/ostree and /usr/share/ostree,
+    and the system CRLs crl.x509 and crl.x509.d/. revoked.spki applies
+    to the leaf, the intermediates, and the anchors.
+  * A revoked certificate fails the check. pull, pull-local, media
+    import, static-delta apply-offline, and receive keep the CRLs that
+    they use in extensions/ostrya/x509-crl/ of the repository.
+  * receive, serve, and receive --one-way --trust=NAME check the chain
+    of a pushed or one-way commit through the X.509 keys of the trust
+    group. A trust group reads no system anchor, no system CRL, and no
+    revoked.spki.
+  * Each commit signature that receive and serve make with a key group
+    carries the chain and the CRLs of the key group.
 
- -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 01 Dec 2026 11:43:45 +0100
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Thu, 03 Dec 2026 09:28:22 +0100
 
 ostrya (0.17.0) unstable; urgency=medium
 

@@ -184,3 +184,24 @@ packages = {
     for source, crate in _sources.items()
     for distr in _releases.keys()
 }
+
+repo = derive(
+    tree = apply(
+        _base(_releases.keys()[0]),
+        layer(
+            require = ["dpkg-dev", "apt-utils"],
+            stage = packages.values(),
+        ),
+    ),
+    build = """
+        cd /root/packages
+        dpkg-scanpackages --hash sha256 --multiversion . > Packages
+        apt-ftparchive release --no-sha512 --no-sha1 --no-md5 . > ../Release
+        sed -i 's/^Date:.*/Date: Thu, 01 Jan 1970 00:00:00 UTC/' ../Release
+        mv ../Release .
+        mkdir -p "$(dirname "${TARGET}")"
+        cd /root
+        mv packages "${TARGET}"
+    """,
+    target = "/repo",
+)

@@ -7547,6 +7547,21 @@ alone, the three seeds with the tag `[0]`, the raw key in an inner `OCTET
 STRING`, the raw key with the tag `[0]`, and the raw key with one byte more
 or one byte less.
 
+On 2026-12-04, `tests/fixtures/spki/generate.sh` made a key of each of the
+12 sets with OpenSSL 3.6.5. The tool signed the commit with `sign -s spki
+--keys-file=<path>`, and a static delta and the summary with the base64 of
+the PKCS#8 DER in `--sign`. Each signature has the length of its set. A
+small set has a name that ends in `s`, and a fast set has a name that ends
+in `f`. A signature of a small set and of a fast set is 7856 and 17088 bytes
+at level 128, 16224 and 35664 bytes at level 192, and 29792 and 49856 bytes
+at level 256. `static-delta verify --sign-type=spki --keys-file=<path>`
+prints `Verification OK`, and `openssl pkeyutl -verify -rawin` verifies
+each signature over the bytes that it signs. A commit signature of a small
+set takes 0.3 s (SLH-DSA-SHA2-128s) to 1.3 s (SLH-DSA-SHAKE-192s). A commit
+signature of SLH-DSA-SHA2-256f or SLH-DSA-SHAKE-256f takes at most 0.13 s.
+The fixtures of SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f,
+SLH-DSA-SHAKE-128s, and SLH-DSA-SHAKE-128f are in `tests/fixtures/spki/`.
+
 `cli-surface.md`, "P2", `sign`, records the port side.
 
 #### spki key store and verify report
@@ -7607,12 +7622,14 @@ side.
 #### spki signatures of the port
 
 The `ostree` 2026.1 build with OpenSSL on the NixOS development host verifies
-the spki signatures that the port writes. Observed on 2026-10-26, and on
-2026-12-03 for ML-DSA. The port signs a copy of the `archive` fixture with
-`secret.pem` of each fixture in `tests/fixtures/spki/`: P-256, P-384,
-Ed25519, RSA, ML-DSA-44, ML-DSA-65, and ML-DSA-87. It signs the commit,
-writes a signed static delta from scratch to the commit, and writes a signed
-summary. With `public.pem` of the fixture:
+the spki signatures that the port writes. Observed on 2026-10-26, on
+2026-12-03 for ML-DSA, and on 2026-12-04 for SLH-DSA. The port signs a copy
+of the `archive` fixture with `secret.pem` of each fixture in
+`tests/fixtures/spki/`: P-256, P-384, Ed25519, RSA, ML-DSA-44, ML-DSA-65,
+ML-DSA-87, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f, SLH-DSA-SHAKE-128s, and
+SLH-DSA-SHAKE-128f. It signs the commit, writes a signed static delta from
+scratch to the commit, and writes a signed summary. With `public.pem` of the
+fixture:
 
 - `sign --verify -s spki --keys-file=<path>` writes `spki: Signature verified
   successfully with key '<hex>'` at exit 0.

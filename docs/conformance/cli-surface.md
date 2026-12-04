@@ -6711,7 +6711,7 @@ tool.
   `--x509-identity`, and is refused without it with `error: signature:
   --x509-ca-file needs --x509-identity: an anchor needs an identity`. FILE
   is a regular file of at most 1 MiB, with PEM `CERTIFICATE` blocks of the
-  key types of the spki engine other than SLH-DSA, and a message names it as
+  key types of the spki engine, and a message names it as
   `--x509-ca-file FILE`.
 - In a run with no key, `--x509-identity` makes the run read `trusted.x509`
   and the files of `trusted.x509.d/` in `/etc/ostree`, `/usr/share/ostree`,

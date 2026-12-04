@@ -2837,8 +2837,9 @@ Each line gives one signer, in the order of the file, after the signers of
 `--sign`. Each `--keys-file` adds its signers.
 
 Observed behavior: the spki signatures are checked against the `ostree`
-command in both directions, for ECDSA P-256, ECDSA P-384, Ed25519, RSA, and
-ML-DSA-44, ML-DSA-65, and ML-DSA-87.
+command in both directions, for ECDSA P-256, ECDSA P-384, Ed25519, RSA,
+ML-DSA-44, ML-DSA-65, and ML-DSA-87, and SLH-DSA-SHA2-128s,
+SLH-DSA-SHA2-128f, SLH-DSA-SHAKE-128s, and SLH-DSA-SHAKE-128f.
 The port verifies the signatures of a commit, a summary, and a static delta
 that the tool wrote. The tool verifies the signatures of a commit, a summary,
 and a static delta that the port wrote. The fixtures are in
@@ -3851,10 +3852,12 @@ extension. The certificate signatures of the check:
   and a modulus of 2048 to 16384 bits;
 - Ed25519;
 - ML-DSA-44, ML-DSA-65, and ML-DSA-87: pure ML-DSA with an empty context,
-  and no parameters in the `AlgorithmIdentifier` (RFC 9881).
+  and no parameters in the `AlgorithmIdentifier` (RFC 9881);
+- the 12 parameter sets of SLH-DSA: pure SLH-DSA with an empty context, and
+  no parameters in the `AlgorithmIdentifier` (RFC 9909).
 
 A certificate with another signature algorithm, RSA-PSS too, or with an
-ML-DSA `AlgorithmIdentifier` that has parameters, ends its path.
+ML-DSA or SLH-DSA `AlgorithmIdentifier` that has parameters, ends its path.
 The port also applies the rules below. It reads the leaf certificate for
 them before it builds a path. The path build applies the EKU rule to the
 other certificates below the anchor.
@@ -3933,9 +3936,7 @@ extension:
 
 The key of each certificate of a file is of a key type of the spki engine,
 and a file holds `CERTIFICATE` blocks alone. Otherwise the port refuses the
-whole file. The port also refuses an anchor or an intermediate certificate
-with an SLH-DSA key, because the path check has no SLH-DSA certificate
-signature algorithm. A file of the config is a regular file of at most 1 MiB, read by
+whole file. A file of the config is a regular file of at most 1 MiB, read by
 the rules of the paths of a remote. An anchor source is
 `verification-spki-ca-file` or `verification-spki-identity`. The port
 refuses `verification-spki-ca-file` with no identity, and

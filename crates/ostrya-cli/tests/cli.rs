@@ -6853,6 +6853,117 @@ fn static_delta_generate_spki_keys_file_signs_with_an_ml_dsa_key() {
     }
 }
 
+/// `ostrya sign` signs with an SLH-DSA-SHA2-128f key of the spki engine, from
+/// a PEM `PRIVATE KEY` file and from the inline base64 of its PKCS#8 DER.
+/// SLH-DSA signatures are hedged, so the two signatures are not the same
+/// bytes. `sign --verify` verifies each signature with the PEM `PUBLIC KEY`
+/// file, and refuses the commit at exit 1 with the file of an
+/// SLH-DSA-SHA2-128s key. `static-delta generate --keys-file` signs with a
+/// line of the base64, and `static-delta verify` verifies the superblock.
+#[cfg(feature = "spki")]
+#[test]
+fn spki_signs_and_verifies_with_an_slh_dsa_key() {
+    let fixture = |ty: &str, name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/spki")
+            .join(ty)
+            .join(name)
+    };
+    let tmp = TmpDir::new("spki-slh-dsa");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let repo_arg = format!("--repo={}", repo.to_str().unwrap());
+    let secret = fixture("slh-dsa-sha2-128f", "secret.pem");
+    let public = fixture("slh-dsa-sha2-128f", "public.pem");
+    let other = fixture("slh-dsa-sha2-128s", "public.pem");
+    let b64: String = std::fs::read_to_string(&secret)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let keys_file = format!("--keys-file={}", secret.display());
+    ostrya(
+        &["sign", &repo_arg, "-s", "spki", &keys_file, COMMIT],
+        None,
+        &[],
+    )
+    .ok();
+    ostrya(&["sign", &repo_arg, "-s", "spki", COMMIT, &b64], None, &[]).ok();
+    let verify = |file: &Path| {
+        let keys_file = format!("--keys-file={}", file.display());
+        ostrya(
+            &[
+                "sign", &repo_arg, "--verify", "-s", "spki", &keys_file, COMMIT,
+            ],
+            None,
+            &[],
+        )
+    };
+    assert_eq!(
+        verify(&public).ok().stdout_trimmed(),
+        "signature 1: good\nsignature 2: good\nverification OK"
+    );
+    assert_eq!(verify(&other).status.code(), Some(1));
+    let stored = block_on(async {
+        Repo::open(&repo)
+            .await
+            .unwrap()
+            .read_commit_detached_metadata(&Checksum::from_hex(COMMIT).unwrap())
+            .await
+            .unwrap()
+    })
+    .expect("the commit has detached metadata");
+    let value = stored.dict_get("ostree.sign.spki").unwrap();
+    let array = value.as_variant().map_or(value, |(_, inner)| inner);
+    let blobs: Vec<&[u8]> = array
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blob| blob.as_bytes().unwrap())
+        .collect();
+    assert_eq!(blobs.len(), 2);
+    assert_eq!(blobs[0].len(), 17088);
+    assert_eq!(blobs[1].len(), 17088);
+    assert_ne!(blobs[0], blobs[1]);
+
+    let lines = base.join("lines");
+    std::fs::write(&lines, format!("{b64}\n")).unwrap();
+    let repo_s = repo.to_str().unwrap();
+    ostrya(
+        &[
+            "static-delta",
+            "--repo",
+            repo_s,
+            "generate",
+            "--empty",
+            "--to",
+            COMMIT,
+            "--sign-type=spki",
+            &format!("--keys-file={}", lines.display()),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let delta_verify = |keys: &Path| {
+        ostrya(
+            &[
+                "static-delta",
+                "--repo",
+                repo_s,
+                "verify",
+                "--sign-type=spki",
+                &format!("--keys-file={}", keys.display()),
+                COMMIT,
+            ],
+            None,
+            &[],
+        )
+    };
+    delta_verify(&public).ok();
+    assert_eq!(delta_verify(&other).status.code(), Some(1));
+}
+
 /// A `static-delta generate --keys-file` of the spki engine holds one base64
 /// secret key on each line. The run signs once with each line, and with each
 /// file. An empty file, an empty line, a line with white space, and a line
@@ -57963,6 +58074,75 @@ fn x509_sign_verify_trusts_an_ml_dsa_chain_and_its_crl() {
         x509_text(&run.stdout),
         "signature 1: BAD\n  certificate \"CN=ostrya test leaf mldsa44\" is revoked by the \
          CRL of \"CN=ostrya test ML-DSA intermediate\"\nverification FAILED\n"
+    );
+}
+
+/// `sign --verify` with `--x509-ca-file` trusts the key of an SLH-DSA chain
+/// to the SLH-DSA anchor. OpenSSL signed each certificate and the CRL with
+/// SLH-DSA. The intermediate certificate is larger than 16 KiB. A CRL of the
+/// SLH-DSA intermediate in the payload revokes the leaf.
+#[cfg(feature = "spki")]
+#[test]
+fn x509_sign_verify_trusts_an_slh_dsa_chain_and_its_crl() {
+    const LEAF: &str = "slh-dsa-sha2-128f";
+    let ca = format!("--x509-ca-file={}", x509_fixture("slhdsa-root.pem"));
+    let identity = format!("--x509-identity=uri:https://example.org/leaf-{LEAF}");
+    let verify = |repo: &Path| {
+        ostrya(
+            &[
+                "sign",
+                "--verify",
+                "--repo",
+                repo.to_str().unwrap(),
+                COMMIT,
+                "-s",
+                "spki",
+                &ca,
+                &identity,
+            ],
+            None,
+            &[],
+        )
+    };
+    let tmp = TmpDir::new("x509-verify-slhdsa");
+    let repo = commit_fixture(tmp.path());
+    x509_sign_commit(&repo, LEAF);
+    let run = verify(&repo);
+    assert_eq!(
+        run.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+    assert!(run.stderr.is_empty(), "{}", x509_text(&run.stderr));
+
+    let tmp = TmpDir::new("x509-verify-slhdsa-crl");
+    let repo = commit_fixture(tmp.path());
+    ostrya(
+        &[
+            "sign",
+            "--repo",
+            repo.to_str().unwrap(),
+            COMMIT,
+            "--sign-type=spki",
+            &format!(
+                "--keys-file={}",
+                x509_fixture(&format!("leaf-{LEAF}.key.pem"))
+            ),
+            &format!(
+                "--x509-chain={}",
+                x509_fixture(&format!("chain-{LEAF}.pem"))
+            ),
+            &format!("--x509-crl={}", x509_fixture("slhdsa-intermediate.crl.pem")),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let run = verify(&repo);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        x509_text(&run.stdout),
+        "signature 1: BAD\n  certificate \"CN=ostrya test leaf slh-dsa-sha2-128f\" is revoked \
+         by the CRL of \"CN=ostrya test SLH-DSA intermediate\"\nverification FAILED\n"
     );
 }
 

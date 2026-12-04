@@ -55,10 +55,14 @@ opt-level = 3
 # `slh-dsa` is compiled in this crate, and an override of `slh-dsa` changes
 # nothing. A test build with no optimization of this crate signs with an
 # SLH-DSA-SHAKE "s" set in 52 to 91 seconds, and loads such a key in 7 to 10
-# seconds. With this override and the next, a signature takes at most 2.6
-# seconds.
+# seconds. The `debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and
+# `hybrid-array` are also compiled in this crate. They make each SLH-DSA
+# signature and verify take up to about twice as long, so the override turns
+# them off. `ostrya-sign` holds no `debug_assert!` of its own. With this
+# override and the next, a signature takes at most about 1.4 seconds.
 [profile.dev.package.ostrya-sign]
 opt-level = 3
+debug-assertions = false
 
 # `keccak` computes the Keccak-f permutation of the SHAKE sets of SLH-DSA and
 # of ML-DSA. Its code is not generic, so the override of `ostrya-sign` does

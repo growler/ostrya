@@ -16,12 +16,12 @@ use der::asn1::{AnyRef, BitStringRef};
 use der::oid::AssociatedOid;
 use der::{Decode, Encode, Header, Length, Reader, SliceReader, Tag, TagNumber};
 use ostrya_core::{Checksum, Value};
+use rustls_pki_types::SignatureVerificationAlgorithm;
 use webpki::{CertRevocationList, OwnedCertRevocationList};
 use x509_cert::ext::Extensions;
 use x509_cert::ext::pkix::crl::CrlNumber;
 use x509_cert::name::Name;
 
-use super::path::ALGORITHMS;
 use crate::{MAX_X509_CRL, MAX_X509_CRLS, X509_CRLS_KEY, X509KeptCrl};
 
 /// The GVariant type of the CRLs in the detached-metadata dict.
@@ -145,15 +145,19 @@ impl Crl {
 
     /// Returns `true` if the key of the SubjectPublicKeyInfo `spki`, without
     /// its outer `SEQUENCE` header, verifies the signature of this CRL with a
-    /// certificate signature algorithm of the path check.
+    /// certificate signature algorithm of `algorithms`.
     ///
     /// The CRL keeps the result for at most [`MAX_SIGNER_RESULTS`] keys, so
     /// a later check with the same key does not verify the signature again.
-    pub(super) fn signed_by(&self, spki: &[u8]) -> bool {
+    pub(super) fn signed_by(
+        &self,
+        spki: &[u8],
+        algorithms: &[&dyn SignatureVerificationAlgorithm],
+    ) -> bool {
         if let Some((_, verified)) = lock(&self.signed).iter().find(|(key, _)| key == spki) {
             return *verified;
         }
-        let verified = self.verify_signature(spki);
+        let verified = self.verify_signature(spki, algorithms);
         let mut signed = lock(&self.signed);
         if signed.len() < MAX_SIGNER_RESULTS && !signed.iter().any(|(key, _)| key == spki) {
             signed.push((spki.to_vec(), verified));
@@ -163,15 +167,19 @@ impl Crl {
 
     /// Verifies the signature of this CRL with the key of the
     /// SubjectPublicKeyInfo `spki`, given without its outer `SEQUENCE`
-    /// header.
-    fn verify_signature(&self, spki: &[u8]) -> bool {
+    /// header, and the certificate signature algorithms `algorithms`.
+    fn verify_signature(
+        &self,
+        spki: &[u8],
+        algorithms: &[&dyn SignatureVerificationAlgorithm],
+    ) -> bool {
         let Some((tbs, algorithm, signature)) = signed_parts(&self.der) else {
             return false;
         };
         let Some((key_algorithm, key)) = key_parts(spki) else {
             return false;
         };
-        ALGORITHMS.iter().any(|alg| {
+        algorithms.iter().any(|alg| {
             alg.signature_alg_id().as_ref() == algorithm
                 && alg.public_key_alg_id().as_ref() == key_algorithm
                 && alg.verify_signature(key, tbs, signature).is_ok()
@@ -191,7 +199,7 @@ fn digest(der: &[u8]) -> [u8; 32] {
 
 /// Locks `mutex`. A lock that a panic poisoned still holds valid data: each
 /// guarded value is complete after each change.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -586,8 +594,14 @@ impl Kept {
 /// For each issuer, the CRLs are tried in order: the highest `cRLNumber`
 /// first, then the order of the sources. The first CRL whose signature
 /// verifies with the key of a signer with the subject of the issuer is kept,
-/// with the key of the first such signer.
-pub(super) fn select(known: &Known, signers: &[Signer], warnings: &mut Vec<String>) -> Vec<Kept> {
+/// with the key of the first such signer. The signature checks use the
+/// certificate signature algorithms `algorithms`.
+pub(super) fn select(
+    known: &Known,
+    signers: &[Signer],
+    algorithms: &[&dyn SignatureVerificationAlgorithm],
+    warnings: &mut Vec<String>,
+) -> Vec<Kept> {
     let mut kept = Vec::new();
     let mut issuers: Vec<&[u8]> = Vec::new();
     for (crl, _) in &known.crls {
@@ -615,7 +629,7 @@ pub(super) fn select(known: &Known, signers: &[Signer], warnings: &mut Vec<Strin
         let signer_of = |crl: &Crl| {
             signers
                 .iter()
-                .find(|s| s.subject == issuer && crl.signed_by(&s.spki))
+                .find(|s| s.subject == issuer && crl.signed_by(&s.spki, algorithms))
         };
         let Some((position, signer)) = candidates
             .iter()

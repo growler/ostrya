@@ -138,11 +138,7 @@ for it.
   and verifies with ECDSA P-521. Each type can come later in the feature
   `spki`, with its tool fixtures, and the cross-check with the `ostree`
   command. A type that needs a new crate needs the authorization of the
-  maintainer first. The SLH-DSA keys have no tool fixtures and no
-  cross-check with the `ostree` command. The X.509 path check and the CRL
-  check do not verify a certificate or a CRL that an SLH-DSA key signs, so
-  the port refuses an anchor or an intermediate certificate with an SLH-DSA
-  key.
+  maintainer first.
 - A light commit parse in the prune walk. For each commit that the walk
   expands, `Commit::parse` builds the `a{sv}` metadata tree and copies the
   subject and the body. The walk reads the parent, the root dirtree and

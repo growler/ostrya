@@ -249,7 +249,9 @@ and the tests that read them do not need the `ostree` tool.
   `tls/generate.sh` writes them, separately from `generate.sh`. Run it only
   to replace the certificates. Their validity is 100 years.
 - `spki/<type>/` -- the spki signature fixtures of one key type, now `p256`,
-  `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, and `mldsa87`.
+  `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, `mldsa87`,
+  `slh-dsa-sha2-128s`, `slh-dsa-sha2-128f`, `slh-dsa-shake-128s`, and
+  `slh-dsa-shake-128f`.
   `spki/generate.sh` writes them, separately from `generate.sh`.
   `spki/.gitattributes` marks the repository objects, the deltas, the delta
   indexes, and the two `summary` files as binary.
@@ -289,12 +291,15 @@ Each `spki/<type>/` directory holds one key type. It holds these files:
 
 - `secret.pem` -- the secret key, one PKCS#8 `PRIVATE KEY` block. The key
   is a test key and signs nothing else. For the ML-DSA key types, the key
-  is in the form `both` of RFC 9881, the form that OpenSSL writes.
+  is in the form `both` of RFC 9881, the form that OpenSSL writes. For the
+  SLH-DSA key types, the key is the raw key of RFC 9909, the form that
+  OpenSSL writes.
 - `public.pem` -- the public key, one `PUBLIC KEY` block.
 - `repo/` -- a copy of `generated/archive/repo`, to which the tool added
   these items:
   - the `.commitmeta` of the commit, with two spki signatures for `p256`
-    and `p384`, and one for `ed25519`, `rsa`, and the ML-DSA key types;
+    and `p384`, and one for `ed25519`, `rsa`, the ML-DSA key types, and
+    the SLH-DSA key types;
   - a signed static delta from scratch to the commit, in the layout of a
     superblock and one part;
   - the delta index in `delta-indexes/`;
@@ -307,7 +312,10 @@ Each `spki/<type>/` directory holds one key type. It holds these files:
   is the length of the signature in bytes, `256`, and `modulus_bits` gives
   the size of the key, 2048 bits. For `mldsa44`, `mldsa65`, and `mldsa87`,
   the class is the length of the signature in bytes: `2420`, `3309`, and
-  `4627`.
+  `4627`. For the SLH-DSA key types, the class is the length of the
+  signature in bytes: `7856` for `slh-dsa-sha2-128s` and
+  `slh-dsa-shake-128s`, and `17088` for `slh-dsa-sha2-128f` and
+  `slh-dsa-shake-128f`.
 
 The tool read a different signing input for each signature. For the commit,
 `ostree sign --keys-file` read `secret.pem`. For the delta and the summary,
@@ -316,9 +324,10 @@ The tool read a different signing input for each signature. For the commit,
 These fixtures are separate from `generate.sh`. Each run makes a new key,
 and ECDSA takes a random nonce for each signature. Ed25519 and RSA PKCS#1
 v1.5 are deterministic, but their key is also new in each run. The tool
-hedges each ML-DSA signature with random bytes. Thus a run cannot write the
-same bytes again. Run the script only to replace the fixtures of one key
-type. The script deletes and writes `spki/<type>/` alone:
+hedges each ML-DSA signature and each SLH-DSA signature with random bytes.
+Thus a run cannot write the same bytes again. Run the script only to
+replace the fixtures of one key type. The script deletes and writes
+`spki/<type>/` alone:
 
 ```sh
 tests/fixtures/spki/generate.sh p256
@@ -328,21 +337,28 @@ OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh rsa
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa44
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa65
 OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh mldsa87
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh slh-dsa-sha2-128s
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh slh-dsa-sha2-128f
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh slh-dsa-shake-128s
+OPENSSL=/path/to/openssl tests/fixtures/spki/generate.sh slh-dsa-shake-128f
 ```
 
+The script also takes the other eight SLH-DSA sets, from
+`slh-dsa-sha2-192s` to `slh-dsa-shake-256f`. No fixture of these sets is
+committed.
+
 The `OPENSSL` variable names the `openssl` command. The default is the
-`openssl` command on `PATH`. Run `p384`, `ed25519`, `rsa`, `mldsa44`,
-`mldsa65`, and `mldsa87` with the OpenSSL 3 library that the tool on the
-NixOS development host links. `MANIFEST` records the version that wrote each
-fixture.
+`openssl` command on `PATH`. Run each key type other than `p256` with the
+OpenSSL 3 library that the tool on the NixOS development host links.
+`MANIFEST` records the version that wrote each fixture.
 
 The script needs an `ostree` build that shows `openssl` and `sign-spki` in
 `ostree --version`. The build on the NixOS development host has both. If one
 of the two is absent, the script stops before it writes anything. The script
-also runs `openssl` (OpenSSL 3 or LibreSSL) and `python3`. The ML-DSA key
-types need OpenSSL 3.5 or later. LibreSSL cannot make their keys. It reads
-`generated/archive/repo`. If that directory is absent, the script stops
-before it writes anything.
+also runs `openssl` (OpenSSL 3 or LibreSSL) and `python3`. The ML-DSA and
+SLH-DSA key types need OpenSSL 3.5 or later. LibreSSL cannot make their
+keys. It reads `generated/archive/repo`. If that directory is absent, the
+script stops before it writes anything.
 
 The script makes these checks, and it stops if one fails:
 
@@ -350,9 +366,9 @@ The script makes these checks, and it stops if one fails:
   object, the `summary` file, and the superblock bytes in the signed
   envelope. The `ostree` verify accepts blobs that no key signed, so this
   check does not use the tool.
-- For `ed25519` and the ML-DSA key types, `openssl pkeyutl -verify -rawin`
-  verifies each signature over the bytes themselves. ECDSA and RSA verify
-  with `openssl dgst -sha256`.
+- For `ed25519`, the ML-DSA key types, and the SLH-DSA key types, `openssl
+  pkeyutl -verify -rawin` verifies each signature over the bytes
+  themselves. ECDSA and RSA verify with `openssl dgst -sha256`.
 - For `ed25519`, `openssl pkeyutl -sign -rawin` signs the same bytes with
   `secret.pem`. For `rsa`, `openssl dgst -sha256 -sign` signs them. The
   signature must be the same bytes as the signature of the tool.
@@ -360,9 +376,9 @@ The script makes these checks, and it stops if one fails:
   signature.
 - For `rsa`, the key has 2048 bits, each signature is 256 bytes, and the
   commit holds one signature.
-- For the ML-DSA key types, each signature has the length of its set, and
-  the commit holds one signature. `openssl` does not sign the bytes again,
-  because the tool hedges each signature.
+- For the ML-DSA key types and the SLH-DSA key types, each signature has
+  the length of its set, and the commit holds one signature. `openssl` does
+  not sign the bytes again, because the tool hedges each signature.
 - The delta and the summary each hold one signature.
 - `ostree static-delta verify` verifies the delta with `public.pem`.
 - `ostree fsck` accepts the repository. The script runs it before it writes
@@ -393,8 +409,9 @@ as a key that signed no fixture.
 Ed25519 and RSA have no s class. The `ed25519` case of the script sets
 `kind=ed25519`, and the `rsa` case sets `kind=rsa`. The script signs the
 commit one time, and the class of each signature is its length in bytes.
-The ML-DSA cases set `kind=mldsa`. The script signs the commit one time, and
-the class of each signature is its length in bytes.
+The ML-DSA cases set `kind=mldsa`, and the one case of the 12 SLH-DSA sets
+sets `kind=slhdsa`. The script signs the commit one time, and the class of
+each signature is its length in bytes.
 
 A later ECDSA curve adds these items:
 
@@ -406,9 +423,11 @@ A later ECDSA curve adds these items:
 
 The tests are in `crates/ostrya/tests/sign_spki_fixtures.rs`, under the
 `cfg` of the feature `sign-spki`. The tests of each key type are in one
-module, `p256`, `p384`, `ed25519`, `rsa`, or `ml_dsa`. The `ml_dsa` module
-holds the tests of the three ML-DSA sets. The items that the modules share
-are at the top level of the file. Run the tests:
+module, `p256`, `p384`, `ed25519`, `rsa`, `ml_dsa`, or `slh_dsa`. The
+`ml_dsa` module holds the tests of the three ML-DSA sets, and the `slh_dsa`
+module holds the tests of the four SLH-DSA sets. The items that the modules
+share are at the top level of the file. The commit, summary, and delta
+checks of the ML-DSA and SLH-DSA tests are among them. Run the tests:
 
 ```sh
 cargo test -p ostrya --no-default-features --features smol,sign-spki \
@@ -431,7 +450,9 @@ The key of the `rsa` fixture is not one of the keys in `spki/keys/`. The
 fixture. The `ed25519` tests use the public key of test 1 in RFC 8032, a
 constant in the tests, as a key that signed no fixture. The ML-DSA tests use
 the keys of the seed `00 01 .. 1f`, the keys of `sign_spki_ml_dsa.rs`, as
-keys that signed no fixture.
+keys that signed no fixture. The SLH-DSA tests use the keys of the seeds
+`00 01 .. (3n - 1)` as keys that signed no fixture. The tests hold the
+SubjectPublicKeyInfo of each such key as a base64 constant, and make no key.
 
 The test `<type>_tool_verifies_port_signatures` of each module checks the
 other direction. The port signs a copy of `generated/archive/repo` with
@@ -457,8 +478,8 @@ OSTRYA_REQUIRE_OSTREE=1 OSTRYA_REQUIRE_OSTREE_SPKI=1 \
     cargo test -p ostrya --features sign-spki --test sign_spki_fixtures
 ```
 
-The ML-DSA tests also need a tool that links OpenSSL 3.5 or later. With an
-earlier OpenSSL, these tests fail.
+The ML-DSA and SLH-DSA tests also need a tool that links OpenSSL 3.5 or
+later. With an earlier OpenSSL, these tests fail.
 
 ### The spki key fixtures
 
@@ -567,14 +588,36 @@ The ML-DSA files are a second certificate authority of two levels:
 - `mldsa-intermediate.crl.pem` -- a CRL that the ML-DSA intermediate signs,
   with `cRLNumber` 1, that revokes the serial 0x20 of `leaf-mldsa44`.
 
+The SLH-DSA files are a third certificate authority of two levels:
+
+- `slhdsa-root.pem` and `slhdsa-root.key.pem` -- a self-signed root,
+  SLH-DSA-SHAKE-256f.
+- `slhdsa-intermediate.pem` and `slhdsa-intermediate.key.pem` -- an
+  intermediate that the SLH-DSA root signs, SLH-DSA-SHA2-128s, with
+  `pathLenConstraint` 0. The SLH-DSA-SHAKE-256f signature of the root makes
+  it larger than 16 KiB.
+- `leaf-slh-dsa-sha2-128f.pem`, `leaf-slh-dsa-sha2-128f.key.pem`, and
+  `leaf-slh-dsa-sha2-128f.pub.pem` -- an SLH-DSA-SHA2-128f leaf that the
+  SLH-DSA intermediate signs, with the serial 0x30, in the form of the other
+  leaves.
+- `chain-slh-dsa-sha2-128f.pem` -- the chain of the leaf: the leaf, then the
+  SLH-DSA intermediate.
+- `slhdsa-intermediate.crl.pem` -- a CRL that the SLH-DSA intermediate
+  signs, with `cRLNumber` 1, that revokes the serial 0x30 of
+  `leaf-slh-dsa-sha2-128f`.
+
+One function of the script writes the ML-DSA files and the SLH-DSA files,
+with the algorithms of each certificate authority as arguments.
+
 Each other certificate is valid from 2000-01-01 to 2100-01-01. Each run makes
 new keys, so the files are committed. Run the script only to replace them. It
-needs OpenSSL 3.5 or later, for the ML-DSA files. The `OPENSSL` variable names
-the `openssl` command. With no argument, the script writes all the files. With
-the argument `mldsa`, it replaces the ML-DSA files alone:
+needs OpenSSL 3.5 or later, for the ML-DSA and SLH-DSA files. The `OPENSSL`
+variable names the `openssl` command. With no argument, the script writes
+all the files. With the argument `mldsa`, it replaces the ML-DSA files
+alone. With the argument `slhdsa`, it replaces the SLH-DSA files alone:
 
 ```sh
-OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh [mldsa]
+OPENSSL=/path/to/openssl tests/fixtures/x509/generate.sh [mldsa | slhdsa]
 ```
 
 Before it writes a file, the script stops if `$OPENSSL version` does not

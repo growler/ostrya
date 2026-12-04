@@ -98,15 +98,6 @@ static SETS: [Set; 12] = [
     set::<Shake256f>("slh-dsa-shake-256f", 32, 49856),
 ];
 
-impl Set {
-    /// Returns the name of the set in FIPS 205, for example
-    /// `SLH-DSA-SHA2-128f`.
-    #[cfg(feature = "x509")]
-    pub(super) fn label(&self) -> &'static str {
-        self.label
-    }
-}
-
 /// Returns the set of the algorithm OID `oid`, or `None` if `oid` names no
 /// SLH-DSA set.
 pub(super) fn set_of(oid: ObjectIdentifier) -> Option<&'static Set> {
@@ -154,7 +145,7 @@ fn sign<P: ParameterSet>(
 
 /// Returns `true` if the raw public key `public` verifies `blob` over `data`
 /// with an empty context.
-fn verify<P: ParameterSet>(public: &[u8], data: &[u8], blob: &[u8]) -> bool {
+pub(super) fn verify<P: ParameterSet>(public: &[u8], data: &[u8], blob: &[u8]) -> bool {
     let (Ok(key), Ok(signature)) = (
         VerifyingKey::<P>::try_from(public),
         Signature::<P>::try_from(blob),
@@ -162,6 +153,20 @@ fn verify<P: ParameterSet>(public: &[u8], data: &[u8], blob: &[u8]) -> bool {
         return false;
     };
     key.verify(data, &signature).is_ok()
+}
+
+/// Returns the secret key of the set of the OID `oid` whose three seeds are
+/// each `n` bytes of `byte`, with the `PK.root` of the seeds.
+#[cfg(all(test, feature = "x509"))]
+pub(super) fn test_secret(oid: ObjectIdentifier, byte: u8) -> Secret {
+    let set = set_of(oid).expect("an SLH-DSA OID");
+    let n = set.n;
+    let seeds = vec![byte; 3 * n];
+    let public = (set.public_of_seeds)(&seeds[..n], &seeds[n..2 * n], &seeds[2 * n..]);
+    Secret {
+        set,
+        bytes: Zeroizing::new([&seeds[..2 * n], &public[..]].concat()),
+    }
 }
 
 /// An SLH-DSA secret key: the raw key of RFC 9909, which is wiped when it

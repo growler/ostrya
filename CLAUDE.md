@@ -904,7 +904,9 @@ sets of SLH-DSA (FIPS 205) to the spki engine in
 with `PK.root` computed again, the key from its raw bytes, hedged signing
 with an empty context, the decode of a signature, and verification with an
 empty context. The engine reads the PKCS#8 key and the
-SubjectPublicKeyInfo itself. Each term below is measured on the resolved
+SubjectPublicKeyInfo itself. With the feature `x509`, the path check and
+the CRL check verify the SLH-DSA signature of a certificate and of a CRL
+with the same verification. Each term below is measured on the resolved
 dependency graph.
 
 - License `Apache-2.0 OR MIT`.
@@ -975,10 +977,15 @@ dependency graph.
 - One package enters `Cargo.lock` with it: `slh-dsa` 0.2.0. The lock file
   also gains the entry `slh-dsa` in the dependency list of `ostrya-sign`.
 - The root `Cargo.toml` sets `opt-level = 3` in `profile.dev` for
-  `ostrya-sign` and `keccak`. The generic code of `slh-dsa` is compiled in
-  `ostrya-sign`, so an override of `slh-dsa` has no effect. Without the
-  two overrides, a test build signs with an SLH-DSA-SHAKE "s" set in 52 to
-  91 seconds. With them, a signature takes at most 2.6 seconds.
+  `ostrya-sign` and `keccak`, and `debug-assertions = false` for
+  `ostrya-sign`. The generic code of `slh-dsa` is compiled in
+  `ostrya-sign`, so an override of `slh-dsa` has no effect. The
+  `debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and `hybrid-array`
+  are compiled in `ostrya-sign` too, and make each SLH-DSA signature and
+  verify take up to about twice as long. `ostrya-sign` holds no
+  `debug_assert!` of its own. Without the `opt-level` overrides, a test
+  build signs with an SLH-DSA-SHAKE "s" set in 52 to 91 seconds. With the
+  overrides, a signature takes at most about 1.4 seconds.
 - The crate is in the binary of `ostrya-cli`, which turns on the feature
   `spki` in its default set. The SLH-DSA support costs 385,792 bytes of
   the stripped `target/release/ostrya`, the binary
@@ -1240,8 +1247,8 @@ and `spki`. Each term below is measured on the resolved dependency graph.
   `aws-lc-rs-fips`, and `aws-lc-rs-unstable` stay off: each turns on a
   cryptographic backend, and `aws-lc-rs` links C. Without a backend, the
   crate supplies no signature algorithm. The spki engine supplies its own
-  algorithms over `p256`, `p384`, `rsa`, `ed25519-dalek`, `ml-dsa`, and
-  `sha2`.
+  algorithms over `p256`, `p384`, `rsa`, `ed25519-dalek`, `ml-dsa`,
+  `slh-dsa`, and `sha2`.
 - The feature `alloc` names the weak feature `ring?/alloc`. So `cargo
   metadata --format-version 1 --all-features` puts `ring` 0.17.14 in the
   closure, and no build compiles it: `cargo tree --all-features -i ring`

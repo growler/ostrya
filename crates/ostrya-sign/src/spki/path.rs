@@ -8,7 +8,7 @@
 //! the engine, over the crates that the engine uses.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -24,6 +24,10 @@ use rustls_pki_types::{
     TrustAnchor, UnixTime, alg_id,
 };
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use slh_dsa::{
+    ParameterSet, Sha2_128f, Sha2_128s, Sha2_192f, Sha2_192s, Sha2_256f, Sha2_256s, Shake128f,
+    Shake128s, Shake192f, Shake192s, Shake256f, Shake256s,
+};
 use webpki::{
     CertRevocationList, EndEntityCert, ExpirationPolicy, ExtendedKeyUsageValidator, KeyPurposeId,
     KeyPurposeIdIter, RevocationCheckDepth, RevocationOptions, RevocationOptionsBuilder,
@@ -33,7 +37,7 @@ use x509_cert::Certificate;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName};
 
-use super::crl::{Crl, Kept, Known, Memo, Signer, cache_dir, select, sequence};
+use super::crl::{Crl, Kept, Known, Memo, Signer, cache_dir, lock, select, sequence};
 use super::{
     Prehash, Public, SPKI_METADATA_KEY, SignatureForms, SpkiVerifier, canonical_info_der,
     canonical_key_der, decode_public_key_info,
@@ -48,6 +52,14 @@ const CODE_SIGNING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5
 
 /// The GVariant type of the chains in the detached-metadata dict.
 const CHAINS_SIGNATURE: &str = "aaay";
+
+/// The number of results of certificate and CRL signature checks that the
+/// memo of one verifier holds at most.
+///
+/// A result takes a key of 32 bytes and one byte, so a full memo takes about
+/// 270 KiB with the table. A payload holds at most 128 certificates and 16
+/// CRLs, so the memo holds the results of many verifies.
+const MAX_SIGNATURE_RESULTS: usize = 4096;
 
 /// The trust anchors and the policy of the X.509 certificate chains of an
 /// spki verifier.
@@ -78,11 +90,13 @@ const CHAINS_SIGNATURE: &str = "aaay";
 ///
 /// The certificate signatures that the check verifies are ECDSA P-256 and
 /// P-384 with SHA-256 and SHA-384, RSA PKCS#1 v1.5 with SHA-256, SHA-384, and
-/// SHA-512, Ed25519, and pure ML-DSA-44, ML-DSA-65, and ML-DSA-87 with an
-/// empty context. An RSA key has a modulus of 2048 to 16384 bits, and its
-/// `AlgorithmIdentifier` has `NULL` parameters. An ML-DSA
+/// SHA-512, Ed25519, pure ML-DSA-44, ML-DSA-65, and ML-DSA-87, and pure
+/// SLH-DSA of the 12 parameter sets of FIPS 205. ML-DSA and SLH-DSA sign with
+/// an empty context. An RSA key has a modulus of 2048 to 16384 bits, and its
+/// `AlgorithmIdentifier` has `NULL` parameters. An ML-DSA or SLH-DSA
 /// `AlgorithmIdentifier` has no parameters. A certificate with another
-/// signature algorithm, RSA-PSS too, ends its path.
+/// signature algorithm, RSA-PSS too, ends its path. The verifier keeps the
+/// result of each signature check, as [`SpkiVerifier::with_x509`] states.
 ///
 /// A key in the revoked set of the trust, or in the revoked set of the
 /// verifier, removes each anchor and each intermediate certificate of the
@@ -267,9 +281,8 @@ impl X509Trust {
     /// Each item of `anchors` is the DER of one X.509 certificate, for
     /// example from [`x509_certificates`](crate::x509_certificates). The key
     /// of each anchor is of a key type of the engine, as
-    /// [`SpkiVerifier::new`] states, other than SLH-DSA: the path check has
-    /// no SLH-DSA certificate signature algorithm. An empty `anchors` gives a
-    /// trust that admits no chain.
+    /// [`SpkiVerifier::new`] states. An empty `anchors` gives a trust that
+    /// admits no chain.
     ///
     /// Each item of `identities` is one identity:
     ///
@@ -300,10 +313,6 @@ impl X509Trust {
     /// - The engine refuses the key of an anchor. The message is
     ///   `x509 anchor <n>: <reason>`, with the reason of
     ///   [`SpkiVerifier::new`].
-    /// - The key of an anchor is an SLH-DSA key. The message is
-    ///   `x509 anchor <n>: the key type <set> is not supported in the path
-    ///   check`, where `<set>` is the name of the set in FIPS 205, for
-    ///   example `SLH-DSA-SHA2-128f`.
     /// - webpki does not read an anchor. The message starts with
     ///   `x509 anchor <n>: `.
     /// - `identities` is empty. The message is
@@ -357,18 +366,16 @@ impl X509Trust {
     /// Adds the intermediate certificates `certificates` to the path build.
     ///
     /// Each item is the DER of one X.509 certificate. The key of each
-    /// certificate is of a key type of the engine other than SLH-DSA, as for
-    /// [`X509Trust::new`]. webpki builds a path through these certificates
-    /// and the intermediate certificates of each chain.
+    /// certificate is of a key type of the engine. webpki builds a path
+    /// through these certificates and the intermediate certificates of each
+    /// chain.
     ///
     /// # Errors
     ///
     /// [`Error::Signature`] if an item is not an X.509 certificate DER, with
     /// the message `x509 intermediate <n>: expected X.509 certificate DER`,
-    /// if the engine refuses its key, with the message
-    /// `x509 intermediate <n>: <reason>`, or if its key is an SLH-DSA key,
-    /// with the message `x509 intermediate <n>: the key type <set> is not
-    /// supported in the path check`.
+    /// or if the engine refuses its key, with the message
+    /// `x509 intermediate <n>: <reason>`.
     pub fn with_intermediates<I>(self, certificates: I) -> Result<X509Trust>
     where
         I: IntoIterator,
@@ -568,10 +575,6 @@ impl std::fmt::Debug for X509Trust {
 /// Decodes the certificate `der` of an anchor or an intermediate
 /// certificate, and returns it with the canonical SubjectPublicKeyInfo DER of
 /// its key. Refuses the certificate as `what`.
-///
-/// The path check has no SLH-DSA certificate signature algorithm, so the
-/// function refuses an SLH-DSA key: such a key signs no certificate that the
-/// check verifies.
 fn certificate_and_key_der(der: &[u8], what: &str) -> Result<(Certificate, Vec<u8>)> {
     let certificate = Certificate::from_der(der)
         .map_err(|_| Error::Signature(format!("{what}: expected X.509 certificate DER")))?;
@@ -579,15 +582,8 @@ fn certificate_and_key_der(der: &[u8], what: &str) -> Result<(Certificate, Vec<u
         .tbs_certificate()
         .subject_public_key_info()
         .owned_to_ref();
-    let oid = info.algorithm.oid;
     let key = canonical_info_der(info)
         .map_err(|refusal| refusal.into_error(what, "the certificate holds no valid public key"))?;
-    if let Some(set) = super::slh_dsa::set_of(oid) {
-        return Err(Error::Signature(format!(
-            "{what}: the key type {} is not supported in the path check",
-            set.label()
-        )));
-    }
     Ok((certificate, key))
 }
 
@@ -761,6 +757,14 @@ impl SpkiVerifier {
     /// again. A clone of the verifier shares these CRLs, and the verifier
     /// stays `Send` and `Sync`.
     ///
+    /// The verifier also keeps the result of each signature check of a
+    /// certificate and of a CRL, for a signature that verifies and for a
+    /// signature that does not, by the SHA-256 of the algorithm, the key, the
+    /// signed data, and the signature. A later check of the same signature,
+    /// in another path build, another chain, or a later verify, does not
+    /// verify it again. The verifier keeps at most 4096 results, and a new
+    /// result clears a full memo. A clone of the verifier shares the results.
+    ///
     /// [`Verifier::x509_crl_cache_dirs`](crate::Verifier::x509_crl_cache_dirs)
     /// of the verifier gives the CRL cache directory of each anchor and each
     /// intermediate certificate of the trust, and of each certificate below
@@ -772,6 +776,7 @@ impl SpkiVerifier {
                 trust,
                 check,
                 memo: Mutex::default(),
+                signatures: Mutex::default(),
             })),
             ..self
         }
@@ -789,7 +794,8 @@ impl SpkiVerifier {
     }
 }
 
-/// The X.509 trust of a verifier and its check.
+/// The X.509 trust of a verifier, its check, and the memos of its checks:
+/// the CRLs and the signature results.
 pub(super) struct PathCheck {
     /// The trust, with no anchor and no intermediate certificate of a key
     /// that the verifier revokes.
@@ -799,12 +805,27 @@ pub(super) struct PathCheck {
     /// The CRLs that the checks of the verifier read from the payloads and
     /// the context dicts. A clone of the verifier shares it.
     memo: Mutex<Memo>,
+    /// The result of each certificate and CRL signature check of the checks
+    /// of the verifier. A clone of the verifier shares it.
+    signatures: Mutex<Signatures>,
 }
 
 impl PathCheck {
     /// Returns `true` if the trust holds no anchor.
     pub(super) fn is_empty(&self) -> bool {
         self.trust.is_empty()
+    }
+
+    /// Returns the certificate signature algorithms of the path check, each
+    /// with the memo of the signature results of the verifier.
+    fn algorithms(&self) -> Vec<Remembered<'_>> {
+        ALGORITHMS
+            .iter()
+            .map(|&algorithm| Remembered {
+                algorithm,
+                memo: &self.signatures,
+            })
+            .collect()
     }
 
     /// Returns the name of the issuer directory in a CRL cache of each
@@ -987,6 +1008,11 @@ impl PathCheck {
     ) -> std::result::Result<Pass, Failure> {
         let trust = &self.trust.inner;
         let subject = &leaf.about.subject;
+        let remembered = self.algorithms();
+        let algorithms: Vec<&dyn SignatureVerificationAlgorithm> = remembered
+            .iter()
+            .map(|a| a as &dyn SignatureVerificationAlgorithm)
+            .collect();
         let is_revoked = |key: &[u8]| trust.revoked.iter().chain(revoked).any(|r| r == key);
         if is_revoked(&leaf.key_der) {
             return Err(format!("certificate \"{subject}\" holds a revoked key").into());
@@ -1078,8 +1104,9 @@ impl PathCheck {
                 || subjects.iter().any(|c| c.subject() == issuer)
         };
         let (kept, on_paths) = if known.crls.iter().any(|(crl, _)| issued(crl.list.issuer())) {
-            let (signers, on_paths) = crl_signers(&end_entity, anchors, &intermediates, at, &eku);
-            (select(known, &signers, warnings), on_paths)
+            let (signers, on_paths) =
+                crl_signers(&end_entity, &algorithms, anchors, &intermediates, at, &eku);
+            (select(known, &signers, &algorithms, warnings), on_paths)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -1101,7 +1128,7 @@ impl PathCheck {
         match self.check {
             X509Check::Admission => {
                 let error = match end_entity.verify_for_usage(
-                    ALGORITHMS,
+                    &algorithms,
                     &valid,
                     &intermediates,
                     at,
@@ -1128,7 +1155,7 @@ impl PathCheck {
                 // have such a certificate.
                 if (time_error(&error) || valid.len() < trust.anchors.len())
                     && let Ok(path) = end_entity.verify_for_usage(
-                        ALGORITHMS,
+                        &algorithms,
                         &trust.anchors,
                         &intermediates,
                         unix_time(leaf.about.not_before),
@@ -1157,7 +1184,7 @@ impl PathCheck {
                     }
                 };
                 let path = match end_entity.verify_for_usage(
-                    ALGORITHMS,
+                    &algorithms,
                     &trust.anchors,
                     &intermediates,
                     at,
@@ -1172,7 +1199,7 @@ impl PathCheck {
                     // certificate then counts.
                     Err(error) if time_error(&error) || limit_error(&error) => end_entity
                         .verify_for_usage(
-                            ALGORITHMS,
+                            &algorithms,
                             &trust.anchors,
                             &intermediates,
                             at,
@@ -1475,8 +1502,9 @@ pub fn x509_chains_in(dict: &Value) -> Vec<Vec<&[u8]>> {
 }
 
 /// Returns the trusted CRL signers of the path build of `end_entity` with
-/// the anchors `anchors`, the intermediate certificates `intermediates`, the
-/// time `at`, and the EKU validator `eku`: each anchor, and each
+/// the certificate signature algorithms `algorithms`, the anchors `anchors`,
+/// the intermediate certificates `intermediates`, the time `at`, and the EKU
+/// validator `eku`: each anchor, and each
 /// intermediate certificate of each path that reaches an anchor. Also
 /// returns the DER of each such intermediate certificate, each one time, in
 /// the order of the paths.
@@ -1487,6 +1515,7 @@ pub fn x509_chains_in(dict: &Value) -> Vec<Vec<&[u8]>> {
 /// count.
 fn crl_signers(
     end_entity: &EndEntityCert<'_>,
+    algorithms: &[&dyn SignatureVerificationAlgorithm],
     anchors: &[TrustAnchor<'_>],
     intermediates: &[CertificateDer<'_>],
     at: UnixTime,
@@ -1527,7 +1556,7 @@ fn crl_signers(
         Err(webpki::Error::UnknownIssuer)
     };
     let _ = end_entity.verify_for_usage(
-        ALGORITHMS,
+        algorithms,
         anchors,
         intermediates,
         at,
@@ -1710,7 +1739,7 @@ impl SignatureVerificationAlgorithm for Algorithm {
 }
 
 /// The certificate signature algorithms of the path check.
-pub(super) static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
+static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
     &Algorithm {
         public_key: alg_id::ECDSA_P256,
         signature: alg_id::ECDSA_SHA256,
@@ -1766,7 +1795,153 @@ pub(super) static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
         signature: alg_id::ML_DSA_87,
         verify: ml_dsa_with::<MlDsa87>,
     },
+    &slh_dsa_entry::<Sha2_128s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 20]),
+    &slh_dsa_entry::<Sha2_128f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 21]),
+    &slh_dsa_entry::<Sha2_192s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 22]),
+    &slh_dsa_entry::<Sha2_192f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 23]),
+    &slh_dsa_entry::<Sha2_256s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 24]),
+    &slh_dsa_entry::<Sha2_256f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 25]),
+    &slh_dsa_entry::<Shake128s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 26]),
+    &slh_dsa_entry::<Shake128f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 27]),
+    &slh_dsa_entry::<Shake192s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 28]),
+    &slh_dsa_entry::<Shake192f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 29]),
+    &slh_dsa_entry::<Shake256s>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 30]),
+    &slh_dsa_entry::<Shake256f>(&[6, 9, 96, 134, 72, 1, 101, 3, 4, 3, 31]),
 ];
+
+/// Returns the entry of the SLH-DSA set `P`. `identifier` is the content of
+/// its `AlgorithmIdentifier`: the OID of RFC 9909 with no parameters. The key
+/// and the signature have one identifier.
+const fn slh_dsa_entry<P: ParameterSet>(identifier: &'static [u8]) -> Algorithm {
+    Algorithm {
+        public_key: AlgorithmIdentifier::from_slice(identifier),
+        signature: AlgorithmIdentifier::from_slice(identifier),
+        verify: super::slh_dsa::verify::<P>,
+    }
+}
+
+/// A certificate signature algorithm of the path check that keeps the result
+/// of each check in the memo of a verifier.
+///
+/// A signature check is a function of the algorithm, the key, the message,
+/// and the signature alone, so a result of the memo is the result of the
+/// check. webpki counts each check against its limit of signature checks,
+/// also a check that the memo answers.
+struct Remembered<'a> {
+    /// The algorithm.
+    algorithm: &'static dyn SignatureVerificationAlgorithm,
+    /// The memo of the verifier.
+    memo: &'a Mutex<Signatures>,
+}
+
+impl std::fmt::Debug for Remembered<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.algorithm, f)
+    }
+}
+
+impl SignatureVerificationAlgorithm for Remembered<'_> {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> std::result::Result<(), InvalidSignature> {
+        let key = signature_key(self.algorithm, public_key, message, signature);
+        let held = lock(self.memo).get(&key);
+        let valid = match held {
+            Some(valid) => valid,
+            None => {
+                // The check runs with no lock on the memo.
+                let valid = self
+                    .algorithm
+                    .verify_signature(public_key, message, signature)
+                    .is_ok();
+                lock(self.memo).insert(key, valid);
+                valid
+            }
+        };
+        if valid { Ok(()) } else { Err(InvalidSignature) }
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        self.algorithm.public_key_alg_id()
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        self.algorithm.signature_alg_id()
+    }
+}
+
+/// Returns the key of a signature check in the memo: the SHA-256 of the
+/// `AlgorithmIdentifier` of the signature and of the key of `algorithm`,
+/// the key `public_key`, the message `message`, and the signature
+/// `signature`, in this order. The length of each field comes before it, as
+/// 8 bytes little-endian, so the bytes of one field cannot move into another
+/// field.
+fn signature_key(
+    algorithm: &dyn SignatureVerificationAlgorithm,
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> [u8; 32] {
+    let (signature_id, key_id) = (algorithm.signature_alg_id(), algorithm.public_key_alg_id());
+    let mut hasher = Sha256::new();
+    for field in [
+        signature_id.as_ref(),
+        key_id.as_ref(),
+        public_key,
+        message,
+        signature,
+    ] {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field);
+    }
+    hasher.finalize().into()
+}
+
+/// The result of each certificate and CRL signature check of the path
+/// checks of one verifier, `true` for a signature that verifies, by the key
+/// that [`signature_key`] gives.
+///
+/// The memo holds at most [`MAX_SIGNATURE_RESULTS`] results. A new result
+/// clears a full memo first.
+#[derive(Default)]
+pub(super) struct Signatures {
+    /// Each result by its key.
+    results: HashMap<[u8; 32], bool>,
+    /// The number of lookups of a key.
+    #[cfg(test)]
+    lookups: usize,
+    /// The number of results that a signature check gave: each check that
+    /// the memo did not answer.
+    #[cfg(test)]
+    checks: usize,
+}
+
+impl Signatures {
+    /// Returns the result of the key `key`.
+    fn get(&mut self, key: &[u8; 32]) -> Option<bool> {
+        #[cfg(test)]
+        {
+            self.lookups += 1;
+        }
+        self.results.get(key).copied()
+    }
+
+    /// Adds the result `valid` of the key `key`. A full memo is cleared
+    /// first.
+    fn insert(&mut self, key: [u8; 32], valid: bool) {
+        #[cfg(test)]
+        {
+            self.checks += 1;
+        }
+        if self.results.len() >= MAX_SIGNATURE_RESULTS && !self.results.contains_key(&key) {
+            self.results.clear();
+        }
+        self.results.insert(key, valid);
+    }
+}
 
 /// Returns `true` if `point` is a compressed or an uncompressed EC point, the
 /// forms that the engine takes.
@@ -1880,11 +2055,19 @@ mod tests {
         MlDsa44,
         MlDsa65,
         MlDsa87,
+        /// The SLH-DSA set whose OID ends in the arc, 20 to 31.
+        SlhDsa(u8),
     }
 
     impl Alg {
         /// Returns the `AlgorithmIdentifier` of the signature.
         fn identifier(self) -> AlgorithmIdentifierOwned {
+            if let Alg::SlhDsa(arc) = self {
+                return AlgorithmIdentifierOwned {
+                    oid: ObjectIdentifier::new_unwrap(&format!("2.16.840.1.101.3.4.3.{arc}")),
+                    parameters: None,
+                };
+            }
             let (oid, null) = match self {
                 Alg::EcdsaSha256 => ("1.2.840.10045.4.3.2", false),
                 Alg::EcdsaSha384 => ("1.2.840.10045.4.3.3", false),
@@ -1895,6 +2078,7 @@ mod tests {
                 Alg::MlDsa44 => ("2.16.840.1.101.3.4.3.17", false),
                 Alg::MlDsa65 => ("2.16.840.1.101.3.4.3.18", false),
                 Alg::MlDsa87 => ("2.16.840.1.101.3.4.3.19", false),
+                Alg::SlhDsa(_) => unreachable!(),
             };
             AlgorithmIdentifierOwned {
                 oid: ObjectIdentifier::new_unwrap(oid),
@@ -1946,6 +2130,7 @@ mod tests {
                 (Secret::MlDsa(_), Alg::MlDsa44 | Alg::MlDsa65 | Alg::MlDsa87) => {
                     block_on(key.sign(tbs)).unwrap()
                 }
+                (Secret::SlhDsa(_), Alg::SlhDsa(_)) => block_on(key.sign(tbs)).unwrap(),
                 _ => panic!("the key does not sign with {self:?}"),
             }
         }
@@ -1986,6 +2171,25 @@ mod tests {
             key: Secret::MlDsa(key),
         }
     }
+
+    /// Returns the SLH-DSA key of the set of `alg` whose seeds are bytes of
+    /// `byte`.
+    fn slh_dsa_key(alg: Alg, byte: u8) -> SpkiSigner {
+        let Alg::SlhDsa(_) = alg else {
+            panic!("{alg:?} is not an SLH-DSA set");
+        };
+        SpkiSigner {
+            key: Secret::SlhDsa(super::super::slh_dsa::test_secret(
+                alg.identifier().oid,
+                byte,
+            )),
+        }
+    }
+
+    /// The SLH-DSA sets of the tests, by the last arc of the OID.
+    const SLH_DSA_SHA2_128S: Alg = Alg::SlhDsa(20);
+    const SLH_DSA_SHA2_128F: Alg = Alg::SlhDsa(21);
+    const SLH_DSA_SHAKE_256F: Alg = Alg::SlhDsa(31);
 
     /// Returns the RSA key of the fixture `rsa-2048.pem`.
     fn rsa_key() -> SpkiSigner {
@@ -3148,28 +3352,267 @@ mod tests {
     }
 
     #[test]
-    fn an_slh_dsa_anchor_or_intermediate_certificate_is_refused() {
-        let pki = Pki::new();
-        let root = pki.root().der();
-        let mut slh_dsa = TestCertificate::from_der(&root).unwrap();
-        slh_dsa.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
-            algorithm: AlgorithmIdentifierOwned {
-                oid: ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.21"),
-                parameters: None,
-            },
-            subject_public_key: BitString::from_bytes(&[7; 32]).unwrap(),
+    fn the_signature_memo_gives_the_result_of_the_check() {
+        use ed25519_dalek::Signer as _;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let public = key.verifying_key().to_bytes();
+        let good = key.sign(DATA).to_bytes();
+        let mut bad = good;
+        bad[0] ^= 1;
+        let find = |id: AlgorithmIdentifier| {
+            *ALGORITHMS
+                .iter()
+                .find(|a| a.signature_alg_id() == id)
+                .unwrap()
         };
-        let slh_dsa = slh_dsa.to_der().unwrap();
-        let reason = "the key type SLH-DSA-SHA2-128f is not supported in the path check";
-        assert_eq!(
-            message(X509Trust::new([&root, &slh_dsa], ["*"])),
-            format!("x509 anchor 2: {reason}")
+        let algorithm = find(alg_id::ED25519);
+        assert!(algorithm.verify_signature(&public, DATA, &good).is_ok());
+        assert!(algorithm.verify_signature(&public, DATA, &bad).is_err());
+        let memo = Mutex::default();
+        let remembered = Remembered {
+            algorithm,
+            memo: &memo,
+        };
+        for _ in 0..3 {
+            for signature in [good, bad] {
+                assert_eq!(
+                    remembered
+                        .verify_signature(&public, DATA, &signature)
+                        .is_ok(),
+                    algorithm
+                        .verify_signature(&public, DATA, &signature)
+                        .is_ok()
+                );
+            }
+        }
+        // The memo answers each check after the first of each signature.
+        let held = lock(&memo);
+        assert_eq!((held.lookups, held.checks), (6, 2));
+        assert_eq!(held.results.len(), 2);
+        drop(held);
+        // The length of each field separates the fields.
+        assert_ne!(
+            signature_key(algorithm, b"ab", b"c", b""),
+            signature_key(algorithm, b"a", b"bc", b"")
         );
-        let trust = X509Trust::new([&root], ["*"]).unwrap();
-        assert_eq!(
-            message(trust.with_intermediates([&slh_dsa])),
-            format!("x509 intermediate 1: {reason}")
+        // The identifiers of the algorithm are part of the key.
+        assert_ne!(
+            signature_key(algorithm, &public, DATA, &good),
+            signature_key(find(alg_id::ECDSA_SHA256), &public, DATA, &good)
         );
+    }
+
+    #[test]
+    fn a_chain_with_many_paths_to_a_bad_signature_checks_it_one_time() {
+        const ISSUER: &str = "CN=many paths";
+        let pki = Pki::new();
+        // The top certificate names the root as its issuer, and another key
+        // signs it, so the key of the root does not verify it.
+        let other = p256_key(7);
+        let top = Cert::ca(ISSUER, &other, ROOT, &other).der();
+        // Six certificates whose subject and issuer are the issuer of the
+        // leaf, each of another key, give webpki more paths to the top
+        // certificate than its limit of signature checks.
+        let keys: Vec<SpkiSigner> = (10..16).map(p256_key).collect();
+        let middle: Vec<Vec<u8>> = keys
+            .iter()
+            .map(|key| Cert::ca(ISSUER, key, ISSUER, key).der())
+            .collect();
+        // 16 chains, which differ in the serial of the leaf.
+        let chains: Vec<Vec<Vec<u8>>> = (0..16)
+            .map(|serial| {
+                let leaf = Cert {
+                    serial: 100 + serial,
+                    ..Cert::leaf(LEAF, &pki.leaf_key, ISSUER, &keys[0])
+                };
+                let mut chain = vec![leaf.der()];
+                chain.extend(middle.iter().cloned());
+                chain.push(top.clone());
+                chain
+            })
+            .collect();
+        let dict = signed(&pki.leaf_key, chains);
+        for check in CHECKS {
+            let verifier = verifier(&[pki.root().der()], check);
+            for _ in 0..2 {
+                let result = info(&verifier, &dict);
+                assert!(!result.valid && result.key_missing, "{result:?}");
+            }
+            // Each path build of each chain of each verify checks the top
+            // certificate, and the key of the root verifies its signature
+            // one time.
+            let path_check = verifier.x509.as_ref().unwrap();
+            let held = lock(&path_check.signatures);
+            assert!(held.lookups > 16 * 100, "{check:?}: {}", held.lookups);
+            assert_eq!(held.checks, 1, "{check:?}");
+        }
+    }
+
+    #[test]
+    fn the_signature_memo_holds_at_most_its_cap() {
+        let key = |n: usize| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            key
+        };
+        let mut memo = Signatures::default();
+        for n in 0..MAX_SIGNATURE_RESULTS {
+            memo.insert(key(n), n % 2 == 0);
+        }
+        assert_eq!(memo.results.len(), MAX_SIGNATURE_RESULTS);
+        assert_eq!(memo.get(&key(1)), Some(false));
+        // A key that the memo holds keeps the other results.
+        memo.insert(key(1), false);
+        assert_eq!(memo.results.len(), MAX_SIGNATURE_RESULTS);
+        // A new key clears a full memo.
+        memo.insert(key(MAX_SIGNATURE_RESULTS), true);
+        assert_eq!(memo.results.len(), 1);
+        assert_eq!(memo.get(&key(MAX_SIGNATURE_RESULTS)), Some(true));
+        assert_eq!(memo.get(&key(0)), None);
+    }
+
+    #[test]
+    fn the_slh_dsa_entries_name_the_oids_of_rfc_9909() {
+        let mut found = 0;
+        for algorithm in ALGORITHMS {
+            let id = algorithm.signature_alg_id();
+            let Ok(oid) = ObjectIdentifier::from_der(id.as_ref()) else {
+                continue;
+            };
+            if super::super::slh_dsa::set_of(oid).is_some() {
+                assert_eq!(algorithm.public_key_alg_id(), id, "{oid}");
+                found += 1;
+            }
+        }
+        assert_eq!(found, 12);
+    }
+
+    #[test]
+    fn each_slh_dsa_set_verifies_a_certificate_signature() {
+        let leaf_key = p256_key(3);
+        let other_root = p256_key(5);
+        for arc in 20..=31 {
+            let alg = Alg::SlhDsa(arc);
+            let ca_key = slh_dsa_key(alg, 4);
+            // webpki does not check the signature of an anchor, so a P-256
+            // key signs the root.
+            let root = Cert::ca(ROOT, &ca_key, ROOT, &other_root);
+            let leaf = Cert {
+                alg,
+                ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
+            };
+            for info in both(&[root.der()], &leaf_key, vec![leaf.der()]) {
+                assert!(info.valid, "{alg:?}: {info:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_slh_dsa_chain_with_a_certificate_above_16_kib_passes_and_its_crl_revokes_its_leaf() {
+        let root_key = slh_dsa_key(SLH_DSA_SHAKE_256F, 1);
+        let int_key = slh_dsa_key(SLH_DSA_SHA2_128S, 2);
+        let leaf_key = slh_dsa_key(SLH_DSA_SHA2_128F, 3);
+        let root = Cert {
+            alg: SLH_DSA_SHAKE_256F,
+            ..Cert::ca(ROOT, &root_key, ROOT, &root_key)
+        };
+        let int = Cert {
+            alg: SLH_DSA_SHAKE_256F,
+            ..Cert::ca(INT, &int_key, ROOT, &root_key)
+        };
+        let leaf = Cert {
+            alg: SLH_DSA_SHA2_128S,
+            ..Cert::leaf(LEAF, &leaf_key, INT, &int_key)
+        };
+        let int_der = int.der();
+        assert!(int_der.len() > 49856 && int_der.len() <= MAX_X509_CERTIFICATE);
+        let chain = vec![leaf.der(), int_der];
+        let crl = TestCrl {
+            alg: SLH_DSA_SHA2_128S,
+            ..TestCrl::new(INT, &int_key).revoking(2)
+        }
+        .der();
+        let verifier = |check| {
+            let trust = X509Trust::new([root.der()], ["*"]).unwrap();
+            SpkiVerifier::new(Vec::<&[u8]>::new(), Vec::<&[u8]>::new())
+                .unwrap()
+                .with_x509(trust, check)
+        };
+        let plain = signed(&leaf_key, vec![chain]);
+        let mut dict = plain.clone();
+        append_x509(
+            &mut dict,
+            &X509Attachments::new(Vec::new(), vec![crl.clone()]).unwrap(),
+        )
+        .unwrap();
+        for check in CHECKS {
+            let passed = outcome(&verifier(check), &plain, &[]);
+            assert!(passed.valid, "{passed:?}");
+            let revoked = outcome(&verifier(check), &dict, &[]);
+            assert_revoked(&revoked.signatures[0], LEAF_REVOKED);
+            assert_eq!(ders(&revoked), std::slice::from_ref(&crl));
+        }
+        // The intermediate certificate as an intermediate of the trust.
+        let trust = X509Trust::new([root.der()], ["*"])
+            .unwrap()
+            .with_intermediates([int.der()])
+            .unwrap();
+        assert_eq!(trust.anchor_subjects().count(), 1);
+    }
+
+    #[test]
+    fn an_slh_dsa_certificate_with_parameters_or_of_another_key_ends_its_path() {
+        let ca_key = slh_dsa_key(SLH_DSA_SHA2_128F, 4);
+        let other = slh_dsa_key(SLH_DSA_SHA2_128F, 5);
+        let leaf_key = p256_key(3);
+        let root = Cert {
+            alg: SLH_DSA_SHA2_128F,
+            ..Cert::ca(ROOT, &ca_key, ROOT, &ca_key)
+        };
+        let forged = Cert {
+            alg: SLH_DSA_SHA2_128F,
+            ..Cert::leaf(LEAF, &leaf_key, ROOT, &other)
+        };
+        let mut null = TestCertificate::from_der(
+            &Cert {
+                alg: SLH_DSA_SHA2_128F,
+                ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
+            }
+            .der(),
+        )
+        .unwrap();
+        let with_null = AlgorithmIdentifierOwned {
+            parameters: Some(Any::null()),
+            ..SLH_DSA_SHA2_128F.identifier()
+        };
+        null.signature_algorithm = with_null.clone();
+        null.tbs_certificate.signature = with_null;
+        null.signature = BitString::from_bytes(
+            &SLH_DSA_SHA2_128F.sign(&ca_key, &null.tbs_certificate.to_der().unwrap()),
+        )
+        .unwrap();
+        for bad in [forged.der(), null.to_der().unwrap()] {
+            for info in both(&[root.der()], &leaf_key, vec![bad.clone()]) {
+                assert!(!info.valid && info.key_missing, "{info:?}");
+            }
+        }
+        // A CRL of the root that another key signs takes no part.
+        let leaf = Cert {
+            alg: SLH_DSA_SHA2_128F,
+            ..Cert::leaf(LEAF, &leaf_key, ROOT, &ca_key)
+        };
+        let crl = TestCrl {
+            alg: SLH_DSA_SHA2_128F,
+            ..TestCrl::new(ROOT, &other).revoking(2)
+        }
+        .der();
+        let dict = signed_with(&leaf_key, vec![vec![leaf.der()]], vec![crl]);
+        for check in CHECKS {
+            let verifier = verifier(&[root.der()], check);
+            let outcome = outcome(&verifier, &dict, &[]);
+            assert!(outcome.valid, "{outcome:?}");
+            assert!(ders(&outcome).is_empty(), "{outcome:?}");
+        }
     }
 
     #[test]

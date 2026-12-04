@@ -153,7 +153,8 @@ const EXPLICIT_PARAMETERS: &str = "the EC key has explicit curve parameters";
 /// program that takes this crate and builds with no optimization signs with
 /// a small SLH-DSA set in up to about 1.5 minutes. It can set
 /// `[profile.dev.package.ostrya-sign] opt-level = 3` and
-/// `[profile.dev.package.keccak] opt-level = 3` in its `Cargo.toml`.
+/// `debug-assertions = false`, and `[profile.dev.package.keccak]
+/// opt-level = 3`, in its `Cargo.toml`.
 ///
 /// A P-256, a P-384, or an Ed25519 signature never returns an error. An RSA
 /// signature returns [`Error::Signature`] if the check of the private-key

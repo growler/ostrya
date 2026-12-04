@@ -4,9 +4,11 @@
 #
 # Usage: [OPENSSL=<path of openssl>] generate.sh <key type>
 #
-# The key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, or mldsa87. The
-# `OPENSSL` variable names the `openssl` command. The default is the `openssl`
-# command on PATH. The ML-DSA key types need OpenSSL 3.5 or later.
+# The key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, mldsa87, or
+# slh-dsa-<hash>-<level><s|f>, the name of an SLH-DSA set of FIPS 205 in lower
+# case, for example slh-dsa-sha2-128s. The `OPENSSL` variable names the
+# `openssl` command. The default is the `openssl` command on PATH. The ML-DSA
+# and SLH-DSA key types need OpenSSL 3.5 or later.
 #
 # The script drives the `ostree` tool as a black box. It signs the commit of
 # tests/fixtures/generated/archive/repo with a new key, writes a signed static
@@ -30,6 +32,10 @@
 # with random bytes, so `openssl` verifies each signature and does not sign
 # the payload again.
 #
+# For the SLH-DSA key types (pure SLH-DSA of FIPS 205, with an empty context),
+# the commit carries one signature. The tool hedges each signature with random
+# bytes, as for ML-DSA.
+#
 # The tool verifies some blobs that no key signed. For this reason `openssl`
 # verifies each signature again over the bytes that it signs.
 
@@ -48,10 +54,10 @@ die() {
     exit 1
 }
 
-# One case for each key type. `kind` is the signature algorithm, `ecdsa`,
-# `ed25519`, `rsa`, or `mldsa`. `param` is the parameter of the blob check: for
-# ECDSA the order n of the curve in hex, for the other kinds the length of a
-# signature in bytes.
+# One case for each key type, and one case for the SLH-DSA key types. `kind`
+# is the signature algorithm, `ecdsa`, `ed25519`, `rsa`, `mldsa`, or `slhdsa`.
+# `param` is the parameter of the blob check: for ECDSA the order n of the
+# curve in hex, for the other kinds the length of a signature in bytes.
 case "${1:-}" in
     p256)
         kind=ecdsa
@@ -91,8 +97,21 @@ case "${1:-}" in
         genkey=(genpkey -algorithm ML-DSA-87)
         param=4627
         ;;
+    slh-dsa-sha2-128[sf] | slh-dsa-sha2-192[sf] | slh-dsa-sha2-256[sf] | \
+        slh-dsa-shake-128[sf] | slh-dsa-shake-192[sf] | slh-dsa-shake-256[sf])
+        kind=slhdsa
+        genkey=(genpkey -algorithm "$1")
+        case "$1" in
+            *-128s) param=7856 ;;
+            *-128f) param=17088 ;;
+            *-192s) param=16224 ;;
+            *-192f) param=35664 ;;
+            *-256s) param=29792 ;;
+            *-256f) param=49856 ;;
+        esac
+        ;;
     *)
-        echo "usage: $0 <key type>, where the key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, or mldsa87" >&2
+        echo "usage: $0 <key type>, where the key type is p256, p384, ed25519, rsa, mldsa44, mldsa65, mldsa87, or slh-dsa-<hash>-<level><s|f>" >&2
         exit 2
         ;;
 esac
@@ -216,15 +235,15 @@ classify() {
 # Prints the classes of the blobs in the file $1, after `openssl` verifies
 # each blob over the file $2. Without $2, the data is the signed superblock
 # payload. For Ed25519 and RSA, `openssl` also signs the data, and its
-# signature must be the same bytes as each blob. Ed25519 and ML-DSA sign the
-# data itself. `openssl` verifies them with `pkeyutl -verify -rawin`, and
-# signs Ed25519 again with `pkeyutl -sign -rawin`. ECDSA and RSA sign the
+# signature must be the same bytes as each blob. Ed25519, ML-DSA, and SLH-DSA
+# sign the data itself. `openssl` verifies them with `pkeyutl -verify -rawin`,
+# and signs Ed25519 again with `pkeyutl -sign -rawin`. ECDSA and RSA sign the
 # SHA-256 of the data.
 verify() {
     local classes sig data=${2:-$WORK/blobs/payload}
     classes=$(classify "$1")
     for sig in "$WORK"/blobs/sig*.der; do
-        if [ "$kind" = ed25519 ] || [ "$kind" = mldsa ]; then
+        if [ "$kind" = ed25519 ] || [ "$kind" = mldsa ] || [ "$kind" = slhdsa ]; then
             [ "$("$O" pkeyutl -verify -rawin -pubin -inkey "$WORK/public.pem" \
                 -sigfile "$sig" -in "$data")" = "Signature Verified Successfully" ] ||
                 die "openssl does not verify $sig of $1"
@@ -346,6 +365,8 @@ if [ "$kind" = ecdsa ]; then
     random="The key and the ECDSA nonces are random"
 elif [ "$kind" = mldsa ]; then
     random="The key and the hedged ML-DSA signatures are random"
+elif [ "$kind" = slhdsa ]; then
+    random="The key and the hedged SLH-DSA signatures are random"
 else
     random="The key is random"
 fi

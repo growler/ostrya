@@ -2165,12 +2165,18 @@ them in the crate that names the sets, `ostrya-sign`. A `profile.dev`
 override of `slh-dsa` changes nothing. With no override, a test build signs
 with a SHAKE "s" set in 52 to 91 seconds, and loads such a key in 7 to 10
 seconds. The root `Cargo.toml` sets `opt-level = 3` for `ostrya-sign` and
-for `keccak`, which computes the Keccak-f permutation of the SHAKE sets.
-With the two overrides, a test build signs with SLH-DSA-SHAKE-192s in about
+for `keccak`, which computes the Keccak-f permutation of the SHAKE sets. The
+`debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and `hybrid-array` are
+also compiled in `ostrya-sign`, and make each SLH-DSA signature and verify
+take up to about twice as long. So the root `Cargo.toml` also sets
+`debug-assertions = false` for `ostrya-sign`, which holds no
+`debug_assert!` of its own. With these overrides, a test build signs with
+SLH-DSA-SHAKE-192s in about 1.4 seconds, and with debug assertions in about
 2.6 seconds. A profile of the workspace does not reach a program that takes
 `ostrya-sign` as a dependency. Such a program can set
 `[profile.dev.package.ostrya-sign] opt-level = 3` and
-`[profile.dev.package.keccak] opt-level = 3` in its own `Cargo.toml`.
+`debug-assertions = false`, and `[profile.dev.package.keccak]
+opt-level = 3`, in its own `Cargo.toml`.
 
 On 2026-12-03, OpenSSL 3.6.5 verified a signature of the engine for each of
 the 12 sets with `openssl pkeyutl -verify -rawin`, and the engine verified a
@@ -2231,11 +2237,13 @@ fingerprint under the GPG engine alone.
 The OpenSSL build of the `ostree` command on the development host has the
 spki engine. The tests in `crates/ostrya/tests/sign_spki_fixtures.rs` compare
 the engine with this build in both directions for the P-256, P-384,
-Ed25519, RSA, ML-DSA-44, ML-DSA-65, and ML-DSA-87 key types: the port
-verifies the signatures of the fixtures that the tool wrote, and the tool
-verifies a commit, a summary, and a static delta that the port signs. Without
-this build, the second direction skips. The test `spki_openssl_interop`
-compares the engine with the `openssl` command in both directions.
+Ed25519, RSA, ML-DSA-44, ML-DSA-65, ML-DSA-87, SLH-DSA-SHA2-128s,
+SLH-DSA-SHA2-128f, SLH-DSA-SHAKE-128s, and SLH-DSA-SHAKE-128f key types:
+the port verifies the signatures of the fixtures that the tool wrote, and
+the tool verifies a commit, a summary, and a static delta that the port
+signs. Without this build, the second direction skips. The test
+`spki_openssl_interop` compares the engine with the `openssl` command in
+both directions.
 
 The spki signer signs in the call to `Signer::sign`, and its future is ready
 at once, so a program with no async runtime can sign. `Verifier::verify` is
@@ -2419,13 +2427,48 @@ constraints, the `basicConstraints` check, and the CRL check that a later
 step uses. It gives its own signature algorithms through the features
 `ring` and `aws-lc-rs`, which build C code. So the port takes it with the
 feature `alloc` alone, and gives it the certificate signature algorithms over
-the crates of the spki engine: `p256`, `p384`, `rsa`, `ed25519-dalek`, `ml-dsa`, and `sha2`. A certificate
-with another algorithm ends its path. The port reads the EKU, the `keyUsage`,
+the crates of the spki engine: `p256`, `p384`, `rsa`, `ed25519-dalek`,
+`ml-dsa`, `slh-dsa`, and `sha2`. A certificate with another algorithm ends its
+path. The port reads the EKU, the `keyUsage`,
 and the identity of the leaf with `x509-cert` before webpki builds a path,
 because webpki gives one EKU rule to each certificate of the path and reads
 `keyUsage` for the issuer of a CRL alone. A certificate has at most 64 KiB.
 webpki parses a certificate of at most 65538 bytes, so the cap keeps each
-certificate that the port takes in the range of webpki.
+certificate that the port takes in the range of webpki. An
+SLH-DSA-SHA2-256f or SLH-DSA-SHAKE-256f signature has 49856 bytes, so a
+certificate that such a key signs has about 50 KB.
+
+In a release build, one SLH-DSA certificate signature takes 0.16 to 3.3 ms
+to verify, and a signature that does not verify takes the same time.
+SLH-DSA-SHAKE-192f and SLH-DSA-SHAKE-256f take about 3.2 to 3.3 ms. webpki
+checks at most 100 signatures in each path build, and a verify runs up to
+three path builds for each of 16 chains. Six certificates with the issuer
+name of the leaf as subject and issuer give more than 100 paths to one
+certificate under an SLH-DSA anchor, and webpki checks the signature of that
+certificate again on each path. Without a memo, such a payload costs up to
+4800 verifies, about 16 s.
+
+So the path check keeps the result of each certificate signature check and
+each CRL signature check of a verifier in a memo, by the SHA-256 of the two
+`AlgorithmIdentifier` values of the algorithm, the key, the signed data, and
+the signature, each after its length. The memo keeps a bad signature too. A
+signature that the memo holds costs the SHA-256 and no verify, in each path
+build, each chain, and each later verify of the verifier and its clones. The
+check is a function of these inputs alone, so the memo changes no result,
+and webpki counts each check against its budget.
+
+webpki checks the signatures of a path from the anchor down, and a key checks
+only a certificate or a CRL whose issuer name is its subject. So the
+certificates and the CRLs that no key of the trust signed reach only the keys
+of the trust. A payload holds at most 128 certificates and 16 CRLs, and each
+context dict at most 16 CRLs. With the memo, a verify makes each key of the
+trust verify each of these signatures at most one time: for a payload with
+no CRL, at most 128 verifies, about 0.42 s at 3.3 ms, and 3.3 ms more for
+each CRL. The memo holds at most 4096 results, about 270 KiB, and a new
+result clears a full memo. A clear can make a verify check a signature
+again. A verify that adds at most 4096 results meets at most one clear, so
+it costs at most two times these numbers, when no other verify of the
+verifier or of its clones runs at the same time.
 
 The operation selects the check kind, and no config key selects it:
 

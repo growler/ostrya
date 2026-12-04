@@ -466,7 +466,7 @@ In an \fB\%spki\fR file, white space is space, horizontal tab, line feed, form f
 .TP
 \fB\%verification\-spki\-ca\-file\fR (string)
 A file of \%X.509 trust anchors of the \fB\%spki\fR engine, a path by the rules of "Paths in keys".
-The file holds PEM \fB\%CERTIFICATE\fR blocks, and the key of each certificate is of a key type of the engine other than SLH\-DSA.
+The file holds PEM \fB\%CERTIFICATE\fR blocks, and the key of each certificate is of a key type of the engine.
 A signature whose certificate chain in the detached metadata reaches an anchor is from a trusted key, when the chain passes the path check of \fB\%verification\-spki\-eku\fR and \fB\%verification\-spki\-identity\fR.
 A pull checks the chain at the system time, with the anchors that are valid at that time, and refuses a commit whose chain holds an expired certificate.
 The refusal names the certificate, its date, and the system time.
@@ -481,7 +481,6 @@ The key is an extension of ostrya.
 \fB\%verification\-spki\-intermediates\-file\fR (string)
 A file of \%X.509 intermediate certificates, a path by the rules of "Paths in keys", with PEM \fB\%CERTIFICATE\fR blocks.
 The path check builds a path through them and through the intermediate certificates of each chain.
-The key of each certificate is of a key type of the engine other than SLH\-DSA.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
 A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.

@@ -92,10 +92,16 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   to `slh-dsa-shake-256f`.
 - `SpkiSigner::with_certificates` refuses an SLH-DSA key with the message
   `spki certificate: an SLH-DSA key takes no X.509 signer`.
-- `X509Trust::new` and `X509Trust::with_intermediates` refuse a certificate
-  with an SLH-DSA key, because the path check has no SLH-DSA certificate
-  signature algorithm. The message is `x509 anchor <n>: the key type <set>
-  is not supported in the path check`, or `x509 intermediate <n>: ...`.
+- The X.509 path check and the CRL check of the spki engine verify
+  certificates and CRLs that an SLH-DSA key of one of the 12 sets signs:
+  pure SLH-DSA with an empty context, with no parameters in the
+  `AlgorithmIdentifier` (RFC 9909).
+- The X.509 path check of an spki verifier keeps the result of each
+  certificate and CRL signature check, for a signature that verifies and
+  for one that does not, up to 4096 results. A clone of the verifier shares
+  them. A chain with many paths to one signature verifies that signature
+  one time, and the commit checks of a pull verify the signatures of one
+  certificate chain one time.
 
 ### CLI
 
@@ -110,8 +116,8 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   state the new limit.
 - `ostrya` signs and verifies with SLH-DSA keys of the spki engine. The help
   text and `ostrya-config(1)` name them, and `ostrya-config(1)` states the
-  signing time of the small sets. `ostrya` refuses an X.509 anchor or an
-  intermediate certificate with an SLH-DSA key.
+  signing time of the small sets. The path check of `ostrya` verifies
+  SLH-DSA certificate chains and CRLs.
 
 ## [0.18.0] - 2026-12-03
 

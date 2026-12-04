@@ -3426,11 +3426,10 @@ struct SignArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine other than SLH-DSA. A signature is valid
-    /// when its chain in the detached-metadata key `ostrya.x509.chains`
-    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
-    /// and an identity of --x509-identity matches a SAN of the leaf
-    /// certificate.
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -3701,11 +3700,10 @@ struct SummaryArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine other than SLH-DSA. A signature is valid
-    /// when its chain in the detached-metadata key `ostrya.x509.chains`
-    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
-    /// and an identity of --x509-identity matches a SAN of the leaf
-    /// certificate.
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -3966,11 +3964,10 @@ struct DeltaVerifyArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine other than SLH-DSA. A signature is valid
-    /// when its chain in the detached-metadata key `ostrya.x509.chains`
-    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
-    /// and an identity of --x509-identity matches a SAN of the leaf
-    /// certificate.
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -4071,11 +4068,10 @@ struct DeltaApplyArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine other than SLH-DSA. A signature is valid
-    /// when its chain in the detached-metadata key `ostrya.x509.chains`
-    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
-    /// and an identity of --x509-identity matches a SAN of the leaf
-    /// certificate.
+    /// a key type of the spki engine. A signature is valid when its chain in
+    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
+    /// leaf certificate holds the EKU of --x509-eku, and an identity of
+    /// --x509-identity matches a SAN of the leaf certificate.
     /// The option is a key source. A signed superblock must then verify with
     /// the admission check: each certificate of the path is valid at the
     /// system time, and only the anchors that are valid at that time take

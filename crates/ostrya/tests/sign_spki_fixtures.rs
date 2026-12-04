@@ -2,11 +2,12 @@
 //! both directions.
 //!
 //! The fixtures are in `tests/fixtures/spki/<key type>/`, where the key type is
-//! `p256`, `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, or `mldsa87`. Each
-//! fixture holds a key pair and a copy of the `archive` fixture repository.
-//! The `ostree` tool signed the commit of the repository, and wrote a signed
-//! static delta and a signed summary. The script
-//! `tests/fixtures/spki/generate.sh` wrote the fixtures.
+//! `p256`, `p384`, `ed25519`, `rsa`, `mldsa44`, `mldsa65`, `mldsa87`,
+//! `slh-dsa-sha2-128s`, `slh-dsa-sha2-128f`, `slh-dsa-shake-128s`, or
+//! `slh-dsa-shake-128f`. Each fixture holds a key pair and a copy of the
+//! `archive` fixture repository. The `ostree` tool signed the commit of the
+//! repository, and wrote a signed static delta and a signed summary. The
+//! script `tests/fixtures/spki/generate.sh` wrote the fixtures.
 //!
 //! The tests of each key type are in one module. All modules are under the
 //! `cfg` of the feature `sign-spki` of this file:
@@ -22,21 +23,25 @@
 //!   ML-DSA signatures are hedged, so the tests verify each signature and do
 //!   not compare bytes. The tests of the three sets are in the module
 //!   `ml_dsa`.
+//! - the SLH-DSA key types: the tool signed the commit one time. SLH-DSA
+//!   signatures are hedged, so the tests verify each signature and do not
+//!   compare bytes. The tests are in the module `slh_dsa`.
 //!
 //! The tests do not make the fixtures again. Each run of the script makes a
 //! new key, so a run gives new bytes. The fixtures are committed, and the
 //! script runs only to replace them.
 //!
 //! In the other direction, the test `<key type>_tool_verifies_port_signatures`
-//! of each module signs a copy of the `archive` fixture repository with the
-//! fixture key. The port signs the commit, a static delta, and the summary.
-//! The tool then verifies each signature with the public key of the fixture,
-//! and refuses each signature with a key of the same type that signed nothing.
-//! This part needs a build of the tool with the features `openssl` and
-//! `sign-spki` in `ostree --version`. Without such a build the part skips, and
-//! `OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure. The ML-DSA
-//! tests also need a tool that links OpenSSL 3.5 or later. With an earlier
-//! OpenSSL, these tests fail.
+//! of each module, with `_` for each `-` of the key type, signs a copy of the
+//! `archive` fixture repository with the fixture key. The port signs the
+//! commit, a static delta, and the summary. The tool then verifies each
+//! signature with the public key of the fixture, and refuses each signature
+//! with a key of the same type that signed nothing. This part needs a build
+//! of the tool with the features `openssl` and `sign-spki` in
+//! `ostree --version`. Without such a build the part skips, and
+//! `OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure. The ML-DSA and
+//! SLH-DSA tests also need a tool that links OpenSSL 3.5 or later. With an
+//! earlier OpenSSL, these tests fail.
 
 #![cfg(feature = "sign-spki")]
 
@@ -92,17 +97,22 @@ fn fixture_verifier(ty: &str) -> SpkiVerifier {
     SpkiVerifier::from_pem(std::fs::read(fixture_dir(ty).join("public.pem")).unwrap()).unwrap()
 }
 
-/// Asserts that the secret key and the public key of the fixture of the key
-/// type `ty` are one key pair.
-fn assert_fixture_keys_are_one_pair(ty: &str) {
-    let signer = fixture_signer(ty);
-    let public = spki_public_keys(
+/// Returns the SubjectPublicKeyInfo DER of the public key of the fixture of
+/// the key type `ty`.
+fn fixture_public_der(ty: &str) -> Vec<u8> {
+    let mut public = spki_public_keys(
         &std::fs::read(fixture_dir(ty).join("public.pem")).unwrap(),
         "public.pem",
     )
     .unwrap();
     assert_eq!(public.len(), 1);
-    assert_eq!(signer.public_key_der(), public[0]);
+    public.remove(0)
+}
+
+/// Asserts that the secret key and the public key of the fixture of the key
+/// type `ty` are one key pair.
+fn assert_fixture_keys_are_one_pair(ty: &str) {
+    assert_eq!(fixture_signer(ty).public_key_der(), fixture_public_der(ty));
 }
 
 /// Returns the spki blobs of the `a{sv}` dict `dict`, in blob order.
@@ -343,6 +353,119 @@ fn assert_tool_verifies_port_signatures(ty: &str, stranger_pem: &str) {
             );
         }
     }
+}
+
+/// The port signs with the fixture key of `ty`, as
+/// [`assert_tool_verifies_port_signatures`] states. `stranger` is the
+/// SubjectPublicKeyInfo DER of a key of the same set that signed nothing.
+fn assert_tool_verifies_port_signatures_der(ty: &str, stranger: &[u8]) {
+    let pem = common::wrap_pem("PUBLIC KEY", &ostrya::base64::encode(stranger));
+    assert_tool_verifies_port_signatures(ty, &pem);
+}
+
+/// The tool signed the commit of the fixture of `ty` one time. The blob has
+/// the signature length `len`, and the public key of the fixture verifies
+/// it, with `name` as the `pubkey_algorithm` value. `stranger` is the
+/// SubjectPublicKeyInfo DER of a key of the same set that signed no fixture,
+/// and it does not verify the blob.
+fn assert_tool_commit_verifies(ty: &str, name: &str, len: usize, stranger: &[u8]) {
+    block_on(async {
+        let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
+        let dict = repo
+            .read_commit_detached_metadata(&commit())
+            .await
+            .unwrap()
+            .expect("the commit has detached metadata");
+        let blobs = spki_blobs(&dict);
+        assert_eq!(blobs.len(), 1, "{}", regenerate(ty));
+        assert_eq!(blobs[0].len(), len, "{}", regenerate(ty));
+
+        let fingerprint = Checksum::sha256(&fixture_public_der(ty)).to_hex();
+        let outcome = repo
+            .verify_commit(&commit(), &[Arc::new(fixture_verifier(ty))])
+            .await
+            .unwrap();
+        assert!(outcome.valid);
+        assert_eq!(outcome.signatures.len(), 1);
+        let info = &outcome.signatures[0];
+        assert!(info.valid);
+        assert_eq!(info.pubkey_algorithm.as_deref(), Some(name));
+        assert_eq!(info.fingerprint.as_deref(), Some(fingerprint.as_str()));
+
+        let outcome = repo
+            .verify_commit(&commit(), &[Arc::new(stranger_der_verifier(stranger))])
+            .await
+            .unwrap();
+        assert!(
+            !outcome.valid,
+            "a key that signed no fixture must not verify"
+        );
+        assert_eq!(outcome.signatures.len(), 1);
+        assert!(outcome.signatures[0].key_missing);
+        assert!(!outcome.signatures[0].valid);
+    });
+}
+
+/// The public key of the fixture of `ty` verifies the summary signature of
+/// the tool. `stranger`, the SubjectPublicKeyInfo DER of a key of the same
+/// set that signed no fixture, does not.
+fn assert_tool_summary_verifies(ty: &str, stranger: &[u8]) {
+    block_on(async {
+        let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
+        let outcome = repo
+            .verify_summary(&[Arc::new(fixture_verifier(ty))])
+            .await
+            .unwrap();
+        assert!(outcome.valid);
+        assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
+        assert!(outcome.signatures[0].valid);
+
+        let outcome = repo
+            .verify_summary(&[Arc::new(stranger_der_verifier(stranger))])
+            .await
+            .unwrap();
+        assert!(
+            !outcome.valid,
+            "a key that signed no fixture must not verify"
+        );
+        assert_eq!(outcome.signatures.len(), 1);
+        assert!(!outcome.signatures[0].valid);
+    });
+}
+
+/// The public key of the fixture of `ty` verifies the delta signature of the
+/// tool. `stranger`, the SubjectPublicKeyInfo DER of a key of the same set
+/// that signed no fixture, does not.
+fn assert_tool_delta_verifies(ty: &str, stranger: &[u8]) {
+    block_on(async {
+        let root = fixture_dir(ty).join("repo");
+        let repo = Repo::open(&root).await.unwrap();
+        let dir = root.join(static_delta_relative_dir(None, &commit()));
+        let outcome = repo
+            .verify_static_delta(&dir, &[Arc::new(fixture_verifier(ty))])
+            .await
+            .unwrap();
+        assert!(outcome.valid);
+        assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
+        assert!(outcome.signatures[0].valid);
+
+        let outcome = repo
+            .verify_static_delta(&dir, &[Arc::new(stranger_der_verifier(stranger))])
+            .await
+            .unwrap();
+        assert!(
+            !outcome.valid,
+            "a key that signed no fixture must not verify"
+        );
+        assert_eq!(outcome.signatures.len(), 1);
+        assert!(!outcome.signatures[0].valid);
+    });
+}
+
+/// Returns a verifier that trusts the key with the SubjectPublicKeyInfo DER
+/// `der`.
+fn stranger_der_verifier(der: &[u8]) -> SpkiVerifier {
+    SpkiVerifier::new([der], Vec::<Vec<u8>>::new()).unwrap()
 }
 
 mod p256 {
@@ -1042,7 +1165,6 @@ mod rsa {
 mod ml_dsa {
     use super::*;
     use common::wrap_pem;
-    use ostrya::base64;
     use std::sync::OnceLock;
 
     /// The fixture type, the `pubkey_algorithm` value, and the signature
@@ -1071,14 +1193,11 @@ mod ml_dsa {
         ),
     ];
 
-    /// Returns the `pubkey_algorithm` value, the signature length, and the
-    /// key that signed no fixture, of the fixture type `ty`.
-    fn set(ty: &str) -> (&'static str, usize, &'static str) {
-        let (_, name, len, other) = SETS
-            .into_iter()
-            .find(|(fixture, ..)| *fixture == ty)
-            .expect("an ML-DSA fixture type");
-        (name, len, other)
+    /// Returns the index in `SETS` of the fixture type `ty`.
+    fn index(ty: &str) -> usize {
+        SETS.iter()
+            .position(|(fixture, ..)| *fixture == ty)
+            .expect("an ML-DSA fixture type")
     }
 
     /// The SubjectPublicKeyInfo DER of the key of each set that signed no
@@ -1089,127 +1208,13 @@ mod ml_dsa {
     /// Returns the SubjectPublicKeyInfo DER of the key of the set of `ty`
     /// that signed no fixture.
     fn stranger_der(ty: &str) -> &'static [u8] {
-        let index = SETS
-            .iter()
-            .position(|(fixture, ..)| *fixture == ty)
-            .expect("an ML-DSA fixture type");
+        let index = index(ty);
         STRANGER_DERS[index].get_or_init(|| {
-            let pem = wrap_pem("PRIVATE KEY", set(ty).2);
+            let pem = wrap_pem("PRIVATE KEY", SETS[index].3);
             let mut signers = spki_secret_keys(pem.into_bytes(), "the key").unwrap();
             assert_eq!(signers.len(), 1);
             signers.remove(0).public_key_der()
         })
-    }
-
-    /// Returns a verifier that trusts a key of the set of `ty` that signed no
-    /// fixture.
-    fn stranger_verifier(ty: &str) -> SpkiVerifier {
-        SpkiVerifier::new([stranger_der(ty)], Vec::<Vec<u8>>::new()).unwrap()
-    }
-
-    /// The tool signed the commit of the fixture of `ty` one time. The blob
-    /// has the signature length of the set, and the public key of the
-    /// fixture verifies it. A key of the same set that signed no fixture
-    /// does not.
-    fn assert_tool_commit_verifies(ty: &str) {
-        let (name, len, _) = set(ty);
-        block_on(async {
-            let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
-            let dict = repo
-                .read_commit_detached_metadata(&commit())
-                .await
-                .unwrap()
-                .expect("the commit has detached metadata");
-            let blobs = spki_blobs(&dict);
-            assert_eq!(blobs.len(), 1, "{}", regenerate(ty));
-            assert_eq!(blobs[0].len(), len, "{}", regenerate(ty));
-
-            let fingerprint = Checksum::sha256(&fixture_signer(ty).public_key_der()).to_hex();
-            let outcome = repo
-                .verify_commit(&commit(), &[Arc::new(fixture_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(outcome.valid);
-            assert_eq!(outcome.signatures.len(), 1);
-            let info = &outcome.signatures[0];
-            assert!(info.valid);
-            assert_eq!(info.pubkey_algorithm.as_deref(), Some(name));
-            assert_eq!(info.fingerprint.as_deref(), Some(fingerprint.as_str()));
-
-            let outcome = repo
-                .verify_commit(&commit(), &[Arc::new(stranger_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(
-                !outcome.valid,
-                "a key that signed no fixture must not verify"
-            );
-            assert_eq!(outcome.signatures.len(), 1);
-            assert!(outcome.signatures[0].key_missing);
-            assert!(!outcome.signatures[0].valid);
-        });
-    }
-
-    /// The public key of the fixture of `ty` verifies the summary signature
-    /// of the tool, and a key of the same set that signed no fixture does not.
-    fn assert_tool_summary_verifies(ty: &str) {
-        block_on(async {
-            let repo = Repo::open(&fixture_dir(ty).join("repo")).await.unwrap();
-            let outcome = repo
-                .verify_summary(&[Arc::new(fixture_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(outcome.valid);
-            assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
-            assert!(outcome.signatures[0].valid);
-
-            let outcome = repo
-                .verify_summary(&[Arc::new(stranger_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(
-                !outcome.valid,
-                "a key that signed no fixture must not verify"
-            );
-            assert_eq!(outcome.signatures.len(), 1);
-            assert!(!outcome.signatures[0].valid);
-        });
-    }
-
-    /// The public key of the fixture of `ty` verifies the delta signature of
-    /// the tool, and a key of the same set that signed no fixture does not.
-    fn assert_tool_delta_verifies(ty: &str) {
-        block_on(async {
-            let root = fixture_dir(ty).join("repo");
-            let repo = Repo::open(&root).await.unwrap();
-            let dir = root.join(static_delta_relative_dir(None, &commit()));
-            let outcome = repo
-                .verify_static_delta(&dir, &[Arc::new(fixture_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(outcome.valid);
-            assert_eq!(outcome.signatures.len(), 1, "{}", regenerate(ty));
-            assert!(outcome.signatures[0].valid);
-
-            let outcome = repo
-                .verify_static_delta(&dir, &[Arc::new(stranger_verifier(ty))])
-                .await
-                .unwrap();
-            assert!(
-                !outcome.valid,
-                "a key that signed no fixture must not verify"
-            );
-            assert_eq!(outcome.signatures.len(), 1);
-            assert!(!outcome.signatures[0].valid);
-        });
-    }
-
-    /// The port signs with the fixture key of `ty`. The tool verifies each
-    /// signature, and refuses it with a key of the same set that signed no
-    /// fixture.
-    fn assert_tool_verifies_port_ml_dsa(ty: &str) {
-        let spki = base64::encode(stranger_der(ty));
-        assert_tool_verifies_port_signatures(ty, &wrap_pem("PUBLIC KEY", &spki));
     }
 
     #[test]
@@ -1219,22 +1224,23 @@ mod ml_dsa {
 
     #[test]
     fn mldsa44_tool_verifies_port_signatures() {
-        assert_tool_verifies_port_ml_dsa("mldsa44");
+        assert_tool_verifies_port_signatures_der("mldsa44", stranger_der("mldsa44"));
     }
 
     #[test]
     fn mldsa44_tool_commit_verifies() {
-        assert_tool_commit_verifies("mldsa44");
+        let (_, name, len, _) = SETS[index("mldsa44")];
+        assert_tool_commit_verifies("mldsa44", name, len, stranger_der("mldsa44"));
     }
 
     #[test]
     fn mldsa44_tool_summary_verifies() {
-        assert_tool_summary_verifies("mldsa44");
+        assert_tool_summary_verifies("mldsa44", stranger_der("mldsa44"));
     }
 
     #[test]
     fn mldsa44_tool_delta_verifies() {
-        assert_tool_delta_verifies("mldsa44");
+        assert_tool_delta_verifies("mldsa44", stranger_der("mldsa44"));
     }
 
     #[test]
@@ -1244,22 +1250,23 @@ mod ml_dsa {
 
     #[test]
     fn mldsa65_tool_verifies_port_signatures() {
-        assert_tool_verifies_port_ml_dsa("mldsa65");
+        assert_tool_verifies_port_signatures_der("mldsa65", stranger_der("mldsa65"));
     }
 
     #[test]
     fn mldsa65_tool_commit_verifies() {
-        assert_tool_commit_verifies("mldsa65");
+        let (_, name, len, _) = SETS[index("mldsa65")];
+        assert_tool_commit_verifies("mldsa65", name, len, stranger_der("mldsa65"));
     }
 
     #[test]
     fn mldsa65_tool_summary_verifies() {
-        assert_tool_summary_verifies("mldsa65");
+        assert_tool_summary_verifies("mldsa65", stranger_der("mldsa65"));
     }
 
     #[test]
     fn mldsa65_tool_delta_verifies() {
-        assert_tool_delta_verifies("mldsa65");
+        assert_tool_delta_verifies("mldsa65", stranger_der("mldsa65"));
     }
 
     #[test]
@@ -1269,21 +1276,175 @@ mod ml_dsa {
 
     #[test]
     fn mldsa87_tool_verifies_port_signatures() {
-        assert_tool_verifies_port_ml_dsa("mldsa87");
+        assert_tool_verifies_port_signatures_der("mldsa87", stranger_der("mldsa87"));
     }
 
     #[test]
     fn mldsa87_tool_commit_verifies() {
-        assert_tool_commit_verifies("mldsa87");
+        let (_, name, len, _) = SETS[index("mldsa87")];
+        assert_tool_commit_verifies("mldsa87", name, len, stranger_der("mldsa87"));
     }
 
     #[test]
     fn mldsa87_tool_summary_verifies() {
-        assert_tool_summary_verifies("mldsa87");
+        assert_tool_summary_verifies("mldsa87", stranger_der("mldsa87"));
     }
 
     #[test]
     fn mldsa87_tool_delta_verifies() {
-        assert_tool_delta_verifies("mldsa87");
+        assert_tool_delta_verifies("mldsa87", stranger_der("mldsa87"));
+    }
+}
+
+mod slh_dsa {
+    use super::*;
+    use ostrya::base64;
+
+    /// The fixture type, which is also the `pubkey_algorithm` value, and the
+    /// signature length in bytes of each SLH-DSA set of a fixture, with the
+    /// base64 of the SubjectPublicKeyInfo DER of a key of the set that signed
+    /// no fixture. Each such key is the key of the seeds `00 01 .. (3n - 1)`,
+    /// as OpenSSL 3.6.5 makes it.
+    const SETS: [(&str, usize, &str); 4] = [
+        (
+            "slh-dsa-sha2-128s",
+            7856,
+            "MDAwCwYJYIZIAWUDBAMUAyEAICEiIyQlJicoKSorLC0uL5kM5imHkrEohGqOSjpolUw=",
+        ),
+        (
+            "slh-dsa-sha2-128f",
+            17088,
+            "MDAwCwYJYIZIAWUDBAMVAyEAICEiIyQlJicoKSorLC0uLztW6BaEfwADhq7sLiu54bU=",
+        ),
+        (
+            "slh-dsa-shake-128s",
+            7856,
+            "MDAwCwYJYIZIAWUDBAMaAyEAICEiIyQlJicoKSorLC0uL4n9gf27W5QSmxR2G9xr9oI=",
+        ),
+        (
+            "slh-dsa-shake-128f",
+            17088,
+            "MDAwCwYJYIZIAWUDBAMbAyEAICEiIyQlJicoKSorLC0uL6kORxW5qSXDMoAXZ/14Y3E=",
+        ),
+    ];
+
+    /// Returns the signature length and the SubjectPublicKeyInfo DER of the
+    /// key that signed no fixture, of the fixture type `ty`.
+    fn set(ty: &str) -> (usize, Vec<u8>) {
+        let (_, len, spki) = SETS
+            .into_iter()
+            .find(|(fixture, ..)| *fixture == ty)
+            .expect("an SLH-DSA fixture type");
+        (len, base64::decode(spki).unwrap())
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128s_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("slh-dsa-sha2-128s");
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128s_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_signatures_der("slh-dsa-sha2-128s", &set("slh-dsa-sha2-128s").1);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128s_tool_commit_verifies() {
+        let (len, stranger) = set("slh-dsa-sha2-128s");
+        assert_tool_commit_verifies("slh-dsa-sha2-128s", "slh-dsa-sha2-128s", len, &stranger);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128s_tool_summary_verifies() {
+        assert_tool_summary_verifies("slh-dsa-sha2-128s", &set("slh-dsa-sha2-128s").1);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128s_tool_delta_verifies() {
+        assert_tool_delta_verifies("slh-dsa-sha2-128s", &set("slh-dsa-sha2-128s").1);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128f_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("slh-dsa-sha2-128f");
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128f_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_signatures_der("slh-dsa-sha2-128f", &set("slh-dsa-sha2-128f").1);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128f_tool_commit_verifies() {
+        let (len, stranger) = set("slh-dsa-sha2-128f");
+        assert_tool_commit_verifies("slh-dsa-sha2-128f", "slh-dsa-sha2-128f", len, &stranger);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128f_tool_summary_verifies() {
+        assert_tool_summary_verifies("slh-dsa-sha2-128f", &set("slh-dsa-sha2-128f").1);
+    }
+
+    #[test]
+    fn slh_dsa_sha2_128f_tool_delta_verifies() {
+        assert_tool_delta_verifies("slh-dsa-sha2-128f", &set("slh-dsa-sha2-128f").1);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128s_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("slh-dsa-shake-128s");
+    }
+
+    #[test]
+    fn slh_dsa_shake_128s_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_signatures_der(
+            "slh-dsa-shake-128s",
+            &set("slh-dsa-shake-128s").1,
+        );
+    }
+
+    #[test]
+    fn slh_dsa_shake_128s_tool_commit_verifies() {
+        let (len, stranger) = set("slh-dsa-shake-128s");
+        assert_tool_commit_verifies("slh-dsa-shake-128s", "slh-dsa-shake-128s", len, &stranger);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128s_tool_summary_verifies() {
+        assert_tool_summary_verifies("slh-dsa-shake-128s", &set("slh-dsa-shake-128s").1);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128s_tool_delta_verifies() {
+        assert_tool_delta_verifies("slh-dsa-shake-128s", &set("slh-dsa-shake-128s").1);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_fixture_keys_are_one_pair() {
+        assert_fixture_keys_are_one_pair("slh-dsa-shake-128f");
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_tool_verifies_port_signatures() {
+        assert_tool_verifies_port_signatures_der(
+            "slh-dsa-shake-128f",
+            &set("slh-dsa-shake-128f").1,
+        );
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_tool_commit_verifies() {
+        let (len, stranger) = set("slh-dsa-shake-128f");
+        assert_tool_commit_verifies("slh-dsa-shake-128f", "slh-dsa-shake-128f", len, &stranger);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_tool_summary_verifies() {
+        assert_tool_summary_verifies("slh-dsa-shake-128f", &set("slh-dsa-shake-128f").1);
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_tool_delta_verifies() {
+        assert_tool_delta_verifies("slh-dsa-shake-128f", &set("slh-dsa-shake-128f").1);
     }
 }

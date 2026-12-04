@@ -482,11 +482,19 @@ The directory holds these files:
   signature of `openssl dgst -sha256 -sign rsa-2048.pem` over it. The tests
   sign the buffer and compare the bytes, so `spki/.gitattributes` marks the
   two files as binary.
-- `MANIFEST` -- the OpenSSL version that wrote the files.
+- `slh-dsa-sha2-128s.vector.sig` and `slh-dsa-shake-128s.vector.sig` -- pure
+  SLH-DSA signatures of `openssl pkeyutl -sign -rawin` over `vector.data`,
+  with an empty context, by the keys of the seeds `00 01 .. 2f`. The tests of
+  `crates/ostrya-sign/src/spki/slh_dsa.rs` make these keys from their seeds.
+- `slh-dsa-sha2-128s.context.sig` -- the same SLH-DSA-SHA2-128s signature
+  with the context `x`, which the engine refuses.
+- `MANIFEST` -- the OpenSSL version that wrote the files, and the OpenSSL
+  version that wrote the SLH-DSA signatures.
 
 Each run makes new keys, so the files are committed. Run the script only to
 replace them. It needs OpenSSL 3, because LibreSSL cannot make a key of more
-than two primes. The `OPENSSL` variable names the `openssl` command:
+than two primes. The SLH-DSA signatures need OpenSSL 3.5 or later. The
+`OPENSSL` variable names the `openssl` command:
 
 ```sh
 OPENSSL=/path/to/openssl tests/fixtures/spki/keys/generate.sh
@@ -494,7 +502,7 @@ OPENSSL=/path/to/openssl tests/fixtures/spki/keys/generate.sh
 
 The script stops if `$OPENSSL version` does not start with `OpenSSL 3`, if a
 key does not have the number of bits that it asks for, or if `openssl` does
-not verify the test vector. The tests pin the fingerprint of
+not verify a test vector. The tests pin the fingerprint of
 `rsa-2048.pub.pem` in the constant `FINGERPRINT_2048`, in
 `crates/ostrya-sign/src/spki/rsa.rs` and in
 `crates/ostrya/tests/sign_spki_rsa.rs`. After a run, set the two constants to

@@ -49,7 +49,7 @@
 //! # Features
 //! - `smol` (default): the `smol` backend of `ostrya-rt`.
 //! - `tokio`: the `tokio` backend of `ostrya-rt`.
-//! - `sign-spki`: the `spki` module, the spki signing engine with each of its key types: ECDSA P-256, ECDSA P-384, Ed25519, RSA, and ML-DSA-44, ML-DSA-65, and ML-DSA-87. It turns on the feature `spki` of `ostrya-sign`.
+//! - `sign-spki`: the `spki` module, the spki signing engine with each of its key types: ECDSA P-256, ECDSA P-384, Ed25519, RSA, ML-DSA-44, ML-DSA-65, and ML-DSA-87, and the 12 parameter sets of SLH-DSA. It turns on the feature `spki` of `ostrya-sign`.
 //! - `verify-gpg`: the `gpg` module: the GPG verifier of `ostrya-sign` with the trait `FromOstreeKeyrings`, which reads the keyrings of a remote and the `gpgkeys.gpg` keyring of a repository through a repository handle, and the keyring management of a remote. It turns on the feature `gpg` of `ostrya-sign`.
 //! - `sign-gpg`: `GpgSigner`, which signs with the `gpg` command. It turns on `verify-gpg`.
 //! - `sign-x509`: `X509Signer`, the trait of a signer with an X.509 certificate chain for a CMS signature. With `sign-spki`, also `X509SpkiSigner`, `SpkiSigner::with_certificates`, `SpkiVerifier::from_certificates`, `X509Chain`, `x509_crls`, `X509ChainSigner`, and `SigningKey::spki_x509`, the X.509 chains and CRLs that an spki signature carries in the detached metadata, the keys `certificate-chain-file` and `crl-file` of a key group, the chain removal of `Repo::delete_signatures`, and the path check of the chains: `X509Trust`, `x509_certificates`, `SpkiVerifier::with_x509`, `sign::load_x509_anchors`, and the keys `verification-spki-ca-file`, `verification-spki-intermediates-file`, `verification-spki-eku`, and `verification-spki-identity` of a remote and of a trust group, and the revocation check: `sign::load_x509_crls`, the X.509 CRL cache of `Repo::x509_crl_context` and `Repo::cache_x509_crls`, and the keys `verification-spki-crl-file` and `verification-spki-revocation` of a remote and of a trust group. A build without the feature refuses these keys.
@@ -121,7 +121,7 @@ pub mod sign;
 #[cfg(feature = "sign-spki")]
 pub mod spki {
     //! The spki signing engine: ECDSA P-256 and P-384, Ed25519, RSA PKCS#1
-    //! v1.5, and ML-DSA signatures, with SPKI public keys.
+    //! v1.5, ML-DSA, and SLH-DSA signatures, with SPKI public keys.
     pub use ostrya_sign::{
         SpkiSigner, SpkiVerifier, spki_public_keys, spki_secret_key_lines, spki_secret_keys,
     };

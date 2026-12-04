@@ -35,9 +35,9 @@ const ED25519_SECRET_LEN: usize = 64;
 /// The search for a signature of this key verifies each signature with the
 /// verifier and makes no byte comparison. A GPG signature holds the time of
 /// signing, so two GPG signatures from one key over one commit have different
-/// bytes. The spki engine hedges an ML-DSA signature with random bytes, so
-/// two ML-DSA signatures from one key over one commit also have different
-/// bytes.
+/// bytes. The spki engine hedges an ML-DSA or an SLH-DSA signature with
+/// random bytes, so two such signatures from one key over one commit also
+/// have different bytes.
 ///
 /// The search reads the signatures under the detached-metadata key of the
 /// engine, in the stored order. It verifies each signature on its own, with

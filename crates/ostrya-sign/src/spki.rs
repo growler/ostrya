@@ -1,5 +1,6 @@
 //! The spki engine: ECDSA over NIST P-256 and P-384 with SHA-256, Ed25519,
-//! RSA PKCS#1 v1.5 with SHA-256, and ML-DSA-44, ML-DSA-65, and ML-DSA-87.
+//! RSA PKCS#1 v1.5 with SHA-256, ML-DSA-44, ML-DSA-65, and ML-DSA-87, and the
+//! 12 parameter sets of SLH-DSA.
 //!
 //! The algorithm OID of a key selects its key type. The docs of `SpkiSigner`
 //! and `SpkiVerifier` hold the signature and key formats.
@@ -12,6 +13,7 @@ mod p384;
 #[cfg(feature = "x509")]
 mod path;
 mod rsa;
+mod slh_dsa;
 #[cfg(all(test, feature = "x509"))]
 mod test_x509;
 #[cfg(feature = "x509")]
@@ -121,22 +123,44 @@ const EXPLICIT_PARAMETERS: &str = "the EC key has explicit curve parameters";
 ///   hedges each signature with 32 random bytes from the operating system.
 ///   The signature is 2420 bytes for ML-DSA-44, 3309 bytes for ML-DSA-65,
 ///   and 4627 bytes for ML-DSA-87.
+/// - The 12 sets of SLH-DSA, from SLH-DSA-SHA2-128s to SLH-DSA-SHAKE-256f:
+///   pure SLH-DSA (FIPS 205), with an empty context and no prehash. The
+///   signer signs the data itself. It hedges each signature with `n` random
+///   bytes from the operating system, 16, 24, or 32 bytes by the security
+///   level of the set. The signature is 7856 bytes for the sets 128s, 17088
+///   bytes for 128f, 16224 bytes for 192s, 35664 bytes for 192f, 29792 bytes
+///   for 256s, and 49856 bytes for 256f. The SHA2 set and the SHAKE set of
+///   one name part, for example SHA2-128s and SHAKE-128s, have the same
+///   signature length.
 ///
 /// A signer of a P-256, a P-384, an Ed25519, or an RSA key gives the same
 /// bytes for the same key and the same data. Two signatures of an ML-DSA key
-/// and the same data differ, and each of them verifies. The signer signs in
-/// the call to [`Signer::sign`], so the future that this call returns is
-/// ready at once, and the call blocks for the CPU time of the signature. The
-/// time of an RSA signature increases with the size of the modulus: with a
-/// 16384-bit key, a signature takes about 3.4 seconds on an x86-64 host. A
-/// caller on an async runtime can run the call on a thread for blocking
-/// work.
+/// or an SLH-DSA key and the same data differ, and each of them verifies.
+/// The signer signs in the call to [`Signer::sign`], so the future that this
+/// call returns is ready at once, and the call blocks for the CPU time of the
+/// signature. The time of an RSA signature increases with the size of the
+/// modulus: with a 16384-bit key, a signature takes about 3.4 seconds on an
+/// x86-64 host. An SLH-DSA key of a small set, a set whose name ends in `s`,
+/// signs slowly: in a release build on an x86-64 host, a signature takes
+/// about 0.18 seconds with SLH-DSA-SHA2-128s and up to 1.4 seconds with
+/// SLH-DSA-SHAKE-192s. A caller on an async runtime can run the call on a
+/// thread for blocking work.
+///
+/// An SLH-DSA signature needs about 400 KiB of stack in a release build, and
+/// more in a build with no optimization. The default stack of a thread of
+/// the Rust standard library, 2 MiB, holds it. `slh-dsa` compiles its code
+/// for each set in the crate that names the set, which is this crate. A
+/// program that takes this crate and builds with no optimization signs with
+/// a small SLH-DSA set in up to about 1.5 minutes. It can set
+/// `[profile.dev.package.ostrya-sign] opt-level = 3` and
+/// `[profile.dev.package.keccak] opt-level = 3` in its `Cargo.toml`.
 ///
 /// A P-256, a P-384, or an Ed25519 signature never returns an error. An RSA
 /// signature returns [`Error::Signature`] if the check of the private-key
-/// operation fails. An ML-DSA signature returns [`Error::Signature`] if the
-/// random source of the operating system fails. The message starts with
-/// `spki: the ML-DSA signature failed: `.
+/// operation fails. An ML-DSA signature or an SLH-DSA signature returns
+/// [`Error::Signature`] if the random source of the operating system fails.
+/// The message starts with `spki: the ML-DSA signature failed: ` or
+/// `spki: the SLH-DSA signature failed: `.
 ///
 /// # Secret keys
 ///
@@ -159,10 +183,18 @@ const EXPLICIT_PARAMETERS: &str = "the EC key has explicit curve parameters";
 ///   `SEQUENCE` of the seed and the expanded key. The signer compares the
 ///   expanded key of the form `both` with the expanded key of the seed. A
 ///   PKCS#8 version 2 key also holds the public key of the seed.
+/// - `id-slh-dsa-sha2-128s` (2.16.840.1.101.3.4.3.20) to
+///   `id-slh-dsa-shake-256f` (2.16.840.1.101.3.4.3.31), the 12 sets in the
+///   order of RFC 9909, with no parameters. The `privateKey` field holds the
+///   raw key of RFC 9909, `SK.seed || SK.prf || PK.seed || PK.root`, `4n`
+///   bytes with no tag. The signer computes `PK.root` from the three seeds,
+///   and compares it with the stored root. A PKCS#8 version 2 key also holds
+///   the public key, `PK.seed || PK.root`.
 ///
 /// The signer refuses each other key type and curve, and an EC key with
 /// explicit curve parameters. An `id-RSASSA-PSS` key (1.2.840.113549.1.1.10)
-/// is of another key type. The signer refuses an ML-DSA key with no seed.
+/// is of another key type. The signer refuses an ML-DSA key with no seed,
+/// and an SLH-DSA key whose stored `PK.root` is not the root of its seeds.
 ///
 /// A secret key file holds PEM `PRIVATE KEY` blocks, and
 /// [`spki_secret_keys`] reads it. Each block gives one signer.
@@ -203,7 +235,8 @@ impl SpkiSigner {
     ///   P-256 or the P-384 curve
     /// - a PKCS#1 `RSAPrivateKey` DER
     ///
-    /// An Ed25519 key and an ML-DSA key are in the PKCS#8 form alone.
+    /// An Ed25519 key, an ML-DSA key, and an SLH-DSA key are in the PKCS#8
+    /// form alone.
     ///
     /// The function tells the three forms apart by their ASN.1 structure.
     /// After its version, a PKCS#8 key holds an `AlgorithmIdentifier`, a
@@ -224,8 +257,8 @@ impl SpkiSigner {
     /// `spki secret key: `.
     ///
     /// - The key type of a PKCS#8 key is not `id-ecPublicKey`, `id-Ed25519`,
-    ///   `rsaEncryption`, `id-ml-dsa-44`, `id-ml-dsa-65`, or `id-ml-dsa-87`.
-    ///   The message is
+    ///   `rsaEncryption`, `id-ml-dsa-44`, `id-ml-dsa-65`, `id-ml-dsa-87`, or
+    ///   the key type of an SLH-DSA set. The message is
     ///   `spki secret key: the key type <name> is not supported`. `<name>` is
     ///   a name such as `RSASSA-PSS` or `Ed448`, or the dotted OID.
     /// - The parameters of the `rsaEncryption` `AlgorithmIdentifier` of a
@@ -238,10 +271,20 @@ impl SpkiSigner {
     ///   `parameters` field. The message is
     ///   `spki secret key: the ML-DSA-<n> parameters are not absent`, with
     ///   `<n>` the set: 44, 65, or 87.
+    /// - The `AlgorithmIdentifier` of an SLH-DSA PKCS#8 key has a
+    ///   `parameters` field. The message is
+    ///   `spki secret key: the <set> parameters are not absent`, with `<set>`
+    ///   the name of the set in FIPS 205, for example `SLH-DSA-SHA2-128s`.
     /// - The public key of a PKCS#8 version 2 Ed25519 key or ML-DSA key is
-    ///   not the public key of its seed. The function compares the bytes of
-    ///   the two keys. The message is `spki secret key: the public key of the
-    ///   PKCS#8 key is not the key of its secret key`.
+    ///   not the public key of its seed, or the public key of a PKCS#8
+    ///   version 2 SLH-DSA key is not the `PK.seed || PK.root` of its
+    ///   `privateKey` field. The function compares the bytes of the two keys.
+    ///   The message is `spki secret key: the public key of the PKCS#8 key is
+    ///   not the key of its secret key`.
+    /// - The stored `PK.root` of an SLH-DSA key is not the root that the
+    ///   function computes from the three seeds. The message is `spki secret
+    ///   key: the PK.root of the SLH-DSA private key is not the root of its
+    ///   seeds`.
     /// - The `privateKey` field of an ML-DSA key holds the form
     ///   `expandedKey` of RFC 9881, the expanded key with no seed. The
     ///   message is `spki secret key: the ML-DSA private key holds no seed`.
@@ -289,7 +332,9 @@ impl SpkiSigner {
     ///   length of its set, is in no accepted form. This also applies to a
     ///   `privateKey` content that is one DER TLV of 32 bytes or of the
     ///   length of the expanded key, for example the tag `[0]` with a seed of
-    ///   30 bytes.
+    ///   30 bytes. An SLH-DSA key whose `privateKey` is not the raw key of
+    ///   `4n` bytes is in no accepted form, for example the three seeds alone
+    ///   or the raw key in an `OCTET STRING`.
     pub fn from_secret_key(bytes: &[u8]) -> Result<SpkiSigner> {
         let key = decode_secret_key(bytes).map_err(|refusal| {
             refusal.into_error(
@@ -317,7 +362,7 @@ impl SpkiSigner {
     ///   is `spki secret key: expected PKCS#8 DER`.
     /// - [`from_secret_key`](Self::from_secret_key) refuses the key type, the
     ///   curve, the parameters, the modulus, the primes, the private key
-    ///   form, the expanded key, or the public key of the key.
+    ///   form, the expanded key, the root, or the public key of the key.
     pub fn from_pkcs8_pem(pem: &str) -> Result<SpkiSigner> {
         let fail = |what: String| Error::Signature(format!("spki secret key: {what}"));
         let mut decoder =
@@ -341,10 +386,10 @@ impl SpkiSigner {
     /// of an Ed25519 key holds the algorithm `id-Ed25519` with no parameters,
     /// and the 32 bytes of the public key. The DER of an RSA key holds the
     /// algorithm `rsaEncryption` with `NULL` parameters, and the modulus and
-    /// the exponent. The DER of an ML-DSA key holds the algorithm OID of its
-    /// set with no parameters, and the raw public key. A [`SpkiVerifier`]
-    /// trusts these bytes. The base64 body of a PEM `PUBLIC KEY` block
-    /// decodes to the same bytes.
+    /// the exponent. The DER of an ML-DSA key or an SLH-DSA key holds the
+    /// algorithm OID of its set with no parameters, and the raw public key. A
+    /// [`SpkiVerifier`] trusts these bytes. The base64 body of a PEM
+    /// `PUBLIC KEY` block decodes to the same bytes.
     pub fn public_key_der(&self) -> Vec<u8> {
         self.key.public_key_der()
     }
@@ -375,10 +420,10 @@ impl Signer for SpkiSigner {
 /// A signature is in the form that [`SpkiSigner`] writes for the key type: a
 /// DER ECDSA signature for a P-256 or a P-384 key, a 64-byte signature for an
 /// Ed25519 key, a raw PKCS#1 v1.5 signature with the length of the modulus
-/// for an RSA key, and a raw ML-DSA signature with the signature length of
-/// its set for an ML-DSA key. A blob in another form does not verify. The
-/// fixed-width `r || s` form of an ECDSA signature, 64 bytes for P-256 and 96
-/// bytes for P-384, is such a blob.
+/// for an RSA key, and a raw ML-DSA or SLH-DSA signature with the signature
+/// length of its set for an ML-DSA key or an SLH-DSA key. A blob in another
+/// form does not verify. The fixed-width `r || s` form of an ECDSA
+/// signature, 64 bytes for P-256 and 96 bytes for P-384, is such a blob.
 ///
 /// A public key is a SubjectPublicKeyInfo DER, which is the base64 body of a
 /// PEM `PUBLIC KEY` block. The algorithm OID of the key selects its key type,
@@ -399,6 +444,10 @@ impl Signer for SpkiSigner {
 /// - `id-ml-dsa-44`, `id-ml-dsa-65`, and `id-ml-dsa-87` with no parameters
 ///   and the raw public key of the set: 1312 bytes for ML-DSA-44, 1952
 ///   bytes for ML-DSA-65, and 2592 bytes for ML-DSA-87.
+/// - `id-slh-dsa-sha2-128s` to `id-slh-dsa-shake-256f`, the 12 SLH-DSA sets,
+///   with no parameters and the raw public key, `PK.seed || PK.root`: 32
+///   bytes for the sets of level 128, 48 bytes for level 192, and 64 bytes
+///   for level 256.
 ///
 /// The verifier refuses each other key type and curve, and an EC key with
 /// explicit curve parameters. A bare SEC1 point is not a public key of the
@@ -414,9 +463,12 @@ impl Signer for SpkiSigner {
 /// also fit the field of P-384, so each P-384 key also tries each DER blob of
 /// a P-256 key. This verify fails, and the result does not change. For an
 /// Ed25519 key, the blob is 64 bytes. For an RSA key, the length of the blob
-/// is the length of the modulus. For an ML-DSA key, the length of the blob is
-/// the signature length of its set, so a key does not try a signature of
-/// another set. A blob is valid only when a trusted key
+/// is the length of the modulus. For an ML-DSA key or an SLH-DSA key, the
+/// length of the blob is the signature length of its set, so a key does not
+/// try a signature of a set of another length. The SHA2 set and the SHAKE
+/// set of SLH-DSA of one name part have the same signature length, so a key
+/// of one of them also tries each blob of the other. This verify fails, and
+/// the result does not change. A blob is valid only when a trusted key
 /// verifies it. A blob that no trusted key verifies is not valid, and it is
 /// not an error. A store can hold keys of each type together.
 ///
@@ -429,17 +481,18 @@ impl Signer for SpkiSigner {
 /// trusted key that verifies it:
 ///
 /// - `pubkey_algorithm`: `p256`, `p384`, `ed25519`, `rsa`, `ml-dsa-44`,
-///   `ml-dsa-65`, or `ml-dsa-87`.
+///   `ml-dsa-65`, `ml-dsa-87`, or the lowercase name of an SLH-DSA set, from
+///   `slh-dsa-sha2-128s` to `slh-dsa-shake-256f`.
 /// - `fingerprint`: the SHA-256 of the SubjectPublicKeyInfo DER of the key,
 ///   in lowercase hex. The verifier encodes this DER again from the decoded
 ///   key: with an uncompressed point for an EC key, with no parameters for an
-///   Ed25519 key or an ML-DSA key, and with `NULL` parameters for an RSA key.
-///   So two encodings of one EC or RSA key give one fingerprint. An ML-DSA
-///   key has one encoding, so its fingerprint is the SHA-256 of the DER as
-///   it is given. The DER of an Ed25519 key
-///   holds the 32 bytes of the key as they were given. The verifier does not
-///   encode a point again, so a non-canonical encoding of a point gives a
-///   fingerprint of its own. The ed25519 engine,
+///   Ed25519 key, an ML-DSA key, or an SLH-DSA key, and with `NULL`
+///   parameters for an RSA key. So two encodings of one EC or RSA key give
+///   one fingerprint. An ML-DSA key and an SLH-DSA key have one encoding, so
+///   the fingerprint of such a key is the SHA-256 of the DER as it is given.
+///   The DER of an Ed25519 key holds the 32 bytes of the key as they were
+///   given. The verifier does not encode a point again, so a non-canonical
+///   encoding of a point gives a fingerprint of its own. The ed25519 engine,
 ///   [`Ed25519Verifier`](crate::Ed25519Verifier), gives the same fingerprint
 ///   for an Ed25519 key.
 ///
@@ -450,12 +503,13 @@ impl Signer for SpkiSigner {
 /// blob.
 /// An Ed25519 key verifies a signature of the data itself. It checks the
 /// equation `[S]B = R + [k]A` with no cofactor, which RFC 8032 permits, and
-/// it refuses an `S` that is not below the group order. An ML-DSA key
-/// verifies a signature of the data itself, with an empty context. Each
-/// Ed25519 key and each ML-DSA key hashes the whole data one time for each
-/// blob that it tries, so the verify time grows with the length of the data,
-/// the number of these keys, and the number of blobs of their signature
-/// lengths.
+/// it refuses an `S` that is not below the group order. An ML-DSA key and
+/// an SLH-DSA key verify a signature of the data itself, with an empty
+/// context. Each Ed25519 key, each ML-DSA key, and each SLH-DSA key hashes
+/// the whole data one time for each blob that it tries, so the verify time
+/// grows with the length of the data, the number of these keys, and the
+/// number of blobs of their signature lengths. An SLH-DSA verify takes
+/// about 0.2 to 3.3 ms in a release build on an x86-64 host, by the set.
 ///
 /// # Examples
 ///
@@ -501,8 +555,8 @@ impl SpkiVerifier {
     /// uncompressed point for an EC key, and compares these bytes. So two
     /// encodings that differ only in point compression match. Two RSA keys
     /// match when their modulus and exponent are equal. Two Ed25519 keys
-    /// match when their 32 bytes are equal. Two ML-DSA keys match when their
-    /// sets and their key bytes are equal.
+    /// match when their 32 bytes are equal. Two ML-DSA keys or two SLH-DSA
+    /// keys match when their sets and their key bytes are equal.
     ///
     /// The function returns an error for a key in either set that it refuses,
     /// so a revocation that the verifier cannot read fails closed.
@@ -513,7 +567,8 @@ impl SpkiVerifier {
     /// Each message starts with `spki public key: `.
     ///
     /// - The key type is not `id-ecPublicKey`, `id-Ed25519`, `rsaEncryption`,
-    ///   `id-ml-dsa-44`, `id-ml-dsa-65`, or `id-ml-dsa-87`. The message is
+    ///   `id-ml-dsa-44`, `id-ml-dsa-65`, `id-ml-dsa-87`, or the key type of an
+    ///   SLH-DSA set. The message is
     ///   `spki public key: the key type <name> is not supported`. `<name>` is
     ///   a name such as `RSASSA-PSS` or `Ed448`, or the dotted OID.
     /// - The parameters of an `rsaEncryption` key are not `NULL`. The message
@@ -524,6 +579,9 @@ impl SpkiVerifier {
     /// - An ML-DSA key has a `parameters` field. The message is
     ///   `spki public key: the ML-DSA-<n> parameters are not absent`, with
     ///   `<n>` the set: 44, 65, or 87.
+    /// - An SLH-DSA key has a `parameters` field. The message is
+    ///   `spki public key: the <set> parameters are not absent`, with `<set>`
+    ///   the name of the set in FIPS 205, for example `SLH-DSA-SHA2-128s`.
     /// - The modulus of an RSA key has fewer than 2048 bits or more than
     ///   16384 bits. The message is `spki public key: the RSA modulus has
     ///   <bits> bits; the engine takes 2048 to 16384 bits`.
@@ -539,8 +597,8 @@ impl SpkiVerifier {
     /// - The key is not a SubjectPublicKeyInfo DER, its point is not in the
     ///   compressed or the uncompressed form, its point is not on the curve,
     ///   its Ed25519 key is not 32 bytes, its RSA key is not an
-    ///   `RSAPublicKey` DER, or its ML-DSA key does not have the length of
-    ///   its set or has unused bits. The message is
+    ///   `RSAPublicKey` DER, or its ML-DSA key or SLH-DSA key does not have
+    ///   the length of its set or has unused bits. The message is
     ///   `spki public key: expected SubjectPublicKeyInfo DER`.
     pub fn new<T, R>(trusted: T, revoked: R) -> Result<SpkiVerifier>
     where
@@ -812,9 +870,9 @@ fn public_keys(text: &[u8], subject: &str) -> Result<Vec<(Vec<u8>, Public)>> {
 ///
 /// `text` is the content of the file. The file holds PEM `PRIVATE KEY`
 /// blocks, and each block holds one PKCS#8 `PrivateKeyInfo` DER of a P-256,
-/// a P-384, an Ed25519, an RSA, or an ML-DSA key. The function returns one signer for
-/// each block, in the order of the file. Each error message names the file
-/// with `subject`.
+/// a P-384, an Ed25519, an RSA, an ML-DSA, or an SLH-DSA key. The function
+/// returns one signer for each block, in the order of the file. Each error
+/// message names the file with `subject`.
 ///
 /// The function takes `text` by value and wipes it before it returns. It also
 /// wipes the DER of each block.
@@ -841,7 +899,7 @@ fn public_keys(text: &[u8], subject: &str) -> Result<Vec<(Vec<u8>, Public)>> {
 /// - A `PRIVATE KEY` block holds a PKCS#8 key that
 ///   [`SpkiSigner::from_secret_key`] refuses for its key type, its curve, its
 ///   parameters, its modulus, its primes, its private key form, its expanded
-///   key, or its public key. The message is
+///   key, its root, or its public key. The message is
 ///   `<subject>, line <n>: <reason>`, with the reason of
 ///   [`SpkiSigner::from_secret_key`], for example
 ///   `the key type Ed448 is not supported`.
@@ -991,6 +1049,8 @@ enum Secret {
     Rsa(Box<::rsa::pkcs1v15::SigningKey<::rsa::sha2::Sha256>>),
     /// An ML-DSA key that signs the data, hedged.
     MlDsa(ml_dsa::Secret),
+    /// An SLH-DSA key that signs the data, hedged.
+    SlhDsa(slh_dsa::Secret),
 }
 
 impl Secret {
@@ -1002,16 +1062,18 @@ impl Secret {
             Secret::Ed25519(key) => Public::Ed25519(key.verifying_key()),
             Secret::Rsa(key) => Public::Rsa(rsa::public_of(key)),
             Secret::MlDsa(key) => Public::MlDsa(key.public_key()),
+            Secret::SlhDsa(key) => Public::SlhDsa(key.public_key()),
         }
     }
 
     /// Returns the canonical SubjectPublicKeyInfo DER of the public key of
     /// this secret key, as [`Public::canonical_der`] gives it. The DER of an
-    /// ML-DSA key is encoded from the public key that the secret key holds,
-    /// with no copy of the key.
+    /// ML-DSA key or an SLH-DSA key is encoded from the public key that the
+    /// secret key holds, with no copy of the key.
     fn public_key_der(&self) -> Vec<u8> {
         match self {
             Secret::MlDsa(key) => key.public_key_der(),
+            Secret::SlhDsa(key) => key.public_key_der(),
             Secret::P256(_) | Secret::P384(_) | Secret::Ed25519(_) | Secret::Rsa(_) => {
                 self.public_key().canonical_der()
             }
@@ -1029,6 +1091,7 @@ impl Secret {
             Secret::Ed25519(key) => Ok(ed25519::sign(key, data)),
             Secret::Rsa(key) => rsa::sign(key, data),
             Secret::MlDsa(key) => key.sign(data),
+            Secret::SlhDsa(key) => key.sign(data),
         }
     }
 }
@@ -1047,6 +1110,8 @@ enum Public {
     Rsa(::rsa::pkcs1v15::VerifyingKey<::rsa::sha2::Sha256>),
     /// An ML-DSA key that verifies a signature of the data.
     MlDsa(ml_dsa::Public),
+    /// An SLH-DSA key that verifies a signature of the data.
+    SlhDsa(slh_dsa::Public),
 }
 
 impl Public {
@@ -1059,6 +1124,7 @@ impl Public {
             Public::Ed25519(_) => "ed25519",
             Public::Rsa(_) => "rsa",
             Public::MlDsa(key) => key.algorithm(),
+            Public::SlhDsa(key) => key.algorithm(),
         }
     }
 
@@ -1079,6 +1145,7 @@ impl Public {
                 .expect("RSA public key always encodes to SPKI DER")
                 .into_vec(),
             Public::MlDsa(key) => key.canonical_der(),
+            Public::SlhDsa(key) => key.canonical_der(),
         }
     }
 
@@ -1094,6 +1161,7 @@ impl Public {
             Public::Ed25519(key) => ed25519::verifies(key, prehash, forms.ed25519.as_ref()),
             Public::Rsa(key) => rsa::verifies(key, prehash, forms.blob),
             Public::MlDsa(key) => key.verifies(prehash, &forms.ml_dsa),
+            Public::SlhDsa(key) => key.verifies(prehash, forms.blob),
         }
     }
 }
@@ -1103,7 +1171,8 @@ impl Public {
 /// An ECDSA key and an RSA key sign the SHA-256 of the data. The verifier
 /// computes the hash one time for each call, when the first of these keys
 /// tries a blob, and each of these keys verifies with this hash. An Ed25519
-/// key and an ML-DSA key verify with the data, and do not compute the hash.
+/// key, an ML-DSA key, and an SLH-DSA key verify with the data, and do not
+/// compute the hash.
 struct Prehash<'a> {
     /// The data.
     data: &'a [u8],
@@ -1150,7 +1219,8 @@ impl TrustedKey {
 /// A signature blob, parsed in the signature form of each key type.
 struct SignatureForms<'a> {
     /// The blob. An RSA key reads it as it is, because the form of an RSA
-    /// signature depends on the size of the key.
+    /// signature depends on the size of the key. An SLH-DSA key reads it as
+    /// it is, and decodes it in the form of its set.
     blob: &'a [u8],
     /// The blob as a DER ECDSA P-256 signature, if it parses as one.
     p256: Option<p256::ecdsa::Signature>,
@@ -1189,6 +1259,9 @@ enum KeyType {
     Rsa,
     /// ML-DSA, key type `id-ml-dsa-44`, `id-ml-dsa-65`, or `id-ml-dsa-87`.
     MlDsa(ml_dsa::Set),
+    /// SLH-DSA, key type `id-slh-dsa-<hash>-<level><s|f>` of one of the 12
+    /// sets.
+    SlhDsa(&'static slh_dsa::Set),
 }
 
 /// Why a key decoder refuses its bytes.
@@ -1232,10 +1305,13 @@ fn key_type(algorithm: &AlgorithmIdentifierRef<'_>) -> std::result::Result<KeyTy
         oid if oid == ID_ML_DSA_44 => ml_dsa_key_type(algorithm, ml_dsa::Set::MlDsa44),
         oid if oid == ID_ML_DSA_65 => ml_dsa_key_type(algorithm, ml_dsa::Set::MlDsa65),
         oid if oid == ID_ML_DSA_87 => ml_dsa_key_type(algorithm, ml_dsa::Set::MlDsa87),
-        oid => Err(Refusal::Key(format!(
-            "the key type {} is not supported",
-            oid_name(oid)
-        ))),
+        oid => match slh_dsa::set_of(oid) {
+            Some(set) => slh_dsa::parameters(algorithm, set).map(|()| KeyType::SlhDsa(set)),
+            None => Err(Refusal::Key(format!(
+                "the key type {} is not supported",
+                oid_name(oid)
+            ))),
+        },
     }
 }
 
@@ -1358,6 +1434,7 @@ fn decode_key_of_type(
         KeyType::Ed25519 => ed25519::public_key(info).map(Public::Ed25519),
         KeyType::Rsa => rsa::public_key(&info).map(Public::Rsa),
         KeyType::MlDsa(set) => ml_dsa::public_key(info, set).map(Public::MlDsa),
+        KeyType::SlhDsa(set) => slh_dsa::public_key(info, set).map(Public::SlhDsa),
     }
 }
 
@@ -1472,6 +1549,7 @@ fn decode_pkcs8(info: PrivateKeyInfoRef<'_>) -> std::result::Result<Secret, Refu
             rsa::secret_key(info.private_key.as_bytes()).map(|key| Secret::Rsa(Box::new(key)))
         }
         KeyType::MlDsa(set) => ml_dsa::pkcs8_secret_key(info, set).map(Secret::MlDsa),
+        KeyType::SlhDsa(set) => slh_dsa::pkcs8_secret_key(info, set).map(Secret::SlhDsa),
     }
 }
 
@@ -1542,6 +1620,7 @@ mod tests {
             Secret::Ed25519(_) => panic!("the signer holds an Ed25519 key"),
             Secret::Rsa(_) => panic!("the signer holds an RSA key"),
             Secret::MlDsa(_) => panic!("the signer holds an ML-DSA key"),
+            Secret::SlhDsa(_) => panic!("the signer holds an SLH-DSA key"),
         }
     }
 

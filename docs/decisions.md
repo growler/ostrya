@@ -1851,13 +1851,15 @@ Rejected alternatives:
 The spki engine is pure Rust. It has these key types: ECDSA on NIST P-256
 with SHA-256 over `p256`, ECDSA on NIST P-384 with SHA-256 over `p384`,
 pure Ed25519 over `ed25519-dalek`, RSA PKCS#1 v1.5 with SHA-256 over `rsa`
-0.10.0, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204 over `ml-dsa`
-0.1.2. The engine signs ECDSA with RFC 6979 nonces, so one ECDSA key and
+0.10.0, ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204 over `ml-dsa`
+0.1.2, and the 12 parameter sets of SLH-DSA of FIPS 205 over `slh-dsa`
+0.2.0. The engine signs ECDSA with RFC 6979 nonces, so one ECDSA key and
 one data give the same signature bytes. The `ostree` command builds this
 engine only with OpenSSL, and it signs ECDSA with a random nonce. The two
 forms verify the same way. Ed25519 (RFC 8032) and RSASSA-PKCS1-v1_5 (RFC
-8017) are deterministic on both sides. ML-DSA is hedged on both sides, so
-two ML-DSA signatures of one key and one data differ.
+8017) are deterministic on both sides. ML-DSA and SLH-DSA are hedged on
+both sides, so two ML-DSA signatures or two SLH-DSA signatures of one key
+and one data differ.
 
 The `ostree` command signs ECDSA with SHA-256 on each curve, also on P-384.
 The default `Signer` and `Verifier` of `p384` hash the data with SHA-384, so
@@ -2071,6 +2073,112 @@ verifier from the public keys that signers hold, with no decode.
 verifiers with it. `X509ChainSigner::signer` gives the `SpkiSigner` of a
 chain signer.
 
+The engine takes the 12 parameter sets of SLH-DSA over `slh-dsa` 0.2.0, the
+RustCrypto crate. `fips205` 0.5.0 was rejected. It has a public key
+generation from the seeds, and its decoder of a secret key computes the
+root again, but it takes `rand_core` 0.6, `sha2` 0.10, and `sha3` 0.10. A
+build of `ostrya-sign` with `spki` would then compile these crates next to
+the generation of RustCrypto crates that the engine takes.
+
+An SLH-DSA key signs pure SLH-DSA over the data itself, with an empty
+context, through `RandomizedSigner::try_sign_with_rng` of `slh-dsa`. The
+crate has no random source of its own. The engine gives it `SysRng` of
+`getrandom` 0.4.3, which it reaches as `ml_dsa::common::getrandom::SysRng`,
+so the random source of ML-DSA and SLH-DSA is one value. The signer takes
+`n` random bytes for each signature: 16, 24, or 32 bytes by the security
+level of the set. FIPS 205 makes the hedged variant the default, and the
+`ostree` command hedges its SLH-DSA signatures too. The deterministic
+`Signer` of `slh-dsa`, which takes `PK.seed` in the place of the random
+bytes, was rejected for the reason that ML-DSA states. A failure of the
+random source gives `spki: the SLH-DSA signature failed: <reason>`.
+
+An SLH-DSA secret key is a PKCS#8 key whose `privateKey` field holds the raw
+key of RFC 9909, `SK.seed || SK.prf || PK.seed || PK.root`, `4n` bytes.
+OpenSSL 3.6.5 reads this form alone. The engine reads the field itself. It
+compares the public key of a version 2 key with `PK.seed || PK.root` first,
+and needs no key generation for this compare. Then it computes `PK.root`
+from the three seeds, and refuses a key whose stored root differs. The
+decoders of `slh-dsa`, `TryFrom<&[u8]>` and `TryFrom<PrivateKeyInfoRef>` of
+`SigningKey`, take the stored root as it is, and the `ostree` command signs
+with such a key and writes a signature that no key verifies. A key that
+takes the stored root with no check was rejected for this reason.
+`SigningKey::slh_keygen_internal` is the one item of the crate that makes a
+key from its seeds and computes the root. `slh-dsa` hides it from its docs,
+and gives it no semver promise. The engine calls it at one site. A release
+of `slh-dsa` can change or remove the item, and the build then fails. The
+lock file pins `slh-dsa` 0.2.0, so a move to another release checks the
+item again.
+
+A load of an SLH-DSA key costs one key generation, the computation of the
+root. In a release build on the development host, a load takes about 0.4
+to 6.1 ms for a set whose name ends in `f`, and 23 to 150 ms for a set whose
+name ends in `s`. SLH-DSA-SHAKE-192s is the slowest. A PEM block of such a
+key is 213 bytes, so a key file of 1 MiB, the cap of a secret key file,
+holds about 4,900 keys and loads in about 12 minutes. The engine sets no cap
+on the count of SLH-DSA keys: the key file is a local file that the
+operator writes.
+
+The engine keeps the raw bytes of a key in storage that it wipes, and keeps
+a table of the 12 sets. Each entry holds the OID, the names, the lengths,
+and three pointers to generic functions of the set: the root of the seeds,
+the signature, and the verify. The key values of `slh-dsa` hold no computed
+part, because `PK.root` is stored, so the engine makes them from the raw
+bytes for each signature and each verify, and the cost is a copy. Two
+enums of 12 variants, of `SigningKey<P>` and `VerifyingKey<P>`, as the
+engine has for the three sets of ML-DSA, were rejected: each dispatch is a
+match of 12 arms, and the enums give no speed. `Signature::try_from` of the
+crate checks the length alone, so the engine keeps no decode cache of an
+SLH-DSA blob.
+
+With the feature `zeroize`, `slh-dsa` wipes `SK.seed` and `SK.prf` of a
+`SigningKey` when it drops. The intermediate values of a key generation and
+of a signature, the WOTS+ and FORS secrets, are on the stack, and the crate
+does not wipe them. `SigningKey` derives `Debug`, which writes the secret
+parts, and the engine does not format a key.
+
+A signature blob carries no set. The SHA2 set and the SHAKE set of one name
+part, for example SHA2-128f and SHAKE-128f, have the same signature length,
+and no SLH-DSA length is the length of a signature of another key type. A
+key tries a blob only when the length of the blob is the signature length
+of its set, so a key also tries each blob of the other set of its length.
+This verify fails, and takes at most about 3.3 ms in a release build.
+
+The "s" sets sign slowly. In a release build on the development host, a
+signature takes about 0.18 s with SLH-DSA-SHA2-128s, 0.34 to 0.36 s with
+SLH-DSA-SHA2-192s and SLH-DSA-SHA2-256s, and 0.8 to 1.4 s with the SHAKE "s"
+sets. An "f" set signs in 8 to 125 ms. A verify takes about 0.2 to 3.3
+ms. `ostrya-config(1)` states the signing time, and the receive endpoint
+refuses no key type.
+
+`slh-dsa` builds each signature on the stack, and a signature of
+SLH-DSA-256f is 49856 bytes. One key load, one signature, and one verify use
+at most about 382 KiB of stack in a release build, for SLH-DSA-SHA2-256f and
+SLH-DSA-SHAKE-256f, and about 135 KiB for SLH-DSA-SHA2-128f. With no
+optimization they use up to about 1.13 MiB, and with the `profile.dev`
+override below about 438 KiB. The default stack of a thread of the Rust
+standard library, of the test harness, and of a `tokio` worker is 2 MiB,
+so it holds each case. The engine does not box the signature, because the
+crate builds it on the stack.
+
+The functions of `slh-dsa` are generic over the set, so the compiler builds
+them in the crate that names the sets, `ostrya-sign`. A `profile.dev`
+override of `slh-dsa` changes nothing. With no override, a test build signs
+with a SHAKE "s" set in 52 to 91 seconds, and loads such a key in 7 to 10
+seconds. The root `Cargo.toml` sets `opt-level = 3` for `ostrya-sign` and
+for `keccak`, which computes the Keccak-f permutation of the SHAKE sets.
+With the two overrides, a test build signs with SLH-DSA-SHAKE-192s in about
+2.6 seconds. A profile of the workspace does not reach a program that takes
+`ostrya-sign` as a dependency. Such a program can set
+`[profile.dev.package.ostrya-sign] opt-level = 3` and
+`[profile.dev.package.keccak] opt-level = 3` in its own `Cargo.toml`.
+
+On 2026-12-03, OpenSSL 3.6.5 verified a signature of the engine for each of
+the 12 sets with `openssl pkeyutl -verify -rawin`, and the engine verified a
+signature of OpenSSL for each set. The engine refused each signature of
+OpenSSL with the context `x`. The unit tests pin the SHA-256 of the
+SubjectPublicKeyInfo DER and of the PKCS#8 DER that OpenSSL 3.6.5 writes for
+the seeds `00 01 .. (3n - 1)` of each set.
+
 The engine tells the three secret key forms apart by their ASN.1 structure.
 After the version, a PKCS#8 `PrivateKeyInfo` holds an `AlgorithmIdentifier`,
 a PKCS#1 `RSAPrivateKey` holds an `INTEGER`, and a SEC1 `ECPrivateKey` holds
@@ -2078,7 +2186,7 @@ an `OCTET STRING`. A PKCS#1 key is RSA. The version of a PKCS#1 key is 0 or
 1, so a multi-prime PKCS#1 key gets the refusal of its primes.
 
 The engine has one feature, `spki` of `ostrya-sign`, with each key type:
-P-256, P-384, Ed25519, RSA, and ML-DSA. `ostrya` forwards it as
+P-256, P-384, Ed25519, RSA, ML-DSA, and SLH-DSA. `ostrya` forwards it as
 `sign-spki`. The
 code of the engine names `der`, `spki`, `pkcs8`, and `pem-rfc7468`, so it
 takes them as direct dependencies. A build of `ostrya-sign` with neither
@@ -2103,7 +2211,8 @@ The revocation compare and the fingerprint use one rule. The port encodes the
 SubjectPublicKeyInfo DER of a key again from the decoded key, with an
 uncompressed EC point, with `id-Ed25519` and no parameters for an Ed25519
 key, with `rsaEncryption` and `NULL` parameters for an RSA key, or with the
-OID of its set, no parameters, and the raw key for an ML-DSA key. The DER of
+OID of its set, no parameters, and the raw key for an ML-DSA key or an
+SLH-DSA key. The DER of
 an Ed25519 key holds the 32 bytes of the key as they were given: the port
 does not encode the point again, so a non-canonical encoding of a point is a
 key of its own. A trusted key whose DER is in the revoked set is not
@@ -2203,8 +2312,9 @@ signs with SHA-256 on each curve. The digest algorithm is SHA-256 with
 
 Ed25519 is outside the trait. An Ed25519 key signs the data and not a hash,
 and Authenticode for UEFI does not use Ed25519. `with_certificates` refuses
-an Ed25519 signer. ML-DSA is outside the trait too: an ML-DSA key signs the
-data and not a hash. `with_certificates` refuses an ML-DSA signer.
+an Ed25519 signer. ML-DSA and SLH-DSA are outside the trait too: an ML-DSA
+key and an SLH-DSA key sign the data and not a hash. `with_certificates`
+refuses an ML-DSA signer and an SLH-DSA signer.
 
 The port builds no CMS structure and no Authenticode structure, and it reads
 no PE file. The caller builds these structures with the values of the trait.

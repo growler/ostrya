@@ -466,7 +466,7 @@ In an \fB\%spki\fR file, white space is space, horizontal tab, line feed, form f
 .TP
 \fB\%verification\-spki\-ca\-file\fR (string)
 A file of \%X.509 trust anchors of the \fB\%spki\fR engine, a path by the rules of "Paths in keys".
-The file holds PEM \fB\%CERTIFICATE\fR blocks, and the key of each certificate is of a key type of the engine.
+The file holds PEM \fB\%CERTIFICATE\fR blocks, and the key of each certificate is of a key type of the engine other than SLH\-DSA.
 A signature whose certificate chain in the detached metadata reaches an anchor is from a trusted key, when the chain passes the path check of \fB\%verification\-spki\-eku\fR and \fB\%verification\-spki\-identity\fR.
 A pull checks the chain at the system time, with the anchors that are valid at that time, and refuses a commit whose chain holds an expired certificate.
 The refusal names the certificate, its date, and the system time.
@@ -481,6 +481,7 @@ The key is an extension of ostrya.
 \fB\%verification\-spki\-intermediates\-file\fR (string)
 A file of \%X.509 intermediate certificates, a path by the rules of "Paths in keys", with PEM \fB\%CERTIFICATE\fR blocks.
 The path check builds a path through them and through the intermediate certificates of each chain.
+The key of each certificate is of a key type of the engine other than SLH\-DSA.
 The key needs \fB\%verification\-spki\-ca\-file\fR or \fB\%verification\-spki\-identity\fR.
 A trust group takes the key, as "Trust keys" states.
 The key is an extension of ostrya.
@@ -1360,9 +1361,13 @@ For \fB\%ed25519\fR and \fB\%spki\fR: a regular file of at most 1 MiB.
 A relative path is relative to the repository root, and a relative path with a \fB\%..\fR component is refused when ostrya reads the key group, in a command and in a program that uses the ostrya library.
 The read follows a symlink, and a FIFO, a device, or a socket at the path is refused.
 For \fB\%ed25519\fR, the file holds exactly one line that is not blank, the base64 of the 64\-byte seed and public key.
-For \fB\%spki\fR, the file holds PEM \fB\%PRIVATE KEY\fR blocks, each a PKCS#8 DER of a P\-256, a P\-384, an Ed25519, an RSA, or an ML\-DSA key, as \fB\%ostrya sign \-\-keys\-file\fR takes them.
+For \fB\%spki\fR, the file holds PEM \fB\%PRIVATE KEY\fR blocks, each a PKCS#8 DER of a P\-256, a P\-384, an Ed25519, an RSA, an ML\-DSA, or an SLH\-DSA key, as \fB\%ostrya sign \-\-keys\-file\fR takes them.
 Each block gives one signing key, in the order of the file.
 An empty file, a file with no block, a block with another label, and a block that holds no valid PKCS#8 key are refused.
+An SLH\-DSA key of a small set, a set whose name ends in \fBs\fR, signs slowly.
+In a release build on an x86\-64 host, a signature takes about 0.18 s with SLH\-DSA\-SHA2\-128s and up to 1.4 s with SLH\-DSA\-SHAKE\-192s.
+A key of a fast set, a name that ends in \fBf\fR, signs in less than 0.15 s, and its signature is larger.
+The server signs each push with each key of the group.
 .TP
 \fB\%certificate\-chain\-file\fR (string)
 For \fB\%spki\fR: the X.509 certificate chain of a key of the group.

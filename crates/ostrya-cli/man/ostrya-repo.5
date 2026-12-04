@@ -735,7 +735,7 @@ A trust group reads none.
 \fB\%ostrya sign \-\-verify\fR, \fB\%ostrya summary \-\-verify\fR, \fB\%ostrya static\-delta verify\fR, and \fB\%ostrya static\-delta apply\-offline\fR with \fB\%\-\-x509\-identity\fR and no key read them too, and the files of the same names in each \fB\%\-\-keys\-dir\fR.
 ostrya reads \fB\%/etc/ostree\fR first, then \fB\%/usr/share/ostree\fR.
 In each directory, it reads the file, then each regular file of the \fB\%.d\fR directory in name order, and skips a symlink in the \fB\%.d\fR directory.
-The key of each certificate is of a key type of the engine.
+The key of each certificate is of a key type of the engine other than SLH\-DSA.
 An empty file, or a file of white space only, adds no anchor.
 ostrya refuses a file with a block of another label, a block that does not decode, a certificate of another key type, or no block.
 A key in \fBrevoked.spki\fR removes each anchor that holds it.

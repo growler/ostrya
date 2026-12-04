@@ -5350,7 +5350,7 @@ hold PEM `PUBLIC KEY` blocks, the form that the `ostree` 2026.1 build with
 OpenSSL on the NixOS development host reads. The key-file entries under
 `static-delta` above, the spki entries included, also hold for `sign --verify`.
 Under `spki`, a signing `--keys-file` holds PEM `PRIVATE KEY` blocks, each a
-PKCS#8 DER, and each block adds one signature. Twenty-eight differences stand.
+PKCS#8 DER, and each block adds one signature. Twenty-nine differences stand.
 
 - the verdict report. The exit status agrees. The two reports part as
   follows:
@@ -5603,7 +5603,9 @@ PKCS#8 DER, and each block adds one signature. Twenty-eight differences stand.
   signature key type of OpenSSL 3.6.4, ECDSA on 85 named curves, SM2,
   Ed25519, Ed448, RSA, RSA-PSS, DSA, ML-DSA, and SLH-DSA. The port takes
   ECDSA on the P-256 and the P-384 curves, Ed25519, RSA with the key type
-  `rsaEncryption`, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 with absent
+  `rsaEncryption`, ML-DSA-44, ML-DSA-65, and ML-DSA-87 with absent
+  parameters, and the 12 SLH-DSA sets of RFC 9909, from
+  `id-slh-dsa-sha2-128s` to `id-slh-dsa-shake-256f`, with absent
   parameters. It refuses another key at exit 1 before it signs or verifies, with `error:
   signature: spki public key: the key type <name> is not supported` or
   `error: signature: spki public key: the curve <name> is not supported`,
@@ -5640,14 +5642,17 @@ PKCS#8 DER, and each block adds one signature. Twenty-eight differences stand.
   before it verifies, with the reason `the rsaEncryption parameters are not
   NULL`. It refuses a PKCS#8 secret key with such parameters the same way;
 - an Ed25519 or an ML-DSA PKCS#8 secret key of version 2 whose public key
-  is not the public key of its seed. Observed on 2026-10-26 with the build
-  above for Ed25519 (`cli-behavior.md`, "CLI output formats",
-  `static-delta`, "spki Ed25519 keys"), and on 2026-12-03 for ML-DSA-44
-  ("spki ML-DSA keys"): the tool signs with the seed at exit 0, and the
-  public key of the seed verifies the signature. The port compares the
-  bytes of the two keys, and refuses such a key at exit 1 before it signs,
-  with the reason `the public key of the PKCS#8 key is not the key of its
-  secret key`, in the forms of the entries above;
+  is not the public key of its seed, and an SLH-DSA PKCS#8 secret key of
+  version 2 whose public key is not the `PK.seed || PK.root` of its
+  `privateKey` field. Observed on 2026-10-26 with the build above for
+  Ed25519 (`cli-behavior.md`, "CLI output formats", `static-delta`, "spki
+  Ed25519 keys"), on 2026-12-03 for ML-DSA-44 ("spki ML-DSA keys"), and on
+  2026-12-03 for SLH-DSA-SHA2-128f ("spki SLH-DSA keys"): the tool signs
+  with the `privateKey` field at exit 0, and the public key of this field
+  verifies the signature. The port compares the bytes of the two keys, and
+  refuses such a key at exit 1 before it signs, with the reason `the public
+  key of the PKCS#8 key is not the key of its secret key`, in the forms of
+  the entries above;
 - an ML-DSA PKCS#8 secret key in the form `expandedKey` of RFC 9881, the
   expanded key with no seed. Observed on 2026-12-03 with the build above,
   with an ML-DSA-44 key ("spki ML-DSA keys"): the tool signs at exit 0,
@@ -5666,6 +5671,16 @@ PKCS#8 DER, and each block adds one signature. Twenty-eight differences stand.
   expanded key that is not one DER TLV (`format-reference.md`, "Signing
   details", "spki"). Content of these lengths that is one DER TLV is in no
   accepted form;
+- an SLH-DSA PKCS#8 secret key whose stored `PK.root` is not the root of its
+  seeds. Observed on 2026-12-03 with the build above, with an
+  SLH-DSA-SHA2-128f key whose last byte of `PK.root` is changed ("spki
+  SLH-DSA keys"): the tool signs at exit 0 and writes a signature that no
+  key verifies. A verify with the public key of the seeds and a verify with
+  the changed public key each report `error: spki: Signature couldn't be
+  verified with: key '<hex>'` at exit 1. The port computes `PK.root` from
+  the three seeds, and refuses such a key at exit 1 before it signs, with
+  the reason `the PK.root of the SLH-DSA private key is not the root of its
+  seeds`, in the forms of the entries above;
 - a PKCS#8 secret key with the `version` 1 (version 2) and no public key.
   Observed on 2026-10-26 with the build above, with an Ed25519 key ("spki
   Ed25519 keys"): the tool signs at exit 0, and the public key of the key
@@ -6696,7 +6711,7 @@ tool.
   `--x509-identity`, and is refused without it with `error: signature:
   --x509-ca-file needs --x509-identity: an anchor needs an identity`. FILE
   is a regular file of at most 1 MiB, with PEM `CERTIFICATE` blocks of the
-  key types of the spki engine, and a message names it as
+  key types of the spki engine other than SLH-DSA, and a message names it as
   `--x509-ca-file FILE`.
 - In a run with no key, `--x509-identity` makes the run read `trusted.x509`
   and the files of `trusted.x509.d/` in `/etc/ostree`, `/usr/share/ostree`,

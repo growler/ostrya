@@ -267,8 +267,9 @@ impl X509Trust {
     /// Each item of `anchors` is the DER of one X.509 certificate, for
     /// example from [`x509_certificates`](crate::x509_certificates). The key
     /// of each anchor is of a key type of the engine, as
-    /// [`SpkiVerifier::new`] states. An empty `anchors` gives a trust that
-    /// admits no chain.
+    /// [`SpkiVerifier::new`] states, other than SLH-DSA: the path check has
+    /// no SLH-DSA certificate signature algorithm. An empty `anchors` gives a
+    /// trust that admits no chain.
     ///
     /// Each item of `identities` is one identity:
     ///
@@ -299,6 +300,10 @@ impl X509Trust {
     /// - The engine refuses the key of an anchor. The message is
     ///   `x509 anchor <n>: <reason>`, with the reason of
     ///   [`SpkiVerifier::new`].
+    /// - The key of an anchor is an SLH-DSA key. The message is
+    ///   `x509 anchor <n>: the key type <set> is not supported in the path
+    ///   check`, where `<set>` is the name of the set in FIPS 205, for
+    ///   example `SLH-DSA-SHA2-128f`.
     /// - webpki does not read an anchor. The message starts with
     ///   `x509 anchor <n>: `.
     /// - `identities` is empty. The message is
@@ -352,16 +357,18 @@ impl X509Trust {
     /// Adds the intermediate certificates `certificates` to the path build.
     ///
     /// Each item is the DER of one X.509 certificate. The key of each
-    /// certificate is of a key type of the engine. webpki builds a path
-    /// through these certificates and the intermediate certificates of each
-    /// chain.
+    /// certificate is of a key type of the engine other than SLH-DSA, as for
+    /// [`X509Trust::new`]. webpki builds a path through these certificates
+    /// and the intermediate certificates of each chain.
     ///
     /// # Errors
     ///
     /// [`Error::Signature`] if an item is not an X.509 certificate DER, with
     /// the message `x509 intermediate <n>: expected X.509 certificate DER`,
-    /// or if the engine refuses its key, with the message
-    /// `x509 intermediate <n>: <reason>`.
+    /// if the engine refuses its key, with the message
+    /// `x509 intermediate <n>: <reason>`, or if its key is an SLH-DSA key,
+    /// with the message `x509 intermediate <n>: the key type <set> is not
+    /// supported in the path check`.
     pub fn with_intermediates<I>(self, certificates: I) -> Result<X509Trust>
     where
         I: IntoIterator,
@@ -558,8 +565,13 @@ impl std::fmt::Debug for X509Trust {
     }
 }
 
-/// Decodes the certificate `der`, and returns it with the canonical
-/// SubjectPublicKeyInfo DER of its key. Refuses the certificate as `what`.
+/// Decodes the certificate `der` of an anchor or an intermediate
+/// certificate, and returns it with the canonical SubjectPublicKeyInfo DER of
+/// its key. Refuses the certificate as `what`.
+///
+/// The path check has no SLH-DSA certificate signature algorithm, so the
+/// function refuses an SLH-DSA key: such a key signs no certificate that the
+/// check verifies.
 fn certificate_and_key_der(der: &[u8], what: &str) -> Result<(Certificate, Vec<u8>)> {
     let certificate = Certificate::from_der(der)
         .map_err(|_| Error::Signature(format!("{what}: expected X.509 certificate DER")))?;
@@ -567,8 +579,15 @@ fn certificate_and_key_der(der: &[u8], what: &str) -> Result<(Certificate, Vec<u
         .tbs_certificate()
         .subject_public_key_info()
         .owned_to_ref();
+    let oid = info.algorithm.oid;
     let key = canonical_info_der(info)
         .map_err(|refusal| refusal.into_error(what, "the certificate holds no valid public key"))?;
+    if let Some(set) = super::slh_dsa::set_of(oid) {
+        return Err(Error::Signature(format!(
+            "{what}: the key type {} is not supported in the path check",
+            set.label()
+        )));
+    }
     Ok((certificate, key))
 }
 
@@ -3125,6 +3144,31 @@ mod tests {
         assert_eq!(
             message(X509Trust::new([ed448], ["*"])),
             "x509 anchor 1: the key type Ed448 is not supported"
+        );
+    }
+
+    #[test]
+    fn an_slh_dsa_anchor_or_intermediate_certificate_is_refused() {
+        let pki = Pki::new();
+        let root = pki.root().der();
+        let mut slh_dsa = TestCertificate::from_der(&root).unwrap();
+        slh_dsa.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
+            algorithm: AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.21"),
+                parameters: None,
+            },
+            subject_public_key: BitString::from_bytes(&[7; 32]).unwrap(),
+        };
+        let slh_dsa = slh_dsa.to_der().unwrap();
+        let reason = "the key type SLH-DSA-SHA2-128f is not supported in the path check";
+        assert_eq!(
+            message(X509Trust::new([&root, &slh_dsa], ["*"])),
+            format!("x509 anchor 2: {reason}")
+        );
+        let trust = X509Trust::new([&root], ["*"]).unwrap();
+        assert_eq!(
+            message(trust.with_intermediates([&slh_dsa])),
+            format!("x509 intermediate 1: {reason}")
         );
     }
 

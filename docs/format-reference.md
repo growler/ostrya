@@ -2449,8 +2449,9 @@ signature blobs:
 - `ostree.gpgsigs` -- OpenPGP detached-signature blobs over the commit bytes.
 - `ostree.sign.ed25519` -- raw 64-byte ed25519 signatures.
 - `ostree.sign.spki` -- SPKI signatures: ECDSA over P-256 or P-384, Ed25519,
-  RSA PKCS#1 v1.5, or ML-DSA-44, ML-DSA-65, or ML-DSA-87. The tool carries
-  this engine only in a build with OpenSSL.
+  RSA PKCS#1 v1.5, ML-DSA-44, ML-DSA-65, or ML-DSA-87, or one of the 12
+  parameter sets of SLH-DSA. The tool carries this engine only in a build
+  with OpenSSL.
 - `ostree.sign.dummy` -- the test engine.
 
 An spki signature of the port can carry X.509 certificate chains and CRLs in
@@ -2532,10 +2533,25 @@ other engines. The key type selects the algorithm and the signature form:
   signature is the raw signature: 2420 bytes for ML-DSA-44, 3309 bytes for
   ML-DSA-65, and 4627 bytes for ML-DSA-87. The port hedges each signature
   with 32 random bytes from the operating system, as the tool does.
+- SLH-DSA, the 12 parameter sets of FIPS 205, from SLH-DSA-SHA2-128s to
+  SLH-DSA-SHAKE-256f: pure SLH-DSA, with an empty context and no prehash.
+  The key signs the data itself. The signature is the raw signature, with
+  the length of its set:
+  - 7856 bytes for SHA2-128s and SHAKE-128s;
+  - 17088 bytes for SHA2-128f and SHAKE-128f;
+  - 16224 bytes for SHA2-192s and SHAKE-192s;
+  - 35664 bytes for SHA2-192f and SHAKE-192f;
+  - 29792 bytes for SHA2-256s and SHAKE-256s;
+  - 49856 bytes for SHA2-256f and SHAKE-256f.
+
+  The port hedges each signature with `n` random bytes from the operating
+  system, as the tool does: 16 bytes for the sets of level 128, 24 bytes
+  for level 192, and 32 bytes for level 256.
 
 For a P-256, a P-384, an Ed25519, or an RSA key, the port gives the same
-signature bytes for one key and one data. Two ML-DSA signatures of one key
-and one data differ, and the key verifies each of them.
+signature bytes for one key and one data. Two ML-DSA signatures or two
+SLH-DSA signatures of one key and one data differ, and the key verifies each
+of them.
 
 A signature blob carries no key type. A trusted key tries a blob only when the
 blob parses in the signature form of the key type. For a P-256 or a P-384
@@ -2551,7 +2567,12 @@ public key of small order. An RSA key tries a blob
 whose length is the length of its modulus, and no other blob. An ML-DSA key
 tries a blob whose length is the signature length of its set, and no other
 blob, so a key does not try a signature of another set. It verifies the
-data itself with an empty context. A store can hold keys of each type together. A blob
+data itself with an empty context. An SLH-DSA key tries a blob whose length
+is the signature length of its set, and no other blob. The SHA2 set and the
+SHAKE set of one name part have the same signature length, so an SLH-DSA key
+also tries each blob of the other set of its length. This verify fails, and
+the result does not change. An SLH-DSA key verifies the data itself with an
+empty context. A store can hold keys of each type together. A blob
 is valid only when a trusted key verifies it. A blob that no trusted key
 verifies is not valid. It is not an error, because the commit can carry other
 signatures. The fixed-width `r || s` form of a valid signature, 64 bytes for
@@ -2570,6 +2591,10 @@ SubjectPublicKeyInfo is a PKCS#1 `RSAPublicKey` DER, the modulus and the
 public exponent. The key of an ML-DSA SubjectPublicKeyInfo is the raw public
 key, in a `BIT STRING` with no unused bits: 1312 bytes for ML-DSA-44, 1952
 bytes for ML-DSA-65, and 2592 bytes for ML-DSA-87. Its
+`AlgorithmIdentifier` has no `parameters` field. The key of an SLH-DSA
+SubjectPublicKeyInfo is the raw public key `PK.seed || PK.root`, `2n` bytes,
+in a `BIT STRING` with no unused bits: 32 bytes for the sets of level 128,
+48 bytes for level 192, and 64 bytes for level 256. Its
 `AlgorithmIdentifier` has no `parameters` field.
 
 A secret key is one of these forms:
@@ -2625,6 +2650,21 @@ DER TLV of 32 bytes or of the length of the expanded key, for example the
 tag `[0]` with a seed of 30 bytes. `conformance/cli-surface.md`, "P2",
 `sign`, records the forms that the tool also takes.
 
+An SLH-DSA secret key is a PKCS#8 key alone. Its `privateKey` `OCTET STRING`
+holds the raw key of RFC 9909, `SK.seed || SK.prf || PK.seed || PK.root`,
+`4n` bytes with no inner tag: 64 bytes for the sets of level 128, 96 bytes
+for level 192, and 128 bytes for level 256. OpenSSL writes the `version` 0
+and no public key. A key of version 2, with the `version` 1, holds the
+public key `PK.seed || PK.root` in its `[1]` field. The port refuses a key
+of version 2 whose public key is not the `PK.seed || PK.root` of its
+`privateKey` field, by a compare of the key bytes. Then the port computes
+`PK.root` from `SK.seed`, `SK.prf`, and `PK.seed`, and refuses a key whose
+stored `PK.root` is not this root. The tool signs with such a key, and
+`conformance/cli-surface.md`, "P2", `sign`, records the difference. Content
+of another length, the three seeds alone, and the raw key in an inner
+`OCTET STRING` or with the tag `[0]` are in no accepted form. OpenSSL 3.6.5
+refuses these forms too.
+
 The `privateKey` `OCTET STRING` of a SEC1 key holds the secret scalar as an
 unsigned big-endian integer. It can be shorter than the field size of the
 curve, 32 bytes for P-256 and 48 bytes for P-384. The port reads a shorter
@@ -2647,7 +2687,15 @@ type. For an EC key, the curve OID in the `parameters` field of the
   takes it;
 - `id-ml-dsa-44` (2.16.840.1.101.3.4.3.17), `id-ml-dsa-65`
   (2.16.840.1.101.3.4.3.18), and `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19)
-  with no `parameters` field.
+  with no `parameters` field;
+- the 12 SLH-DSA key types of RFC 9909 with no `parameters` field, under the
+  arc 2.16.840.1.101.3.4.3: `id-slh-dsa-sha2-128s` (.20),
+  `id-slh-dsa-sha2-128f` (.21), `id-slh-dsa-sha2-192s` (.22),
+  `id-slh-dsa-sha2-192f` (.23), `id-slh-dsa-sha2-256s` (.24),
+  `id-slh-dsa-sha2-256f` (.25), `id-slh-dsa-shake-128s` (.26),
+  `id-slh-dsa-shake-128f` (.27), `id-slh-dsa-shake-192s` (.28),
+  `id-slh-dsa-shake-192f` (.29), `id-slh-dsa-shake-256s` (.30), and
+  `id-slh-dsa-shake-256f` (.31).
 
 The port refuses these keys:
 
@@ -2655,9 +2703,9 @@ The port refuses these keys:
   Ed448 (1.3.101.113);
 - an `id-Ed25519` key with a `parameters` field, for example a `NULL`, in a
   SubjectPublicKeyInfo and in a PKCS#8 key;
-- an ML-DSA key with a `parameters` field, for example a `NULL`, in a
-  SubjectPublicKeyInfo and in a PKCS#8 key. The tool also refuses a public
-  key with `NULL` parameters;
+- an ML-DSA key or an SLH-DSA key with a `parameters` field, for example a
+  `NULL`, in a SubjectPublicKeyInfo and in a PKCS#8 key. The tool also
+  refuses a public key with `NULL` parameters;
 - an `rsaEncryption` key with no `parameters` field, or with a value other
   than `NULL` in it;
 - an RSA key with a modulus of fewer than 2048 bits or more than 16384 bits;
@@ -2687,15 +2735,15 @@ the revoked set. The port compares a trusted key with a revoked key by the
 decoded key: it encodes the SubjectPublicKeyInfo DER of each key again, with
 an uncompressed EC point, with no parameters and the 32 bytes of an Ed25519
 key, with `NULL` parameters and the modulus and the exponent of an RSA
-key, or with no parameters and the raw key of an ML-DSA key, and compares
-these bytes. So the compressed and the uncompressed form of
+key, or with no parameters and the raw key of an ML-DSA key or an SLH-DSA
+key, and compares these bytes. So the compressed and the uncompressed form of
 one key match, and two RSA keys of one modulus and one exponent match. The
 DER of an Ed25519 key holds the 32 bytes of the key as they were given. The
 port does not encode the point again, so two encodings of one point, such as
 a canonical encoding and an encoding with a y coordinate of p or more, do
-not match. Two ML-DSA keys match when their sets and their key bytes are
-equal. The fingerprint of a verified signature is the SHA-256 of the same
-DER.
+not match. Two ML-DSA keys or two SLH-DSA keys match when their sets and
+their key bytes are equal. The fingerprint of a verified signature is the
+SHA-256 of the same DER.
 
 An inline secret key, as a positional key of `sign` or the value of a
 `--sign`, is the base64 of the secret key DER. The base64 text can hold the
@@ -2752,8 +2800,8 @@ set. `conformance/cli-surface.md`, "P2", `static-delta`, records the
 differences from the tool.
 
 A secret key file holds PEM `PRIVATE KEY` blocks, and each block holds one
-PKCS#8 `PrivateKeyInfo` DER of a P-256, a P-384, an Ed25519, an RSA, or an
-ML-DSA key. Each block
+PKCS#8 `PrivateKeyInfo` DER of a P-256, a P-384, an Ed25519, an RSA, an
+ML-DSA, or an SLH-DSA key. Each block
 gives one signer, in the order of the file. These files are secret key files: a `--keys-file` of
 `sign`, of `summary`, and of `remote summary -u`, a `--sign-from-file` of
 `commit` under `--sign-type=spki`, and the `secret-key-file` of an
@@ -2799,7 +2847,8 @@ the key DER containers are the standard OpenSSL and RFC forms. The RSA
 signature and the RSA key structures are those of RFC 8017. The Ed25519
 signature is that of RFC 8032, and the Ed25519 key structures are those of
 RFC 8410. The ML-DSA signature is that of FIPS 204, and the ML-DSA key
-structures are those of RFC 9881.
+structures are those of RFC 9881. The SLH-DSA signature is that of FIPS
+205, and the SLH-DSA key structures are those of RFC 9909.
 
 ### GPG
 
@@ -3884,7 +3933,9 @@ extension:
 
 The key of each certificate of a file is of a key type of the spki engine,
 and a file holds `CERTIFICATE` blocks alone. Otherwise the port refuses the
-whole file. A file of the config is a regular file of at most 1 MiB, read by
+whole file. The port also refuses an anchor or an intermediate certificate
+with an SLH-DSA key, because the path check has no SLH-DSA certificate
+signature algorithm. A file of the config is a regular file of at most 1 MiB, read by
 the rules of the paths of a remote. An anchor source is
 `verification-spki-ca-file` or `verification-spki-identity`. The port
 refuses `verification-spki-ca-file` with no identity, and

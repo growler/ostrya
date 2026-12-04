@@ -134,6 +134,8 @@ impl SpkiSigner {
     ///   `spki certificate: an Ed25519 key takes no X.509 signer`.
     /// - The key of the signer is an ML-DSA key. The message is
     ///   `spki certificate: an ML-DSA key takes no X.509 signer`.
+    /// - The key of the signer is an SLH-DSA key. The message is
+    ///   `spki certificate: an SLH-DSA key takes no X.509 signer`.
     /// - [`SpkiVerifier::from_certificates`] refuses an item for its form.
     /// - `certificates` holds no certificate. The message is
     ///   `spki certificate: the list of certificates is empty`.
@@ -160,6 +162,11 @@ impl SpkiSigner {
             Secret::MlDsa(_) => {
                 return Err(Error::Signature(
                     "spki certificate: an ML-DSA key takes no X.509 signer".into(),
+                ));
+            }
+            Secret::SlhDsa(_) => {
+                return Err(Error::Signature(
+                    "spki certificate: an SLH-DSA key takes no X.509 signer".into(),
                 ));
             }
         };
@@ -1054,6 +1061,26 @@ mod tests {
         assert_eq!(
             message(signer.with_certificates(Vec::<Vec<u8>>::new())),
             "spki certificate: an ML-DSA key takes no X.509 signer"
+        );
+    }
+
+    #[test]
+    fn an_slh_dsa_key_takes_no_x509_signer() {
+        // The PKCS#8 DER of an SLH-DSA-SHA2-128f key of the seeds
+        // `00 01 .. 2f`, then its `PK.root`.
+        let mut der = vec![
+            0x30, 0x52, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+            0x03, 0x04, 0x03, 0x15, 0x04, 0x40,
+        ];
+        der.extend(0..48u8);
+        der.extend([
+            0x3b, 0x56, 0xe8, 0x16, 0x84, 0x7f, 0x00, 0x03, 0x86, 0xae, 0xec, 0x2e, 0x2b, 0xb9,
+            0xe1, 0xb5,
+        ]);
+        let signer = SpkiSigner::from_secret_key(&der).unwrap();
+        assert_eq!(
+            message(signer.with_certificates(Vec::<Vec<u8>>::new())),
+            "spki certificate: an SLH-DSA key takes no X.509 signer"
         );
     }
 

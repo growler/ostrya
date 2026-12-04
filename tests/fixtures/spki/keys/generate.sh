@@ -6,11 +6,13 @@
 #
 # The script writes RSA keys of the sizes that the tests use, an RSA key of
 # three primes, an RSA-PSS key, and a test vector: a buffer and the signature
-# of `openssl dgst -sha256 -sign` over it. The tests read these files and make
-# no key. Each run makes new keys, so the files are committed, and the script
-# runs only to replace them. It changes no other directory.
+# of `openssl dgst -sha256 -sign` over it. It also writes SLH-DSA signatures
+# of `openssl pkeyutl -sign -rawin` over the buffer. The tests read these
+# files and make no key. Each run makes new keys, so the files are committed,
+# and the script runs only to replace them. It changes no other directory.
 #
 # OpenSSL 3 is necessary. LibreSSL cannot make a key of more than two primes.
+# The SLH-DSA signatures need OpenSSL 3.5 or later.
 
 set -euo pipefail
 shopt -s inherit_errexit
@@ -69,10 +71,30 @@ printf 'ostrya spki RSA test vector\n' >vector.data
 [ "$("$O" dgst -sha256 -verify rsa-2048.pub.pem -signature rsa-2048.vector.sig \
     vector.data)" = "Verified OK" ] || die "openssl does not verify the test vector"
 
+# The SLH-DSA test vectors: pure SLH-DSA signatures over the same buffer, with
+# the keys of the seeds 00 01 .. 2f that the engine tests make. The
+# signatures are hedged, so a run gives new bytes. The signature with the
+# context "x" is a signature that the engine must refuse.
+seed=$(seq 0 47 | xargs printf '%02x')
+for set in SHA2-128s SHAKE-128s; do
+    name=$(echo "slh-dsa-$set" | tr '[:upper:]' '[:lower:]')
+    "$O" genpkey -algorithm "SLH-DSA-$set" -pkeyopt "hexseed:$seed" -outform DER \
+        -out "$name.key.der"
+    "$O" pkeyutl -sign -rawin -inkey "$name.key.der" -keyform DER -in vector.data \
+        -out "$name.vector.sig"
+    "$O" pkeyutl -verify -rawin -inkey "$name.key.der" -keyform DER -in vector.data \
+        -sigfile "$name.vector.sig" >/dev/null ||
+        die "openssl does not verify $name.vector.sig"
+done
+"$O" pkeyutl -sign -rawin -inkey slh-dsa-sha2-128s.key.der -keyform DER \
+    -pkeyopt context-string:x -in vector.data -out slh-dsa-sha2-128s.context.sig
+rm slh-dsa-*.key.der
+
 cat >MANIFEST <<EOF
 # Key fixtures of the spki engine for the ostree Rust port, written by
 # spki/keys/generate.sh. The keys are random, so a run gives new bytes.
 openssl=$version
+slh-dsa-openssl=$version
 EOF
 
 cp ./* "$SCRIPT_DIR/"

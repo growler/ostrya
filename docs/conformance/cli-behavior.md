@@ -7507,6 +7507,48 @@ signature over the bytes that it signs.
 
 `cli-surface.md`, "P2", `sign`, records the port side.
 
+#### spki SLH-DSA keys
+
+The `ostree` 2026.1 build with OpenSSL on the NixOS development host signs
+and verifies with SLH-DSA keys of the spki engine. Observed on 2026-12-03,
+with `OPENSSL_CONF=/dev/null`. OpenSSL 3.6.5 makes the keys with `openssl
+genpkey -pkeyopt hexseed:<seeds>`, from the seeds `00 01 .. 2f` of
+`SK.seed || SK.prf || PK.seed`. Each probe signs the commit of a new
+`archive` repository with `sign -s spki --keys-file=<path>` and a PEM
+`PRIVATE KEY` file of an SLH-DSA-SHA2-128f key, and verifies it with `sign
+--verify -s spki --keys-file=<path>` and a PEM `PUBLIC KEY` file:
+
+- The signature is 17088 bytes, under the key `ostree.sign.spki`. The public
+  key of the key verifies it at exit 0. Two runs with one key and one
+  commit write two different signatures. The first 16 bytes, the
+  randomizer `R` of FIPS 205, differ. So the tool hedges the signature with
+  random bytes.
+- A key whose last byte of `PK.root` is changed signs at exit 0. A verify
+  with the public key of the seeds and a verify with the changed public key
+  each write `error: spki: Signature couldn't be verified with: key
+  '<hex>'` at exit 1. So the tool writes a signature that no key verifies.
+  `openssl pkey -check` reports `Key is invalid` for this key.
+- A key with the `version` 1 (version 2) and the public key of the
+  `privateKey` field in its `[1]` field signs at exit 0, and the public key
+  verifies the signature. A key with the `version` 1 and a public key with
+  one changed byte also signs at exit 0, and the public key of the
+  `privateKey` field verifies the signature. So the tool does not read the
+  `[1]` field.
+- A PEM `PUBLIC KEY` file whose SubjectPublicKeyInfo has `NULL` parameters
+  refuses the verify with `error: openssl: Failed to initialize spki key`
+  at exit 1.
+
+OpenSSL 3.6.5 writes the `privateKey` field as the raw key of RFC 9909,
+`SK.seed || SK.prf || PK.seed || PK.root`, with the `version` 0 and no
+public key: a PKCS#8 DER of 84, 116, or 150 bytes for the sets of level 128,
+192, or 256. `openssl pkey` refuses a key with `Could not find private key`
+when its `privateKey` field holds one of these contents: the three seeds
+alone, the three seeds with the tag `[0]`, the raw key in an inner `OCTET
+STRING`, the raw key with the tag `[0]`, and the raw key with one byte more
+or one byte less.
+
+`cli-surface.md`, "P2", `sign`, records the port side.
+
 #### spki key store and verify report
 
 The `ostree` 2026.1 build with OpenSSL on the NixOS development host reads the

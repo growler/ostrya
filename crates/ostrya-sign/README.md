@@ -48,7 +48,8 @@ API documentation: <https://docs.rs/ostrya-sign>
 - `tokio`: with `gpg-sign`, `GpgSigner` runs `gpg` on `tokio`.
 - `spki`: the spki engine with each of its key types: ECDSA P-256, ECDSA
   P-384 with SHA-256, pure Ed25519 of RFC 8032, RSA PKCS#1 v1.5 with
-  SHA-256, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204, hedged
+  SHA-256, ML-DSA-44, ML-DSA-65, and ML-DSA-87 of FIPS 204, and the 12
+  parameter sets of SLH-DSA of FIPS 205. ML-DSA and SLH-DSA are hedged
   with random bytes of the operating system. The engine is `SpkiSigner`
   and `SpkiVerifier`, `spki_public_keys`, which reads the keys of a
   public key file, `spki_secret_keys`, which reads the signers of a PEM

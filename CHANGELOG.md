@@ -82,6 +82,20 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `AlgorithmIdentifier` (RFC 9881).
 - `MAX_X509_CERTIFICATE` of `ostrya-sign` is 65536 bytes (0.18.0: 16384).
   The writers and the verifier take a certificate of at most 64 KiB.
+- The spki engine signs and verifies with the 12 parameter sets of SLH-DSA
+  of FIPS 205, from SLH-DSA-SHA2-128s to SLH-DSA-SHAKE-256f: pure SLH-DSA
+  over the data, with an empty context. Each signature is hedged with random
+  bytes of the operating system. A secret key is a PKCS#8 key with the raw
+  key of RFC 9909. The engine computes `PK.root` from the seeds of the key
+  and refuses a key whose stored root differs.
+  `SignatureInfo::pubkey_algorithm` names the key types `slh-dsa-sha2-128s`
+  to `slh-dsa-shake-256f`.
+- `SpkiSigner::with_certificates` refuses an SLH-DSA key with the message
+  `spki certificate: an SLH-DSA key takes no X.509 signer`.
+- `X509Trust::new` and `X509Trust::with_intermediates` refuse a certificate
+  with an SLH-DSA key, because the path check has no SLH-DSA certificate
+  signature algorithm. The message is `x509 anchor <n>: the key type <set>
+  is not supported in the path check`, or `x509 intermediate <n>: ...`.
 
 ### CLI
 
@@ -94,6 +108,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   64 KiB. The path check of `ostrya` takes certificates of at most 64 KiB, and
   verifies ML-DSA certificate chains and CRLs. The help text and the man pages
   state the new limit.
+- `ostrya` signs and verifies with SLH-DSA keys of the spki engine. The help
+  text and `ostrya-config(1)` name them, and `ostrya-config(1)` states the
+  signing time of the small sets. `ostrya` refuses an X.509 anchor or an
+  intermediate certificate with an SLH-DSA key.
 
 ## [0.18.0] - 2026-12-03
 

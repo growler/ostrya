@@ -1,3 +1,4 @@
 # Key fixtures of the spki engine for the ostree Rust port, written by
 # spki/keys/generate.sh. The keys are random, so a run gives new bytes.
 openssl=OpenSSL 3.6.4 25 Aug 2026 (Library: OpenSSL 3.6.4 25 Aug 2026)
+slh-dsa-openssl=OpenSSL 3.6.5 29 Sep 2026 (Library: OpenSSL 3.6.5 29 Sep 2026)

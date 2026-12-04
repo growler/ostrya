@@ -2685,10 +2685,10 @@ struct RemoteSummaryArgs {
     ///
     /// For ed25519, the file has base64 secret keys, one per line. For spki,
     /// the file holds PEM `PRIVATE KEY` blocks, each a PKCS#8 DER of a P-256, a
-    /// P-384, an Ed25519, an RSA, or an ML-DSA key. The --sign-type before the
-    /// file selects its engine. The command reads every file, and each key
-    /// adds one signature after each --sign key. The gpg engine refuses this
-    /// option. The option needs -u.
+    /// P-384, an Ed25519, an RSA, an ML-DSA, or an SLH-DSA key. The
+    /// --sign-type before the file selects its engine. The command reads
+    /// every file, and each key adds one signature after each --sign key. The
+    /// gpg engine refuses this option. The option needs -u.
     #[cfg(feature = "s3")]
     #[arg(long, value_name = "PATH", requires = "update")]
     keys_file: Vec<std::ffi::OsString>,
@@ -3060,8 +3060,8 @@ enum SignType {
     /// ed25519 detached signatures (the sign-api default).
     Ed25519,
     /// SubjectPublicKeyInfo keys: ECDSA over NIST P-256 or P-384 with SHA-256,
-    /// Ed25519, RSA PKCS#1 v1.5 with SHA-256, or ML-DSA-44, ML-DSA-65, or
-    /// ML-DSA-87.
+    /// Ed25519, RSA PKCS#1 v1.5 with SHA-256, ML-DSA-44, ML-DSA-65, or
+    /// ML-DSA-87, or one of the 12 parameter sets of SLH-DSA.
     Spki,
     /// GPG (OpenPGP) detached signatures.
     Gpg,
@@ -3357,8 +3357,8 @@ struct SignArgs {
     /// The --sign-type before the file selects its engine. For ed25519, the
     /// file has base64 keys, one per line: secret keys to sign, public keys
     /// to verify. For spki, the file holds PEM `PRIVATE KEY` blocks, each a
-    /// PKCS#8 DER of a P-256, a P-384, an Ed25519, an RSA, or an ML-DSA key,
-    /// to sign, and PEM `PUBLIC KEY` blocks to verify. Each `PRIVATE KEY`
+    /// PKCS#8 DER of a P-256, a P-384, an Ed25519, an RSA, an ML-DSA, or an
+    /// SLH-DSA key, to sign, and PEM `PUBLIC KEY` blocks to verify. Each `PRIVATE KEY`
     /// block adds one signature. Signing reads every file. A signing file is a regular file
     /// of at most 1 MiB. An ed25519 or spki verify reads the last file of its
     /// engine. With this option or a KEY-ID, a verify reads no key directory,
@@ -3426,10 +3426,11 @@ struct SignArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine. A signature is valid when its chain in
-    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
-    /// leaf certificate holds the EKU of --x509-eku, and an identity of
-    /// --x509-identity matches a SAN of the leaf certificate.
+    /// a key type of the spki engine other than SLH-DSA. A signature is valid
+    /// when its chain in the detached-metadata key `ostrya.x509.chains`
+    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
+    /// and an identity of --x509-identity matches a SAN of the leaf
+    /// certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -3700,10 +3701,11 @@ struct SummaryArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine. A signature is valid when its chain in
-    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
-    /// leaf certificate holds the EKU of --x509-eku, and an identity of
-    /// --x509-identity matches a SAN of the leaf certificate.
+    /// a key type of the spki engine other than SLH-DSA. A signature is valid
+    /// when its chain in the detached-metadata key `ostrya.x509.chains`
+    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
+    /// and an identity of --x509-identity matches a SAN of the leaf
+    /// certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -3964,10 +3966,11 @@ struct DeltaVerifyArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine. A signature is valid when its chain in
-    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
-    /// leaf certificate holds the EKU of --x509-eku, and an identity of
-    /// --x509-identity matches a SAN of the leaf certificate.
+    /// a key type of the spki engine other than SLH-DSA. A signature is valid
+    /// when its chain in the detached-metadata key `ostrya.x509.chains`
+    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
+    /// and an identity of --x509-identity matches a SAN of the leaf
+    /// certificate.
     /// The check time is the `notBefore` of the leaf certificate, and each
     /// anchor takes part, an expired anchor too. A certificate of the path that
     /// the system clock finds expired or not valid yet gives a warning on
@@ -4068,10 +4071,11 @@ struct DeltaApplyArgs {
     /// certificate chain.
     ///
     /// FILE holds PEM `CERTIFICATE` blocks. The key of each certificate is of
-    /// a key type of the spki engine. A signature is valid when its chain in
-    /// the detached-metadata key `ostrya.x509.chains` reaches an anchor, the
-    /// leaf certificate holds the EKU of --x509-eku, and an identity of
-    /// --x509-identity matches a SAN of the leaf certificate.
+    /// a key type of the spki engine other than SLH-DSA. A signature is valid
+    /// when its chain in the detached-metadata key `ostrya.x509.chains`
+    /// reaches an anchor, the leaf certificate holds the EKU of --x509-eku,
+    /// and an identity of --x509-identity matches a SAN of the leaf
+    /// certificate.
     /// The option is a key source. A signed superblock must then verify with
     /// the admission check: each certificate of the path is valid at the
     /// system time, and only the anchors that are valid at that time take

@@ -5528,7 +5528,7 @@ mod text_in_effect_tests {
     fn text_in_effect_reads_the_trust_and_key_keys() {
         let cfg = config(
             "[ex-ostrya trust \"t\"]\ngpg-verify=1\ngpgkeypath=k\\s.gpg;\n\
-             sign-verify=ed25519,spki\nverification-spki-file=k\\s.pem\nzzz=a\\sb\n\
+             sign-verify=ed25519;spki\nverification-spki-file=k\\s.pem\nzzz=a\\sb\n\
              [ex-ostrya trust \"u\"]\n\
              [ex-ostrya key \"k\"]\ntype=gpg\ngpg-key=A\\sB\nzzz=1\n\
              [ex-ostrya key \"l\"]\n",

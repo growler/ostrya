@@ -109,6 +109,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   them. A chain with many paths to one signature verifies that signature
   one time, and the commit checks of a pull verify the signatures of one
   certificate chain one time.
+- Breaking: `config::SignVerify` reads the value of `sign-verify` and
+  `sign-verify-summary` as a key-file list, as the `ostree` command does. A
+  `;` alone separates the engine names, `\;` is a `;` in a name, and only an
+  empty name after the last `;` is dropped. A `,`, a space, and an empty
+  name before the last `;` stay in the names. A pull refuses `ed25519,spki`,
+  `;ed25519`, and `;` with `Error::Unsupported`, as the `ostree` command
+  refuses them. A trust group refuses these values too. Write
+  `ed25519;spki`.
 
 ### CLI
 
@@ -125,6 +133,15 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   text and `ostrya-config(1)` name them, and `ostrya-config(1)` states the
   signing time of the small sets. The path check of `ostrya` verifies
   SLH-DSA certificate chains and CRLs.
+- Breaking: `pull`, `pull-local`, and the trust groups of `serve` and
+  `receive` read `sign-verify` and `sign-verify-summary` as a list that a
+  `;` alone separates, as the `ostree` command does. They refuse a value
+  with a `,`, a space, or an empty name before the last `;`, for example
+  `ed25519,spki`. Write `ed25519;spki`. `config get --effective` prints
+  `a,b;` for the value `a,b`. `remote add` with two or more `--sign-verify`
+  options writes the names joined by `,`, as the `ostree` command does, so a
+  pull refuses that value. The help text of `remote add` and
+  `ostrya-config(1)` state the rule.
 
 ## [0.18.0] - 2026-12-03
 

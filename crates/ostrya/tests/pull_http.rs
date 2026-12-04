@@ -4390,6 +4390,71 @@ fn sign_verify_true_selects_every_engine_and_an_unknown_name_is_refused() {
     });
 }
 
+/// `sign-verify` and `sign-verify-summary` are key-file lists: a `;` alone
+/// separates the engine names, and only an empty name after the last `;` is
+/// dropped. A `,` stays in a name, and an empty name before the last `;`
+/// stays too. No engine has such a name, so the pull refuses it before its
+/// first request, and it writes no object and no ref.
+#[test]
+fn a_sign_verify_name_with_a_comma_or_an_empty_name_is_refused() {
+    block_on(async {
+        let dir = TmpDir::new("pull-http-sign-verify-list");
+        let (_remote, commit) = build_signed_remote(dir.path(), Some(SECRET_B64)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let key = format!("verification-ed25519-key={PUBLIC_B64}\n");
+
+        for (value, name) in [
+            ("sign-verify=ed25519,ed25519\n", "'ed25519,ed25519'"),
+            (
+                "sign-verify=false\nsign-verify-summary=ed25519,ed25519\n",
+                "'ed25519,ed25519'",
+            ),
+            ("sign-verify=;ed25519\n", "''"),
+            ("sign-verify=;\n", "''"),
+            ("sign-verify=,\n", "','"),
+            ("sign-verify=ed25519;;\n", "''"),
+            ("sign-verify=ed25519;;ed25519\n", "''"),
+            ("sign-verify=ed25519\\;spki\n", "'ed25519;spki'"),
+        ] {
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &format!("{value}{key}"),
+            )
+            .await;
+            let err = pull_main(&dest, PullOptions::default()).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Unsupported(m) if m.contains(name)),
+                "{value}: {err}"
+            );
+            assert!(server.seen().is_empty(), "{value}: {:?}", server.seen());
+            assert_nothing_published(&dest).await;
+            assert!(dest.list_objects().await.unwrap().is_empty(), "{value}");
+            drop(dest);
+            std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
+        }
+
+        for value in ["sign-verify=ed25519;\n", "sign-verify=ed25519;ed25519\n"] {
+            let dest = build_dest(
+                dir.path(),
+                RepoMode::Archive,
+                &server.url(),
+                &format!("{value}{key}"),
+            )
+            .await;
+            pull_main(&dest, PullOptions::default()).await.unwrap();
+            assert_eq!(
+                dest.resolve_rev("origin:test/main", true).await.unwrap(),
+                Some(commit),
+                "{value}"
+            );
+            drop(dest);
+            std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
+        }
+    });
+}
+
 /// `sign-verify-summary` verifies the summary of the remote with the same keys.
 /// If another key signed the summary, the pull refuses it before the first
 /// object request. If the remote publishes no summary signature, the refusal

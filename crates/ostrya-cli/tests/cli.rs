@@ -18818,7 +18818,7 @@ fn config_get_effective_reads_the_trust_and_key_keys() {
     );
     append_config(
         &repo,
-        "\n[ex-ostrya trust \"t\"]\ngpg-verify=1\nsign-verify=ed25519,spki\n\
+        "\n[ex-ostrya trust \"t\"]\ngpg-verify=1\nsign-verify=ed25519;spki\n\
          verification-ed25519-key=AAAA\nzzz=a\\sb\n\
          [ex-ostrya trust \"u\"]\n\
          [ex-ostrya key \"k\"]\ntype=gpg\ngpg-key=A\\sB\n\
@@ -52658,6 +52658,71 @@ fn pull_local_sign_verify_checks_the_commits() {
             }
         }
     }
+}
+
+/// `remote add` with two `--sign-verify` options writes the engine names
+/// joined by `,`, as the `ostree` command does. A pull reads a `,` as a
+/// character of an engine name, so no engine has the name, and the pull is
+/// refused with no object and no ref written. `config set` with the names
+/// joined by `;` gives a value that the pull accepts.
+#[test]
+fn remote_add_with_two_sign_verify_options_writes_a_value_a_pull_refuses() {
+    let tmp = TmpDir::new("remote-add-two-sign-verify");
+    let base = tmp.path();
+    let src_dir = base.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = commit_fixture(&src_dir);
+    ostrya_at(&src, &["sign", "-s", "ed25519", COMMIT, ED25519_SECRET_B64]).ok();
+    let dest_dir = base.join("dest");
+    std::fs::create_dir_all(&dest_dir).unwrap();
+    let dest = create_repo(&dest_dir, RepoMode::Archive);
+    let key = format!("--sign-verify=ed25519=inline:{ED25519_PUBLIC_B64}");
+    let repo_arg = format!("--repo={}", dest.display());
+    ostrya(
+        &[
+            &repo_arg,
+            "remote",
+            "add",
+            "--no-gpg-verify",
+            "origin",
+            "file:///nonexistent",
+            &key,
+            &key,
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let sign_verify = "remote \"origin\".sign-verify";
+    let value = ostrya_at(&dest, &["config", "get", sign_verify]);
+    assert_eq!(
+        String::from_utf8_lossy(&value.ok().stdout),
+        "ed25519,ed25519\n"
+    );
+
+    let pull = || {
+        ostrya_at(
+            &dest,
+            &[
+                "pull-local",
+                "--remote=origin",
+                src.to_str().unwrap(),
+                BRANCH,
+            ],
+        )
+    };
+    let run = pull();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("signature engine 'ed25519,ed25519' is not one this build verifies with"),
+        "{stderr}"
+    );
+    assert_nothing_pulled(&dest, "ed25519,ed25519");
+
+    ostrya_at(&dest, &["config", "set", sign_verify, "ed25519;ed25519"]).ok();
+    pull().ok();
+    assert_eq!(resolve(&dest, "origin:test/main").as_deref(), Some(COMMIT));
 }
 
 /// `pull-local --sign-verify-summary` checks the summary of the source with

@@ -474,7 +474,9 @@ Examples are a file that ostrya cannot open, a file larger than 4 MiB, a keyring
 \fB\%sign\-verify\fR (boolean or list, default false)
 A pull checks the signatures of its commits with the signature engines.
 \fB\%true\fR uses each engine that has a key.
-A list names the engines, split on \fB\%,\fR or \fB\%;\fR, and each engine must have a key.
+A list names the engines, and each engine must have a key.
+A \fB\%;\fR alone separates the names, and a \fB\%;\fR after the last name adds no name.
+A pull refuses a name that no engine answers to, for example a name with a \fB\%,\fR or a space, or an empty name before the last \fB\%;\fR.
 The engines are \fB\%ed25519\fR, and \fB\%spki\fR in a build with SPKI support.
 The keys are in the two keys below and in the system key stores of \fB\%ostrya\-repo\fR(5).
 .TP
@@ -483,6 +485,7 @@ A pull checks the signature of the summary with the signature engines.
 The commit of each ref then comes from the checked summary, and the pull reads no ref file, so a ref that the summary does not list fails the pull.
 A pull whose operands all name a commit by its checksum reads no summary, and makes no check of it.
 It is independent of \fB\%sign\-verify\fR.
+The value has the form of \fB\%sign\-verify\fR.
 \fB\%ostrya remote fsck NAME\fR checks the signature of the summary of a bucket repository with these engines too.
 .TP
 \fB\%verification\-ENGINE\-key\fR (string)

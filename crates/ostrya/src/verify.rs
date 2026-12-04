@@ -19,6 +19,7 @@
 // configuration section of a remote, or a trust group.
 // The pull and the receive path share this build.
 
+use std::collections::HashSet;
 use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::sync::Arc;
@@ -1802,18 +1803,17 @@ pub(crate) async fn build_policy(
 /// Returns the engine names of a `sign-verify` value, each name once, at the
 /// place where the value first names it.
 ///
-/// `ostrya remote add` writes `sign-verify=ed25519,ed25519` for an engine
-/// given twice.
-/// With one verifier for each name, the build verifies each signature against
-/// the keys of that engine as many times as the value names it.
+/// A value such as `sign-verify=ed25519;ed25519` names an engine twice, and
+/// the `ostree` command accepts it. With one verifier for each name, the
+/// build verifies each signature against the keys of that engine as many
+/// times as the value names it.
 fn each_engine_once(names: &[String]) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::with_capacity(names.len());
-    for name in names {
-        if !kept.iter().any(|held| held == name) {
-            kept.push(name.clone());
-        }
-    }
-    kept
+    let mut seen: HashSet<&str> = HashSet::with_capacity(names.len());
+    names
+        .iter()
+        .filter(|name| seen.insert(name.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// Builds the GPG verifier for a key source.
@@ -3021,7 +3021,6 @@ mod tests {
 
     /// An engine that the value names twice builds one verifier, so each
     /// signature gets one verification against the keys of that engine.
-    /// `ostrya remote add` writes such a value for an engine given twice.
     #[test]
     fn a_repeated_engine_name_builds_one_verifier() {
         use crate::{CreateOptions, RepoMode};
@@ -3030,7 +3029,7 @@ mod tests {
         let config = crate::config::RepoConfig::parse(&format!(
             "[core]\nrepo_version=1\nmode=archive\n\
              [remote \"origin\"]\nurl=http://localhost/\n\
-             sign-verify=ed25519,ed25519\nverification-ed25519-key={PUBLIC_B64}\n"
+             sign-verify=ed25519;ed25519\nverification-ed25519-key={PUBLIC_B64}\n"
         ))
         .unwrap();
         let section = config.section::<remote::Group>("origin");

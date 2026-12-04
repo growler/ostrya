@@ -62,6 +62,8 @@ The command writes \fB\%gpg\-verify=false\fR and \fB\%sign\-verify=false\fR\&. T
 Trust this public key for the \%ed25519 or the spki engine.
 .IP
 The value is \%KEYTYPE=inline:PUBKEY or \%KEYTYPE=file:PATH. KEYTYPE is \fB\%ed25519\fR, or \fB\%spki\fR in a build with the \fB\%spki\fR feature. The command writes the key \fB\%verification\-KEYTYPE\-key\fR for an inline key, or \fB\%verification\-KEYTYPE\-file\fR for a file. It then writes \fB\%sign\-verify\fR with the engine of each \%\-\-sign\-verify, separated by commas. The option can occur more than once, and it conflicts with \%\-\-no\-sign\-verify. An spki PUBKEY is the \%base64 of a SubjectPublicKeyInfo DER.
+.IP
+A pull refuses the value that two or more \%\-\-sign\-verify options write, because a \fB\%;\fR alone separates the engine names of \fB\%sign\-verify\fR (see \%ostrya\-config(1)). The \fB\%ostree\fR command writes the same value, and a pull of that command also refuses it. To select two engines, set the names joined by \fB\%;\fR with \fB\%ostrya config set\fR, for example \fB\%ed25519;spki\fR\&.
 .TP
 \fB\-\-if\-not\-exists\fR
 If the remote exists, do nothing.

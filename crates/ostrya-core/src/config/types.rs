@@ -162,15 +162,18 @@ impl SizeSpec {
 /// The value of a `sign-verify` key: the engines that verify signatures.
 ///
 /// The value is a boolean in the key-file spelling (`true`, `false`, `1`,
-/// `0`), or a list of engine names. A `,` or a `;` separates the names.
+/// `0`), or a key-file list of engine names. A `;` alone separates the
+/// names, and `\;` is a `;` in a name. A `;` after the last name adds no
+/// name.
 ///
-/// Each name is used as written. In `ed25519, ed25519`, the second name starts
-/// with a space, so no engine has that name. The `ostree` command also refuses
-/// this value.
+/// Each name is used as written. A `,` and a space stay in a name, and an
+/// empty name before the last `;` stays in the list. No engine has the name
+/// `ed25519,spki`, the name ` ed25519` of `ed25519; ed25519`, or the empty
+/// first name of `;ed25519`. A pull refuses a name that no engine has. The
+/// `ostree` command also refuses these values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignVerify {
-    /// No sign-api verification: the key is absent, `false`, or names no
-    /// engine.
+    /// No sign-api verification: the key is absent, empty, `false`, or `0`.
     Off,
     /// Every engine of this build, selected by `true`.
     All,
@@ -192,29 +195,6 @@ pub enum Tristate {
     Maybe,
     /// Required: the operation fails where the file system cannot provide it.
     Yes,
-}
-
-/// Reads a `sign-verify` or `sign-verify-summary` value. The value is a
-/// boolean in the key-file spelling, or a list of engine names that `,` or `;`
-/// separates.
-pub(crate) fn parse_sign_verify(raw: Option<&str>) -> SignVerify {
-    let Some(raw) = raw else {
-        return SignVerify::Off;
-    };
-    match raw {
-        "true" | "1" => return SignVerify::All,
-        "false" | "0" => return SignVerify::Off,
-        _ => {}
-    }
-    let engines: Vec<String> = raw
-        .split([',', ';'])
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if engines.is_empty() {
-        return SignVerify::Off;
-    }
-    SignVerify::Engines(engines)
 }
 
 /// Parses a `min-free-space-size` value with the pattern `^([0-9]+)(G|M|T)B$`.
@@ -260,18 +240,33 @@ impl Value for Tristate {
     }
 }
 
-/// The text is decoded, and then read as the `sign-verify` key of a remote
-/// reads it. Each text is a value, so `parse` refuses only a malformed
-/// escape sequence.
+/// The text is read as the `sign-verify` key of a remote reads it. The text
+/// `true` or `1` gives [`SignVerify::All`], and `false`, `0`, or the empty
+/// text gives [`SignVerify::Off`]. Each other text is read as
+/// [`decode_string_list`] reads it, and gives [`SignVerify::Engines`]. Each
+/// text is a value, so `parse` refuses only a malformed escape sequence.
 ///
 /// [`SignVerify::Off`] gives `false`, [`SignVerify::All`] gives `true`, and
 /// [`SignVerify::Engines`] gives the names as [`encode_string_list`] writes
-/// them, with a `;` after each name. Thus a list of one name, for example
-/// `true` or `0`, parses as that list again. An empty list of engines gives
-/// the empty text, which parses as [`SignVerify::Off`].
+/// them, with a `;` after each name. Thus `parse` of the text of `format`
+/// gives the same value again, also for a list of one name such as `true` or
+/// `0`, a name with a `;`, and an empty name. The one exception is an empty
+/// list of engines: it gives the empty text, which parses as
+/// [`SignVerify::Off`].
 impl Value for SignVerify {
     fn parse(raw: &str) -> Result<SignVerify, ValueError> {
-        Ok(parse_sign_verify(Some(&decode_string(raw)?)))
+        // No escape sequence decodes to a letter or a digit, so the decoded
+        // text is a boolean only when the raw text is.
+        match raw {
+            "true" | "1" => return Ok(SignVerify::All),
+            "false" | "0" => return Ok(SignVerify::Off),
+            _ => {}
+        }
+        let names = decode_string_list(raw)?;
+        if names.is_empty() {
+            return Ok(SignVerify::Off);
+        }
+        Ok(SignVerify::Engines(names))
     }
 
     fn format(&self) -> String {
@@ -1456,20 +1451,35 @@ mod tests {
         assert_eq!(SignVerify::parse("1"), Ok(SignVerify::All));
         assert_eq!(SignVerify::parse(""), Ok(SignVerify::Off));
         assert_eq!(
-            SignVerify::parse(r"ed25519,\sspki"),
+            SignVerify::parse(r"ed25519;\sspki"),
             Ok(SignVerify::Engines(vec![
                 "ed25519".to_owned(),
                 " spki".to_owned()
             ]))
         );
         assert!(SignVerify::parse(r"\q").is_err());
+        assert!(SignVerify::parse("true\\").is_err());
+        // An escape sequence decodes to no letter, so the text is a name.
+        assert_eq!(
+            SignVerify::parse(r"\strue"),
+            Ok(SignVerify::Engines(vec![" true".to_owned()]))
+        );
         round_trips(SignVerify::Off);
         round_trips(SignVerify::All);
         round_trips(SignVerify::Engines(vec![
             " ed25519".to_owned(),
             "spki".to_owned(),
         ]));
-        for names in [&["true"][..], &["0"], &["1"], &["false"], &["a", "b"]] {
+        for names in [
+            &["true"][..],
+            &["0"],
+            &["1"],
+            &["false"],
+            &["a", "b"],
+            &["a;b"],
+            &[""],
+            &["", "a"],
+        ] {
             round_trips(SignVerify::Engines(
                 names.iter().map(|name| (*name).to_owned()).collect(),
             ));
@@ -1791,29 +1801,50 @@ mod tests {
         }
     }
 
-    /// `sign-verify` is a boolean or a list of engine names, split on `,` and
-    /// `;`, each name taken as written.
+    /// `sign-verify` is a boolean or a key-file list of engine names. A `;`
+    /// alone separates the names, and only an empty name after the last `;`
+    /// is dropped. Each name is taken as written.
     #[test]
     fn parses_the_sign_verify_spellings() {
-        assert_eq!(parse_sign_verify(None), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("true")), SignVerify::All);
-        assert_eq!(parse_sign_verify(Some("1")), SignVerify::All);
-        assert_eq!(parse_sign_verify(Some("false")), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("0")), SignVerify::Off);
-        assert_eq!(parse_sign_verify(Some("")), SignVerify::Off);
+        fn engines(names: &[&str]) -> Result<SignVerify, ValueError> {
+            Ok(SignVerify::Engines(
+                names.iter().map(|name| (*name).to_owned()).collect(),
+            ))
+        }
+        assert_eq!(SignVerify::parse("true"), Ok(SignVerify::All));
+        assert_eq!(SignVerify::parse("1"), Ok(SignVerify::All));
+        assert_eq!(SignVerify::parse("false"), Ok(SignVerify::Off));
+        assert_eq!(SignVerify::parse("0"), Ok(SignVerify::Off));
+        assert_eq!(SignVerify::parse(""), Ok(SignVerify::Off));
+        assert_eq!(SignVerify::parse("ed25519"), engines(&["ed25519"]));
+        // A `,` is a character of a name.
         assert_eq!(
-            parse_sign_verify(Some("ed25519")),
-            SignVerify::Engines(vec!["ed25519".to_owned()])
+            SignVerify::parse("ed25519,ed25519"),
+            engines(&["ed25519,ed25519"])
         );
-        // Both separators, and an empty element dropped.
+        // A `;` after the last name adds no name.
+        assert_eq!(SignVerify::parse("ed25519;"), engines(&["ed25519"]));
         assert_eq!(
-            parse_sign_verify(Some("ed25519;spki,")),
-            SignVerify::Engines(vec!["ed25519".to_owned(), "spki".to_owned()])
+            SignVerify::parse("ed25519;ed25519"),
+            engines(&["ed25519", "ed25519"])
         );
-        // A name is not trimmed. The `ostree` command also refuses this value.
+        // An empty name before the last `;` stays.
+        assert_eq!(SignVerify::parse(";"), engines(&[""]));
+        assert_eq!(SignVerify::parse(";ed25519"), engines(&["", "ed25519"]));
+        assert_eq!(SignVerify::parse("ed25519;;"), engines(&["ed25519", ""]));
         assert_eq!(
-            parse_sign_verify(Some("ed25519, ed25519")),
-            SignVerify::Engines(vec!["ed25519".to_owned(), " ed25519".to_owned()])
+            SignVerify::parse("ed25519;;ed25519"),
+            engines(&["ed25519", "", "ed25519"])
+        );
+        // A name is not trimmed.
+        assert_eq!(
+            SignVerify::parse("ed25519; ed25519"),
+            engines(&["ed25519", " ed25519"])
+        );
+        // `\;` is a `;` in a name.
+        assert_eq!(
+            SignVerify::parse(r"ed25519\;spki"),
+            engines(&["ed25519;spki"])
         );
     }
 

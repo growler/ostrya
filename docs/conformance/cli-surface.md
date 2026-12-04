@@ -4339,6 +4339,30 @@ The port reads the remote key `trust=NAME`, and the trust group
 (`ostrya-config(1)`, "REMOTE KEYS"). The tool keeps the key and ignores it
 (`cli-behavior.md`, "Signature verification during a pull").
 
+The port reads `sign-verify` and `sign-verify-summary` as the tool does
+(`cli-behavior.md`, "Signature verification during a pull"). The value is a
+boolean, or a key-file list of engine names. A `;` alone separates the
+names, a `;` after the last name adds no name, and a name is not trimmed.
+The pull refuses a name that no engine answers to before it writes an object
+or a ref, for example `ed25519,ed25519`, ` ed25519`, and the empty first
+name of `;ed25519`. `remote add` with two or more `--sign-verify` options
+writes the engine names joined by `,`, as the tool does, so a pull of the
+port and a pull of the tool both refuse the value. These differences stay:
+
+- The refusal text. The port exits 1 with `error: unsupported: signature
+  engine '<name>' is not one this build verifies with`. The tool exits 1
+  with `error: Requested signature type is not implemented`.
+- `sign-verify=ed25519;dummy`. The tool has a `dummy` engine, and pulls a
+  commit that the trusted ed25519 key signed at exit 0. The port has no
+  `dummy` engine, and refuses the name.
+- The values that were not observed against the tool. The port reads them by
+  the key-file list rule. An empty value turns the check off. `;` is one
+  empty name. `ed25519;;` and `ed25519;;ed25519` hold an empty name before
+  the last `;`. `\;` is a `;` in a name, so `ed25519\;spki` is the one name
+  `ed25519;spki`. `true ` with a trailing space is not a boolean, so it is
+  the one name `true `. The pull refuses each of these values, except the
+  empty value.
+
 The port reads the remote key `pull-branches`, a list of ref patterns, when
 the command gives no ref and no `--mirror` (`ostrya-config(1)`, "REMOTE
 KEYS", and `../decisions.md`, "The refs of a pull with no ref"). The pull

@@ -1484,6 +1484,16 @@ pub(crate) mod tests {
             &format!("sign-verify=dummy\n{key}"),
             "[ex-ostrya trust \"t\"] sign-verify names 'dummy', which is not ed25519 or spki",
         );
+        // A `,` stays in a name, and a `;` alone is one empty name.
+        invalid(
+            &format!("sign-verify=ed25519,spki\n{key}"),
+            "[ex-ostrya trust \"t\"] sign-verify names 'ed25519,spki', which is not ed25519 \
+             or spki",
+        );
+        invalid(
+            &format!("sign-verify=;\n{key}"),
+            "[ex-ostrya trust \"t\"] sign-verify names '', which is not ed25519 or spki",
+        );
         // The check does not read the value of an inline key.
         check_group("sign-verify=ed25519\nverification-ed25519-key=\\q\n").unwrap();
         // A key of an engine that the group does not select comes before the

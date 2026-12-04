@@ -2396,6 +2396,13 @@ struct RemoteAddArgs {
     /// with the engine of each --sign-verify, separated by commas. The option
     /// can occur more than once, and it conflicts with --no-sign-verify. An
     /// spki PUBKEY is the base64 of a SubjectPublicKeyInfo DER.
+    ///
+    /// A pull refuses the value that two or more --sign-verify options
+    /// write, because a `;` alone separates the engine names of
+    /// `sign-verify` (see ostrya-config(1)). The `ostree` command writes the
+    /// same value, and a pull of that command also refuses it. To select two
+    /// engines, set the names joined by `;` with `ostrya config set`, for
+    /// example `ed25519;spki`.
     #[arg(long, value_name = "KEYTYPE=[inline|file]:PUBKEY")]
     sign_verify: Vec<String>,
     /// If the remote exists, do nothing.

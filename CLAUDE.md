@@ -343,14 +343,15 @@ on the resolved dependency graph.
   compressed packet, so the verification path has no use for the feature.
 - The `asm` feature stays off. It pulls `sha1-asm` and turns on the assembly
   paths in `sha2`.
-- With `default-features = false` the graph holds 152 packages under 151
+- With `default-features = false` the graph holds 153 packages under 151
   distinct names, measured with `cargo tree -p pgp -e normal,build`, which
   reads the features the workspace resolves. 91 of these packages were new
-  to `Cargo.lock` when the crate was authorized. One name appears at two
-  versions, `serdect` 0.2.0 and 0.3.0. `zerocopy-derive` 0.8.56 is in the
-  graph because `slh-dsa` turns on the feature `derive` of `zerocopy`.
+  to `Cargo.lock` when the crate was authorized. Two names appear at two
+  versions, `serdect` 0.2.0 and 0.3.0, and `syn` 2.0.119 and 3.0.10.
+  `zerocopy-derive` 0.8.66 is in the graph because `slh-dsa` turns on the
+  feature `derive` of `zerocopy`.
   With `--target all` it holds 156 packages under 154 distinct names,
-  adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.229, `syn` 3.0.3, and
+  adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.229, and
   `wasi` 0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
@@ -358,16 +359,16 @@ on the resolved dependency graph.
   0.13, `ed25519-dalek` 2.2.0, `der` 0.7.10, `pkcs8` 0.10.2, `sha2` 0.10.9,
   and `signature` 2.2.0. The spki engine takes the next generation, so each
   of these names is in `Cargo.lock` at two versions.
-- A build of `ostrya-sign` with `gpg` alone holds 163 packages under 153
+- A build of `ostrya-sign` with `gpg` alone holds 164 packages under 153
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features gpg
   -e normal,build`. The count includes `ostrya-sign`, `ostrya-core`, and
-  `ostrya-gvariant`. Ten names are at two versions in it: `serdect` under
-  `pgp`, and `block-buffer`, `cpufeatures`, `crypto-common`,
+  `ostrya-gvariant`. Eleven names are at two versions in it: `serdect`
+  under `pgp`, `syn`, and `block-buffer`, `cpufeatures`, `crypto-common`,
   `curve25519-dalek`, `digest`, `ed25519`, `ed25519-dalek`, `sha2`, and
   `signature`, because `ostrya-sign` takes `ed25519-dalek` 3.0.0 in each
-  build. With `--target all` it holds 170 packages under 158 distinct
-  names. Against a build of `ostrya-sign` with no feature, which holds 30
+  build. With `--target all` it holds 169 packages under 157 distinct
+  names. Against a build of `ostrya-sign` with no feature, which holds 31
   packages, the build adds 133 packages. The graph holds no `ostrya-rt`.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
@@ -381,7 +382,7 @@ on the resolved dependency graph.
 
 ### Authorized: the `url` crate
 
-`url` 2.5.8 is authorized for `crates/ostrya-fetch` alone. It supplies the
+`url` 2.5.9 is authorized for `crates/ostrya-fetch` alone. It supplies the
 one `Url::parse().join()` call in `crates/ostrya-fetch/src/lib.rs`, which
 resolves the `Location` of a redirect against the URL of the response that
 carried it. That is the only call the fetcher makes into the crate: a mirror
@@ -392,12 +393,12 @@ term below is measured on the resolved dependency graph.
 - The default feature set is taken. `idna` is a mandatory dependency, so
   `default-features = false` drops neither `idna` nor the Unicode tables it
   carries.
-- The graph holds 33 packages under 32 distinct names, measured with
+- The graph holds 33 packages under 33 distinct names, measured with
   `cargo tree -p url -e normal,build`, which reads the features the workspace
-  resolves. `syn` appears at two versions, 2.0.118 and 3.0.3. No package in
+  resolves. `syn` appears at one version, 3.0.10. No package in
   the graph declares a `links` key, and no package name in it ends in `-sys`.
   `cargo metadata --format-version 1 --all-features`, which the license rule
-  below prescribes, counts 36 packages under 35 distinct names for the same
+  below prescribes, counts 36 packages under 36 distinct names for the same
   closure. Its resolve graph carries the optional `serde` dependency of `url`
   and the two packages behind it, which no feature set in this workspace turns
   on.
@@ -406,7 +407,7 @@ term below is measured on the resolved dependency graph.
   Unicode data tables in Rust, and the last two were already in the graph.
 - Every license in the graph is permissive by the rule in "Requirement:
   permissive licenses only": 18 packages state `Unicode-3.0`, which is the
-  ICU4X set, 11 state `MIT OR Apache-2.0`, 2 state `Apache-2.0 OR MIT`,
+  ICU4X set, 10 state `MIT OR Apache-2.0`, 3 state `Apache-2.0 OR MIT`,
   `synstructure` states `MIT`, and `unicode-ident` states
   `(MIT OR Apache-2.0) AND Unicode-3.0`.
 - The highest minimum supported Rust version in the graph is 1.88, stated by
@@ -466,7 +467,7 @@ term below is measured on the resolved dependency graph.
   packages to the graph through features that other crates turn on:
   `der_derive` 0.8.0 and `flagset` 0.4.7, through the features `derive`
   and `flagset` of `der` that `x509-cert` turns on, `getrandom` 0.4.3 and
-  `libc` 0.2.186, through the feature `getrandom` of `crypto-common`, and
+  `libc` 0.2.191, through the feature `getrandom` of `crypto-common`, and
   `subtle` 2.6.1, through the feature `subtle` of `hybrid-array`. No
   package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
@@ -583,16 +584,16 @@ dependency graph.
   the features the workspace resolves. With `--target all` it holds 54,
   adding `r-efi` 6.0.0. `cargo metadata --format-version 1 --all-features`
   counts 60 packages under 59 distinct names for the closure, with `syn`
-  at 2.0.118 and 3.0.3. The optional `serde` path of the crate adds
+  at 2.0.119 and 3.0.10. The optional `serde` path of the crate adds
   `serde`, `serde_core`, `serde_derive`, `serdect` 0.4.3, `base16ct`
-  1.0.0, and `syn` 3.0.3, and no feature set in this workspace turns it
+  1.0.0, and `syn` 3.0.10, and no feature set in this workspace turns it
   on. The graph holds the PBES2 path of `pkcs5` 0.8.1, because
   `ostrya-fetch` turns on the feature `encryption` of `pkcs8` 0.11.0.
-- A build of `ostrya-sign` with `spki` alone holds 68 packages under 68
+- A build of `ostrya-sign` with `spki` alone holds 69 packages under 68
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
   -e normal,build`. The count includes `ostrya-sign` and its other
-  dependencies. With `--target all` it holds 70. The feature `spki` turns
+  dependencies. With `--target all` it holds 71. The feature `spki` turns
   on each key type of the spki engine, so the graph also holds `p256`,
   `p384`, `ml-dsa`, `slh-dsa`, and the feature `pkcs8` of
   `ed25519-dalek`. Against a build with
@@ -675,9 +676,9 @@ resolved dependency graph.
   the features the workspace resolves. With `--target all` it holds 63,
   adding `fiat-crypto` 0.3.0 and `r-efi` 6.0.0. `cargo metadata
   --format-version 1 --all-features` counts 69 packages under 68 distinct
-  names for the closure, with `syn` at 2.0.118 and 3.0.3. The closure adds
+  names for the closure, with `syn` at 2.0.119 and 3.0.10. The closure adds
   `once_cell`, `serde`, `serde_core`, `serde_derive`, `serdect` 0.4.3, and
-  `syn` 3.0.3. The graph holds the PBES2 path of `pkcs5` 0.8.1, because
+  `syn` 3.0.10. The graph holds the PBES2 path of `pkcs5` 0.8.1, because
   `ostrya-fetch` turns on the feature `encryption` of `pkcs8` 0.11.0.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
@@ -746,11 +747,11 @@ Each term below is measured on the resolved dependency graph.
   `alloc` and `pkcs8`. The feature `zeroize` of `ed25519` is off, so
   `ed25519::KeypairBytes` does not wipe its seed, and the engine does not
   use it.
-- A build of `ostrya-sign` with `spki` alone holds 68 packages under 68
+- A build of `ostrya-sign` with `spki` alone holds 69 packages under 68
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
   -e normal,build`. The count includes `ostrya-sign`, `ostrya-core`, and
-  `ostrya-gvariant`. With `--target all` it holds 70, adding `fiat-crypto`
+  `ostrya-gvariant`. With `--target all` it holds 71, adding `fiat-crypto`
   0.3.0 and `r-efi` 6.0.0. Against a build of `ostrya-sign` with no
   feature, the build adds 38 packages. The feature `pkcs8` of
   `ed25519-dalek` adds no package to the build: `p256`, `p384`, `rsa`,
@@ -765,7 +766,7 @@ Each term below is measured on the resolved dependency graph.
   `Cargo.lock` before the move.
 - Every license in the graph is permissive by the rule in "Requirement:
   permissive licenses only". With `--target all`, 29 packages state
-  `Apache-2.0 OR MIT`, 25 state `MIT OR Apache-2.0`, `zerocopy` and
+  `Apache-2.0 OR MIT`, 26 state `MIT OR Apache-2.0`, `zerocopy` and
   `zerocopy-derive` state `BSD-2-Clause OR Apache-2.0 OR MIT`,
   `curve25519-dalek`,
   `ed25519-dalek`, and `subtle` state `BSD-3-Clause`,
@@ -847,14 +848,14 @@ below is measured on the resolved dependency graph.
   counts the same 55 for the closure. The graph holds the PBES2 path of
   `pkcs5` 0.8.1, because `ostrya-fetch` turns on the feature `encryption`
   of `pkcs8` 0.11.0.
-- A build of `ostrya-sign` with `spki` alone holds 68 packages under 68
+- A build of `ostrya-sign` with `spki` alone holds 69 packages under 68
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
-  -e normal,build`. With `--target all` it holds 70. Against the same
+  -e normal,build`. With `--target all` it holds 71. Against the same
   build without the crate, `ml-dsa` adds 5 packages: `ml-dsa` 0.1.2,
   `module-lattice` 0.2.4, `shake` 0.1.0, `keccak` 0.2.2, and
   `sponge-cursor` 0.1.0. A build with `x509` and `spki` gets the same 5
-  and holds 74 packages, 76 with `--target all`.
+  and holds 75 packages, 77 with `--target all`.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
 - Six packages carry a build script: `getrandom`, `libc`, `libm`,
@@ -927,7 +928,7 @@ dependency graph.
   caller. The engine gives it `SysRng` of `getrandom` 0.4.3, through
   `ml_dsa::common::getrandom`.
 - The resolved feature is `zeroize`. The crate turns on the feature
-  `derive` of `zerocopy` 0.8.56, `db` of `const-oid`, `extra-sizes` of
+  `derive` of `zerocopy` 0.8.66, `db` of `const-oid`, `extra-sizes` of
   `hybrid-array`, `const-generics` of `typenum`, and `rand_core` of
   `signature`.
 - `SigningKey::slh_keygen_internal` makes a key from its three seeds and
@@ -944,13 +945,13 @@ dependency graph.
   counts the same 53 for the closure. The graph holds the PBES2 path of
   `pkcs5` 0.8.1, because `ostrya-fetch` turns on the feature `encryption`
   of `pkcs8` 0.11.0.
-- A build of `ostrya-sign` with `spki` alone holds 68 packages under 68
+- A build of `ostrya-sign` with `spki` alone holds 69 packages under 68
   distinct names on the host target, measured with
   `cargo tree -p ostrya-sign --no-default-features --features spki
-  -e normal,build`. With `--target all` it holds 70. Against the same
+  -e normal,build`. With `--target all` it holds 71. Against the same
   build without the crate, `slh-dsa` adds 3 packages: `slh-dsa` 0.2.0,
-  `zerocopy` 0.8.56, and `zerocopy-derive` 0.8.56. A build with `x509`
-  and `spki` gets the same 3 and holds 74 packages, 76 with
+  `zerocopy` 0.8.66, and `zerocopy-derive` 0.8.66. A build with `x509`
+  and `spki` gets the same 3 and holds 75 packages, 77 with
   `--target all`. In a build of the workspace with all features, the crate
   adds `slh-dsa` and `zerocopy-derive`: `zerocopy` is in that build
   through `ppv-lite86` under `pgp`.
@@ -975,8 +976,8 @@ dependency graph.
   impls. `zerocopy` holds `unsafe` code for its conversions, and
   `zerocopy-derive` emits `unsafe` impls. `shake`, `keccak`, and
   `sponge-cursor` are as the record of `ml-dsa` states.
-- osv.dev lists no advisory for `slh-dsa` and for `zerocopy` 0.8.56
-  (checked 2026-12-03).
+- osv.dev lists no advisory for `slh-dsa` and for `zerocopy` 0.8.66
+  (checked 2026-12-04).
 - One package enters `Cargo.lock` with it: `slh-dsa` 0.2.0. The lock file
   also gains the entry `slh-dsa` in the dependency list of `ostrya-sign`.
 - The root `Cargo.toml` sets `opt-level = 3` in `profile.dev` for
@@ -1011,7 +1012,7 @@ system. Each term below is measured on the resolved dependency graph.
   `ostrya-server`. `crypto-bigint` and `crypto-common` turn on `sys_rng`,
   which takes `rand_core` 0.10.1, so `cargo tree -i getrandom@0.4.3
   -e features --workspace` shows the features `default` and `sys_rng`.
-- The crate is in the graph through `graviola` 0.4.5, under
+- The crate is in the graph through `graviola` 0.4.6, under
   `rustls-graviola` of `crates/ostrya-fetch`, through `crypto-bigint` and
   `crypto-common` under `ostrya-sign`, and through `jobserver` under the
   build dependency `cc`, so no package entered `Cargo.lock` with it.
@@ -1020,7 +1021,7 @@ system. Each term below is measured on the resolved dependency graph.
   authorization names 0.4.3 alone.
 - The graph holds 4 packages under 4 distinct names on the host target,
   measured with `cargo tree -p getrandom@0.4.3 -e normal,build`:
-  `getrandom`, `cfg-if` 1.0.4, `libc` 0.2.186, and `rand_core` 0.10.1. With
+  `getrandom`, `cfg-if` 1.0.5, `libc` 0.2.191, and `rand_core` 0.10.1. With
   `--target all` it holds 5, adding `r-efi` 6.0.0. `cargo metadata
   --format-version 1 --all-features` counts the same 5 for the closure. No
   package in the graph declares a `links` key, and no package name in it
@@ -1058,18 +1059,17 @@ term below is measured on the resolved dependency graph.
   reaches `rayon-core`, which declares a `links` key too.
 - The graph holds 6 packages under 6 distinct names on the host target,
   measured with `cargo tree -p indicatif -e normal,build`: `indicatif`
-  0.18.6, `console` 0.16.6, `libc` 0.2.186, `portable-atomic` 1.15.0,
-  `unicode-width` 0.2.2, and `unit-prefix` 0.5.2. With `--target all` it
-  holds 9, adding `encode_unicode` 1.0.0, `windows-sys` 0.61.2, and
-  `windows-link` 0.2.1, which `console` reaches on Windows, where
-  `ostrya-cli` is not built.
-- No package in the graph declares a `links` key. On Linux no package name
-  in it ends in `-sys`. `windows-sys` is in the graph on Windows alone.
+  0.18.6, `console` 0.16.7, `libc` 0.2.191, `portable-atomic` 1.15.0,
+  `unicode-width` 0.2.3, and `unit-prefix` 0.5.2. With `--target all` it
+  holds 8, adding `encode_unicode` 1.0.0 and `windows-link` 0.2.1, which
+  `console` reaches on Windows, where `ostrya-cli` is not built.
+- No package in the graph declares a `links` key, and no package name in it
+  ends in `-sys`.
 - Two packages carry a build script: `libc`, which was already in the
   graph, and `portable-atomic`.
 - Every license in the graph is permissive by the rule in "Requirement:
   permissive licenses only": `indicatif`, `console`, and `unit-prefix` state
-  `MIT`, `libc`, `unicode-width`, `windows-sys`, and `windows-link` state
+  `MIT`, `libc`, `unicode-width`, and `windows-link` state
   `MIT OR Apache-2.0`, and `portable-atomic` and `encode_unicode` state
   `Apache-2.0 OR MIT`.
 - The highest minimum supported Rust version in the graph is 1.85, stated
@@ -1089,9 +1089,9 @@ it directly. Each term below is measured on the resolved dependency graph.
   `termios`.
 - The graph holds 4 packages under 4 distinct names on the host target,
   measured with `cargo tree -p terminal_size -e normal,build`:
-  `terminal_size` 0.4.4, `rustix` 1.1.4, `bitflags` 2.13.0, and
+  `terminal_size` 0.4.4, `rustix` 1.1.6, `bitflags` 2.13.2, and
   `linux-raw-sys` 0.12.1. With `--target all` it holds 8, adding `errno`
-  0.3.14, `libc` 0.2.186, `windows-sys` 0.61.2, and `windows-link` 0.2.1.
+  0.3.15, `libc` 0.2.191, `windows-sys` 0.61.2, and `windows-link` 0.2.1.
   `ostrya-cli` is not built on Windows.
 - No package in the graph declares a `links` key. `linux-raw-sys` is the one
   package name on the host target that ends in `-sys`. It holds Rust
@@ -1140,9 +1140,9 @@ dependency graph.
 - The graph holds 14 packages under 14 distinct names, measured with
   `cargo tree -p x509-cert -e normal,build`: `x509-cert` 0.3.1, `der`
   0.8.3, `der_derive` 0.8.0, `spki` 0.8.1, `const-oid` 0.10.3, `flagset`
-  0.4.7, `pem-rfc7468` 1.0.0, `base64ct` 1.8.3, `zeroize` 1.9.0,
-  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106, `quote` 1.0.46, `syn`
-  2.0.118, and `unicode-ident` 1.0.24. `pem-rfc7468` and `base64ct` are in
+  0.4.7, `pem-rfc7468` 1.0.0, `base64ct` 1.8.3, `zeroize` 1.9.2,
+  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `syn`
+  2.0.119, and `unicode-ident` 1.0.27. `pem-rfc7468` and `base64ct` are in
   it because other crates of the workspace turn on the feature `pem` of
   `der`. `zeroize` is in it because `ostrya-sign`, `pkcs8`, `pkcs1`, and
   `sec1` turn on the feature `zeroize` of `der`. `zeroize_derive` is in it
@@ -1197,10 +1197,10 @@ certificates with test-only structures that derive the `der` traits.
   `const-oid`. The derive of the test structures takes the feature
   `derive` of `der` from it, so the manifest of `ostrya-sign` names no
   other feature of `der`.
-- A build of `ostrya-sign` with `x509` and `spki` holds 74 packages under 74
+- A build of `ostrya-sign` with `x509` and `spki` holds 75 packages under 74
   distinct names on the host target, measured with `cargo tree -p
   ostrya-sign --no-default-features --features x509,spki -e normal,build`.
-  With `--target all` it holds 76. Against a build with `spki` alone, the
+  With `--target all` it holds 77. Against a build with `spki` alone, the
   build adds `x509-cert` 0.3.1, `der_derive` 0.8.0, and `flagset` 0.4.7, and
   the three packages of `rustls-webpki` that the record of that crate names.
   A build with `x509` alone also adds `der`, `spki`, and `const-oid`.
@@ -1237,7 +1237,7 @@ certificates with test-only structures that derive the `der` traits.
 
 ### Authorized: the `rustls-webpki` crate
 
-`rustls-webpki` 0.103.13 is authorized for `crates/ostrya-sign` alone, as
+`rustls-webpki` 0.103.17 is authorized for `crates/ostrya-sign` alone, as
 an optional dependency behind the feature `x509`. Its library name is
 `webpki`. It builds the certification paths of the path check of the spki
 engine, with `EndEntityCert::verify_for_usage`, and makes the trust anchors
@@ -1258,11 +1258,11 @@ and `spki`. Each term below is measured on the resolved dependency graph.
   prints nothing. `ring` declares a `links` key, and the CI links guard
   holds it in its allowlist.
 - The graph holds 9 packages under 9 distinct names, measured with
-  `cargo tree -p rustls-webpki@0.103.13 -e normal,build`, which reads the
-  features the workspace resolves: `rustls-webpki` 0.103.13,
-  `rustls-pki-types` 1.15.1, `untrusted` 0.9.0, `zeroize` 1.9.0,
-  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106, `quote` 1.0.46, `syn`
-  2.0.118, and `unicode-ident` 1.0.24. With `--target all` it holds the same
+  `cargo tree -p rustls-webpki@0.103.17 -e normal,build`, which reads the
+  features the workspace resolves: `rustls-webpki` 0.103.17,
+  `rustls-pki-types` 1.16.0, `untrusted` 0.9.0, `zeroize` 1.9.2,
+  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `syn`
+  2.0.119, and `unicode-ident` 1.0.27. With `--target all` it holds the same
   9. `cargo metadata --format-version 1 --all-features` counts 31 packages
   under 30 distinct names for the closure: the weak feature adds `ring`, its
   build dependency `cc` with `find-msvc-tools`, `jobserver`, and `shlex`,
@@ -1270,11 +1270,11 @@ and `spki`. Each term below is measured on the resolved dependency graph.
   `rand_core` 0.10.1, and `windows-sys` 0.52.0 with `windows-targets` and
   eight `windows_*` packages. `rand_core` is in it because `crypto-bigint`
   and `crypto-common` turn on the feature `sys_rng` of `getrandom` 0.4.3.
-- A build of `ostrya-sign` with `x509` alone holds 39 packages under 39
+- A build of `ostrya-sign` with `x509` alone holds 40 packages under 39
   distinct names on the host target, measured with `cargo tree -p
   ostrya-sign --no-default-features --features x509 -e normal,build`. With
-  `--target all` it holds 40. A build with `x509` and `spki` holds 74
-  packages under 74 distinct names, and 76 with `--target all`. Against
+  `--target all` it holds 41. A build with `x509` and `spki` holds 75
+  packages under 74 distinct names, and 77 with `--target all`. Against
   these builds without the crate, `rustls-webpki`, `rustls-pki-types`, and
   `untrusted` enter.
 - No package in the graph of the build declares a `links` key, and no
@@ -1313,7 +1313,7 @@ to 0.11. `slh-dsa` 0.2.0 also takes it. `sha2` 0.10.9 stays in
 
 ### Authorized: the `rustls-pki-types` crate
 
-`rustls-pki-types` 1.15.1 is authorized for `crates/ostrya-sign` alone, as
+`rustls-pki-types` 1.16.0 is authorized for `crates/ostrya-sign` alone, as
 an optional dependency behind the feature `x509`. It supplies the types of
 the interface of `rustls-webpki`, which that crate does not re-export:
 `SignatureVerificationAlgorithm`, `AlgorithmIdentifier`, `TrustAnchor`,
@@ -1327,8 +1327,8 @@ resolved dependency graph.
   `std`.
 - The graph holds 7 packages under 7 distinct names, measured with
   `cargo tree -p rustls-pki-types -e normal,build`: `rustls-pki-types`
-  1.15.1, `zeroize` 1.9.0, `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106,
-  `quote` 1.0.46, `syn` 2.0.118, and `unicode-ident` 1.0.24. With
+  1.16.0, `zeroize` 1.9.2, `zeroize_derive` 1.5.0, `proc-macro2` 1.0.107,
+  `quote` 1.0.47, `syn` 2.0.119, and `unicode-ident` 1.0.27. With
   `--target all` and in the closure of `cargo metadata --format-version 1
   --all-features` it holds the same 7.
 - No package in the graph declares a `links` key, and no package name in it
@@ -1338,8 +1338,9 @@ resolved dependency graph.
   permissive licenses only", as the record of `rustls-webpki` states.
 - The crate states the minimum supported Rust version 1.60. The highest in
   the graph is 1.85, stated by `zeroize`.
-- The crate holds one `unsafe` block, a `transmute` in `server_name.rs`.
-  The path check does not use server names.
+- The crate holds two `unsafe` blocks in `server_name.rs`, a `transmute`
+  and a `str::from_utf8_unchecked`. The path check does not use server
+  names.
 - The crate was in the graph through `rustls`, so no package entered
   `Cargo.lock` with it. The one change to the lock file is the entry
   `rustls-pki-types` in the dependency list of `ostrya-sign`. The move of
@@ -1365,10 +1366,10 @@ resolved dependency graph.
   `cargo tree -p hmac@0.13.0 -e normal,build`, which reads the features the
   workspace resolves: `hmac` 0.13.0, `digest` 0.11.3, `block-buffer`
   0.12.1, `crypto-common` 0.2.2, `hybrid-array` 0.4.15, `typenum` 1.20.1,
-  `ctutils` 0.4.8, `cmov` 0.5.4, `subtle` 2.6.1, `zeroize` 1.9.0,
-  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.106, `quote` 1.0.46, `syn`
-  2.0.118, `unicode-ident` 1.0.24, `const-oid` 0.10.3, `getrandom` 0.4.3,
-  `rand_core` 0.10.1, `cfg-if` 1.0.4, and `libc` 0.2.186. Other crates of
+  `ctutils` 0.4.8, `cmov` 0.5.4, `subtle` 2.6.1, `zeroize` 1.9.2,
+  `zeroize_derive` 1.5.0, `proc-macro2` 1.0.107, `quote` 1.0.47, `syn`
+  2.0.119, `unicode-ident` 1.0.27, `const-oid` 0.10.3, `getrandom` 0.4.3,
+  `rand_core` 0.10.1, `cfg-if` 1.0.5, and `libc` 0.2.191. Other crates of
   the workspace turn on the features of `digest`, `crypto-common`, and
   `hybrid-array` that pull in `const-oid`, `zeroize`, `getrandom`,
   `rand_core`, and `subtle`. With `--target all` it holds 21, adding

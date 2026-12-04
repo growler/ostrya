@@ -411,6 +411,9 @@ struct SessionInner {
 }
 
 /// The transport of a session.
+// The stream variant is much larger than the HTTP variant. A session holds
+// one link, so a box saves no work, and the variant stays inline.
+#[allow(clippy::large_enum_variant)]
 enum Link {
     /// A pair of byte streams.
     Stream {

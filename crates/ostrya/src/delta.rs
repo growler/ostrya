@@ -2000,10 +2000,11 @@ where
 /// an [`Error::InvalidFormat`] that names a stream that needs more decoder
 /// memory than [`PART_XZ_MEM_LIMIT`]. Each other error is an [`Error::Io`].
 fn payload_error(err: io::Error) -> Error {
-    // liblzma reports the limit as an `Other` error carrying this text. An
-    // `OutOfMemory` error can come from a decoder that makes no progress, for
-    // example on a stream that ends early. It can also come from the read of
-    // the part source. In each case it stays an I/O error.
+    // liblzma reports the limit as an `Other` error carrying this text. A
+    // stream that ends early gives an `UnexpectedEof` error, or an
+    // `OutOfMemory` error before `liblzma` 0.4.9. An `OutOfMemory` error can
+    // also come from the read of the part source. In each case it stays an
+    // I/O error.
     if err.to_string() == "memory limit reached" {
         return op_error(&format!(
             "part payload needs more than {} MiB of xz decoder memory",
@@ -3574,14 +3575,18 @@ mod tests {
 
     /// An xz stream that ends early is an error of the stream, and not a
     /// memory-limit error, on the statistics path and on the apply path. The
-    /// xz decoder reports a stream that makes no progress as an I/O error of
-    /// kind `OutOfMemory`. So a fixture that fails an earlier check, such as
-    /// the part checksum, fails the test.
+    /// xz decoder reports a stream that ends early as an I/O error of kind
+    /// `UnexpectedEof`, or of kind `OutOfMemory` before `liblzma` 0.4.9. So a
+    /// fixture that fails an earlier check, such as the part checksum, fails
+    /// the test.
     #[test]
     fn a_truncated_xz_part_is_not_a_memory_limit_error() {
         fn assert_no_progress(err: &Error) {
             assert!(
-                matches!(err, Error::Io(e) if e.kind() == io::ErrorKind::OutOfMemory),
+                matches!(err, Error::Io(e) if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::OutOfMemory
+                )),
                 "{err:?}"
             );
             assert!(!err.to_string().contains("xz decoder memory"), "{err}");

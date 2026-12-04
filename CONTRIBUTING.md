@@ -233,7 +233,13 @@ and the tests that read them do not need the `ostree` tool.
   normalization or diff to them.
 - `generated/<name>/repo/` -- the `archive`, `bare`, `sizes`, `summary`, and
   `summary-collection` repositories. Each is a plain tree of `config`,
-  `objects`, and `refs`.
+  `objects`, and `refs`. The `archive` repository also holds
+  `tmp/cache/.placeholder`, because `ostree cat` and `ostree ls` in
+  `crates/ostrya/tests/read.rs` run on it in place and make `tmp/cache`.
+  Git does not keep the empty `refs/mirrors` and `refs/remotes`
+  directories. A test that runs an `ostree` command that lists refs (for
+  example `fsck`, `refs`, `summary -u`, or `prune`) on a copy of a fixture
+  repository creates them in the copy.
 - `generated/<name>.tar` -- the `bare-user`, `canon`, and `xattr`
   repositories. Each file keeps its metadata in a `user.ostreemeta` xattr,
   which git does not track. Thus these fixtures are tarballs that keep the

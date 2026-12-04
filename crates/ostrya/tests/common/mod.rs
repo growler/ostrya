@@ -68,6 +68,20 @@ pub fn fixture_repo(mode: &str) -> PathBuf {
     }
 }
 
+/// Creates the directories `refs/remotes` and `refs/mirrors` in the
+/// repository `repo`, if they do not exist.
+///
+/// Git keeps no empty directory, so a fixture repository holds
+/// `refs/heads` alone. The `ostree` command fails to list the refs of a
+/// repository with no `refs/remotes`. A test that runs an `ostree` command
+/// that lists refs (for example `fsck`, `refs`, `summary -u`, or `prune`)
+/// on a copy of a fixture repository calls this function on the copy.
+pub fn add_empty_ref_dirs(repo: &Path) {
+    for sub in ["refs/remotes", "refs/mirrors"] {
+        std::fs::create_dir_all(repo.join(sub)).unwrap();
+    }
+}
+
 /// Unpacks the fixture tarball `<fixture_root>/<name>.tar` with its `user.*`
 /// xattrs.
 ///

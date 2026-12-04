@@ -170,6 +170,7 @@ fn the_port_pulls_a_signed_archive_fixture_over_s3() {
     let root = scratch.path().join("root");
     let repo = root.join("bkt").join("repo");
     copy_tree(&common::fixture_repo("archive"), &repo);
+    common::add_empty_ref_dirs(&repo);
     let home = GpgHome::create(scratch.path().join("gnupg"), "S3 Pull <s3@example.com>");
     let out = Command::new("ostree")
         .arg("summary")

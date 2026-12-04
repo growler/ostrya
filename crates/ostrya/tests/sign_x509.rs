@@ -129,6 +129,7 @@ fn with_extra_chains(dict: Value, extra: Vec<Value>) -> Value {
 fn archive_copy(dir: &Path, config: &str) -> PathBuf {
     let root = dir.join("repo");
     copy_tree(&fixture_repo("archive"), &root);
+    common::add_empty_ref_dirs(&root);
     if !config.is_empty() {
         let mut text = std::fs::read_to_string(root.join("config")).unwrap();
         text.push('\n');

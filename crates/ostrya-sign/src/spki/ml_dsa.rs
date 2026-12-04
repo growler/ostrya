@@ -18,13 +18,16 @@ use std::cell::OnceCell;
 use der::asn1::{AnyRef, OctetStringRef};
 use der::zeroize::Zeroizing;
 use der::{Decode, Encode, Reader, SliceReader};
+use ml_dsa::common::array::Array;
 use ml_dsa::common::getrandom::SysRng;
+use ml_dsa::common::typenum::U64;
 use ml_dsa::pkcs8::EncodePublicKey;
 use ml_dsa::{
     ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Seed,
     Signature, SigningKey, VerifyingKey,
 };
 use pkcs8::PrivateKeyInfoRef;
+use sha2::digest::Update as _;
 use spki::SubjectPublicKeyInfoRef;
 
 use super::{Prehash, Refusal};
@@ -416,24 +419,56 @@ impl Public {
     /// Returns `true` if the key verifies the blob `blob` over the data of
     /// `prehash`, with an empty context. A blob whose length is not the
     /// signature length of the set is not tried. The key verifies the data,
-    /// so it does not compute the hash of `prehash`.
-    pub(super) fn verifies(&self, prehash: &Prehash<'_>, blob: &Blob<'_>) -> bool {
+    /// so it does not compute the hash of `prehash`. `mu` holds the mu of
+    /// this key over the data of `prehash`.
+    pub(super) fn verifies(&self, prehash: &Prehash<'_>, blob: &Blob<'_>, mu: &Mu) -> bool {
         if blob.bytes.len() != self.set().signature_len() {
             return false;
         }
         let data = prehash.data;
         match (self, blob.signature()) {
             (Public::MlDsa44(key), Some(Decoded::MlDsa44(signature))) => {
-                key.verify_with_context(data, &[], signature)
+                key.verify_mu(mu.get(key, data), signature)
             }
             (Public::MlDsa65(key), Some(Decoded::MlDsa65(signature))) => {
-                key.verify_with_context(data, &[], signature)
+                key.verify_mu(mu.get(key, data), signature)
             }
             (Public::MlDsa87(key), Some(Decoded::MlDsa87(signature))) => {
-                key.verify_with_context(data, &[], signature)
+                key.verify_mu(mu.get(key, data), signature)
             }
             _ => false,
         }
+    }
+}
+
+/// The mu of FIPS 204 of one ML-DSA key over the data of one verify call.
+///
+/// Mu is a hash of the public key, the empty context, and the data, so it is
+/// the same for each blob that the key verifies in the call. The first blob
+/// of the key that decodes computes mu over the data, and the key verifies
+/// each blob with this value. So a verify call reads the data one time for
+/// each ML-DSA key, and not one time for each blob. The caller keeps one
+/// `Mu` for each key of a call.
+#[derive(Default)]
+pub(super) struct Mu {
+    /// The mu of the key, after the first call to [`Mu::get`].
+    value: OnceCell<Array<u8, U64>>,
+}
+
+impl Mu {
+    /// Returns the mu of `key` over `data`, with an empty context. The first
+    /// call computes it.
+    fn get<P: MlDsaParams>(&self, key: &VerifyingKey<P>, data: &[u8]) -> &Array<u8, U64> {
+        self.value.get_or_init(|| {
+            key.compute_mu(
+                |shake| {
+                    shake.update(data);
+                    Ok(())
+                },
+                &[],
+            )
+            .expect("an empty context has at most 255 bytes")
+        })
     }
 }
 
@@ -1025,7 +1060,7 @@ mod tests {
                 let super::super::Public::MlDsa(key) = key else {
                     panic!("not an ML-DSA key");
                 };
-                assert!(!key.verifies(&Prehash::new(b"data"), &blob));
+                assert!(!key.verifies(&Prehash::new(b"data"), &blob, &Mu::default()));
             }
             assert!(blob.signature.get().is_none());
         }
@@ -1063,6 +1098,53 @@ mod tests {
     }
 
     #[test]
+    fn one_key_verifies_the_blobs_of_a_call_as_the_verify_of_the_crate() {
+        let data = b"data";
+        for set in SETS {
+            let signer = signer(set);
+            let other = SpkiSigner::from_secret_key(&seed_der(set, &[7; 32])).unwrap();
+            let first = block_on(signer.sign(data)).unwrap();
+            let mut changed = first.clone();
+            changed[0] ^= 1;
+            let blobs = [
+                block_on(other.sign(data)).unwrap(),
+                first,
+                changed,
+                block_on(signer.sign(b"other data")).unwrap(),
+                block_on(signer.sign(data)).unwrap(),
+            ];
+            let expected = [false, true, false, false, true];
+            let super::super::Public::MlDsa(public) = signer.key.public_key() else {
+                panic!("not an ML-DSA key");
+            };
+            // The verify of `ml-dsa` over the data, with an empty context.
+            let oracle = |blob: &[u8]| match &public {
+                Public::MlDsa44(key) => Signature::try_from(blob)
+                    .is_ok_and(|signature| key.verify_with_context(data, &[], &signature)),
+                Public::MlDsa65(key) => Signature::try_from(blob)
+                    .is_ok_and(|signature| key.verify_with_context(data, &[], &signature)),
+                Public::MlDsa87(key) => Signature::try_from(blob)
+                    .is_ok_and(|signature| key.verify_with_context(data, &[], &signature)),
+            };
+            for (blob, expected) in blobs.iter().zip(expected) {
+                assert_eq!(oracle(blob), expected, "{set:?}");
+            }
+            let all = verifier(&signer).verify(data, &blobs).unwrap();
+            let valid: Vec<bool> = all.signatures.iter().map(|info| info.valid).collect();
+            assert_eq!(valid, expected, "{set:?}");
+            // One mu serves each blob of the key.
+            let key = signer.key.public_key();
+            let prehash = Prehash::new(data);
+            let mu = Mu::default();
+            let parse = super::super::SignatureForms::parse;
+            for (blob, expected) in blobs.iter().zip(expected) {
+                assert_eq!(key.verifies(&prehash, &parse(blob), &mu), expected);
+            }
+            assert!(mu.value.get().is_some());
+        }
+    }
+
+    #[test]
     fn a_key_does_not_compute_the_prehash() {
         for set in SETS {
             let signer = signer(set);
@@ -1070,8 +1152,9 @@ mod tests {
             let prehash = Prehash::new(b"data");
             let signature = block_on(signer.sign(b"data")).unwrap();
             let parse = super::super::SignatureForms::parse;
-            assert!(key.verifies(&prehash, &parse(&signature)));
-            assert!(!key.verifies(&prehash, &parse(&[0x5a])));
+            let mu = Mu::default();
+            assert!(key.verifies(&prehash, &parse(&signature), &mu));
+            assert!(!key.verifies(&prehash, &parse(&[0x5a]), &mu));
             assert!(prehash.digest.get().is_none());
         }
     }

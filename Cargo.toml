@@ -46,20 +46,23 @@ ostrya-server = { path = "crates/ostrya-server", version = "0.19.0", default-fea
 opt-level = 3
 
 # `sha2` computes the SHA-256 checksum of each object, the fs-verity digest,
-# and the key derivation of an encrypted PKCS#8 key. The tests run each of
-# these, so a test build optimizes the crate.
+# the key derivation of an encrypted PKCS#8 key, and the hashes of the SHA2
+# sets of SLH-DSA. The tests run each of these, so a test build optimizes
+# the crate. Its code is not generic, so the override of `ostrya-sign` does
+# not reach it.
 [profile.dev.package.sha2]
 opt-level = 3
 
 # The spki engine names the parameter sets of SLH-DSA, so the generic code of
 # `slh-dsa` is compiled in this crate, and an override of `slh-dsa` changes
-# nothing. A test build with no optimization of this crate signs with an
-# SLH-DSA-SHAKE "s" set in 52 to 91 seconds, and loads such a key in 7 to 10
-# seconds. The `debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and
+# nothing. A test build of the workspace with no override of this crate and
+# of `keccak` signs with an SLH-DSA-SHAKE "s" set in 52 to 91 seconds, and
+# loads such a key in 7 to 10 seconds. The `debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and
 # `hybrid-array` are also compiled in this crate. They make each SLH-DSA
 # signature and verify take up to about twice as long, so the override turns
 # them off. `ostrya-sign` holds no `debug_assert!` of its own. With this
-# override and the next, a signature takes at most about 1.4 seconds.
+# override, the next, and the override of `sha2`, a signature takes at most
+# about 1.4 seconds.
 [profile.dev.package.ostrya-sign]
 opt-level = 3
 debug-assertions = false

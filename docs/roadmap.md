@@ -320,3 +320,13 @@ until each one is made.
 - `cargo clippy -p ostrya-cli --all-targets` with a feature set other than
   the default set fails in `crates/ostrya-cli/src/man.rs` on items with no
   use. CI does not run it.
+- Eight of the 12 SLH-DSA sets have no committed fixture that the `ostree`
+  command signs: SLH-DSA-SHA2-192s, SLH-DSA-SHA2-192f, SLH-DSA-SHA2-256s,
+  SLH-DSA-SHA2-256f, SLH-DSA-SHAKE-192s, SLH-DSA-SHAKE-192f,
+  SLH-DSA-SHAKE-256s, and SLH-DSA-SHAKE-256f. No test compares a signature
+  of these sets with the `ostree` command. Of these sets, a test verifies
+  an OpenSSL signature of SLH-DSA-SHAKE-256f alone: the SLH-DSA root of
+  `tests/fixtures/x509/` signs the SLH-DSA intermediate with it. The unit
+  tests sign and verify with each set, and compare the key encodings of
+  each set with the encodings that OpenSSL writes.
+  `tests/fixtures/spki/generate.sh` makes a fixture of each set.

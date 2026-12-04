@@ -717,8 +717,11 @@ test:
 - `OSTRYA_REQUIRE_OSTREE_SPKI` -- the spki engine of the `ostree` tool,
   which `ostree --version` shows as `openssl` and `sign-spki`. The spki
   cross-checks include the verify by the tool of a commit, a summary, and a
-  static delta that the port signs with a P-256, a P-384, an Ed25519, and an
-  RSA key.
+  static delta that the port signs with the key of each fixture in
+  `tests/fixtures/spki/`: P-256, P-384, Ed25519, RSA, ML-DSA-44, ML-DSA-65,
+  ML-DSA-87, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f, SLH-DSA-SHAKE-128s, and
+  SLH-DSA-SHAKE-128f. The ML-DSA and SLH-DSA cross-checks need a tool that
+  links OpenSSL 3.5 or later.
 - `OSTRYA_REQUIRE_GNUPG` -- `gpg` and `gpgv`, for each GPG test.
 - `OSTRYA_REQUIRE_MULTIGROUP` -- a second group of the process, for the
   ownership tests of `pull-local`. These tests are the only coverage of the

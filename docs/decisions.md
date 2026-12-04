@@ -17,7 +17,8 @@ that `std` links.
 These C libraries are excluded, with the Rust path that replaces each:
 
 - `openssl-sys` -- TLS through `rustls` with the `rustls-graviola` provider,
-  and ECDSA through `p256` and `p384`.
+  and the spki signatures through `p256`, `p384`, `rsa`, `ed25519-dalek`,
+  `ml-dsa`, and `slh-dsa`.
 - `libgpg-error` and `gpgme` -- GPG signing through the system `gpg` binary,
   and GPG verification through the `pgp` crate.
 - `libcurl` and `libsoup` -- HTTP through `hyper`.
@@ -2058,6 +2059,17 @@ blob decodes it one time for the verify call, and the other keys of the set
 verify with this decoded signature. `Signature::try_from` of the crate
 checks the length, the hint, and the norm of `z`.
 
+An ML-DSA verify hashes the public key, the context, and the data into the
+value mu of FIPS 204, and then checks the signature against mu. Mu does not
+depend on the signature, so the engine computes it one time for each key in
+a verify call, with `VerifyingKey::compute_mu` and the empty context, when
+the first blob of the key decodes. The key then checks each blob with
+`VerifyingKey::verify_mu`. In a release build on the development host, mu
+of ML-DSA-87 over 64 MiB takes about 156 ms, and the check of one blob
+against mu about 0.12 ms. So 64 blobs over a summary of 64 MiB take about
+0.16 s for one key, against about 10 s with a hash of the data for each
+blob.
+
 The engine reads the canonical DER of an ML-DSA public key with no decode of
 the key, where it compares keys alone: a revoked key, the key of an X.509
 anchor or intermediate, the leaf key of a chain file, and the key of a
@@ -2141,31 +2153,39 @@ part, for example SHA2-128f and SHAKE-128f, have the same signature length,
 and no SLH-DSA length is the length of a signature of another key type. A
 key tries a blob only when the length of the blob is the signature length
 of its set, so a key also tries each blob of the other set of its length.
-This verify fails, and takes at most about 3.3 ms in a release build.
+This verify fails. In a release build, it takes at most about 3.3 ms over
+data of a few bytes. It also hashes the data, so over 64 MiB it takes about
+158 ms with SLH-DSA-SHAKE-128f and about 39 ms with SLH-DSA-SHA2-128f.
 
 The "s" sets sign slowly. In a release build on the development host, a
 signature takes about 0.18 s with SLH-DSA-SHA2-128s, 0.34 to 0.36 s with
 SLH-DSA-SHA2-192s and SLH-DSA-SHA2-256s, and 0.8 to 1.4 s with the SHAKE "s"
-sets. An "f" set signs in 8 to 125 ms. A verify takes about 0.2 to 3.3
-ms. `ostrya-config(1)` states the signing time, and the receive endpoint
-refuses no key type.
+sets. An "f" set signs in 8 to 125 ms. A verify over data of a few bytes
+takes about 0.2 to 3.3 ms. `ostrya-config(1)` states the signing time, and
+the receive endpoint refuses no key type.
 
 `slh-dsa` builds each signature on the stack, and a signature of
 SLH-DSA-256f is 49856 bytes. One key load, one signature, and one verify use
 at most about 382 KiB of stack in a release build, for SLH-DSA-SHA2-256f and
 SLH-DSA-SHAKE-256f, and about 135 KiB for SLH-DSA-SHA2-128f. With no
 optimization they use up to about 1.13 MiB, and with the `profile.dev`
-override below about 438 KiB. The default stack of a thread of the Rust
+overrides below about 436 KiB. The default stack of a thread of the Rust
 standard library, of the test harness, and of a `tokio` worker is 2 MiB,
 so it holds each case. The engine does not box the signature, because the
 crate builds it on the stack.
 
 The functions of `slh-dsa` are generic over the set, so the compiler builds
 them in the crate that names the sets, `ostrya-sign`. A `profile.dev`
-override of `slh-dsa` changes nothing. With no override, a test build signs
-with a SHAKE "s" set in 52 to 91 seconds, and loads such a key in 7 to 10
-seconds. The root `Cargo.toml` sets `opt-level = 3` for `ostrya-sign` and
-for `keccak`, which computes the Keccak-f permutation of the SHAKE sets. The
+override of `slh-dsa` changes nothing. A test build of the workspace with
+no override of `ostrya-sign` and `keccak` signs with a SHAKE "s" set in 52
+to 91 seconds, and loads such a key in 7 to 10 seconds. A program that
+takes `ostrya-sign` and builds with no override signs with a small SLH-DSA
+set in up to about 2 minutes, and loads such a key in up to about 14
+seconds: it also compiles `sha2` with no optimization. The root
+`Cargo.toml` sets `opt-level = 3` for `ostrya-sign`, for `keccak`, which
+computes the Keccak-f permutation of the SHAKE sets, and for `sha2`, which
+computes the hashes of the SHA2 sets. The code of `keccak` and `sha2` is
+not generic, so the override of `ostrya-sign` does not reach it. The
 `debug_assert!` checks of `slh-dsa`, `sponge-cursor`, and `hybrid-array` are
 also compiled in `ostrya-sign`, and make each SLH-DSA signature and verify
 take up to about twice as long. So the root `Cargo.toml` also sets
@@ -2175,8 +2195,10 @@ SLH-DSA-SHAKE-192s in about 1.4 seconds, and with debug assertions in about
 2.6 seconds. A profile of the workspace does not reach a program that takes
 `ostrya-sign` as a dependency. Such a program can set
 `[profile.dev.package.ostrya-sign] opt-level = 3` and
-`debug-assertions = false`, and `[profile.dev.package.keccak]
-opt-level = 3`, in its own `Cargo.toml`.
+`debug-assertions = false`, and `[profile.dev.package.keccak]` and
+`[profile.dev.package.sha2]` `opt-level = 3`, in its own `Cargo.toml`.
+With the overrides of `ostrya-sign` and `keccak` alone, a signature with
+a SHA2 "s" set takes up to about 7 seconds.
 
 On 2026-12-03, OpenSSL 3.6.5 verified a signature of the engine for each of
 the 12 sets with `openssl pkeyutl -verify -rawin`, and the engine verified a
@@ -2469,6 +2491,28 @@ result clears a full memo. A clear can make a verify check a signature
 again. A verify that adds at most 4096 results meets at most one clear, so
 it costs at most two times these numbers, when no other verify of the
 verifier or of its clones runs at the same time.
+
+Each certificate signature check computes its memo key, also when the memo
+holds the result. A verify makes up to 4800 checks, and the signed data of
+a certificate has at most 64 KiB, so the memo keys of a verify hash up to
+about 300 MiB. On the development host, with the SHA extensions of x86-64,
+SHA-256 takes about 38 ms for each 64 MiB, so these hashes take about
+0.18 s. A CPU with no SHA extensions takes more time.
+
+The verify also tries each blob with the leaf key of each chain before the
+path check of the chain. This order keeps the detail and the CRLs of a
+chain that fails in the outcome, for each blob that its leaf key verifies.
+A payload holds at most 16 chains and 64 blobs, so a verify makes up to
+1024 leaf verifies over the signed data, and the memo does not reduce
+them. An Ed25519 key and an SLH-DSA key hash the whole data in each verify.
+In a release build on the development host, such a verify takes about
+1.6 ms for each MiB of data with Ed25519 (SHA-512), about 2.4 ms with
+SLH-DSA-SHAKE-128f, and about 0.6 ms with SLH-DSA-SHA2-128f. A summary has
+at most 64 MiB, so a payload with 16 chains of SLH-DSA-SHAKE-128f leaf keys
+and 64 blobs costs about 160 s for one summary check, and about 105 s with
+Ed25519 leaf keys. An ML-DSA leaf key computes mu one time for each verify
+call, so 16 chains of ML-DSA-87 leaf keys cost about 2.6 s for the same
+summary.
 
 The operation selects the check kind, and no config key selects it:
 

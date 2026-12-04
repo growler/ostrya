@@ -90,6 +90,13 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   and refuses a key whose stored root differs.
   `SignatureInfo::pubkey_algorithm` names the key types `slh-dsa-sha2-128s`
   to `slh-dsa-shake-256f`.
+- A program that takes `ostrya-sign` with the feature `spki` and builds
+  with no optimization signs with a small SLH-DSA set in up to about 2
+  minutes, and loads such a key in up to about 14 seconds. The rustdoc of
+  `SpkiSigner` names the `profile.dev` overrides of `ostrya-sign`,
+  `keccak`, and `sha2` that make such a signature take up to about 1.4
+  seconds. An SLH-DSA signature needs about 400 KiB of stack in a release
+  build.
 - `SpkiSigner::with_certificates` refuses an SLH-DSA key with the message
   `spki certificate: an SLH-DSA key takes no X.509 signer`.
 - The X.509 path check and the CRL check of the spki engine verify

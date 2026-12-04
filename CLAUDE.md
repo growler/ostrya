@@ -343,14 +343,15 @@ on the resolved dependency graph.
   compressed packet, so the verification path has no use for the feature.
 - The `asm` feature stays off. It pulls `sha1-asm` and turns on the assembly
   paths in `sha2`.
-- With `default-features = false` the graph holds 151 packages under 150
+- With `default-features = false` the graph holds 152 packages under 151
   distinct names, measured with `cargo tree -p pgp -e normal,build`, which
   reads the features the workspace resolves. 91 of these packages were new
   to `Cargo.lock` when the crate was authorized. One name appears at two
-  versions, `serdect` 0.2.0 and 0.3.0. With `--target all` it holds 156
-  packages under 154 distinct names, adding `fiat-crypto` 0.2.9,
-  `serde_derive` 1.0.229, `syn` 3.0.3, `wasi`
-  0.11.1+wasi-snapshot-preview1, and `zerocopy-derive` 0.8.56.
+  versions, `serdect` 0.2.0 and 0.3.0. `zerocopy-derive` 0.8.56 is in the
+  graph because `slh-dsa` turns on the feature `derive` of `zerocopy`.
+  With `--target all` it holds 156 packages under 154 distinct names,
+  adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.229, `syn` 3.0.3, and
+  `wasi` 0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
 - `pgp` takes the RustCrypto generation of `rsa` 0.9.10, `p256` and `p384`
@@ -454,8 +455,8 @@ term below is measured on the resolved dependency graph.
   `crypto-bigint` under `ostrya-sign` also takes it. `sign-spki` reaches
   `pkcs8` 0.11.0, `der` 0.8.3, `spki` 0.8.1, `const-oid` 0.10.3,
   `pem-rfc7468` 1.0.0, and `rand_core` 0.10.1 through `ostrya-sign`, `p256`,
-  `p384`, `rsa`, `ed25519`, and `ml-dsa`. `verify-gpg` reaches `pkcs8` 0.10.2 through
-  `pgp` alone.
+  `p384`, `rsa`, `ed25519`, `ml-dsa`, and `slh-dsa`. `verify-gpg` reaches
+  `pkcs8` 0.10.2 through `pgp` alone.
 - The graph holds 45 packages under 45 distinct names on the host target,
   measured with `cargo tree -p pkcs8@0.11.0 -e normal,build`, which reads
   the features the workspace resolves. With `--target all` it holds 46,
@@ -511,10 +512,11 @@ key type from the algorithm OID before it decodes the key.
 - The engine reads a key with `PrivateKeyInfoRef`. `pkcs8` 0.11.0 decodes
   a `publicKey` BIT STRING with unused bits, and the engine refuses such a
   key itself.
-- `p256`, `p384`, `rsa`, and `ed25519` also reach `pkcs8` 0.11.0, `der`
-  0.8.3, and `spki` 0.8.1 in `ostrya-sign`. `der` 0.7.10, `spki` 0.7.3, and
-  `pkcs8` 0.10.2 stay in `Cargo.lock` through `pgp`, so the entries of
-  `ostrya-sign` name `der 0.8.3`, `pkcs8 0.11.0`, and `spki 0.8.1`.
+- `p256`, `p384`, `rsa`, `ed25519`, `ml-dsa`, and `slh-dsa` also reach
+  `pkcs8` 0.11.0, `der` 0.8.3, and `spki` 0.8.1 in `ostrya-sign`. `der`
+  0.7.10, `spki` 0.7.3, and `pkcs8` 0.10.2 stay in `Cargo.lock` through
+  `pgp`, so the entries of `ostrya-sign` name `der 0.8.3`, `pkcs8 0.11.0`,
+  and `spki 0.8.1`.
 - No package entered `Cargo.lock` with the move to 0.11.0: the three
   versions were in the lock file through `ostrya-fetch`.
 
@@ -751,8 +753,9 @@ Each term below is measured on the resolved dependency graph.
   `ostrya-gvariant`. With `--target all` it holds 70, adding `fiat-crypto`
   0.3.0 and `r-efi` 6.0.0. Against a build of `ostrya-sign` with no
   feature, the build adds 38 packages. The feature `pkcs8` of
-  `ed25519-dalek` adds no package to the build: `p256`, `p384`, `rsa`, and
-  `ml-dsa` already reach `pkcs8`, `der`, `spki`, and `pem-rfc7468`.
+  `ed25519-dalek` adds no package to the build: `p256`, `p384`, `rsa`,
+  `ml-dsa`, and `slh-dsa` already reach `pkcs8`, `der`, `spki`, and
+  `pem-rfc7468`.
 - No package in the graph declares a `links` key, and no package name in it
   ends in `-sys`.
 - Eight packages carry a build script: `curve25519-dalek`, `getrandom`,
@@ -1129,8 +1132,8 @@ dependency graph.
   attribute of each RDN.
 - The crate turns on the features `alloc`, `derive`, `flagset`, and `oid`
   of `der` 0.8.3, the feature `alloc` of `spki` 0.8.1, and the feature
-  `db` of `const-oid` 0.10.3. `ml-dsa` under `ostrya-sign` also turns on
-  the feature `db` of `const-oid`.
+  `db` of `const-oid` 0.10.3. `ml-dsa` and `slh-dsa` under `ostrya-sign`
+  also turn on the feature `db` of `const-oid`.
 - The crate takes `der` 0.8, `spki` 0.8, and `const-oid` 0.10, the
   versions of the signing stack of `ostrya-sign`. `der` 0.7.10, `spki`
   0.7.3, and `const-oid` 0.9.6 stay in the graph through `pgp` alone.
@@ -1304,8 +1307,9 @@ algorithms of the path check. The feature `oid` supplies the
 need. `rsa` 0.10.0 also turns on the features `oid` and `zeroize`. The
 crate is in the graph through `rsa` 0.10.0, `p256` 0.14.0, `p384` 0.14.0,
 and `ed25519-dalek` 3.0.0, so no package entered `Cargo.lock` with the move
-to 0.11. `sha2` 0.10.9 stays in `Cargo.lock` through `pgp`, so the entry of
-`ostrya-sign` names `sha2 0.11.3`.
+to 0.11. `slh-dsa` 0.2.0 also takes it. `sha2` 0.10.9 stays in
+`Cargo.lock` through `pgp`, so the entry of `ostrya-sign` names
+`sha2 0.11.3`.
 
 ### Authorized: the `rustls-pki-types` crate
 
@@ -1385,10 +1389,10 @@ resolved dependency graph.
   requirement holds.
 - `hmac` sets `unsafe_code = "forbid"` in its manifest.
 - With the move to 0.13.0, `hmac` 0.13.0 enters `Cargo.lock`. `pbkdf2`
-  0.13.0, under `pkcs8` 0.11.0 of `crates/ostrya-fetch`, and `rsa` 0.10.0
-  and `rfc6979` 0.6.0, under `ostrya-sign`, also take it. `hmac` 0.12.1
-  stays in `Cargo.lock` through `hkdf` and through `rfc6979` 0.4.0 under
-  `pgp`. The entries of `ostrya-remote` name `hmac 0.13.0` and
+  0.13.0, under `pkcs8` 0.11.0 of `crates/ostrya-fetch`, and `rsa` 0.10.0,
+  `rfc6979` 0.6.0, and `slh-dsa` 0.2.0, under `ostrya-sign`, also take it.
+  `hmac` 0.12.1 stays in `Cargo.lock` through `hkdf` and through `rfc6979`
+  0.4.0 under `pgp`. The entries of `ostrya-remote` name `hmac 0.13.0` and
   `sha2 0.11.3`.
 - The signer is in the binary of `ostrya-cli`, which turns on the feature
   `s3` in its default set. The cost of `hmac` alone is not measured.

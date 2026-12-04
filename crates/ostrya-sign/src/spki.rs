@@ -151,10 +151,12 @@ const EXPLICIT_PARAMETERS: &str = "the EC key has explicit curve parameters";
 /// the Rust standard library, 2 MiB, holds it. `slh-dsa` compiles its code
 /// for each set in the crate that names the set, which is this crate. A
 /// program that takes this crate and builds with no optimization signs with
-/// a small SLH-DSA set in up to about 1.5 minutes. It can set
-/// `[profile.dev.package.ostrya-sign] opt-level = 3` and
-/// `debug-assertions = false`, and `[profile.dev.package.keccak]
-/// opt-level = 3`, in its `Cargo.toml`.
+/// a small SLH-DSA set in up to about 2 minutes, and loads such a key in up
+/// to about 14 seconds. It can set `[profile.dev.package.ostrya-sign]
+/// opt-level = 3` and `debug-assertions = false`, and
+/// `[profile.dev.package.keccak]` and `[profile.dev.package.sha2]`
+/// `opt-level = 3`, in its `Cargo.toml`. With these overrides, such a
+/// signature takes up to about 1.4 seconds on an x86-64 host.
 ///
 /// A P-256, a P-384, or an Ed25519 signature never returns an error. An RSA
 /// signature returns [`Error::Signature`] if the check of the private-key
@@ -506,11 +508,16 @@ impl Signer for SpkiSigner {
 /// equation `[S]B = R + [k]A` with no cofactor, which RFC 8032 permits, and
 /// it refuses an `S` that is not below the group order. An ML-DSA key and
 /// an SLH-DSA key verify a signature of the data itself, with an empty
-/// context. Each Ed25519 key, each ML-DSA key, and each SLH-DSA key hashes
-/// the whole data one time for each blob that it tries, so the verify time
-/// grows with the length of the data, the number of these keys, and the
-/// number of blobs of their signature lengths. An SLH-DSA verify takes
-/// about 0.2 to 3.3 ms in a release build on an x86-64 host, by the set.
+/// context. Each Ed25519 key and each SLH-DSA key hashes the whole data one
+/// time for each blob that it tries. Each ML-DSA key hashes the whole data
+/// one time for each call, when the first blob that it tries decodes, and
+/// checks each blob against this hash. So the verify time grows with the
+/// length of the data, the number of these keys, and the number of blobs of
+/// their signature lengths. Over data of a few bytes, an SLH-DSA verify
+/// takes about 0.2 to 3.3 ms in a release build on an x86-64 host, by the
+/// set. An SLH-DSA verify needs about 180 KiB of stack in a release build.
+/// The default stack of a thread of the Rust standard library, 2 MiB, holds
+/// it.
 ///
 /// # Examples
 ///
@@ -759,14 +766,16 @@ impl SpkiVerifier {
     fn verify_blobs<B: AsRef<[u8]>>(&self, data: &[u8], signatures: &[B]) -> VerifyOutcome {
         let mut outcome = VerifyOutcome::default();
         let prehash = Prehash::new(data);
+        let mus: Vec<ml_dsa::Mu> = self.trusted.iter().map(|_| ml_dsa::Mu::default()).collect();
         for blob in signatures {
             let forms = SignatureForms::parse(blob.as_ref());
             let info = match self
                 .trusted
                 .iter()
-                .find(|t| t.key.verifies(&prehash, &forms))
+                .zip(&mus)
+                .find(|(t, mu)| t.key.verifies(&prehash, &forms, mu))
             {
-                Some(trusted) => SignatureInfo {
+                Some((trusted, _)) => SignatureInfo {
                     valid: true,
                     fingerprint: Some(trusted.fingerprint.clone()),
                     pubkey_algorithm: Some(trusted.key.algorithm().into()),
@@ -1151,8 +1160,11 @@ impl Public {
     }
 
     /// Returns `true` if this key verifies the signature in `forms` of the
-    /// data of `prehash`. The key tries only the form of its key type.
-    fn verifies(&self, prehash: &Prehash<'_>, forms: &SignatureForms<'_>) -> bool {
+    /// data of `prehash`. The key tries only the form of its key type. An
+    /// ML-DSA key keeps its mu over the data of `prehash` in `mu`, so each
+    /// key of a verify call takes its own `mu`. The other key types do not
+    /// use it.
+    fn verifies(&self, prehash: &Prehash<'_>, forms: &SignatureForms<'_>, mu: &ml_dsa::Mu) -> bool {
         match self {
             Public::P256(key) => forms
                 .p256
@@ -1161,7 +1173,7 @@ impl Public {
             Public::P384(key) => p384::verifies(key, prehash, forms.p384.as_ref()),
             Public::Ed25519(key) => ed25519::verifies(key, prehash, forms.ed25519.as_ref()),
             Public::Rsa(key) => rsa::verifies(key, prehash, forms.blob),
-            Public::MlDsa(key) => key.verifies(prehash, &forms.ml_dsa),
+            Public::MlDsa(key) => key.verifies(prehash, &forms.ml_dsa, mu),
             Public::SlhDsa(key) => key.verifies(prehash, forms.blob),
         }
     }
@@ -2619,10 +2631,11 @@ mod tests {
         let signer = signer(7);
         let key = Public::P256(verifying_key(&signer));
         let prehash = Prehash::new(b"data");
-        assert!(!key.verifies(&prehash, &SignatureForms::parse(&[0x5a])));
+        let mu = ml_dsa::Mu::default();
+        assert!(!key.verifies(&prehash, &SignatureForms::parse(&[0x5a]), &mu));
         assert!(prehash.digest.get().is_none());
         let der = block_on(signer.sign(b"data")).unwrap();
-        assert!(key.verifies(&prehash, &SignatureForms::parse(&der)));
+        assert!(key.verifies(&prehash, &SignatureForms::parse(&der), &mu));
         assert_eq!(
             prehash.digest.get().map(Checksum::to_hex),
             Some(Checksum::sha256(b"data").to_hex())
@@ -2642,7 +2655,11 @@ mod tests {
             for blob in [&valid, &other] {
                 let signature = Signature::from_der(blob).unwrap();
                 assert_eq!(
-                    key.verifies(&Prehash::new(data), &SignatureForms::parse(blob)),
+                    key.verifies(
+                        &Prehash::new(data),
+                        &SignatureForms::parse(blob),
+                        &ml_dsa::Mu::default()
+                    ),
                     verifying.verify(data, &signature).is_ok(),
                     "{data:?}"
                 );

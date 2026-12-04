@@ -893,8 +893,9 @@ mod tests {
         let prehash = Prehash::new(b"data");
         let signature = block_on(signer.sign(b"data")).unwrap();
         let parse = super::super::SignatureForms::parse;
-        assert!(key.verifies(&prehash, &parse(&signature)));
-        assert!(!key.verifies(&prehash, &parse(&[0x5a])));
+        let mu = super::super::ml_dsa::Mu::default();
+        assert!(key.verifies(&prehash, &parse(&signature), &mu));
+        assert!(!key.verifies(&prehash, &parse(&[0x5a]), &mu));
         assert!(prehash.digest.get().is_none());
     }
 

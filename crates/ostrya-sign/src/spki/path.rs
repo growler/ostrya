@@ -892,16 +892,28 @@ impl PathCheck {
         let mut verdicts: Vec<Option<std::result::Result<Pass, Failure>>> =
             vec![None; chains.len()];
         let prehash = Prehash::new(data);
+        // The mu of each ML-DSA key: of each raw key, and of each leaf key at
+        // the index of the first chain with that key.
+        let trusted_mus: Vec<super::ml_dsa::Mu> = verifier
+            .trusted
+            .iter()
+            .map(|_| super::ml_dsa::Mu::default())
+            .collect();
+        let leaf_mus: Vec<super::ml_dsa::Mu> = chains
+            .iter()
+            .map(|_| super::ml_dsa::Mu::default())
+            .collect();
         let mut outcome = VerifyOutcome::default();
         // The CRLs of the sources, read when a chain check first needs them.
         let mut known: Option<Known> = None;
         let mut kept: Vec<Kept> = Vec::new();
         for blob in blobs {
             let forms = SignatureForms::parse(blob);
-            let info = if let Some(trusted) = verifier
+            let info = if let Some((trusted, _)) = verifier
                 .trusted
                 .iter()
-                .find(|t| t.key.verifies(&prehash, &forms))
+                .zip(&trusted_mus)
+                .find(|(t, mu)| t.key.verifies(&prehash, &forms, mu))
             {
                 SignatureInfo {
                     valid: true,
@@ -926,9 +938,9 @@ impl PathCheck {
                     let Some(leaf) = &read.leaf else {
                         continue;
                     };
-                    if !*verifies[read.first]
-                        .get_or_insert_with(|| leaf.key.verifies(&prehash, &forms))
-                    {
+                    if !*verifies[read.first].get_or_insert_with(|| {
+                        leaf.key.verifies(&prehash, &forms, &leaf_mus[read.first])
+                    }) {
                         continue;
                     }
                     if verdicts[index].is_none() {
@@ -2341,6 +2353,8 @@ mod tests {
     const ROOT: &str = "CN=test root";
     const INT: &str = "CN=test intermediate";
     const LEAF: &str = "CN=test leaf";
+    /// The subject of a second intermediate under the root of [`Pki`].
+    const INT2: &str = "CN=second intermediate";
 
     impl Pki {
         fn new() -> Pki {
@@ -4415,6 +4429,92 @@ mod tests {
                 refused.starts_with(&format!("x509 CRL 1: {reason}")),
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn the_outcome_of_good_revoked_untrusted_and_idle_chains_keeps_its_order() {
+        let pki = Pki::new();
+        let good_key = p256_key(6);
+        let lone_key = p256_key(7);
+        let made_key = p256_key(9);
+        let made_ca_key = p256_key(10);
+        let idle_key = p256_key(11);
+        let int2_key = p256_key(12);
+        let made = Cert::leaf("CN=made leaf", &made_key, "CN=made ca", &made_ca_key);
+        let idle = Cert {
+            serial: 6,
+            ..Cert::leaf("CN=idle leaf", &idle_key, INT, &pki.int_key)
+        };
+        let int2 = Cert::ca(INT2, &int2_key, ROOT, &pki.root_key);
+        let good = Cert {
+            serial: 5,
+            ..Cert::leaf("CN=good leaf", &good_key, INT2, &int2_key)
+        };
+        // The chains in order: untrusted, idle (its key signs no blob),
+        // revoked, and good.
+        let chains = vec![
+            vec![made.der()],
+            vec![idle.der(), pki.int().der()],
+            vec![pki.leaf().der(), pki.int().der()],
+            vec![good.der(), int2.der()],
+        ];
+        // For each intermediate, the context dict and the payload hold two
+        // CRLs with the cRLNumber 1, and the CRL of the context is used.
+        let revoking = TestCrl::new(INT, &pki.int_key).revoking(2).der();
+        let clean = TestCrl::new(INT, &pki.int_key).der();
+        let int2_context = TestCrl::new(INT2, &int2_key).revoking(0x7e).der();
+        let int2_payload = TestCrl::new(INT2, &int2_key).der();
+        let (unused, reason) = unused_crls(&pki).remove(0);
+        let mut dict = Value::Array(Vec::new());
+        // The blobs in order: a key with no chain, the good leaf, the
+        // untrusted leaf, and the revoked leaf.
+        for key in [&lone_key, &good_key, &made_key, &pki.leaf_key] {
+            let signature = block_on(key.sign(DATA)).unwrap();
+            append_signature(&mut dict, SPKI_METADATA_KEY, signature).unwrap();
+        }
+        append_x509(
+            &mut dict,
+            &X509Attachments::new(chains, vec![clean, unused, int2_payload]).unwrap(),
+        )
+        .unwrap();
+        let context = crl_dict(vec![revoking.clone(), int2_context.clone()]);
+        let differ = |issuer: &str| {
+            format!(
+                "x509 CRLs of \"{issuer}\" with cRLNumber 1 differ; the CRL of context dict \
+                 1 is used"
+            )
+        };
+        for check in CHECKS {
+            let verifier = crl_verifier(&pki, check, &[], X509Revocation::BestEffort);
+            let outcome = outcome(&verifier, &dict, &[&context]);
+            assert!(outcome.valid);
+            let [lone, good, made, revoked] = &outcome.signatures[..] else {
+                panic!("{outcome:?}");
+            };
+            assert!(!lone.valid && lone.key_missing && !lone.revoked, "{lone:?}");
+            assert_eq!(lone.detail, None);
+            assert!(good.valid && good.detail.is_none(), "{good:?}");
+            assert_eq!(
+                good.fingerprint,
+                Some(Checksum::sha256(&good_key.public_key_der()).to_hex())
+            );
+            assert!(!made.valid && made.key_missing && !made.revoked, "{made:?}");
+            assert_eq!(
+                made.detail.as_deref(),
+                Some(
+                    "certificate \"CN=made leaf\" has no valid path to a trusted anchor: \
+                     UnknownIssuer"
+                ),
+            );
+            assert_revoked(revoked, LEAF_REVOKED);
+            // The good chain is checked first, for the second blob, and the
+            // revoked chain for the fourth blob.
+            assert_eq!(ders(&outcome), [int2_context.clone(), revoking.clone()]);
+            assert_eq!(outcome.warnings.len(), 3, "{:?}", outcome.warnings);
+            let unused = format!("x509 CRL 2 of the payload is not used: {reason}");
+            assert!(outcome.warnings[0].starts_with(&unused), "{outcome:?}");
+            assert_eq!(outcome.warnings[1..], [differ(INT2), differ(INT)]);
         }
     }
 

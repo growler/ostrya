@@ -1192,11 +1192,13 @@ mod tests {
         }
 
         fn create(&self) -> Repo {
-            ostrya_rt::block_on(Repo::create(
+            let repo = ostrya_rt::block_on(Repo::create(
                 &self.path(),
                 CreateOptions::new(RepoMode::BareUser),
             ))
-            .unwrap()
+            .unwrap();
+            test_syncs::forget(&self.path());
+            repo
         }
 
         /// Creates the repository with `line` added to the `[core]` group.
@@ -1262,6 +1264,22 @@ mod tests {
             assert!(!guard.held.fsync);
             guard.finish().await.unwrap();
         });
+    }
+
+    /// The sync records of a deleted directory are not counted for a new
+    /// repository whose root gets the same device and inode.
+    #[test]
+    fn a_new_repository_counts_no_sync_of_a_deleted_directory() {
+        let scratch = Scratch::new("stale-syncs");
+        let root = scratch.path();
+        std::fs::create_dir(&root).unwrap();
+        // The record has the key of `root`, as the record of a deleted
+        // directory has when the file system gives its inode to `root`.
+        let dir = std::fs::File::open(&root).unwrap();
+        test_syncs::record(std::os::fd::AsFd::as_fd(&dir));
+        drop(dir);
+        drop(scratch.create());
+        assert_eq!(test_syncs::unlocked(&root), 0);
     }
 
     #[test]

@@ -443,8 +443,8 @@ pub(crate) fn list_uploads(body: &[u8]) -> Result<Doc<UploadsPage>, String> {
 ///
 /// The root is `InitiateMultipartUploadResult`, the root of the AWS API
 /// reference, or `InitiateMultipartUpload`, which `rclone serve s3` 1.75.1
-/// writes. An `UploadId` that is absent, empty, or white space alone is
-/// refused.
+/// and 1.76.0 write. An `UploadId` that is absent, empty, or white space
+/// alone is refused.
 pub(crate) fn initiate(body: &[u8]) -> Result<Doc<String>, String> {
     let mut id: Option<String> = None;
     let outcome = read(

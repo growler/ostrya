@@ -3484,7 +3484,8 @@ rejected. For a large object, the server starts to send the body, and the
 drop of the stream closes the connection. So many checks open many
 connections, and each one uses bandwidth. `rclone serve s3` 1.75.1 answers
 a check with 200, `Content-Range: bytes 0-0/<size>`, and one byte.
-SeaweedFS 4.36 answers it with 206 and one byte.
+`rclone serve s3` 1.76.0 and SeaweedFS 4.36 answer it with 206 and one
+byte.
 
 A conditional `PUT` (`If-None-Match: *`) gives `PutIfAbsent::Created` only
 when a request of the call got a 2xx. A request whose outcome is not known,
@@ -3499,7 +3500,8 @@ own request from bytes that the key held before the call. `Refused` also
 states that the server answered 412, so the server honors the header,
 and a writer lock that probes the header does not read a 412 after a 503
 `SlowDown` as an unknown outcome. `rclone serve s3` 1.75.1 does not honor `If-None-Match: *`: a second
-conditional `PUT` writes over the object.
+conditional `PUT` writes over the object. `rclone serve s3` 1.76.0 honors
+it, and gives 412.
 
 The compare reads the object as a stream in chunks of 64 KiB, and holds no
 copy of the object. A response that declares a length other than the
@@ -3518,6 +3520,7 @@ answer a delete of this call. The client then checks the key with
 `Bucket::exists`, which asks for the first byte of the object alone: an
 absent key gives `Deleted`, and an object gives `NotMatched`. `rclone serve s3` 1.75.1 does
 not honor `If-Match`, and deletes the object whatever its `ETag` is.
+`rclone serve s3` 1.76.0 honors it, and answers 204 for an absent key.
 
 Each page of a list must move forward, or the list fails. Each key and
 common prefix of a page of `ListObjectsV2` comes after each one of the
@@ -3547,8 +3550,9 @@ The request path of a key encodes each byte outside `A-Z a-z 0-9 - . _ ~ /`
 as `%XX`, which is the canonical URI of SigV4. So a `+` of a delta key goes
 as `%2B`, and the signature does not depend on how a server reads a raw `+`
 of a path. A listing asks for the encoding type `url`, and the client
-decodes `%XX` and reads a `+` as a space, as S3 and `rclone serve s3` write
-a space in that encoding.
+decodes `%XX` and reads a `+` as a space, as S3 and `rclone serve s3`
+1.75.1 write a space in that encoding. `rclone serve s3` 1.76.0 writes a
+space as `%20`.
 
 The deletion of a key is one `DELETE` for each key. `DeleteObjects`
 (`POST ?delete`) was rejected: AWS requires a `Content-MD5` or a checksum
@@ -3578,7 +3582,7 @@ A part size over 5 GiB, the S3 limit of a part, gives
 10,000 parts aborts the upload and gives `Error::LimitExceeded`.
 
 `put_stream` refuses a part size below 5 MiB or above 5 GiB. No test hook
-gives smaller parts. `rclone serve s3` 1.75.1 does not enforce the 5 MiB
+gives smaller parts. `rclone serve s3` 1.76.0 does not enforce the 5 MiB
 minimum, but SeaweedFS 4.36 refuses a small part at the completion with
 400 `EntityTooSmall`. The multipart tests use parts of 5 MiB.
 
@@ -3612,7 +3616,8 @@ or a load balancer can give a 408, 429, or 5xx after the server completed
 the upload. A later request can then get a 404 with the code
 `NoSuchUpload`, because the earlier request completed the upload:
 `rclone serve s3` 1.75.1 gives this answer to a second completion, and
-SeaweedFS 4.36 gives 200 with the same `ETag`. After such a 404, the
+`rclone serve s3` 1.76.0 and SeaweedFS 4.36 give 200 with the same
+`ETag`. After such a 404, the
 client reads the key, and accepts the object if the declared
 `Content-Length` equals the number of bytes of the parts. It reads no byte
 of the object. A compare of the bytes was rejected, because it reads the
@@ -3637,18 +3642,18 @@ abort.
 `Bucket::abort_upload` takes a 404 `NoSuchUpload` as success: after a
 refused completion, `rclone serve s3` 1.75.1 removes the upload and gives
 404 `NoSuchUpload` to each later request of it, but `ListMultipartUploads`
-still gives the upload. SeaweedFS 4.36 keeps the upload after a refused
-completion.
+still gives the upload. `rclone serve s3` 1.76.0 and SeaweedFS 4.36 keep
+the upload after a refused completion.
 
 `Bucket::abort_upload` refuses an empty upload id with
-`Error::InvalidInput`, and sends no request. `rclone serve s3` 1.75.1 reads
+`Error::InvalidInput`, and sends no request. `rclone serve s3` 1.76.0 reads
 `DELETE KEY?uploadId=` with an empty value as a `DeleteObject`: it gave 204
 and removed the object.
 
 The answer that starts an upload has the root
 `InitiateMultipartUploadResult` in the AWS API reference and on SeaweedFS
 4.36, and `InitiateMultipartUpload` with no namespace on `rclone serve s3`
-1.75.1. The reader takes both roots, and refuses an absent or empty
+1.75.1 and 1.76.0. The reader takes both roots, and refuses an absent or empty
 `UploadId`. An `ETag` of the completion result that is empty or white space
 alone reads as absent, so the `ETag` header of the answer applies.
 
@@ -3658,9 +3663,11 @@ servers take an `ETag` with quotes, with no quotes, and with `&quot;`.
 
 The `ETag` that `put_stream` returns is not compared with the `ETag` of a
 later read. For an object of several parts, the completion gives
-`"<MD5 of the MD5 values of the parts>-N"` on both servers. A later read
-on `rclone serve s3` 1.75.1 gives the MD5 of the whole object, and
-SeaweedFS 4.36 keeps the value with `-N`.
+`"<MD5 of the MD5 values of the parts>-N"` on `rclone serve s3` 1.75.1 and
+on SeaweedFS 4.36. A later read on `rclone serve s3` 1.75.1 gives the MD5
+of the whole object, and SeaweedFS 4.36 keeps the value with `-N`. On
+`rclone serve s3` 1.76.0, the completion and a later read give the MD5 of
+the whole object.
 
 The bucket client hashes a body of more than 1 MiB once, on the blocking
 pool of the runtime, before the first request of the body. The rule applies
@@ -3905,12 +3912,14 @@ server honors the header. A server that writes the second request gives no
 exclusion, and the writer fails with `Error::BucketNoExclusion` before a
 request to the lock key, so a lock that the key holds does not change. The
 library has no option that lets a writer run on such a server.
-`rclone serve s3` 1.75.1 ignores the header, so no writer runs on it. The
-tests of a writer run on SeaweedFS 4.36, which honors the header, and on a
-stand-in server in the test process, and the tests on `rclone serve s3`
-check the refusal. An option that lets a writer run with no exclusion was
-rejected, and so was a test proxy in front of `rclone serve s3` that gives
-the headers their meaning.
+`rclone serve s3` 1.75.1 ignores the header, so no writer runs on it.
+`rclone serve s3` 1.76.0 and SeaweedFS 4.36 honor the header. The tests of
+a writer run on `rclone serve s3` 1.76.0, on SeaweedFS 4.36, and on a
+stand-in server in the test process. The tests of the refusal run on the
+stand-in server, with a setting that makes it ignore the header. An option
+that lets a writer run with no exclusion was rejected, and so was a test
+proxy in front of `rclone serve s3` 1.75.1 that gives the headers their
+meaning.
 
 A second probe request with an unknown outcome, whose read finds the probe
 body, fails the take before a request to the lock key, and the operator
@@ -4793,9 +4802,8 @@ a 403 for `config` stops the pull ("The absent-file rule of a pull").
 
 The tests that check a bucket repository with the `ostree` command run
 `ostree fsck` on a dump of the bucket, which the S3 client of the port
-writes to a directory. SeaweedFS keeps no tree of files of a bucket on disk,
-and no writer of the port runs on `rclone serve s3`, which honors no
-conditional write. The `ostree` command pulls from the S3 port of SeaweedFS
+writes to a directory. SeaweedFS and the stand-in server keep no tree of
+files of a bucket on disk. The `ostree` command pulls from the S3 port of SeaweedFS
 with the identity `anonymous` and the action `Read`. The read-only port of
 the filer was not taken, because the S3 port serves the same reads. Under
 this identity, the S3 port answers an unsigned `GET` of an absent key with

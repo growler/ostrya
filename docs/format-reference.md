@@ -9040,8 +9040,8 @@ multipart uploads covers the whole bucket, and the bucket client keeps an
 upload only when its key is a key of a bucket repository.
 
 In a listing with the encoding type `url`, each `%XX` is the byte that it
-names and each `+` is a space. `rclone serve s3` 1.75.1 writes the key
-`a+b` as `a%2Bb`, the key `sp ace` as `sp+ace`, and the key `ü` as `%C3%BC`.
+names and each `+` is a space. `rclone serve s3` 1.76.0 writes the key
+`a+b` as `a%2Bb`, the key `sp ace` as `sp%20ace`, and the key `ü` as `%C3%BC`.
 
 The bucket client follows the pages of a list with `continuation-token`,
 and the pages of the list of the multipart uploads with `key-marker` and
@@ -9142,15 +9142,16 @@ quotes, and with `&`, `<`, and `>` escaped. The request has no
 `Content-Type`.
 
 The answer that starts an upload has the root
-`InitiateMultipartUploadResult`. `rclone serve s3` 1.75.1 writes the root
-`InitiateMultipartUpload` with no namespace, and the bucket client reads
-both. The answer that completes an upload has the root
+`InitiateMultipartUploadResult`. `rclone serve s3` 1.75.1 and 1.76.0 write
+the root `InitiateMultipartUpload` with no namespace, and the bucket client
+reads both. The answer that completes an upload has the root
 `CompleteMultipartUploadResult`, or the root `Error` after the head of a
 200. The `ETag` of the result is `"<MD5 of the MD5 values of the parts>-N"`,
 with `N` the number of parts, on `rclone serve s3` 1.75.1 and on
-SeaweedFS 4.36. A later read of the key on `rclone serve s3` 1.75.1 gives
-the MD5 of the whole object, and SeaweedFS 4.36 gives the value of the
-result.
+SeaweedFS 4.36. On `rclone serve s3` 1.76.0, the `ETag` of the result is
+the MD5 of the whole object. A later read of the key on `rclone serve s3`
+1.75.1 and 1.76.0 gives the MD5 of the whole object, and SeaweedFS 4.36
+gives the value of the result.
 
 A push to a bucket repository takes the part size of the size of each
 object: the size of the stored file, or for a `.filez` that the push builds
@@ -9263,14 +9264,20 @@ Observed behavior of the servers:
   on `DELETE`: a wrong `ETag` gives 204 and deletes the object, and an
   absent key gives 204. So the probe refuses each writer on this server
   before a request to the lock key.
+- `rclone serve s3` 1.76.0 honors both headers. A conditional `PUT` to a
+  key that holds an object gives 412 `PreconditionFailed`, and the object
+  stays. A `DELETE` with a wrong `ETag` gives 412, and the object stays. A
+  `DELETE` with the `ETag` of a `GET`, with its quotes or without them,
+  gives 204. A `DELETE` with `If-Match` on an absent key gives 204, also
+  with `If-Match: *`.
 - SeaweedFS 4.36 honors both headers. A conditional `PUT` to a key that
   holds an object gives 412 `PreconditionFailed`, and the object stays. A
   `DELETE` with a wrong `ETag` gives 412, and the object stays. A `DELETE`
   with the `ETag` of a `GET`, with its quotes or without them, gives 204.
   A `DELETE` with `If-Match` on an absent key gives 412, also with
   `If-Match: *`.
-- On both servers, a `PUT` gives a quoted `ETag`, and a later `GET` of the
-  same bytes gives the same value.
+- On each of these servers, a `PUT` gives a quoted `ETag`, and a later
+  `GET` of the same bytes gives the same value.
 
 ### Init of a bucket repository
 

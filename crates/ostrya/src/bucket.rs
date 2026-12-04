@@ -63,7 +63,8 @@
 //!   The writer then fails with
 //!   [`Error::BucketNoExclusion`](crate::Error::BucketNoExclusion), and it
 //!   wrote no lock. `rclone serve s3` 1.75.1 is such a server, and
-//!   SeaweedFS 4.36 honors the header. No writer deletes the probe key.
+//!   `rclone serve s3` 1.76.0 and SeaweedFS 4.36 honor the header. No
+//!   writer deletes the probe key.
 //! - The take writes the lock with `If-None-Match: *`. If the key holds a
 //!   lock, the take fails with
 //!   [`Error::BucketLocked`](crate::Error::BucketLocked), which names the
@@ -92,8 +93,8 @@
 //! - A server that does not honor `If-Match` deletes the lock whatever its
 //!   `ETag` is. A writer that breaks the lock and takes its own between the
 //!   read and the delete of a release or of a break then loses its lock.
-//!   `rclone serve s3` 1.75.1 is such a server, and SeaweedFS 4.36 honors
-//!   the header.
+//!   `rclone serve s3` 1.75.1 is such a server, and `rclone serve s3` 1.76.0
+//!   and SeaweedFS 4.36 honor the header.
 //!
 //! # The listing
 //!

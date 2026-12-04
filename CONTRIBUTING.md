@@ -117,8 +117,8 @@ them run against the stand-in S3 server, which can refuse or delay the
 requests of one method to a key and change its objects before a request,
 so the tests cover each failure state of a push. The tests of a push and a pull, of a
 multipart upload, and of a wrong secret key run against `weed mini` of
-SeaweedFS. `rclone serve s3` ignores `If-None-Match`, so the tests against
-it check that the init and the push are refused. Other tests pull a pushed
+SeaweedFS. The tests of an init and of a push and a pull also run against
+`rclone serve s3`. Other tests pull a pushed
 bucket with the `ostree` command over HTTP with no signature: from the
 stand-in, which answers 403 for the keys of a test, and from the S3 port of
 `weed mini`, which the harness starts with the identity `anonymous` and the
@@ -752,9 +752,11 @@ test:
   and through the `ostrya` command (see "Tests").
 
 The CI test job sets `OSTRYA_REQUIRE_GNUPG`, `OSTRYA_REQUIRE_MULTIGROUP`,
-`OSTRYA_REQUIRE_S3`, and `OSTRYA_REQUIRE_USERNS`. It installs `rclone` from
-the release archive of the rclone project, because the `rclone` package of
-the runner has no `serve s3`.
+`OSTRYA_REQUIRE_S3`, and `OSTRYA_REQUIRE_USERNS`. It installs `rclone`
+1.76.0 from the release archive of the rclone project, because the `rclone`
+package of the runner has no `serve s3`. The tests of a writer on `rclone
+serve s3` need a version that honors `If-None-Match` and `If-Match`, and
+rclone 1.75.1 honors neither.
 
 ### GPG verification against `gpgv`
 

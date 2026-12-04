@@ -4,8 +4,8 @@
 //!
 //! Most tests build an `archive` repository with ostrya, copy its objects,
 //! a `config`, and its ref files into the S3 stand-in of `common::s3`, and
-//! then prune the bucket. Other tests run against `rclone serve s3`, which
-//! refuses each writer, and against `weed mini` of SeaweedFS. A test on a
+//! then prune the bucket. Other tests run against `rclone serve s3` and
+//! against `weed mini` of SeaweedFS. A test on a
 //! real server skips when its program is absent. `OSTRYA_REQUIRE_S3` and
 //! `OSTRYA_REQUIRE_SEAWEEDFS` turn each skip into a failure.
 
@@ -1848,8 +1848,8 @@ fn a_nested_attachment_roots_its_attachments_with_no_warning() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_prune_on_rclone_is_refused_and_writes_only_the_probe() {
-    if !rclone_available("a_prune_on_rclone_is_refused_and_writes_only_the_probe") {
+fn a_prune_on_rclone() {
+    if !rclone_available("a_prune_on_rclone") {
         return;
     }
     block_on(async {
@@ -1868,16 +1868,25 @@ fn a_prune_on_rclone_is_refused_and_writes_only_the_probe() {
         let bucket = BucketRepo::open(&endpoint(&server.endpoint(), ADDRESS))
             .await
             .unwrap();
-        let before = common::file_inventory(&root, "bkt");
-        let err = bucket
+        let report = bucket
             .prune(&refs_only(0), &BucketPruneOptions::default())
             .await
-            .unwrap_err();
-        assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
-        let mut expected = before;
-        expected.push((format!("bkt/repo/{PROBE_KEY}"), PROBE_BODY.to_vec()));
-        expected.sort();
-        assert_eq!(common::file_inventory(&root, "bkt"), expected);
+            .unwrap();
+        assert!(report.stats.pruned_objects > 0);
+        assert!(!dir.join(key(ObjectType::Commit, &f.c2)).exists());
+        let listing = bucket.list_objects().await.unwrap();
+        let listed: BTreeSet<String> = listing
+            .objects
+            .keys()
+            .map(|name| object_path(name.ty, &name.checksum))
+            .collect();
+        assert_eq!(listed, f.reachable(&[f.c3], 0).await);
+        assert_fsck_clean(&bucket).await;
+        assert_eq!(
+            std::fs::read(dir.join(PROBE_KEY)).unwrap(),
+            PROBE_BODY.to_vec()
+        );
+        assert!(bucket.lock_holder().await.unwrap().is_none());
     });
 }
 

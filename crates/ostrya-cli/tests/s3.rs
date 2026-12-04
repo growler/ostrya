@@ -9,8 +9,8 @@
 //! honors `If-None-Match` and `If-Match`, and keeps the `Authorization`
 //! header of each request. The stand-in serves `http://`, so each command
 //! takes `--allow-cleartext-credentials`. Other tests run against `rclone
-//! serve s3`, which checks each signature and refuses each writer, and
-//! against `weed mini` of SeaweedFS. A test on a real server skips when its
+//! serve s3`, which checks each signature, and against `weed mini` of
+//! SeaweedFS. A test on a real server skips when its
 //! program is absent. `OSTRYA_REQUIRE_S3` and `OSTRYA_REQUIRE_SEAWEEDFS` turn
 //! each skip into a failure. The test on SeaweedFS also pulls the push with
 //! the `ostree` command, and skips that part when `ostree` is absent.
@@ -3472,12 +3472,12 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// `remote refs`, `remote summary`, `remote fsck`, and `pull` read a copy of
 /// the `archive` fixture through `rclone serve s3`, which checks each
-/// signature. A wrong secret gives `SignatureDoesNotMatch`, and `remote
-/// init`, `remote fsck --delete`, `remote summary -u`, and `push` are
-/// refused, because the server does not honor `If-None-Match`.
+/// signature. A wrong secret gives `SignatureDoesNotMatch`. `remote fsck
+/// --delete`, `remote summary -u`, `remote init`, and `push` write to the
+/// bucket.
 #[test]
-fn rclone_serves_a_bucket_to_each_reader_and_refuses_each_writer() {
-    if !rclone_available("rclone_serves_a_bucket_to_each_reader_and_refuses_each_writer") {
+fn rclone_serves_a_bucket_to_each_reader_and_each_writer() {
+    if !rclone_available("rclone_serves_a_bucket_to_each_reader_and_each_writer") {
         return;
     }
     let scratch = Scratch::new("rclone");
@@ -3529,35 +3529,34 @@ fn rclone_serves_a_bucket_to_each_reader_and_refuses_each_writer() {
         fsck,
         format!("fsck of the bucket repository {ADDRESS}: no errors found\n")
     );
-    let message = scratch.fails(&[&dest, "remote", "fsck", "--delete", "r", CLEARTEXT]);
-    assert!(
-        message.contains("does not honor If-None-Match"),
-        "{message}"
+    let fsck = scratch.ok(&[&dest, "remote", "fsck", "-q", "--delete", "r", CLEARTEXT]);
+    assert_eq!(
+        fsck,
+        format!("fsck of the bucket repository {ADDRESS}: no errors found\n")
     );
-    let summary = std::fs::read(bucket.join("summary")).unwrap();
-    let message = scratch.fails(&[&dest, "remote", "summary", "-u", "r", CLEARTEXT]);
-    assert!(
-        message.contains("does not honor If-None-Match"),
-        "{message}"
+    assert_eq!(
+        scratch.ok(&[&dest, "remote", "summary", "-u", "r", CLEARTEXT]),
+        ""
     );
-    assert_eq!(std::fs::read(bucket.join("summary")).unwrap(), summary);
+    let report = scratch.ok(&[&dest, "remote", "summary", "r", CLEARTEXT]);
+    assert!(report.contains(FIXTURE_COMMIT), "{report}");
     let endpoint = format!("--s3-endpoint={}", server.endpoint());
-    let message = scratch.fails(&["remote", "init", "s3://bkt/fresh", &endpoint, CLEARTEXT]);
-    assert!(
-        message.contains("does not honor If-None-Match"),
-        "{message}"
+    assert_eq!(
+        scratch.ok(&["remote", "init", "s3://bkt/fresh", &endpoint, CLEARTEXT]),
+        ""
     );
-    assert!(!root.join("bkt/fresh/config").exists());
+    assert!(root.join("bkt/fresh/config").exists());
     if cfg!(feature = "push") {
         let src = scratch.repo("src");
-        scratch.commit(&src, "main", "one");
-        let message = scratch.fails(&[&src, "push", ADDRESS, "main", &endpoint, CLEARTEXT]);
-        assert!(
-            message.contains("does not honor If-None-Match"),
-            "{message}"
+        let tip = scratch.commit(&src, "main", "one");
+        let out = scratch.ok(&[&src, "push", ADDRESS, "main", &endpoint, CLEARTEXT]);
+        assert_eq!(out, format!("main (new) {tip}\n"));
+        assert_eq!(
+            std::fs::read_to_string(bucket.join("refs/heads/main")).unwrap(),
+            format!("{tip}\n")
         );
-        assert!(!bucket.join("refs/heads/main").exists());
     }
+    assert!(!bucket.join("extensions/ostrya/lock").exists());
 }
 
 // ---------------------------------------------------------------------------

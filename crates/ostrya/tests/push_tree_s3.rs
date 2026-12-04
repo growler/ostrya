@@ -1469,11 +1469,10 @@ fn a_changed_file_aborts_its_multipart_upload_on_seaweedfs() {
     });
 }
 
-/// rclone does not honor `If-None-Match`, so a tree push to it is refused
-/// and writes nothing.
+/// A tree push to rclone, and a pull of the branch.
 #[test]
-fn a_tree_push_on_rclone_is_refused() {
-    if !rclone_available("a_tree_push_on_rclone_is_refused") {
+fn a_tree_push_and_a_pull_on_rclone() {
+    if !rclone_available("a_tree_push_and_a_pull_on_rclone") {
         return;
     }
     let scratch = TmpDir::new("push-tree-s3-rclone");
@@ -1488,14 +1487,32 @@ fn a_tree_push_on_rclone_is_refused() {
     .unwrap();
     let server = Rclone::start(scratch.path(), &root);
     block_on(async {
-        let err = push_tree(&server.endpoint(), &src, tree_options(BRANCH), write(false))
+        let (local, want) = local_commit(
+            scratch.path(),
+            "local",
+            &src,
+            None,
+            bound(&[BRANCH], None),
+            None,
+        )
+        .await;
+        let outcome = push_tree(&server.endpoint(), &src, tree_options(BRANCH), write(false))
             .await
-            .unwrap_err();
-        assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
+            .unwrap();
+        assert_eq!(outcome.outcome.commit, Some(want));
+        assert_eq!(
+            std::fs::read_to_string(bucket.join("refs/heads").join(BRANCH)).unwrap(),
+            format!("{}\n", want.to_hex())
+        );
+        assert!(!bucket.join("extensions/ostrya/lock").exists());
+        let s3 = endpoint(&server.endpoint(), ADDRESS);
+        let pulled = pull_back(s3, &scratch.path().join("pulled"), &[BRANCH]).await;
+        assert_eq!(pulled.resolve_rev(BRANCH, false).await.unwrap(), Some(want));
+        assert_eq!(
+            objects_of(&pulled, &want).await,
+            objects_of(&local, &want).await
+        );
     });
-    for path in ["objects", "refs", "extensions/ostrya/lock"] {
-        assert!(!bucket.join(path).exists(), "{path}");
-    }
 }
 
 /// The future of a tree push to a bucket repository can run on a

@@ -744,8 +744,8 @@ fn the_listing_reads_the_objects_on_seaweedfs() {
 }
 
 #[test]
-fn rclone_gives_no_exclusion_and_no_writer_runs() {
-    if !rclone_available("rclone_gives_no_exclusion_and_no_writer_runs") {
+fn the_writer_lock_holds_on_rclone() {
+    if !rclone_available("the_writer_lock_holds_on_rclone") {
         return;
     }
     let scratch = TmpDir::new("bucket-lock-rclone");
@@ -764,15 +764,30 @@ fn rclone_gives_no_exclusion_and_no_writer_runs() {
     let server = Rclone::start(scratch.path(), &root);
     block_on(async {
         let repo = open(&server.endpoint()).await;
-        for break_lock in [false, true] {
-            let err = repo
-                .lock(LockOperation::Push, break_lock)
-                .await
-                .unwrap_err();
-            assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
-        }
+        let err = repo.lock(LockOperation::Push, false).await.unwrap_err();
+        let holder = locked_by(&err).flatten().expect("the dead lock");
+        assert_eq!(holder.id, Some(dead_id()));
+        assert_eq!(std::fs::read(&lock_file).unwrap(), dead_body().as_bytes());
+
+        // A delete with another `ETag` leaves the lock.
+        let deleted = repo
+            .bucket()
+            .delete_if_match(
+                "extensions/ostrya/lock",
+                "\"0123456789abcdef0123456789abcdef\"",
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, DeleteIfMatch::NotMatched);
+        assert_eq!(std::fs::read(&lock_file).unwrap(), dead_body().as_bytes());
+
+        let lock = repo.lock(LockOperation::Push, true).await.unwrap();
+        assert_eq!(lock.broken().and_then(|h| h.id.clone()), Some(dead_id()));
+        lock.check().await.unwrap();
+        lock.release().await.unwrap();
+        assert_eq!(repo.lock_holder().await.unwrap(), None);
     });
-    assert_eq!(std::fs::read(&lock_file).unwrap(), dead_body().as_bytes());
+    assert!(!lock_file.exists());
     assert_eq!(
         std::fs::read(repo_dir.join("extensions/ostrya/lock-probe")).unwrap(),
         PROBE_BODY

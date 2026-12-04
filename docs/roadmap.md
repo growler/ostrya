@@ -320,7 +320,7 @@ until each one is made.
 - No test of `Repo::pull_collection` reads a summary that
   `BucketRepo::update_summary` wrote, and no library test runs a summary
   update against `rclone serve s3`. The test of `ostrya remote summary -u`
-  on rclone covers the refusal.
+  on rclone covers the update.
 - No test runs `ostrya receive --one-way` on a virtio-serial port. The end
   of input at once on a port whose host side is not connected is not
   probed. CI does not run as root, so the test of `--allow-privileged`

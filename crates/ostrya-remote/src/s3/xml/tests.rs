@@ -201,7 +201,7 @@ fn the_results_of_a_multipart_upload_read_as_elements() {
 fn the_start_of_an_upload_gives_its_upload_id_under_either_root() {
     let id = "VXBsb2FkIElEIGZvciA2aWWpbmcncyBteS1tb3ZpZS5tMnRzIHVwbG9hZA";
     assert_eq!(initiate(INITIATE).unwrap(), Doc::Result(id.to_owned()));
-    // The root of `rclone serve s3` 1.75.1, with no namespace.
+    // The root of `rclone serve s3` 1.75.1 and 1.76.0, with no namespace.
     let rclone = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<InitiateMultipartUpload>\
                    <Bucket>bkt</Bucket><Key>repo/config</Key><UploadId>a+b/c=</UploadId>\
                    </InitiateMultipartUpload>";

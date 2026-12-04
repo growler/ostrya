@@ -5,8 +5,8 @@
 //!
 //! Most tests run against the S3 stand-in of `common::s3`, which holds its
 //! objects in memory and honors `If-None-Match` and `If-Match`. Other tests
-//! run against `weed mini` of SeaweedFS, which honors the headers, and
-//! against `rclone serve s3`, which does not, so a writer is refused there.
+//! run against `weed mini` of SeaweedFS and against `rclone serve s3`, which
+//! honor the headers.
 //! A test on a real server skips when its program is absent.
 //! `OSTRYA_REQUIRE_SEAWEEDFS` and `OSTRYA_REQUIRE_S3` turn each skip into a
 //! failure. No test reads the AWS environment.
@@ -445,8 +445,8 @@ fn init_on_seaweedfs() {
 }
 
 #[test]
-fn init_on_rclone_is_refused() {
-    if !rclone_available("init_on_rclone_is_refused") {
+fn init_on_rclone() {
+    if !rclone_available("init_on_rclone") {
         return;
     }
     let scratch = TmpDir::new("init-rclone");
@@ -457,10 +457,17 @@ fn init_on_rclone_is_refused() {
         let repo = BucketRepo::open(&endpoint(&server.endpoint(), ADDRESS))
             .await
             .unwrap();
-        let err = repo.init(None, None, false).await.unwrap_err();
-        assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
+        assert_eq!(repo.init(Some(A), None, false).await.unwrap(), None);
+        assert!(matches!(
+            repo.init(None, None, false).await,
+            Err(Error::InvalidInput(_))
+        ));
+        assert_eq!(repo.lock_holder().await.unwrap(), None);
     });
-    assert!(!root.join("bkt/repo/config").exists());
+    assert_eq!(
+        std::fs::read(root.join("bkt/repo/config")).unwrap(),
+        format!("[core]\nrepo_version=1\nmode=archive-z2\ncollection-id={A}\n").as_bytes()
+    );
     assert!(!root.join("bkt/repo/extensions/ostrya/lock").exists());
 }
 
@@ -1665,8 +1672,8 @@ fn a_push_to_a_server_that_ignores_if_none_match_writes_only_the_probe() {
 }
 
 #[test]
-fn a_push_on_rclone_is_refused() {
-    if !rclone_available("a_push_on_rclone_is_refused") {
+fn a_push_and_a_pull_on_rclone() {
+    if !rclone_available("a_push_and_a_pull_on_rclone") {
         return;
     }
     let scratch = TmpDir::new("push-s3-rclone");
@@ -1681,15 +1688,30 @@ fn a_push_on_rclone_is_refused() {
     let server = Rclone::start(scratch.path(), &root);
     block_on(async {
         let repo = archive(&scratch.path().join("src")).await;
-        commit(&repo, "main", None, "one", None).await;
-        let err = push(&repo, &server.endpoint(), opts(&["main"]))
+        let tip = commit(&repo, "main", None, "one", None).await;
+        let outcome = push(&repo, &server.endpoint(), opts(&["main"]))
             .await
-            .unwrap_err();
-        assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
+            .unwrap();
+        assert_eq!(outcome.outcome.refs[0].new, Some(tip));
+        assert_eq!(
+            std::fs::read_to_string(bucket.join("refs/heads/main")).unwrap(),
+            format!("{}\n", tip.to_hex())
+        );
+        assert!(!bucket.join("extensions/ostrya/lock").exists());
+        let s3 = endpoint(&server.endpoint(), ADDRESS);
+        let pulled = pull_back(
+            s3,
+            &scratch.path().join("pulled"),
+            &["main"],
+            PullTrust::unverified(),
+        )
+        .await;
+        assert_eq!(pulled.resolve_rev("main", false).await.unwrap(), Some(tip));
+        assert_eq!(
+            objects_of(&pulled, &tip).await,
+            objects_of(&repo, &tip).await
+        );
     });
-    for path in ["objects", "refs", "summary", "extensions/ostrya/lock"] {
-        assert!(!bucket.join(path).exists(), "{path}");
-    }
 }
 
 #[test]

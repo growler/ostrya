@@ -4,8 +4,8 @@
 //!
 //! Most tests build an `archive` repository with ostrya, copy its objects,
 //! a `config`, and its ref files into the S3 stand-in of `common::s3`, and
-//! then change the bucket. Other tests run against `rclone serve s3`, which
-//! refuses each writer, and against `weed mini` of SeaweedFS. A test on a
+//! then change the bucket. Other tests run against `rclone serve s3` and
+//! against `weed mini` of SeaweedFS. A test on a
 //! real server skips when its program is absent. `OSTRYA_REQUIRE_S3` and
 //! `OSTRYA_REQUIRE_SEAWEEDFS` turn each skip into a failure. One test runs
 //! `ostree fsck` on a dump of the stand-in, and skips when `ostree` is
@@ -2692,8 +2692,8 @@ fn fill(root: &Path, repo: &Repo, config: &str, refs: &[(&str, &Checksum)]) {
 }
 
 #[test]
-fn a_read_only_fsck_on_rclone_and_a_refused_repair() {
-    if !rclone_available("a_read_only_fsck_on_rclone_and_a_refused_repair") {
+fn a_fsck_and_a_repair_on_rclone() {
+    if !rclone_available("a_fsck_and_a_repair_on_rclone") {
         return;
     }
     block_on(async {
@@ -2726,15 +2726,22 @@ fn a_read_only_fsck_on_rclone_and_a_refused_repair() {
             .collect();
         assert_eq!(strays, ["objects/abc", "objects/zz/x"]);
         assert_eq!(report.commits_checked, 3);
-        let before = common::file_inventory(&root, "bkt");
+        // The repair marks `head` and deletes the object.
         let mut opts = BucketFsckOptions::default();
         opts.delete = true;
-        let err = bucket.fsck(&opts).await.unwrap_err();
-        assert!(matches!(err, Error::BucketNoExclusion { .. }), "{err}");
-        let mut expected = before;
-        expected.push((format!("bkt/repo/{PROBE_KEY}"), PROBE_BODY.to_vec()));
-        expected.sort();
-        assert_eq!(common::file_inventory(&root, "bkt"), expected);
+        let report = bucket.fsck(&opts).await.unwrap();
+        assert_eq!(
+            report.marked_partial,
+            [(f.head, vec!["refs/heads/main".to_owned()])]
+        );
+        let changed = object_path(ObjectType::File, &head_file);
+        assert_eq!(report.deleted, std::slice::from_ref(&changed));
+        assert!(!dir.join(&changed).exists());
+        assert_eq!(
+            std::fs::read(dir.join(PROBE_KEY)).unwrap(),
+            PROBE_BODY.to_vec()
+        );
+        assert_eq!(bucket.lock_holder().await.unwrap(), None);
         // A wrong secret fails the run.
         let mut s3 = endpoint(&server.endpoint(), ADDRESS);
         s3.credentials = ostrya::remote::s3::Credentials::new(

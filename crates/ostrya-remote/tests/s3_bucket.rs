@@ -700,12 +700,17 @@ fn put_stream_writes_an_object_of_several_parts() {
             .await
             .unwrap()
             .unwrap();
-        // The answer that completes an upload gives the `ETag` of the parts,
-        // with the number of the parts after a `-`.
-        assert!(etag.ends_with("-3\"") || etag.ends_with("-3"), "{etag}");
         assert!(fs::read(rclone.root().join("bkt/repo").join(&key)).unwrap() == body);
         let object = bucket.get(&key, 16 << 20).await.unwrap().unwrap();
         assert!(object.bytes == body);
+        // The answer that completes an upload gives the `ETag` of the parts,
+        // with the number of the parts after a `-`, or the `ETag` of a read
+        // of the object.
+        assert!(
+            etag.ends_with("-3\"") || etag.ends_with("-3") || object.etag == Some(etag.clone()),
+            "{etag} {:?}",
+            object.etag
+        );
         assert!(bucket.list_uploads().await.unwrap().is_empty());
     });
 }

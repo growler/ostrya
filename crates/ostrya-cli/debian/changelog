@@ -1,8 +1,29 @@
-ostrya (0.19.0) UNRELEASED; urgency=medium
+ostrya (0.19.0) unstable; urgency=medium
 
-  * New upstream release.
+  * ostrya signs and verifies with ML-DSA-44, ML-DSA-65, and ML-DSA-87
+    keys of the spki engine (FIPS 204), and with the 12 parameter sets
+    of SLH-DSA (FIPS 205). The path check verifies ML-DSA and SLH-DSA
+    certificate chains and CRLs. The help text and ostrya-config(1)
+    name the key types, and ostrya-config(1) states the signing time of
+    the small SLH-DSA sets.
+  * --x509-chain, certificate-chain-file, and the path check take
+    certificates of at most 64 KiB.
+  * The spki engine takes rsa 0.10.0, which fixes RUSTSEC-2023-0071.
+    ostrya-config(1) drops the warning about the time of an RSA
+    signature at secret-key-file.
+  * pull, pull-local, and the trust groups of serve and receive read
+    sign-verify and sign-verify-summary as a list that a ';' alone
+    separates, as the ostree command does. They refuse a value with a
+    ',', a space, or an empty name before the last ';', for example
+    ed25519,spki. Write ed25519;spki. remote add with two or more
+    --sign-verify options writes the names joined by ',', as the ostree
+    command does.
+  * The reading options of summary and remote summary, and the metadata
+    key options of show, exit 0 when the reader of standard output
+    closes the pipe. Another write error on standard output prints an
+    error: line and exits 1.
 
- -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Thu, 03 Dec 2026 10:14:37 +0100
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 04 Dec 2026 22:43:13 +0100
 
 ostrya (0.18.0) unstable; urgency=medium
 

@@ -494,14 +494,24 @@ pub(super) fn followed_type_error<P: rustix::path::Arg>(
 /// `InvalidData` error.
 pub(crate) fn xattrs(fd: BorrowedFd<'_>) -> Result<Xattrs, FsError> {
     let mut list = Vec::new();
-    let len = match read_grown(&mut list, |buf| rustix::fs::flistxattr(fd, buf)) {
+    let len = match read_grown(
+        &mut list,
+        |buf| rustix::fs::flistxattr(fd, buf),
+        || rustix::fs::flistxattr_query(fd),
+    ) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(Xattrs::empty()),
         Err(e) => return Err(io_error(e)),
     };
     collect_xattrs(
         &list[..len],
-        |name, buf| read_grown(buf, |b| rustix::fs::fgetxattr(fd, name, b)),
+        |name, buf| {
+            read_grown(
+                buf,
+                |b| rustix::fs::fgetxattr(fd, name, b),
+                || rustix::fs::fgetxattr_query(fd, name),
+            )
+        },
         io_error,
     )
 }
@@ -515,7 +525,11 @@ pub(crate) fn xattrs(fd: BorrowedFd<'_>) -> Result<Xattrs, FsError> {
 /// [`FsError::Io`].
 pub(crate) fn xattr(fd: BorrowedFd<'_>, name: &str) -> Result<Option<Vec<u8>>, FsError> {
     let mut value = Vec::new();
-    match read_grown(&mut value, |buf| rustix::fs::fgetxattr(fd, name, buf)) {
+    match read_grown(
+        &mut value,
+        |buf| rustix::fs::fgetxattr(fd, name, buf),
+        || rustix::fs::fgetxattr_query(fd, name),
+    ) {
         Ok(len) => {
             value.truncate(len);
             Ok(Some(value))
@@ -554,14 +568,24 @@ pub(crate) fn link_xattrs_at(dir: BorrowedFd<'_>, name: &Path) -> Result<Xattrs,
 /// errno of the two calls.
 fn proc_xattrs(link: &Path, map: impl Fn(Errno) -> FsError) -> Result<Xattrs, FsError> {
     let mut list = Vec::new();
-    let len = match read_grown(&mut list, |buf| rustix::fs::llistxattr(link, buf)) {
+    let len = match read_grown(
+        &mut list,
+        |buf| rustix::fs::llistxattr(link, buf),
+        || rustix::fs::llistxattr_query(link),
+    ) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(Xattrs::empty()),
         Err(e) => return Err(map(e)),
     };
     collect_xattrs(
         &list[..len],
-        |name, buf| read_grown(buf, |b| rustix::fs::lgetxattr(link, name, b)),
+        |name, buf| {
+            read_grown(
+                buf,
+                |b| rustix::fs::lgetxattr(link, name, b),
+                || rustix::fs::lgetxattr_query(link, name),
+            )
+        },
         map,
     )
 }
@@ -598,29 +622,29 @@ pub(crate) fn verity_digest(fd: BorrowedFd<'_>, size: u64) -> Option<[u8; 32]> {
     ostrya_sys::measure_verity(fd).ok()
 }
 
-/// Calls `call` with `buf` until the buffer holds the whole result, and gives
+/// Calls `read` with `buf` until the buffer holds the whole result, and gives
 /// the length of the result. The result is `buf[..len]`.
 ///
-/// An empty `buf` starts at 256 bytes. When `call` gives `ERANGE`, a call with
-/// an empty buffer gives the size of the result, and `buf` grows to that
-/// size exactly. A size over 64 KiB gives `E2BIG`. A result that grows
+/// An empty `buf` starts at 256 bytes. When `read` gives `ERANGE`, `size`
+/// gives the size of the result, and `buf` grows to that size exactly. A size over 64 KiB gives `E2BIG`. A result that grows
 /// between the two calls causes one more pass. The function makes 4 passes
 /// at most: `ERANGE` in the fourth pass gives `ERANGE`. `buf` keeps its
 /// length, so a caller can use it again with no new allocation.
 fn read_grown(
     buf: &mut Vec<u8>,
-    mut call: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
+    mut size: impl FnMut() -> Result<usize, Errno>,
 ) -> Result<usize, Errno> {
     if buf.is_empty() {
         buf.resize(XATTR_BUF_START, 0);
     }
     let mut pass = 1;
     loop {
-        match call(buf) {
+        match read(buf) {
             Err(Errno::RANGE) if pass < GROW_PASSES => {}
             other => return other,
         }
-        let size = call(&mut [])?;
+        let size = size()?;
         if size > XATTR_MAX {
             return Err(Errno::TOOBIG);
         }
@@ -663,6 +687,7 @@ fn collect_xattrs(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::fmt::Debug;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
@@ -1221,29 +1246,43 @@ mod tests {
     #[test]
     fn read_grown_grows_to_the_size_that_the_kernel_gives() {
         let value: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
-        let mut calls = Vec::new();
+        // `Some(len)` is a read into a buffer of `len` bytes, and `None` is a
+        // size query.
+        let calls = RefCell::new(Vec::new());
         let mut buf = Vec::new();
-        let len = read_grown(&mut buf, |b| {
-            calls.push(b.len());
-            if b.is_empty() {
+        let len = read_grown(
+            &mut buf,
+            |b| {
+                calls.borrow_mut().push(Some(b.len()));
+                if b.len() < value.len() {
+                    Err(Errno::RANGE)
+                } else {
+                    b[..value.len()].copy_from_slice(&value);
+                    Ok(value.len())
+                }
+            },
+            || {
+                calls.borrow_mut().push(None);
                 Ok(value.len())
-            } else if b.len() < value.len() {
-                Err(Errno::RANGE)
-            } else {
-                b[..value.len()].copy_from_slice(&value);
-                Ok(value.len())
-            }
-        })
+            },
+        )
         .unwrap();
         assert_eq!(&buf[..len], value.as_slice());
-        assert_eq!(calls, [XATTR_BUF_START, 0, 1000]);
+        assert_eq!(
+            calls.into_inner(),
+            [Some(XATTR_BUF_START), None, Some(1000)]
+        );
         assert_eq!(buf.len(), 1000);
 
         // A buffer that is large enough serves the next read with no growth.
-        let len = read_grown(&mut buf, |b| {
-            b[..3].copy_from_slice(b"abc");
-            Ok(3)
-        })
+        let len = read_grown(
+            &mut buf,
+            |b| {
+                b[..3].copy_from_slice(b"abc");
+                Ok(3)
+            },
+            || unreachable!("no size query"),
+        )
         .unwrap();
         assert_eq!(&buf[..len], b"abc");
         assert_eq!(buf.len(), 1000);
@@ -1252,32 +1291,29 @@ mod tests {
     #[test]
     fn read_grown_refuses_a_size_over_64_kib() {
         let mut buf = Vec::new();
-        let result = read_grown(&mut buf, |b| {
-            if b.is_empty() {
-                Ok(XATTR_MAX + 1)
-            } else {
-                Err(Errno::RANGE)
-            }
-        });
+        let result = read_grown(&mut buf, |_| Err(Errno::RANGE), || Ok(XATTR_MAX + 1));
         assert_eq!(result, Err(Errno::TOOBIG));
         assert_eq!(buf.len(), XATTR_BUF_START);
     }
 
     #[test]
     fn read_grown_stops_after_four_passes() {
-        let mut calls = Vec::new();
+        let calls = RefCell::new(Vec::new());
         let mut buf = Vec::new();
-        let result = read_grown(&mut buf, |b| {
-            calls.push(b.len());
-            if b.is_empty() {
-                Ok(100)
-            } else {
+        let result = read_grown(
+            &mut buf,
+            |b| {
+                calls.borrow_mut().push(Some(b.len()));
                 Err(Errno::RANGE)
-            }
-        });
+            },
+            || {
+                calls.borrow_mut().push(None);
+                Ok(100)
+            },
+        );
         assert_eq!(result, Err(Errno::RANGE));
-        let s = XATTR_BUF_START;
-        assert_eq!(calls, [s, 0, s, 0, s, 0, s]);
+        let s = Some(XATTR_BUF_START);
+        assert_eq!(calls.into_inner(), [s, None, s, None, s, None, s]);
     }
 
     #[test]

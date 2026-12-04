@@ -117,6 +117,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `;ed25519`, and `;` with `Error::Unsupported`, as the `ostree` command
   refuses them. A trust group refuses these values too. Write
   `ed25519;spki`.
+- Fix: the xattr reads of `ostrya` give an xattr list or value of more than
+  256 bytes with `rustix` 1.1.6. With 1.1.6, a read into an empty buffer
+  does not give the size, so each such read failed with `ERANGE`. `ostrya`
+  takes `rustix` 1.1.6 or later, and reads the size with the query
+  functions of `rustix`.
 
 ### CLI
 

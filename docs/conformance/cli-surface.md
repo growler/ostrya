@@ -669,7 +669,7 @@ are listed in the rustdoc of `ostrya_gvariant::Type` and `Value`.
 The indefinite characters part the two. The tool takes `r`, `*` and `?` and
 prints `**` for each, where the port refuses the type string with `error:
 invalid format: invalid type signature "<type>" at offset <n>: unsupported type
-character` at exit 1. Thirteen tool behaviors around these commands are
+character` at exit 1. Fourteen tool behaviors around these commands are
 observed and deliberately not reproduced:
 
 - a `--print-variant-type` signature that is not a type at all kills the tool
@@ -689,6 +689,15 @@ observed and deliberately not reproduced:
   `show` is the one command of the three where the two agree, the tool's own
   wording there being `error: Couldn't find file object '<checksum>'`, which the
   port reproduces because a bare checksum reaches `show` with no type;
+- a write error on standard output other than a closed pipe, in
+  `--list-metadata-keys`, `--print-metadata-key`,
+  `--list-detached-metadata-keys`, and `--print-detached-metadata-key` of
+  `show`. With standard output on `/dev/full`, the tool exits 0 with nothing
+  on standard error (`ostree` 2026.1, 2026-12-04). The port reports `error:
+  i/o error: No space left on device (os error 28)` and exits 1. Into a pipe
+  with no reader, both exit 0 with nothing on standard error
+  (`cli-behavior.md`, "CLI output formats", "`show`", "The metadata key
+  modes");
 - the GPG signature report a signed commit draws carries five differences from
   the tool's, none of them a repository fact. The instant the signature was
   made is rendered by the tool through gpgme in the host's locale and time zone
@@ -3487,7 +3496,7 @@ keeps `-v/--verbose`. `-m`, `--sign`, and `--gpg-sign` are read with `-u`
 alone, and both implementations check every one of them before the
 regeneration, so a refusal leaves `summary` and `summary.sig` as they stood
 (`cli-behavior.md`, "CLI output formats", `summary`, "The `-u` checks").
-Seventeen differences stand.
+Eighteen differences stand.
 
 - `-v` does not turn on the debug stream. The tool binds `-v` to `--view` and
   `--verbose` together and writes `OT: using fuse: 0` for a read-only view; the
@@ -3622,6 +3631,12 @@ Seventeen differences stand.
   `refs/heads` alone. The collection map agrees, and neither holds the own
   id. `../format-reference.md`, "Summary -- `(a(s(taya{sv}))a{sv})`", states
   the rule;
+- a write error on standard output other than a closed pipe. With standard
+  output on `/dev/full`, each reading option of the tool exits 0 with nothing
+  on standard error (`ostree` 2026.1, 2026-12-04). The port reports `error:
+  i/o error: No space left on device (os error 28)` and exits 1. Into a pipe
+  with no reader, both exit 0 with nothing on standard error
+  (`cli-behavior.md`, "CLI output formats", `summary`, "Exit status");
 - a `summary` file whose bytes are not a document of the summary type. Such a
   file reaches a repository only through a write that is neither
   implementation's. The tool reads it as an empty document, so `--raw` writes
@@ -9345,6 +9360,23 @@ Observed by running the tool (2026.1).
 - An error goes to standard error with an `error: ` prefix, and the exit status
   is 1. Confirmed for a repository whose mode the tool rejects, and for a
   command-line syntax error (`error: Unknown option --rep=PATH`).
+- A pipe with no reader on standard output. Observed with `ostree` 2026.1 on
+  2026-12-04:
+  - The reading options of `summary` and `remote summary`, the options
+    `--list-metadata-keys`, `--print-metadata-key`,
+    `--list-detached-metadata-keys`, and `--print-detached-metadata-key` of
+    `show`, and `ls`, `refs`, `log`, `rev-parse`, and `show` with no metadata
+    key option: the tool drops each write after the reader closes the pipe,
+    writes nothing to standard error, and exits 0.
+  - `cat` and `export`: the tool exits 1. `cat` writes `error: Error writing
+    to file descriptor: Broken pipe`, and `export` writes `error: Write
+    error`. The port also exits 1, with `error: i/o error: Broken pipe (os
+    error 32)`.
+
+  The port drops the writes and exits 0 in the reading options of `summary`
+  and `remote summary`, and in the four metadata key options of `show`. `ls`,
+  `refs`, `log`, `rev-parse`, and `show` with no metadata key option end with
+  a panic at exit 101 in the port (`../roadmap.md`, "Gaps in the commands").
 - `ostree --version` prints a multi-line block: a `libostree:` header, a
   `Version:` line, and a `Features:` list naming the C build's own options
   (`gpgme`, `selinux`, `libcurl`, and so on). The port's `--version` prints one

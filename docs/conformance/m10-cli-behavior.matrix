@@ -4900,6 +4900,40 @@ note: an unsigned commit has no `.commitmeta`, and both detached modes report th
 
 family: M10
 subcommand: show
+cell: show/closed-pipe
+setup: repo-with-commit
+outcome: full
+severity: interop
+evidence: ostrya_cli::cli::show_metadata_options_exit_0_into_a_closed_pipe
+spec: cli-behavior.md#show
+note: `--list-metadata-keys`, `--print-metadata-key`,
+ `--list-detached-metadata-keys`, and `--print-detached-metadata-key` whose
+ standard output is a pipe with no reader exit 0 with nothing on standard
+ error. A `run:` line cannot state a pipe whose reader is gone, so the cited
+ test closes the read end before the spawn. It runs the four options in the
+ tool and in the port over a commit with a metadata key and a detached
+ metadata key.
+
+family: M10
+subcommand: show
+cell: show/full-device
+setup: repo-with-commit
+outcome: lossy
+severity: interop
+loss: a write error on standard output other than a closed pipe. With
+ standard output on `/dev/full`, the four metadata key options of the tool
+ exit 0 with nothing on standard error. The port writes `error: i/o error: No
+ space left on device (os error 28)` and exits 1 (`cli-surface.md`, "P1",
+ `show`).
+evidence: ostrya_cli::cli::show_metadata_key_into_a_full_device_exits_1
+spec: cli-surface.md#p1----reading-and-resolution
+note: the two reach different exit statuses, so no oracle reads the pair. A
+ `run:` line cannot put standard output on `/dev/full`, so the cited test
+ opens the device before the spawn. It runs
+ `--print-detached-metadata-key` in the port alone.
+
+family: M10
+subcommand: show
 cell: show/print-related-empty
 setup: repo-with-commit
 run: show --repo=$REPO --print-related $BRANCH
@@ -12613,6 +12647,37 @@ spec: cli-surface.md#p2----options-missing-from-commands-that-exist
 note: the two reach different exit statuses, so no oracle reads the pair. The
  cited test states `-v -v`, `--raw --raw`, and two `--print-metadata-key`
  occurrences together.
+
+family: M10
+subcommand: summary
+cell: summary/closed-pipe
+setup: repo-with-commit
+outcome: full
+severity: interop
+evidence: ostrya_cli::cli::summary_reading_options_exit_0_into_a_closed_pipe
+spec: cli-behavior.md#summary
+note: a reading option whose standard output is a pipe with no reader exits 0
+ with nothing on standard error. A `run:` line cannot state a pipe whose reader
+ is gone, so the cited test closes the read end before the spawn. It runs
+ `--view`, `--raw`, and `remote summary` over a `file://` remote in the tool.
+ It runs the four reading options, and `remote summary` with and without
+ `--raw`, in the port.
+
+family: M10
+subcommand: summary
+cell: summary/full-device
+setup: repo-with-commit
+outcome: lossy
+severity: interop
+loss: a write error on standard output other than a closed pipe. With
+ standard output on `/dev/full`, each reading option of the tool exits 0 with
+ nothing on standard error. The port writes `error: i/o error: No space left
+ on device (os error 28)` and exits 1 (`cli-surface.md`, "summary").
+evidence: ostrya_cli::cli::summary_view_into_a_full_device_exits_1
+spec: cli-surface.md#p2----options-missing-from-commands-that-exist
+note: the two reach different exit statuses, so no oracle reads the pair. A
+ `run:` line cannot put standard output on `/dev/full`, so the cited test
+ opens the device before the spawn. It runs `summary -v` in the port alone.
 
 # ---------------------------------------------------------------------------
 # summary -- the writing options: `--sign`, `-m/--add-metadata`, and

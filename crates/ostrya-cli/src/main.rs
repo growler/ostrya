@@ -37,6 +37,15 @@
 //! - `lzma-static` (default): a static liblzma, so the binary needs no
 //!   liblzma at run time.
 //!
+//! # Standard output
+//!
+//! The reading options of `summary` and `remote summary`, and the metadata key
+//! options of `show`, write their report through [`ReportOut`]. If the reader
+//! of standard output closes the pipe, the report drops the rest of its output,
+//! writes nothing to standard error, and exits 0, as the `ostree` command does.
+//! Each other write error on standard output, for example `ENOSPC`, prints an
+//! `error:` line and exits 1.
+//!
 //! # Usage
 //!
 //! ```text
@@ -6300,7 +6309,9 @@ struct PullLocalArgs {
 /// A parse error prints the message of `clap` and exits 1, and `--help` exits
 /// 0. `--version` prints `ostrya` and the version. With no subcommand,
 /// [`exit_no_command`] ends the process. A library error prints the line of
-/// [`error_line`] and exits 1.
+/// [`error_line`] and exits 1. A write error of a [`ReportOut`] report on
+/// standard output is such an error. A closed pipe is the one exception: the
+/// report then exits 0.
 fn main() -> std::process::ExitCode {
     let cli = match parse_cli(std::env::args_os()) {
         Ok(cli) => cli,
@@ -14489,20 +14500,26 @@ fn maybe_byteswap(value: Value, args: &ShowArgs) -> Value {
 
 /// Prints the value of one commit metadata key.
 async fn show_metadata_key(repo: &Repo, object: &str, key: &str, args: &ShowArgs) -> Result<()> {
+    use std::io::Write;
     let metadata = commit_metadata(repo, object, args).await?;
     let Some(value) = metadata.dict_get(key) else {
         exit_error(&format!("No such metadata key '{key}'"));
     };
-    print_metadata_value(value, args.print_hex)
+    let mut out = ReportOut::lock();
+    print_metadata_value(&mut out, value, args.print_hex)?;
+    Ok(out.flush()?)
 }
 
 /// Prints the value of one detached metadata key.
 async fn show_detached_key(repo: &Repo, object: &str, key: &str, args: &ShowArgs) -> Result<()> {
+    use std::io::Write;
     let dict = detached_metadata(repo, object, args).await?;
     let Some(value) = dict.dict_get(key) else {
         exit_error(&format!("No such metadata key '{key}'"));
     };
-    print_metadata_value(value, args.print_hex)
+    let mut out = ReportOut::lock();
+    print_metadata_value(&mut out, value, args.print_hex)?;
+    Ok(out.flush()?)
 }
 
 /// Returns the detached metadata dict of the commit.
@@ -14524,7 +14541,7 @@ async fn detached_metadata(repo: &Repo, object: &str, args: &ShowArgs) -> Result
 ///
 /// With `--print-hex`, a byte-array value prints as unquoted lowercase hex.
 /// Each other type ignores the switch.
-fn print_metadata_value(value: &Value, hex: bool) -> Result<()> {
+fn print_metadata_value(out: &mut impl std::io::Write, value: &Value, hex: bool) -> Result<()> {
     let (ty, inner) = match value.as_variant() {
         Some((ty, inner)) => (ty.clone(), inner),
         None => (Type::Str, value),
@@ -14535,23 +14552,26 @@ fn print_metadata_value(value: &Value, hex: bool) -> Result<()> {
         for byte in bytes {
             text.push_str(&format!("{byte:02x}"));
         }
-        println!("{text}");
+        writeln!(out, "{text}")?;
         return Ok(());
     }
-    println!("{}", variant_text(&ty, inner)?);
+    writeln!(out, "{}", variant_text(&ty, inner)?)?;
     Ok(())
 }
 
 /// Prints the commit metadata keys in sort order.
 async fn show_metadata_keys(repo: &Repo, object: &str) -> Result<()> {
+    use std::io::Write;
     let checksum = resolve(repo, object).await?;
     let (commit, _) = repo.load_commit(&checksum).await?;
-    print_sorted_keys(&commit.metadata);
-    Ok(())
+    let mut out = ReportOut::lock();
+    print_sorted_keys(&mut out, &commit.metadata)?;
+    Ok(out.flush()?)
 }
 
 /// Prints the detached metadata keys in sort order.
 async fn show_detached_keys(repo: &Repo, object: &str) -> Result<()> {
+    use std::io::Write;
     let checksum = resolve(repo, object).await?;
     let Some(dict) = repo.read_commit_detached_metadata(&checksum).await? else {
         exit_error(&format!(
@@ -14559,15 +14579,16 @@ async fn show_detached_keys(repo: &Repo, object: &str) -> Result<()> {
             checksum.to_hex()
         ));
     };
-    print_sorted_keys(&dict);
-    Ok(())
+    let mut out = ReportOut::lock();
+    print_sorted_keys(&mut out, &dict)?;
+    Ok(out.flush()?)
 }
 
 /// Prints the keys of an `a{sv}` dict in sort order, one on each line.
 ///
 /// The output order does not depend on the order in which the dict stores
 /// the keys.
-fn print_sorted_keys(dict: &Value) {
+fn print_sorted_keys(out: &mut impl std::io::Write, dict: &Value) -> Result<()> {
     let mut keys: Vec<&str> = dict
         .as_array()
         .unwrap_or_default()
@@ -14576,8 +14597,9 @@ fn print_sorted_keys(dict: &Value) {
         .collect();
     keys.sort_unstable();
     for key in keys {
-        println!("{key}");
+        writeln!(out, "{key}")?;
     }
+    Ok(())
 }
 
 /// Prints the related-objects array of the commit as `name checksum` lines.
@@ -16296,6 +16318,10 @@ async fn remote_summary(repo: &Repo, nested: &str, args: RemoteSummaryArgs) -> R
 /// The options take the precedence of the `ostree` command: the raw variant,
 /// the report, the metadata keys, and then one metadata value. With none of
 /// them, the command writes the report.
+///
+/// The output goes through one [`ReportOut`], so a closed pipe ends the output
+/// with exit 0. Each other write error, also one at the last flush, gives
+/// [`Error::Io`].
 fn print_summary_document(
     bytes: &[u8],
     raw: bool,
@@ -16303,6 +16329,8 @@ fn print_summary_document(
     list_metadata_keys: bool,
     print_metadata_key: Option<&str>,
 ) -> Result<()> {
+    use std::io::Write;
+    let mut out = ReportOut::lock();
     if raw {
         let ty = parse_type(SUMMARY_SIGNATURE)?;
         let value = from_bytes(&ty, bytes).map_err(|err| Error::InvalidFormat(err.to_string()))?;
@@ -16310,15 +16338,15 @@ fn print_summary_document(
         // source tree before it builds the text.
         let converted = value.byteswapped();
         drop(value);
-        println!("{}", variant_text(&ty, &converted)?);
-        return Ok(());
+        writeln!(out, "{}", variant_text(&ty, &converted)?)?;
+        return Ok(out.flush()?);
     }
     if !view {
         // The key listing and one value by name report only the metadata
         // dict, so the ref list stays undecoded.
         if list_metadata_keys {
-            print_sorted_keys(&Summary::parse_metadata(bytes)?);
-            return Ok(());
+            print_sorted_keys(&mut out, &Summary::parse_metadata(bytes)?)?;
+            return Ok(out.flush()?);
         }
         if let Some(key) = print_metadata_key {
             let metadata = Summary::parse_metadata(bytes)?;
@@ -16329,10 +16357,12 @@ fn print_summary_document(
             // value read by name shows the number that the field states. The
             // lookup comes before the conversion, so only one value is
             // converted, and not the full dict.
-            return print_metadata_value(&value.byteswapped(), false);
+            print_metadata_value(&mut out, &value.byteswapped(), false)?;
+            return Ok(out.flush()?);
         }
     }
-    print_summary_report(&Summary::parse(bytes)?)
+    print_summary_report(&mut out, &Summary::parse(bytes)?)?;
+    Ok(out.flush()?)
 }
 
 /// Reports a summary as the `ostree` command does.
@@ -16342,13 +16372,14 @@ fn print_summary_document(
 /// 1. each ref of field 0
 /// 2. the refs of each collection in the collection map
 /// 3. the global metadata, in the order of the summary
-fn print_summary_report(summary: &Summary) -> Result<()> {
+fn print_summary_report(out: &mut impl std::io::Write, summary: &Summary) -> Result<()> {
     let collection_id = summary
         .metadata_value("ostree.summary.collection-id")
         .and_then(Value::as_str)
         .map(str::to_owned);
     for entry in &summary.refs {
         print_summary_ref(
+            out,
             collection_id.as_deref(),
             &entry.name,
             entry.commit_size,
@@ -16356,12 +16387,12 @@ fn print_summary_report(summary: &Summary) -> Result<()> {
             &entry.metadata,
         )?;
     }
-    print_collection_map_refs(summary)?;
+    print_collection_map_refs(out, summary)?;
     for entry in summary.metadata.as_array().unwrap_or_default() {
         let Some((key, value)) = dict_entry(entry) else {
             continue;
         };
-        print_summary_metadata(key, value)?;
+        print_summary_metadata(out, key, value)?;
     }
     Ok(())
 }
@@ -16376,7 +16407,7 @@ const COLLECTION_MAP_TYPE: &str = "a{sa(s(taya{sv}))}";
 /// bytes, the report names its length in place of the hex. The map reaches a
 /// summary through `summary -m` in both commands, so the report does not
 /// refuse a map of a different shape.
-fn print_collection_map_refs(summary: &Summary) -> Result<()> {
+fn print_collection_map_refs(out: &mut impl std::io::Write, summary: &Summary) -> Result<()> {
     let Some((ty, map)) = summary
         .metadata
         .dict_get("ostree.summary.collection-map")
@@ -16402,7 +16433,7 @@ fn print_collection_map_refs(summary: &Summary) -> Result<()> {
                 Ok(raw) => Checksum::from_bytes(raw).to_hex(),
                 Err(_) => format!("Invalid checksum of length {} expected 32", checksum.len()),
             };
-            print_summary_ref(Some(id), name, *size, &commit, metadata)?;
+            print_summary_ref(out, Some(id), name, *size, &commit, metadata)?;
         }
     }
     Ok(())
@@ -16414,6 +16445,7 @@ fn print_collection_map_refs(summary: &Summary) -> Result<()> {
 /// metadata of the ref in the summary. If a repository states a collection id,
 /// each of its refs shows as a `(collection, ref)` pair.
 fn print_summary_ref(
+    out: &mut impl std::io::Write,
     collection_id: Option<&str>,
     name: &str,
     commit_size: u64,
@@ -16421,11 +16453,11 @@ fn print_summary_ref(
     metadata: &Value,
 ) -> Result<()> {
     match collection_id {
-        Some(collection) => println!("* ({collection}, {name})"),
-        None => println!("* {name}"),
+        Some(collection) => writeln!(out, "* ({collection}, {name})")?,
+        None => writeln!(out, "* {name}")?,
     }
-    println!("    Latest Commit ({commit_size} bytes):");
-    println!("      {commit}");
+    writeln!(out, "    Latest Commit ({commit_size} bytes):")?;
+    writeln!(out, "      {commit}")?;
     for member in metadata.as_array().unwrap_or_default() {
         let Some((key, value)) = dict_entry(member) else {
             continue;
@@ -16434,16 +16466,16 @@ fn print_summary_ref(
         match (key, value.as_variant()) {
             ("ostree.commit.timestamp", Some((_, inner))) => {
                 let seconds = inner.as_u64().unwrap_or_default().swap_bytes();
-                println!("    {label}: {}", format_iso_utc(seconds));
+                writeln!(out, "    {label}: {}", format_iso_utc(seconds))?;
             }
-            (_, Some((_, Value::Str(text)))) => println!("    {label}: {text}"),
+            (_, Some((_, Value::Str(text)))) => writeln!(out, "    {label}: {text}")?,
             (_, Some((ty, inner))) => {
-                println!("    {label}: {}", unannotated_text(ty, inner)?);
+                writeln!(out, "    {label}: {}", unannotated_text(ty, inner)?)?;
             }
             (_, None) => {}
         }
     }
-    println!();
+    writeln!(out)?;
     Ok(())
 }
 
@@ -16452,7 +16484,7 @@ fn print_summary_ref(
 /// Each key that the format defines has a label and its own form. Each other
 /// key prints its name and its value in the text form, with no type
 /// annotation.
-fn print_summary_metadata(key: &str, value: &Value) -> Result<()> {
+fn print_summary_metadata(out: &mut impl std::io::Write, key: &str, value: &Value) -> Result<()> {
     let labeled = SUMMARY_LABELS.iter().any(|(name, _)| *name == key);
     let label = label_for(SUMMARY_LABELS, key);
     let Some((ty, inner)) = value.as_variant() else {
@@ -16461,22 +16493,22 @@ fn print_summary_metadata(key: &str, value: &Value) -> Result<()> {
     match key {
         "ostree.summary.last-modified" | "ostree.summary.expires" => {
             let seconds = inner.as_u64().unwrap_or_default().swap_bytes();
-            println!("{label}: {}", format_iso_utc(seconds));
+            writeln!(out, "{label}: {}", format_iso_utc(seconds))?;
         }
         "ostree.summary.tombstone-commits" => {
             let yes = inner.as_bool().unwrap_or(false);
-            println!("{label}: {}", if yes { "Yes" } else { "No" });
+            writeln!(out, "{label}: {}", if yes { "Yes" } else { "No" })?;
         }
         // The refs of the map come earlier in the report, with the other refs.
-        "ostree.summary.collection-map" => println!("{label}: (printed above)"),
+        "ostree.summary.collection-map" => writeln!(out, "{label}: (printed above)")?,
         _ => match inner {
             // A labeled string prints bare. An unlabeled string keeps the
             // quotes of the text form. The delta map is read as a full value,
             // so a string stored under its key also keeps the quotes.
             Value::Str(text) if labeled && key != "ostree.static-deltas" => {
-                println!("{label}: {text}")
+                writeln!(out, "{label}: {text}")?
             }
-            _ => println!("{label}: {}", unannotated_text(ty, inner)?),
+            _ => writeln!(out, "{label}: {}", unannotated_text(ty, inner)?)?,
         },
     }
     Ok(())
@@ -19058,6 +19090,70 @@ fn stdout_file() -> Result<ostrya_rt::File> {
         .try_clone_to_owned()
         .map_err(Error::Io)?;
     Ok(ostrya_rt::File::from(fd))
+}
+
+/// Standard output of a report.
+///
+/// After a write fails with `BrokenPipe`, each later write is dropped and
+/// gives `Ok`. The report then runs to its end, and the command exits 0 with
+/// nothing on standard error, as the `ostree` command does. Each other error,
+/// for example `ENOSPC` or `EIO`, goes to the caller.
+struct ReportOut {
+    out: std::io::StdoutLock<'static>,
+    closed: bool,
+}
+
+impl ReportOut {
+    /// Locks standard output for one report.
+    fn lock() -> ReportOut {
+        ReportOut {
+            out: std::io::stdout().lock(),
+            closed: false,
+        }
+    }
+}
+
+impl std::io::Write for ReportOut {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.closed {
+            return Ok(buf.len());
+        }
+        match self.out.write(buf) {
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                self.closed = true;
+                Ok(buf.len())
+            }
+            other => other,
+        }
+    }
+
+    /// Writes `buf` with one call to the lock, so a line that fits the buffer
+    /// of standard output reaches the reader in one write.
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        match self.out.write_all(buf) {
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                self.closed = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        match self.out.flush() {
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                self.closed = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -78,6 +78,14 @@ for it.
   `PullOptions::trust_group` applies to each pull, and the command takes
   `--trust` on `pull-local` alone (`decisions.md`, "The trust group of one
   pull").
+- A pipe with no reader on standard output. The reading options of
+  `summary` and `remote summary`, and the metadata key options of `show`,
+  drop the rest of the output and exit 0, as the `ostree` command does. `ls`,
+  `refs`, `log`, `rev-parse`, and `show` with no metadata key option end with
+  a panic at exit 101, and the `ostree` command exits 0 for them. `cat` and
+  `export` exit 1 in the `ostree` command and in the port.
+  `conformance/cli-surface.md`, "Global conventions", records the
+  observations.
 
 ## Gaps in the library
 

@@ -142,6 +142,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   options writes the names joined by `,`, as the `ostree` command does, so a
   pull refuses that value. The help text of `remote add` and
   `ostrya-config(1)` state the rule.
+- Fix: the reading options of `summary` and `remote summary`, and the
+  metadata key options of `show`, exit 0 with nothing on standard error when
+  the reader of standard output closes the pipe, as the `ostree` command
+  does. They panicked at exit 101. Another write error on standard output,
+  for example `ENOSPC`, prints an `error:` line and exits 1.
 
 ## [0.18.0] - 2026-12-03
 

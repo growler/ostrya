@@ -5083,6 +5083,15 @@ port side.
 as unquoted lowercase hex with no separator. An empty array prints an empty
 line. A value of each other type, `aay` included, ignores the option.
 
+If the reader of standard output closes the pipe, `--list-metadata-keys`,
+`--print-metadata-key=KEY`, `--list-detached-metadata-keys`, and
+`--print-detached-metadata-key=KEY` drop the rest of the output, write
+nothing to standard error, and exit 0. The tool and the port agree. Observed
+with libostree 2026.1 on 2026-12-04: with standard output on `/dev/full`, each
+of these four modes of the tool also exits 0 with nothing on standard error.
+The port reports `error: i/o error: No space left on device (os error 28)` and
+exits 1 (`cli-surface.md`, "P1", `show`).
+
 #### `--print-sizes`
 
 `--print-sizes` totals the `ostree.sizes` metadata of the commit
@@ -5596,7 +5605,9 @@ Over HTTP, observed with libostree 2026.1 on 2026-11-29: a 403 or a 410 for
 `remote summary NAME` fetches the same summary and reports it. It takes the
 reading options `--raw`, `--list-metadata-keys`, and `--print-metadata-key=KEY`
 of `summary` (`summary`, "The reading options"). A remote that publishes no
-summary reports `error: Remote server has no summary file`.
+summary reports `error: Remote server has no summary file`. A closed pipe and
+a write error on standard output give the exit status of `summary`
+(`summary`, "Exit status").
 
 Over HTTP, observed with libostree 2026.1 on 2026-11-29: a 403 or a 410 for
 `summary` gives the error of a remote with no summary. A 410 for
@@ -6754,7 +6765,8 @@ reports `zzz.last: 42` in the report and `uint32 704643072` under `--raw`.
 
 #### Exit status
 
-- 0 -- the summary was written, signed, or reported.
+- 0 -- the summary was written, signed, or reported. A reading option whose
+  standard output is a pipe with no reader also exits 0.
 - 1 -- one of these conditions:
   - no option given
   - a writing option given without `-u` and without a reading option
@@ -6763,6 +6775,16 @@ reports `zzz.last: 42` in the report and `uint32 704643072` under `--raw`.
   - each refusal of `summary`, "The `-u` checks"
   - in the port, each refusal of `--auth-group`
   - in the port, `-c` with no `-u`
+  - in the port, a write error of a reading option on standard output, other
+    than a closed pipe
+
+If the reader of standard output closes the pipe, a reading option drops the
+rest of its output, writes nothing to standard error, and exits 0. The tool
+and the port agree. Observed with libostree 2026.1 on 2026-12-04: with
+standard output on `/dev/full`, each reading option of the tool also exits 0
+with nothing on standard error. The port reports `error: i/o error: No space
+left on device (os error 28)` and exits 1 (`cli-surface.md`, "P2",
+`summary`).
 
 A `summary` file can hold bytes that are not a document of the summary type.
 Only a program other than the tool and the port writes such a file into a

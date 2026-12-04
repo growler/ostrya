@@ -43489,6 +43489,209 @@ fn summary_argument_handling_parts_from_the_tool() {
     }
 }
 
+/// Runs `cmd` with standard output on a pipe whose read end is closed before
+/// the spawn. Each write of the child to standard output fails with
+/// `BrokenPipe`. Standard input is empty, and standard error is captured.
+fn run_into_closed_pipe(cmd: &mut Command) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    cmd.stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap()
+}
+
+/// The reading options of `summary` and `remote summary` into a pipe whose
+/// reader is gone: the command drops the output, writes nothing to standard
+/// error, and exits 0, as the `ostree` command does.
+#[test]
+fn summary_reading_options_exit_0_into_a_closed_pipe() {
+    let tmp = TmpDir::new("summary-closed-pipe");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let repo_arg = format!("--repo={}", repo.display());
+    ostrya(&[&repo_arg, "summary", "-u"], None, &[]).ok();
+    std::fs::create_dir(base.join("local")).unwrap();
+    let local = create_repo(&base.join("local"), RepoMode::Archive);
+    configure_remote(
+        &local,
+        &format!("file://{}", repo.display()),
+        "gpg-verify=false\n",
+    );
+    let local_arg = format!("--repo={}", local.display());
+
+    let cases = [
+        vec![repo_arg.as_str(), "summary", "-v"],
+        vec![repo_arg.as_str(), "summary", "--raw"],
+        vec![repo_arg.as_str(), "summary", "--list-metadata-keys"],
+        vec![
+            repo_arg.as_str(),
+            "summary",
+            "--print-metadata-key=ostree.summary.last-modified",
+        ],
+        vec![local_arg.as_str(), "remote", "summary", "origin"],
+        vec![local_arg.as_str(), "remote", "summary", "origin", "--raw"],
+    ];
+    for args in &cases {
+        let out = run_into_closed_pipe(
+            Command::new(env!("CARGO_BIN_EXE_ostrya"))
+                .env("OSTREE_GPG_HOME", empty_gpg_home())
+                .args(args),
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+
+    if !ostree_available() {
+        return;
+    }
+    // `--view` in place of `-v`: the tool also binds `-v` to its global
+    // `--verbose`, which writes a debug line to standard error.
+    for args in [
+        vec![repo_arg.as_str(), "summary", "--view"],
+        vec![repo_arg.as_str(), "summary", "--raw"],
+        vec![local_arg.as_str(), "remote", "summary", "origin"],
+    ] {
+        let out = run_into_closed_pipe(Command::new("ostree").args(&args));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "the tool: {args:?}: {stderr}");
+        assert_eq!(stderr, "", "the tool: {args:?}");
+    }
+}
+
+/// `summary -v` whose standard output is on `/dev/full` prints the `error:`
+/// line of the failed write and exits 1, with no panic.
+#[cfg(target_os = "linux")]
+#[test]
+fn summary_view_into_a_full_device_exits_1() {
+    let tmp = TmpDir::new("summary-dev-full");
+    let base = tmp.path();
+    let repo = commit_fixture(base);
+    let repo_arg = format!("--repo={}", repo.display());
+    ostrya(&[&repo_arg, "summary", "-u"], None, &[]).ok();
+    let out = Command::new(env!("CARGO_BIN_EXE_ostrya"))
+        .env("OSTREE_GPG_HOME", empty_gpg_home())
+        .args([&repo_arg, "summary", "-v"])
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(stderr.contains("os error 28"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+/// Commits the fixture tree again with the metadata key `mk` and the detached
+/// metadata key `dk`. Returns the `--repo` argument and the new checksum.
+fn show_metadata_fixture(base: &Path) -> (String, String) {
+    let repo = commit_fixture(base);
+    let repo_arg = format!("--repo={}", repo.display());
+    let src = base.join("src");
+    let checksum = ostrya(
+        &[
+            &repo_arg,
+            "commit",
+            "-b",
+            "meta",
+            "-s",
+            "meta",
+            "--add-metadata-string=mk=mv",
+            "--add-detached-metadata-string=dk=dv",
+            src.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    )
+    .ok()
+    .stdout_trimmed();
+    (repo_arg, checksum)
+}
+
+/// The metadata key options of `show` into a pipe whose reader is gone: the
+/// command drops the output, writes nothing to standard error, and exits 0,
+/// as the `ostree` command does.
+#[test]
+fn show_metadata_options_exit_0_into_a_closed_pipe() {
+    let tmp = TmpDir::new("show-closed-pipe");
+    let (repo_arg, checksum) = show_metadata_fixture(tmp.path());
+    let cases = [
+        vec![repo_arg.as_str(), "show", "--list-metadata-keys", &checksum],
+        vec![
+            repo_arg.as_str(),
+            "show",
+            "--print-metadata-key=mk",
+            &checksum,
+        ],
+        vec![
+            repo_arg.as_str(),
+            "show",
+            "--list-detached-metadata-keys",
+            &checksum,
+        ],
+        vec![
+            repo_arg.as_str(),
+            "show",
+            "--print-detached-metadata-key=dk",
+            &checksum,
+        ],
+    ];
+    for args in &cases {
+        let out = run_into_closed_pipe(
+            Command::new(env!("CARGO_BIN_EXE_ostrya"))
+                .env("OSTREE_GPG_HOME", empty_gpg_home())
+                .args(args),
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+
+    if !ostree_available() {
+        return;
+    }
+    for args in &cases {
+        let out = run_into_closed_pipe(Command::new("ostree").args(args));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "the tool: {args:?}: {stderr}");
+        assert_eq!(stderr, "", "the tool: {args:?}");
+    }
+}
+
+/// `show --print-detached-metadata-key` whose standard output is on
+/// `/dev/full` prints the `error:` line of the failed write and exits 1, with
+/// no panic.
+#[cfg(target_os = "linux")]
+#[test]
+fn show_metadata_key_into_a_full_device_exits_1() {
+    let tmp = TmpDir::new("show-dev-full");
+    let (repo_arg, checksum) = show_metadata_fixture(tmp.path());
+    let out = Command::new(env!("CARGO_BIN_EXE_ostrya"))
+        .env("OSTREE_GPG_HOME", empty_gpg_home())
+        .args([
+            &repo_arg,
+            "show",
+            "--print-detached-metadata-key=dk",
+            &checksum,
+        ])
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(stderr.contains("os error 28"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 // --- summary: the writing options --------------------------------------------
 //
 // `summary -u` with `--sign`, `-m/--add-metadata`, and `--gpg-sign`. The

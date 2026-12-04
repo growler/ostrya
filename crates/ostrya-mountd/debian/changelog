@@ -4,6 +4,12 @@ ostrya-mountd (0.20.0) UNRELEASED; urgency=medium
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Sat, 05 Dec 2026 00:07:59 +0100
 
+ostrya-mountd (0.19.1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Sat, 05 Dec 2026 00:18:16 +0100
+
 ostrya-mountd (0.19.0) unstable; urgency=medium
 
   * New upstream release.

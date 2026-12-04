@@ -18,6 +18,23 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### CLI
 
+## [0.19.1] - 2026-12-05
+
+### Library
+
+- Fix: the update guard unit tests of `ostrya` count only the directory syncs
+  of their own repository. The test helper keeps a record of each sync, keyed
+  by the device and inode of the repository root, and a record stays after its
+  test deletes the directory. On the ext4 CI runner, a new repository root got
+  the inode of a deleted one, and
+  `finish_waits_for_a_write_whose_future_was_dropped` counted the syncs of an
+  earlier test. The helper removes the records of a new repository root. The
+  library code does not change.
+
+### CLI
+
+- No changes.
+
 ## [0.19.0] - 2026-12-04
 
 ### Library

@@ -3797,6 +3797,17 @@ pub(crate) mod test_syncs {
             .collect()
     }
 
+    /// Removes the records of the device and inode of the repository root
+    /// `root`. A test calls it when it makes `root`, because the records of
+    /// a deleted directory stay, and a file system can give its inode to
+    /// `root`.
+    pub(crate) fn forget(root: &std::path::Path) {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(root).unwrap();
+        let key = (meta.dev(), meta.ino());
+        SYNCS.lock().unwrap().retain(|(k, _)| *k != key);
+    }
+
     /// The number of syncs made under the repository root `root`.
     pub(crate) fn count(root: &std::path::Path) -> usize {
         syncs(root).len()

@@ -39,7 +39,7 @@ scope, and a difference in any of them is recorded rather than removed:
 - the order of lines the tool emits from a hash container.
 
 Byte-exact fidelity is required of the repository, and never of the terminal.
-`format-reference.md` states what must match byte for byte. Where an output
+`../en/format/index.md` states what must match byte for byte. Where an output
 format is reproduced exactly, that is because a matrix cell reads it, and the
 cell states it.
 
@@ -64,10 +64,10 @@ The accepted `--mode` values are `archive`, `archive-z2`, `bare`, `bare-user`,
 config always serializes as `archive-z2`. `bare-split-xattrs` is deliberately
 excluded even though the tool's own `init --mode` accepts it (see "Global
 conventions" below): the port reads that mode and does not write it
-(`format-reference.md`, "bare-split-xattrs mode"), so exposing it here would
-create a repository nothing in the port could subsequently commit into. An
-unrecognized mode, and `bare-split-xattrs`, are both rejected the way "Global
-conventions" describes.
+(`../en/format/bare-split-xattrs.md`, "bare-split-xattrs mode"), so exposing it
+here would create a repository nothing in the port could subsequently commit
+into. An unrecognized mode, and `bare-split-xattrs`, are both rejected the way
+"Global conventions" describes.
 
 ## P1 -- reading and resolution
 
@@ -167,8 +167,8 @@ observed and deliberately not reproduced:
 - a ref write or a ref removal at the path of an alias. The tool replaces the
   link with a ref file, or removes the link. The port refuses the ref with
   `error: ref not writable: <name>: names an alias` at exit 1, and the link and
-  its target stay (`../format-reference.md`, "Ref files"). These forms of `refs`
-  part the two:
+  its target stay (`../en/format/object-store-layout.md`, "Ref files"). These
+  forms of `refs` part the two:
 
   - `refs --create=<alias> --force REV`. Without `--force`, both refuse a NEWREF
     that resolves, with `error: --create specified but ref <alias> already
@@ -260,19 +260,19 @@ observed and deliberately not reproduced:
     opendir(lnk): Not a directory` and exits 1.
   - The port reads each symlink under `refs/` as an alias, and descends into a
     real directory alone. An alias whose target is a directory names no ref
-    (`../format-reference.md`, "Ref files", the alias rule). So each listing
-    form leaves the link out and exits 0, and so do `fsck` and `prune`. A
-    `--delete` removes the refs that its prefix matches and exits 0. A `PREFIX`
-    and a `--delete` that name the link match no ref and exit 0. `ostrya push`
-    with no refspec reads only the ref files that `push-branches` selects and
-    that the filter of `--collection` keeps. A link that the key selects names
-    no ref, so the key selects no ref there, and the ssh client does not start
-    for it. The listing of `ostrya push` reads no entry under `refs/mirrors/ID/`
-    of the own collection id or of an id that is not valid. `summary -u` leaves
-    the link out of the summary and exits 0. Where `summary -u` writes the
-    anchor commit and the link is `refs/heads/ostree-metadata`, the port refuses
-    the anchor ref with `error: ref not writable: ostree-metadata: names an
-    alias`, exits 1, and writes no summary;
+    (`../en/format/object-store-layout.md`, "Ref files", the alias rule). So
+    each listing form leaves the link out and exits 0, and so do `fsck` and
+    `prune`. A `--delete` removes the refs that its prefix matches and exits 0.
+    A `PREFIX` and a `--delete` that name the link match no ref and exit 0.
+    `ostrya push` with no refspec reads only the ref files that `push-branches`
+    selects and that the filter of `--collection` keeps. A link that the key
+    selects names no ref, so the key selects no ref there, and the ssh client
+    does not start for it. The listing of `ostrya push` reads no entry under
+    `refs/mirrors/ID/` of the own collection id or of an id that is not valid.
+    `summary -u` leaves the link out of the summary and exits 0. Where `summary
+    -u` writes the anchor commit and the link is `refs/heads/ostree-metadata`,
+    the port refuses the anchor ref with `error: ref not writable:
+    ostree-metadata: names an alias`, exits 1, and writes no summary;
 
 - an invalid collection id aborts the tool when it names a directory under
   `refs/mirrors`. The tool prints `ostree_collection_ref_new: assertion
@@ -517,12 +517,12 @@ observed and deliberately not reproduced:
   alone. Both implementations write the lowercase form, so only an out-of-band
   write puts such content in a ref file, and the port keeps the tolerant reader
   because the same parser reads a checksum out of delta metadata. The rule for a
-  64-character name agrees in both, and is in `../format-reference.md`,
-  "Revision syntax".
+  64-character name agrees in both, and is in
+  `../en/format/object-store-layout.md`, "Revision syntax".
 
 Each revision operand of the port also reads `@ID:NAME`, the ref `NAME` of the
-collection `ID`. This form is a port extension. `../format-reference.md`,
-"Revision syntax", states its rule.
+collection `ID`. This form is a port extension.
+`../en/format/object-store-layout.md`, "Revision syntax", states its rule.
 
 `refs` of the port takes `@ID:NAME` without `-c` as a port extension
 (`../decisions.md`, "The ref syntax"). The `-c` forms keep the meaning of the
@@ -616,10 +616,11 @@ Refspec <prefix> not unique` at exit 1 in both. The scan of `objects/` inside
 `Repo::resolve_rev` landed in Phase 17f as item `X1`, with the `commit -b`
 consequence as `F10a`: a branch name prefixing a commit and naming no ref
 parents its commit on that commit in both implementations. The rule and the
-sites it reaches are in `../format-reference.md`, "Abbreviated checksums".
+sites it reaches are in `../en/format/object-store-layout.md`, "Abbreviated
+checksums".
 
 One resolution behavior the tool has and the port does not, recorded in
-`../format-reference.md`, "Branch names no revision reaches":
+`../en/format/object-store-layout.md`, "Branch names no revision reaches":
 
 - the tool's ref enumeration skips a ref whose name fails the ref-name rule
   without a word, and the port enumerates it. Only an out-of-band write puts
@@ -641,7 +642,7 @@ One resolution behavior the tool has and the port does not, recorded in
   consequence and is recorded under "P2"; the two are one class.
 
 One class of non-ASCII characters in a ref name parts the two implementations,
-recorded in `../format-reference.md`, "Ref name validation":
+recorded in `../en/format/object-store-layout.md`, "Ref name validation":
 
 - the tool accepts a nonspacing combining mark (Unicode category Mn), such as
   `U+0301`, and a non-ASCII connector punctuation character (category Pc), such
@@ -873,8 +874,8 @@ object, put in a repository by hand: `ostree fsck` reports no error, `ostree ls`
 prints both entries, and `ostree ls -R` aborts on an internal assertion when it
 resolves the name as a directory. The port writes no such object, and each port
 reader that loads the whole dirtree refuses it with `invalid dirtree: a name
-appears in both the file and directory lists` (`../format-reference.md`,
-"Dirtree -- `(a(say)a(sayay))`").
+appears in both the file and directory lists`
+(`../en/format/metadata-objects.md`, "Dirtree -- `(a(say)a(sayay))`").
 
 `config set` and `config unset` write the whole document with
 `UpdateGuard::write_config`. For a value that both accept, the file each writes
@@ -1079,13 +1080,14 @@ Not observed: the answer of the tool to `config unset` in this case. Without
 `--effective`, `config get` reads `config` alone in both, so it reports a group
 that `config` does not hold.
 
-`config get` unescapes a value by the rules of `../format-reference.md`, "Config
-file (`<repo>/config`, GKeyFile / INI)". Not observed: the answer of the tool to
-two values. The first value holds an escape that these rules do not name. The
-second value ends in a lone backslash. The port refuses the first value at exit
-1 with `error: keyfile: invalid escape '\X'`, where `X` is the character after
-the backslash. The port refuses the second value at exit 1 with `error: keyfile:
-value ends with a lone backslash`.
+`config get` unescapes a value by the rules of
+`../en/format/object-store-layout.md`, "Config file (`<repo>/config`, GKeyFile /
+INI)". Not observed: the answer of the tool to two values. The first value holds
+an escape that these rules do not name. The second value ends in a lone
+backslash. The port refuses the first value at exit 1 with `error: keyfile:
+invalid escape '\X'`, where `X` is the character after the backslash. The port
+refuses the second value at exit 1 with `error: keyfile: value ends with a lone
+backslash`.
 
 `config get --effective` is a port extension, and the tool has no counterpart.
 The option prints the value that the port uses, and nothing about the source of
@@ -1218,10 +1220,10 @@ option needs `--orphan`, as each commit does. `--orphan --tag=NAME` creates
 
 A `-b` ref whose path names an alias parts the two. The tool replaces the link
 with a ref file that names the new commit, and the target of the alias keeps its
-old commit (`../format-reference.md`, "Ref files"). The port refuses the ref
-with `error: ref not writable: <branch>: names an alias` at exit 1, after it
-publishes the objects. It writes no ref, the link stays, and the objects stay
-until a prune.
+old commit (`../en/format/object-store-layout.md`, "Ref files"). The port
+refuses the ref with `error: ref not writable: <branch>: names an alias` at exit
+1, after it publishes the objects. It writes no ref, the link stays, and the
+objects stay until a prune.
 
 A `-b` ref whose path passes through an alias also parts the two. With the link
 `refs/heads/lnk -> d0`, the tool writes `commit -b lnk/x` to `refs/heads/d0/x`
@@ -1233,7 +1235,7 @@ repository` at exit 1, at the read of the tip of the branch, before it writes an
 object. It writes no ref, and the link stays.
 
 `--related=NAME=CHECKSUM` of the port names one attachment of the commit in
-field 2 of the commit object (`../format-reference.md`, "Commit --
+field 2 of the commit object (`../en/format/metadata-objects.md`, "Commit --
 `(a{sv}aya(say)sstayay)`"). The option can occur more than once. The port splits
 the value at its last `=`, so `NAME` can hold `=`. `CHECKSUM` is 64 lowercase
 hex characters. The commit holds the entries sorted by name in byte order, so
@@ -1258,10 +1260,10 @@ conflicts with `--skip-if-unchanged`, and `clap` refuses the pair at exit 1.
 `--add-detached-metadata-string=ostrya.related=VALUE` gives the detached
 metadata key `ostrya.related` a string value. The key is a port extension that
 holds the supplements of the commit, and its value must be an `a(say)`
-(`../format-reference.md`, "Related commits"). The port refuses the option at
-exit 1 with ``error: related commits in ostrya.related of commit <checksum>:
-type is `s`, not `a(say)` ``, and writes no object and no ref. The refusal comes
-at the end of the command, after the signatures.
+(`../en/format/port/related-commits.md`, "Related commits"). The port refuses
+the option at exit 1 with ``error: related commits in ostrya.related of commit
+<checksum>: type is `s`, not `a(say)` ``, and writes no object and no ref. The
+refusal comes at the end of the command, after the signatures.
 
 The five tree-source options carry seven divergences between them, and the walk
 of a filesystem source carries the divergences its own paragraph states below.
@@ -1546,10 +1548,10 @@ over a `tar=` source. No observation of the tool covers an archive that carries
 xattrs under the option, so this case is not counted among the seven above. The
 port keeps the xattrs that the archive carries under the option (`shape` in
 `crates/ostrya/src/tar.rs`). Over a filesystem walk, both record no xattrs under
-the option (`../format-reference.md`, "Canonical permissions").
+the option (`../en/format/commit-modifier.md`, "Canonical permissions").
 
 Three outcomes of a `tar=` source part, and none is counted among the seven
-above (`../format-reference.md`, "The tar import"):
+above (`../en/format/tar.md`, "The tar import"):
 
 - a member whose user name or group name is not valid UTF-8. The tool imports it
   at exit 0, and the name has no effect on the tree. The port refuses the commit
@@ -1754,7 +1756,8 @@ an empty `refs/heads` syncs `refs/heads` two times, and then `refs/heads/x` and
 ref removal. In the port, the name that a completed ref operation created or
 removed survives a crash, and so does the content of the file. No published byte
 differs, and `fsync=false` turns off these syncs in the port.
-`../format-reference.md`, "Ref durability", states the rule of each side.
+`../en/format/object-store-layout.md`, "Ref durability", states the rule of each
+side.
 
 The nine Phase 17f options that carry the message, the metadata, and the ref
 bindings agree with the tool over every form the cells and the unit tests hold.
@@ -1864,16 +1867,16 @@ over every form the cells and the tests hold, less the spend rule below. The
 file formats, the mode arithmetic, the ordering against the other mode
 modifiers, the unmatched-entry checks, and the skip path's output and exit
 status are recorded in `cli-behavior.md`, "CLI output formats", `commit`; the
-devino rules are in `../format-reference.md`, "Commit modifier: canonical
-permissions, consume, and devino". The declared ids and the fsync policy are
-read and the repository opened first. Both control files are read next, ahead of
-everything else `commit` does, the statoverride file first, and each reports a
-path it cannot open as `error: openat(<path>): <reason>`, a directory as `error:
-Is a directory`, and a byte that is not UTF-8 or is NUL as `error: Invalid
-UTF-8`. Every form both implementations accept was checked against the tool by
-commit checksum, over `archive`, `bare-user`, and `bare` for the two devino
-options; the two mode-field classes below are the forms one accepts and the
-other does not. Nine divergences stand:
+devino rules are in `../en/format/commit-modifier.md`, "Commit modifier:
+canonical permissions, consume, and devino". The declared ids and the fsync
+policy are read and the repository opened first. Both control files are read
+next, ahead of everything else `commit` does, the statoverride file first, and
+each reports a path it cannot open as `error: openat(<path>): <reason>`, a
+directory as `error: Is a directory`, and a byte that is not UTF-8 or is NUL as
+`error: Invalid UTF-8`. Every form both implementations accept was checked
+against the tool by commit checksum, over `archive`, `bare-user`, and `bare` for
+the two devino options; the two mode-field classes below are the forms one
+accepts and the other does not. Nine divergences stand:
 
 - The order of the `Unmatched statoverride path:` and `Unmatched skip-list
   path:` lines. The tool emits them in a hash order: a file holding `/z1 /a2 /m3
@@ -2014,7 +2017,7 @@ The port seals before it applies the logical mode and the owner, and writes the
 object: the bytes, the inode mode, the owner, and the xattrs that the tool
 writes where its write succeeds, as root. With `fsverity=maybe` the port seals
 these objects, and the tool ignores each enable failure under `maybe`.
-`../format-reference.md`, "Write path: fs-verity (ex-integrity)", gives the
+`../en/format/fs-verity.md`, "Write path: fs-verity (ex-integrity)", gives the
 write order of each. The port gives no value a meaning of its own here, so the
 refusal rule of "Scope of CLI compatibility" does not apply.
 
@@ -2040,8 +2043,8 @@ Each side refuses what it cannot read, at exit 1, writing nothing:
   than one commit carries reports `error: Refspec <value> not unique`. The tool
   refuses every one of those values at this site alone: it resolves an
   abbreviated checksum wherever else a revision is taken
-  (`../format-reference.md`, "Abbreviated checksums"), so `--parent` is the
-  narrower reader and not the narrower rule;
+  (`../en/format/object-store-layout.md`, "Abbreviated checksums"), so
+  `--parent` is the narrower reader and not the narrower rule;
 - an empty value reports `error: Invalid rev ` from the tool and `error: Invalid
   refspec ` from the port, the one refusal at this site the port words with its
   refspec validator;
@@ -2058,37 +2061,38 @@ Each side refuses what it cannot read, at exit 1, writing nothing:
 
 A second `commit` divergence sits beside the branch-name guard both
 implementations carry: `commit -b <64 lowercase hex>` is refused in the same
-words at the same step (`../format-reference.md`, "Branch names no revision
-reaches"), and what each leaves behind differs. The tool writes the tree and the
-commit object before it reads the branch name, so the refusal leaves them in
-`objects/` -- seven loose objects for corpus `C0` in mode `bare`, the commit
-among them, which its own `fsck` then validates -- where the port publishes a
-transaction's objects at commit and therefore publishes none. Neither writes a
-ref, so the refs tree is the oracle the two share and `inventory` is no oracle
-for that cell. The two faults that stand ahead of the guard are worded per
-implementation as well: an unresolvable `--parent` reports the pair above, and a
-tree path that does not open reports `error: opendir(<path>): No such file or
-directory` from the tool and `error: i/o error: No such file or directory (os
-error 2)` from the port. Two boundaries the guard does not cross, for the
-sub-phases that land the options they belong to: `--bind-ref=<64 lowercase hex>`
-writes that name into the commit's `ostree.ref-binding` metadata at exit 0, so
-the tool guards the ref it writes and not the name it records, and `pull-local`
-reaches no name rule at all -- against a source holding a ref of that shape it
-reports `error: Importing <name>.commit: linkat: No such file or directory`,
-reading the ref name as a checksum, with the ref named and with every ref
-pulled. The port reads a named ref of that shape as a checksum and refuses it at
-exit 1, and copies the ref when every ref is pulled. Such a source arrives by an
-out-of-band write alone once the guard is in place.
+words at the same step (`../en/format/object-store-layout.md`, "Branch names no
+revision reaches"), and what each leaves behind differs. The tool writes the
+tree and the commit object before it reads the branch name, so the refusal
+leaves them in `objects/` -- seven loose objects for corpus `C0` in mode `bare`,
+the commit among them, which its own `fsck` then validates -- where the port
+publishes a transaction's objects at commit and therefore publishes none.
+Neither writes a ref, so the refs tree is the oracle the two share and
+`inventory` is no oracle for that cell. The two faults that stand ahead of the
+guard are worded per implementation as well: an unresolvable `--parent` reports
+the pair above, and a tree path that does not open reports `error:
+opendir(<path>): No such file or directory` from the tool and `error: i/o error:
+No such file or directory (os error 2)` from the port. Two boundaries the guard
+does not cross, for the sub-phases that land the options they belong to:
+`--bind-ref=<64 lowercase hex>` writes that name into the commit's
+`ostree.ref-binding` metadata at exit 0, so the tool guards the ref it writes
+and not the name it records, and `pull-local` reaches no name rule at all --
+against a source holding a ref of that shape it reports `error: Importing
+<name>.commit: linkat: No such file or directory`, reading the ref name as a
+checksum, with the ref named and with every ref pulled. The port reads a named
+ref of that shape as a checksum and refuses it at exit 1, and copies the ref
+when every ref is pulled. Such a source arrives by an out-of-band write alone
+once the guard is in place.
 
 A third `commit` divergence sits at the branch name ending in `^`, which
-resolution reads as ancestry (`../format-reference.md`, "Branch names no
-revision reaches"). Both implementations refuse it, neither writes a ref, and
-neither publishes an object; the words and the step part. The ref-name rule
-refuses the name, so the port refuses at the ref write, after the tree is read,
-with `Invalid refspec <name>`, one message for every base. A tree error such as
-a path that does not open can come first. The tool reads the branch name as a
-revision ahead of the tree and reports that walk: `Invalid refspec <name>` where
-the base resolves to a commit holding a parent, `Commit <checksum> has no
+resolution reads as ancestry (`../en/format/object-store-layout.md`, "Branch
+names no revision reaches"). Both implementations refuse it, neither writes a
+ref, and neither publishes an object; the words and the step part. The ref-name
+rule refuses the name, so the port refuses at the ref write, after the tree is
+read, with `Invalid refspec <name>`, one message for every base. A tree error
+such as a path that does not open can come first. The tool reads the branch name
+as a revision ahead of the tree and reports that walk: `Invalid refspec <name>`
+where the base resolves to a commit holding a parent, `Commit <checksum> has no
 parent` where it resolves to a root commit, and a SIGSEGV where the base names
 no ref. That crash site is a second one beside the `refs --create=NEWREF` site
 "P1" records, and `commit -b 'main^'` and `commit -b 'a^^'` both reach it. An
@@ -2170,7 +2174,7 @@ equal lengths; the first divergence below gives the general case.
   the aborting shape as a comparison.
 
 The five signing options agree with the tool over their key grammars, their
-refusals, their multiplicity and their ordering (`../format-reference.md`,
+refusals, their multiplicity and their ordering (`../en/format/signing.md`,
 "Signing details"). The signature stands before the ref in both: a key that
 cannot sign leaves the ref where it stood and publishes nothing, and a ref write
 that cannot happen leaves the commit and its `.commitmeta` durable in `objects/`
@@ -2368,30 +2372,30 @@ set, and each one's GPG signature verifies through the other's `show
   `static-delta`, "spki inline keys"). The tool skips each character outside the
   base64 alphabet, and it signs with a value that holds `!`, or text after the
   padding. The port removes each space, horizontal tab, LF, form feed, and CR,
-  and decodes the rest by the rule of `format-reference.md`, "Signing details",
-  "spki". It refuses a value with another character outside the alphabet at exit
-  1 with an `error: invalid base64:` line, and moves no ref. The port signs with
-  a key whose base64 ends in `==` and has no `=` or one `=` at the end, where
-  the tool refuses that key at exit 1. Both sign with three or four `=` at the
-  end of that key, and with a last character whose unused low bits are not zero.
-  Both sign with a PKCS#8 key or a SEC1 key whose base64 holds LF or CRLF line
-  breaks, with the base64 of a PKCS#1 key of an RSA key, with the base64 of a
-  SEC1 key of a P-384 key (`cli-behavior.md`, "spki P-384 keys"), and with the
-  base64 of a PKCS#8 key of an Ed25519 key of version 1 or of version 2
-  (`cli-behavior.md`, "spki Ed25519 keys"). Both sign with a SEC1 key or a
-  PKCS#8 key of P-256 or of P-384 whose `privateKey` is shorter than the field
-  size of the curve and that holds no public point, and read the scalar with
-  zero bytes on the left. Both refuse a raw 32-byte scalar, a SEC1 key with no
-  `parameters` field, the SEC1 key of a P-256 key that holds its public point
-  and whose `parameters` field names secp384r1 or secp521r1, and the base64 of
-  the full PEM text at exit 1, and move no ref. The tool reports `error: Not
-  able to sign the cobject: openssl: Failed to initialize spki key`. The port
-  reports `error: signature: spki secret key: expected PKCS#8 DER, SEC1 DER, or
-  PKCS#1 DER`, also for the P-256 key that names secp384r1. For a SEC1 key with
-  no `parameters` field it reports `error: signature: spki secret key: the SEC1
-  key does not name its curve`, and for a SEC1 key of a curve outside its set,
-  such as secp521r1, `error: signature: spki secret key: the curve P-521 is not
-  supported`.
+  and decodes the rest by the rule of `../en/format/signing.md`, "Signing
+  details", "spki". It refuses a value with another character outside the
+  alphabet at exit 1 with an `error: invalid base64:` line, and moves no ref.
+  The port signs with a key whose base64 ends in `==` and has no `=` or one `=`
+  at the end, where the tool refuses that key at exit 1. Both sign with three or
+  four `=` at the end of that key, and with a last character whose unused low
+  bits are not zero. Both sign with a PKCS#8 key or a SEC1 key whose base64
+  holds LF or CRLF line breaks, with the base64 of a PKCS#1 key of an RSA key,
+  with the base64 of a SEC1 key of a P-384 key (`cli-behavior.md`, "spki P-384
+  keys"), and with the base64 of a PKCS#8 key of an Ed25519 key of version 1 or
+  of version 2 (`cli-behavior.md`, "spki Ed25519 keys"). Both sign with a SEC1
+  key or a PKCS#8 key of P-256 or of P-384 whose `privateKey` is shorter than
+  the field size of the curve and that holds no public point, and read the
+  scalar with zero bytes on the left. Both refuse a raw 32-byte scalar, a SEC1
+  key with no `parameters` field, the SEC1 key of a P-256 key that holds its
+  public point and whose `parameters` field names secp384r1 or secp521r1, and
+  the base64 of the full PEM text at exit 1, and move no ref. The tool reports
+  `error: Not able to sign the cobject: openssl: Failed to initialize spki key`.
+  The port reports `error: signature: spki secret key: expected PKCS#8 DER, SEC1
+  DER, or PKCS#1 DER`, also for the P-256 key that names secp384r1. For a SEC1
+  key with no `parameters` field it reports `error: signature: spki secret key:
+  the SEC1 key does not name its curve`, and for a SEC1 key of a curve outside
+  its set, such as secp521r1, `error: signature: spki secret key: the curve
+  P-521 is not supported`.
 
 - An spki secret key with explicit curve parameters, of `--sign` or of
   `--sign-from-file`, in a PKCS#8 key, in the `ECPrivateKey` of a PKCS#8 key, or
@@ -2500,7 +2504,7 @@ bytes that a composefs image holds`.
 
 A composefs image holds a symlink target inside the block of its inode, so a
 target with no extended attributes holds at most 4063 bytes
-(`../format-reference.md`, "Inodes"). At 4063 bytes `checkout --composefs`
+(`../en/format/composefs.md`, "Inodes"). At 4063 bytes `checkout --composefs`
 writes the image in both. At 4064 and at 4095 bytes the tool ends on
 `lcfs_write_erofs_to: Assertion 'ctx_erofs->current_end == ctx->bytes_written'
 failed` and writes nothing. The port refuses the same trees with
@@ -2513,11 +2517,11 @@ standing exit-path rule covers.
 
 An inode whose extended attributes spend more than 32755 bytes, counting the
 full name, the value, and 7 bytes for each attribute, has no composefs image
-(`../format-reference.md`, "Inode extended attributes and the name filter"). The
-tool writes no image, records no digest, and exits non-zero. The port refuses
-the tree with `Error::Unsupported`: `error: unsupported: xattr <name> takes the
-inode to <n> bytes of extended attributes, above the 32755 bytes a composefs
-image holds` at exit 1
+(`../en/format/composefs.md`, "Inode extended attributes and the name filter").
+The tool writes no image, records no digest, and exits non-zero. The port
+refuses the tree with `Error::Unsupported`: `error: unsupported: xattr <name>
+takes the inode to <n> bytes of extended attributes, above the 32755 bytes a
+composefs image holds` at exit 1
 (`ostrya::composefs::holds_an_inode_to_the_composefs_xattr_budget`,
 `ostrya::composefs::the_composefs_xattr_budget_covers_the_inode`, and
 `ostrya::composefs::the_composefs_xattr_budget_covers_a_regular_file`, which run
@@ -2579,13 +2583,14 @@ hardlinks is refused at the link.
 
 Not observed: the `-H` table of the tool in `bare-split-xattrs`.
 `bare-user-shared` and `bare-user-private` are modes of the port alone
-(`../format-reference.md`, "bare-user-shared mode" and "bare-user-private
-mode"). The port copies a regular file in `bare-user-shared`,
-`bare-user-private`, and `bare-split-xattrs` under both checkout modes. So under
-`-H` the port refuses a regular file of non-zero length in these three modes.
-`bare-user-shared` and `bare-user-private` store a symlink the way `bare-user`
-does, and `bare-split-xattrs` stores a real symlink the way `bare-user-only`
-does. So the port refuses a symlink in none of the three modes.
+(`../en/format/port/bare-user-shared.md`, "bare-user-shared mode", and
+`../en/format/port/bare-user-private.md`, "bare-user-private mode"). The port
+copies a regular file in `bare-user-shared`, `bare-user-private`, and
+`bare-split-xattrs` under both checkout modes. So under `-H` the port refuses a
+regular file of non-zero length in these three modes. `bare-user-shared` and
+`bare-user-private` store a symlink the way `bare-user` does, and
+`bare-split-xattrs` stores a real symlink the way `bare-user-only` does. So the
+port refuses a symlink in none of the three modes.
 
 `-M/--bareuseronly-dirs` reduces every directory the checkout creates to `mode &
 0775`, at the destination root and at every depth below it. A directory the
@@ -2893,19 +2898,19 @@ report the value (`ostrya_cli::cli::checkout_fsync_policy_matches_the_tool`).
 
 The tar stream is a transport interface, so the two implementations are held to
 the member list, the member metadata, and the tree the stream extracts to, and
-never to the bytes (`../format-reference.md`, "tar"). Over corpora `C0`, `C4`,
-and `C8` in `bare-user` mode the two agree on all three under each option and
-under the `--subpath` and `--prefix` pair, and `--no-xattrs` is the form whose
-stream both implementations import into one commit checksum
+never to the bytes (`../en/format/tar.md`, "tar"). Over corpora `C0`, `C4`, and
+`C8` in `bare-user` mode the two agree on all three under each option and under
+the `--subpath` and `--prefix` pair, and `--no-xattrs` is the form whose stream
+both implementations import into one commit checksum
 (`ostrya_cli::cli::export_options_match_the_tool`,
 `ostrya_cli::cli::export_no_xattrs_imports_to_one_commit`). Eight divergences
 stand:
 
 - the member order, and with it which path of a content-sharing group is written
   in full. The two sides part as follows:
-  - The tool emits the members in the order that `../format-reference.md`,
-    "tar", states. The port emits each entry of a directory in one name order.
-    Neither `--subpath` nor `--prefix` changes either side's order, which
+  - The tool emits the members in the order that `../en/format/tar.md`, "tar",
+    states. The port emits each entry of a directory in one name order. Neither
+    `--subpath` nor `--prefix` changes either side's order, which
     `ostrya_cli::cli::export_options_match_the_tool` states by holding each
     side's member order under every option to the order that side set with no
     option at all.
@@ -2922,10 +2927,10 @@ stand:
     no test compares. In the port, the header of a hardlink member carries mtime
     0, mode 0, and owner 0:0;
 - the extended attributes. The port emits one `SCHILY.xattr.<name>` record per
-  stored xattr and this tool version emits none (`../format-reference.md`,
-  "tar"). `--no-xattrs` drops the port's records, so the option is what brings
-  the two streams into agreement over an xattr-bearing tree, and it leaves the
-  tool's stream unchanged;
+  stored xattr and this tool version emits none (`../en/format/tar.md`, "tar").
+  `--no-xattrs` drops the port's records, so the option is what brings the two
+  streams into agreement over an xattr-bearing tree, and it leaves the tool's
+  stream unchanged;
 - the value dialect `--subpath` takes, on the terms `checkout --subpath` already
   parts on. The tool reads each `/`-separated span of the value as a child name
   to look up, so `--subpath=/dir/`, `--subpath=.`, `--subpath=..`, and
@@ -3032,16 +3037,16 @@ marker sweep unlinks a symlink and a FIFO at the name of such a marker, and
 keeps a directory. With `[core] fsync`, it runs `fsync` on `state/` one time
 after its last unlink. This is a port behavior. The tool's handling of the two
 leftovers is not observed. The tool unlinks the marker of each commit that it
-deletes, before the commit object. `../format-reference.md`, "Prune removal
-order", states the rule and the order in which the port's prune removes a commit
-and its content.
+deletes, before the commit object. `../en/format/object-store-layout.md`, "Prune
+removal order", states the rule and the order in which the port's prune removes
+a commit and its content.
 
 Both implementations hold the repository lock for the whole of a prune, and both
 take it exclusive. Measured against `ostree` 2026.1 on an archive repository
 holding one commit, with a helper process holding a POSIX record lock on
 `<repo>/.lock` through `fcntl.lockf`, which is the lock space the port takes;
-`../format-reference.md`, "Repository lock and staging", records the lock file
-and the lock kind the tool uses, recovered by tracing.
+`../en/format/object-store-layout.md`, "Repository lock and staging", records
+the lock file and the lock kind the tool uses, recovered by tracing.
 
 - `ostree prune --refs-only` blocks under a foreign exclusive lock.
 - `ostree prune --refs-only` blocks under a foreign shared lock as well.
@@ -3068,10 +3073,10 @@ It then completes while another process holds the lock. The port refuses such a
 value. At a positive value the tool requests the lock with `F_OFD_SETLK` about
 once each second, and the port retries every 100 ms. `0` makes one attempt in
 both. Every port command that takes `.lock` or `.update.lock` reads the key by
-this rule (`../format-reference.md`, "Repository lock and staging"). At the
-timeout the port exits 1 with its own wording, `error: timed out acquiring
-repository lock after <N>s`, which is the diagnostic carve-out of "Scope of CLI
-compatibility" above.
+this rule (`../en/format/object-store-layout.md`, "Repository lock and
+staging"). At the timeout the port exits 1 with its own wording, `error: timed
+out acquiring repository lock after <N>s`, which is the diagnostic carve-out of
+"Scope of CLI compatibility" above.
 
 Nine divergences stand at `prune`:
 
@@ -3147,19 +3152,19 @@ Nine divergences stand at `prune`:
   of a kept commit names (`cli-behavior.md`, "Related commits in a prune"). The
   port keeps each commit that field 2 or the detached metadata key
   `ostrya.related` of a reached commit names, and the related commits of that
-  commit in turn (`../format-reference.md`, "Related commits"). For each
-  defective related value, the port writes one line `warning: related commits in
-  <field> of commit <checksum>: <reason>` to standard error, and exits 0. The
-  port also reads the `.commitmeta` of each commit that the walk reaches. It
-  parses the file only if its bytes hold the key `ostrya.related` and its
-  terminating NUL. So a file that does not hold the key and does not parse gives
-  no error. A `.commitmeta` that holds the key and does not parse as an `a{sv}`
-  dict fails the port's run at exit 1. A `.commitmeta` that is larger than the
-  size cap of a metadata object fails the run in the same way, with or without
-  the key. A failed run deletes nothing. No observation records how the tool
-  treats such a file. On a repository where no commit names a related commit and
-  each `.commitmeta` that holds the key parses, the two commands delete the same
-  objects.
+  commit in turn (`../en/format/port/related-commits.md`, "Related commits").
+  For each defective related value, the port writes one line `warning: related
+  commits in <field> of commit <checksum>: <reason>` to standard error, and
+  exits 0. The port also reads the `.commitmeta` of each commit that the walk
+  reaches. It parses the file only if its bytes hold the key `ostrya.related`
+  and its terminating NUL. So a file that does not hold the key and does not
+  parse gives no error. A `.commitmeta` that holds the key and does not parse as
+  an `a{sv}` dict fails the port's run at exit 1. A `.commitmeta` that is larger
+  than the size cap of a metadata object fails the run in the same way, with or
+  without the key. A failed run deletes nothing. No observation records how the
+  tool treats such a file. On a repository where no commit names a related
+  commit and each `.commitmeta` that holds the key parses, the two commands
+  delete the same objects.
 
 Two corners at `prune` are not settled by an observation this host can make:
 
@@ -3190,8 +3195,8 @@ is the out-of-band ref name of "P1", and the pair is stated there.
 
 One repository config key in the `[ex-ostrya]` group is a port extension with no
 option and no counterpart in the tool. It parts `ostrya` from `ostree` on a
-repository that sets it, and the divergence is by intent (`format-reference.md`,
-"Configuration keys of the port"):
+repository that sets it, and the divergence is by intent
+(`../en/format/port/config-keys.md`, "Configuration keys of the port"):
 
 - `keep-detached-related=false` drops `ostrya.related` from each detached
   metadata dict that a transfer stores in the repository: `ostrya pull`, `ostrya
@@ -3199,8 +3204,8 @@ repository that sets it, and the divergence is by intent (`format-reference.md`,
   `ostrya push` to an `s3://` address reads the key from the `config` of the
   bucket. The tool's pull writes what the source holds. The commit checksum does
   not cover detached metadata, so the objects both write stay identical. A local
-  write, for example `ostrya commit`, keeps the key (`format-reference.md`, "The
-  switch of the destination").
+  write, for example `ostrya commit`, keeps the key
+  (`../en/format/port/related-commits.md`, "The switch of the destination").
 
 No harness repository sets the key (`harness.md`, "Constraints"), so every
 matrix cell reads the tool's own behavior.
@@ -3319,8 +3324,8 @@ Eleven divergences stand at `fsck`:
   absent or a partial attachment as partial unless `--no-mark-partial` or
   `--no-mark-attachments` is given, and exits 1 with `error: Repository
   corruption encountered`. A defective entry gets no marker.
-  `../format-reference.md`, "Attachments in the fsck", states the rules. Over a
-  repository whose attachments are complete, the two agree;
+  `../en/format/port/related-commits.md`, "Attachments in the fsck", states the
+  rules. Over a repository whose attachments are complete, the two agree;
 - a ref under `refs/mirrors/<own id>/`, where `<own id>` is the `collection-id`
   of the repository. Such a ref comes from an out-of-band change alone, because
   no writer of the port writes it. The tool prints no line for it and exits 0.
@@ -3329,8 +3334,8 @@ Eleven divergences stand at `fsck`:
   The line is a divergence of the terminal output alone: the ref resolve, the
   ref listings, the summary, and the archive view of the port ignore such a ref,
   and the line names it. Both check the commit of the ref, so a missing commit
-  ends both runs at exit 1. `../format-reference.md`, "The pull of collection
-  refs", states the rule;
+  ends both runs at exit 1. `../en/format/port/collection-pull.md`, "The pull of
+  collection refs", states the rule;
 - an object that the run cannot read, for example an object of mode 0000 under
   its owner. The tool reads it as a corrupt object (`cli-behavior.md`, "CLI
   output formats", `fsck`, "An object that the run cannot read"). With
@@ -3416,20 +3421,20 @@ port extensions `-s` (the short form of `--sign-type`), `--verify`,
 `--x509-eku=OID` ("X.509 chains" in "Port extensions"), and a positional
 `KEY_ID...`. Nothing is missing. `--auth-group=NAME` reads the summary of the
 auth item of the client group `NAME` with `-v`, `--raw`, `--list-metadata-keys`,
-and `--print-metadata-key` (`../format-reference.md`, "Summaries of auth
-items"). The port refuses it at exit 1 for a group that does not exist, a group
-with `summary=false`, a group whose `auth` list holds more than one item, and
-with `-u`, `--verify`, a signing key, or no read option. With no client group,
-`NAME` is `anonymous`, the implicit group. `-c/--client-groups` needs `-u`. With
-it, `-u` writes and signs the summary of each auth item, removes the files of
-each item with no summary, and leaves `summary` and `summary.sig` as they are.
-In a repository with a collection id it writes no anchor commit. The port
-refuses `-c` with no `-u` at exit 1. The tool refuses `--verify`, `--keys-file`,
-`--keys-dir`, `-s`, `-c`, and `--client-groups` with `error: Unknown option
-<arg>` at exit 1, and verifies a summary signature through a remote alone. A
-signing `--keys-file` of the spki engine holds PEM `PRIVATE KEY` blocks, the
-form of a `sign --keys-file`, and each block adds one signature
-(`../format-reference.md`, "Signing details"). A symlink under `refs/` that
+and `--print-metadata-key` (`../en/format/port/auth-summaries.md`, "Summaries of
+auth items"). The port refuses it at exit 1 for a group that does not exist, a
+group with `summary=false`, a group whose `auth` list holds more than one item,
+and with `-u`, `--verify`, a signing key, or no read option. With no client
+group, `NAME` is `anonymous`, the implicit group. `-c/--client-groups` needs
+`-u`. With it, `-u` writes and signs the summary of each auth item, removes the
+files of each item with no summary, and leaves `summary` and `summary.sig` as
+they are. In a repository with a collection id it writes no anchor commit. The
+port refuses `-c` with no `-u` at exit 1. The tool refuses `--verify`,
+`--keys-file`, `--keys-dir`, `-s`, `-c`, and `--client-groups` with `error:
+Unknown option <arg>` at exit 1, and verifies a summary signature through a
+remote alone. A signing `--keys-file` of the spki engine holds PEM `PRIVATE KEY`
+blocks, the form of a `sign --keys-file`, and each block adds one signature
+(`../en/format/signing.md`, "Signing details"). A symlink under `refs/` that
 names a directory ends `summary -u` of the tool with exit 1. The port leaves the
 link out of the summary and exits 0. In a repository with a collection id, a
 link at `refs/heads/ostree-metadata` makes the tool report `Couldn't open ref
@@ -3559,7 +3564,7 @@ Eighteen differences stand.
   regeneration with `error: unsupported: summary metadata keys in a repository
   with a collection id`, and `summary`, `summary.sig`, and the anchor ref keep
   their state. Rule 1 decides it: carrying the keys in the port's own order
-  writes an anchor with another checksum (`../format-reference.md`, "The
+  writes an anchor with another checksum (`../en/format/summary.md`, "The
   `ostree-metadata` anchor commit");
 - a 64-byte `--sign` value whose halves are not an ed25519 key pair, the class
   `commit --sign` records above. 64 zero bytes are one such value. The tool
@@ -3577,13 +3582,13 @@ Eighteen differences stand.
   groups. It also writes one summary for each auth item that a group with
   `summary=true` carries, `anonymous` included, under
   `extensions/ostrya/summary/`, with an `.access` file for each item
-  (`../format-reference.md`, "Summaries of auth items"). `ostrya serve` and
-  `ostrya send` serve these summaries, and never the root `summary`. `summary -u
-  -c` writes these summaries alone. A malformed client group refuses `summary
-  -u` at exit 1 before any write, and the tool ignores the group. For each
-  directory under `refs/mirrors/` whose name is not a collection id, the port
-  writes one `warning:` line to standard error and leaves the directory out of
-  each summary;
+  (`../en/format/port/auth-summaries.md`, "Summaries of auth items"). `ostrya
+  serve` and `ostrya send` serve these summaries, and never the root `summary`.
+  `summary -u -c` writes these summaries alone. A malformed client group refuses
+  `summary -u` at exit 1 before any write, and the tool ignores the group. For
+  each directory under `refs/mirrors/` whose name is not a collection id, the
+  port writes one `warning:` line to standard error and leaves the directory out
+  of each summary;
 - field 0 in a repository whose `refs/mirrors/<own id>/` holds a ref, where
   `<own id>` is the `collection-id` of the repository. Such a ref comes from an
   out-of-band change alone, because no writer of the port writes it. The tool
@@ -3591,7 +3596,7 @@ Eighteen differences stand.
   mirror ref takes the place of the ref of `refs/heads` of the same name. The
   port ignores that directory, and field 0 holds the refs of `refs/heads` alone.
   The collection map agrees, and neither holds the own id.
-  `../format-reference.md`, "Summary -- `(a(s(taya{sv}))a{sv})`", states the
+  `../en/format/summary.md`, "Summary -- `(a(s(taya{sv}))a{sv})`", states the
   rule;
 - a write error on standard output other than a closed pipe. With standard
   output on `/dev/full`, each reading option of the tool exits 0 with nothing on
@@ -3626,9 +3631,9 @@ a build that carries the engine, the sign-type rule this section states for
 `commit --sign-type`. `reindex` takes `--to=REV`, which rewrites or removes the
 index file of one target and reads REV by the rule of one half of a delta name;
 the last `--to` wins. A `--keys-file` and each key-store file of the spki engine
-hold PEM `PUBLIC KEY` blocks (`format-reference.md`, "Signing details", "spki").
-Fifty-two differences stand on `show`, `delete`, `list`, `indexes`, `verify`,
-`apply-offline`, and `reindex`.
+hold PEM `PUBLIC KEY` blocks (`../en/format/signing.md`, "Signing details",
+"spki"). Fifty-two differences stand on `show`, `delete`, `list`, `indexes`,
+`verify`, `apply-offline`, and `reindex`.
 
 - a superblock file over 128 MiB (134217728 bytes). The port refuses it in
   `show`, `verify`, and `apply-offline`, and a pull refuses the fetched
@@ -3805,9 +3810,9 @@ Fifty-two differences stand on `show`, `delete`, `list`, `indexes`, `verify`,
   are little-endian, the tool prints `Endianness: invalid`. With the key absent
   over a delta the tool wrote under `B`, the tool prints `Endianness: big
   (heuristic)` and swaps the sizes, by a size-ratio heuristic
-  (`../format-reference.md`, "Endianness"). With the byte `x`, the tool prints
-  `Endianness: invalid`. Only a write that is neither implementation's makes
-  such a superblock: both generators write the key;
+  (`../en/format/static-deltas.md`, "Endianness"). With the byte `x`, the tool
+  prints `Endianness: invalid`. Only a write that is neither implementation's
+  makes such a superblock: both generators write the key;
 
 - the decimal separator of the size wording. The port always writes `.`. The
   tool formats through the C library's locale, and only the `C` and `C.UTF-8`
@@ -3839,7 +3844,7 @@ Fifty-two differences stand on `show`, `delete`, `list`, `indexes`, `verify`,
 
 - the detached metadata of the target under `apply-offline`. Where the
   superblock carries a copy of the detached metadata of the target
-  (`../format-reference.md`, "Superblock fields"), the tool writes the
+  (`../en/format/static-deltas.md`, "Superblock fields"), the tool writes the
   `.commitmeta` of the target from that copy (`cli-behavior.md`, "CLI output
   formats", `static-delta`, "`apply-offline`"). The port writes no
   `.commitmeta`. Both exit 0 and write the same objects, and neither writes a
@@ -3857,7 +3862,7 @@ Fifty-two differences stand on `show`, `delete`, `list`, `indexes`, `verify`,
   fallbacks where the objects that they name are already in the repository;
 
 - the attachments of the target under `apply-offline`. The port reads field 2 of
-  the target commit before it writes an object (`../format-reference.md`,
+  the target commit before it writes an object (`../en/format/static-deltas.md`,
   "Object delivery"). It refuses a defective entry, and an attachment that the
   repository does not hold complete, at exit 1 with `error: related commits in
   field 2 of commit <target>: <reason>` and nothing on standard output. It
@@ -4094,23 +4099,23 @@ as in the tool. Only a little-endian host is observed.
 
 - the part boundaries. This difference is open. Both generators start a new part
   where the next object would push the payload past `--max-chunk-size`
-  (`../format-reference.md`, "Part packing"). The port decides before it appends
-  the object. It adds the content size of the incoming object to the data-source
-  blob and the operation stream already in the part. The operation bytes of that
-  object, the mode table, the xattr table, and the tuple framing are outside the
-  estimate. So a part can pass the ceiling by those bytes. The first object of a
-  part goes in with no check. So a spliced object larger than the ceiling goes
-  into a part of its own, and that part passes the ceiling. The content size is
-  exact for the data of a spliced object and an upper bound for a diffed one. A
-  diffed object whose payload comes out small thus still closes the part it fits
-  in. This costs one more xz stream and one more pair of mode and xattr tables,
-  and the part boundaries then differ from the tool's. The delta bytes differ.
-  The objects the delta delivers are the same, because a meta-entry names the
-  contents of its part;
+  (`../en/format/static-deltas.md`, "Part packing"). The port decides before it
+  appends the object. It adds the content size of the incoming object to the
+  data-source blob and the operation stream already in the part. The operation
+  bytes of that object, the mode table, the xattr table, and the tuple framing
+  are outside the estimate. So a part can pass the ceiling by those bytes. The
+  first object of a part goes in with no check. So a spliced object larger than
+  the ceiling goes into a part of its own, and that part passes the ceiling. The
+  content size is exact for the data of a spliced object and an upper bound for
+  a diffed one. A diffed object whose payload comes out small thus still closes
+  the part it fits in. This costs one more xz stream and one more pair of mode
+  and xattr tables, and the part boundaries then differ from the tool's. The
+  delta bytes differ. The objects the delta delivers are the same, because a
+  meta-entry names the contents of its part;
 
 - the diff-source pairing. The tool pairs a modified content object with the
   object at the same path in the source commit, and skips the pair where the two
-  sizes differ by a large ratio (`../format-reference.md`, "Diff-source
+  sizes differ by a large ratio (`../en/format/static-deltas.md`, "Diff-source
   pairing"). The port pairs by path alone and has no size-ratio rule. A pair the
   ratio rule skips costs the port a diff attempt whose result it discards, and
   the object then travels whole, as in the tool. The port bounds the diff
@@ -4269,7 +4274,7 @@ adds the valued forms `--gpg-verify[=BOOL]` and `--gpg-verify-summary[=BOOL]`,
 which the tool refuses with `error: Unknown option --gpg-verify` (or the option
 as written, value included) at exit 1. `pull --collection` takes a `file://`
 candidate, and reads the repository at its path as `pull-local` does
-(`format-reference.md`, "The pull of collection refs").
+(`../en/format/port/collection-pull.md`, "The pull of collection refs").
 
 `pull REMOTE` of a remote at a `file://` address reads the repository at the
 path as `pull-local` does, with the names, the refs, and the checks of a pull
@@ -4442,34 +4447,35 @@ tool. The two commands differ in these points:
 `pull` also fetches the full set of attachments of each pulled commit: the
 attachments that field 2 names, and the attachments of each attachment, level by
 level. It fetches each one at depth 0 and with no ref, unless the pull is
-commit-only or has a subpath (`../format-reference.md`, "Attachments in a pull
-from a remote"). For an attachment that the destination holds complete, it reads
-field 2 from the commit object of the destination, and fetches the attachments
-below it that the destination does not hold complete. A field 2 entry with an
-empty name or with a checksum that is not 32 bytes fails the pull at exit 1. At
-each level, an attachment that neither the repository, a localcache repository,
-nor the remote holds fails the pull at exit 1. The error names a commit that
-names the attachment: of the commits of the lowest level that name it, the
-commit with the lowest checksum. The pull then writes no object and no ref. The
-pull looks for a static delta of each attachment of a level after the run of the
-level above. The `from` is the entry of the same name in the commit that the
-local ref names before the pull, or, for an attachment that an attachment of the
-level above names, in the `from` of the delta of that attachment
-(`../format-reference.md`, "Static deltas of attachments"). The tool fetches no
-attachment (`cli-behavior.md`, "Related commits in a pull").
+commit-only or has a subpath (`../en/format/port/related-commits.md`,
+"Attachments in a pull from a remote"). For an attachment that the destination
+holds complete, it reads field 2 from the commit object of the destination, and
+fetches the attachments below it that the destination does not hold complete. A
+field 2 entry with an empty name or with a checksum that is not 32 bytes fails
+the pull at exit 1. At each level, an attachment that neither the repository, a
+localcache repository, nor the remote holds fails the pull at exit 1. The error
+names a commit that names the attachment: of the commits of the lowest level
+that name it, the commit with the lowest checksum. The pull then writes no
+object and no ref. The pull looks for a static delta of each attachment of a
+level after the run of the level above. The `from` is the entry of the same name
+in the commit that the local ref names before the pull, or, for an attachment
+that an attachment of the level above names, in the `from` of the delta of that
+attachment (`../en/format/port/related-commits.md`, "Static deltas of
+attachments"). The tool fetches no attachment (`cli-behavior.md`, "Related
+commits in a pull").
 
 The port adds `--collection=ID`, the pull of the refs of the collection ID from
 each remote whose `collection-id` is ID or whose `mirrored-collection-ids` holds
-ID (`format-reference.md`, "The pull of collection refs"). With it, each operand
-is a ref of the collection, `REF` or `@ID:REF`, and the command takes no REMOTE.
-An operand can also be a commit operand of the collection: `CHECKSUM`,
-`REF@CHECKSUM`, or `@ID:REF@CHECKSUM`. The pull asks the candidates in the order
-of the config for the commit object, and takes the first candidate that serves
-it. If each operand is a commit operand, the pull reads no ref listing and no
-summary of a candidate (`../decisions.md`, "Commit operands of a pull"). An
-operand `@C:REF` of another collection C fails the command at exit 1 before the
-first request. `clap` refuses it together with `--url`, `--mirror`, or
-`--disable-verify-bindings`. A collection pull always checks the bindings of
+ID (`../en/format/port/collection-pull.md`, "The pull of collection refs"). With
+it, each operand is a ref of the collection, `REF` or `@ID:REF`, and the command
+takes no REMOTE. An operand can also be a commit operand of the collection:
+`CHECKSUM`, `REF@CHECKSUM`, or `@ID:REF@CHECKSUM`. The pull asks the candidates
+in the order of the config for the commit object, and takes the first candidate
+that serves it. If each operand is a commit operand, the pull reads no ref
+listing and no summary of a candidate (`../decisions.md`, "Commit operands of a
+pull"). An operand `@C:REF` of another collection C fails the command at exit 1
+before the first request. `clap` refuses it together with `--url`, `--mirror`,
+or `--disable-verify-bindings`. A collection pull always checks the bindings of
 each commit. The command reads the `collection-id` key and the
 `mirrored-collection-ids` key of each remote. A `collection-id` value with a
 malformed escape sequence in any remote fails the command at exit 1, and a value
@@ -4511,15 +4517,15 @@ command refuses an empty value, an id that fails the collection-id rule, and the
 the same rules to a `mirrored-collection-ids` value of `--set`.
 
 The ref operands of `pull REMOTE` of the port also take `@ID:REF` as a port
-extension (`../format-reference.md`, "Collection refs from a named remote"). One
-run takes plain operands and `@ID:REF` operands of more than one collection. The
-port reads `@ID:REF` from the summary of the remote: from field 0 when the
-summary states the collection id ID, and else from its collection map. If the
-summary does not list the ref, the port reads, with no summary verification,
-`refs/heads/REF` of the remote when the `[core] collection-id` of the `config`
-file that the remote serves is ID, and else `refs/mirrors/ID/REF`. When the
-remote serves no `config` file, or the file has no `collection-id`, the port
-uses the collection id of the summary in its place. It writes the ref to
+extension (`../en/format/port/collection-pull.md`, "Collection refs from a named
+remote"). One run takes plain operands and `@ID:REF` operands of more than one
+collection. The port reads `@ID:REF` from the summary of the remote: from field
+0 when the summary states the collection id ID, and else from its collection
+map. If the summary does not list the ref, the port reads, with no summary
+verification, `refs/heads/REF` of the remote when the `[core] collection-id` of
+the `config` file that the remote serves is ID, and else `refs/mirrors/ID/REF`.
+When the remote serves no `config` file, or the file has no `collection-id`, the
+port uses the collection id of the summary in its place. It writes the ref to
 `refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is the collection id of
 the repository. The tip commit of `@ID:REF` must hold the
 `ostree.collection-binding` `ID`, and `--disable-verify-bindings` does not skip
@@ -4860,11 +4866,11 @@ that commit.
 The port checks a commit that a delta delivers against the `.commitmeta` that
 the pull fetches and stores, which is the metadata that a later verify of the
 stored commit reads. The tool checks it against the copy of the detached
-metadata in the superblock (`../format-reference.md`, "Superblock fields"). So a
-delta that was generated before its commit was signed again fails a tool pull
-that the current `.commitmeta` satisfies. The port writes the copy when it
-generates a delta, so a tool pull that verifies accepts a delta that the port
-generated for a signed commit.
+metadata in the superblock (`../en/format/static-deltas.md`, "Superblock
+fields"). So a delta that was generated before its commit was signed again fails
+a tool pull that the current `.commitmeta` satisfies. The port writes the copy
+when it generates a delta, so a tool pull that verifies accepts a delta that the
+port generated for a signed commit.
 
 `--require-static-deltas` refuses where the tool refuses (`cli-behavior.md`,
 "HTTP pull surface", "Delta selection in a pull"): a remote with no summary in a
@@ -4891,9 +4897,9 @@ The requirement also applies to each attachment that the port fetches and that
 the destination does not hold complete. An attachment with no delta fails the
 pull at exit 1 with `error: pull: Static deltas required, but none found for
 <name> of <ref> to <checksum>`, where `<name>` is the name of the field 2 entry,
-and the pull writes no ref (`../format-reference.md`, "Static deltas of
-attachments", which also gives the rule of `<name>` and `<ref>`). The tool
-fetches no attachment, so it has no such refusal.
+and the pull writes no ref (`../en/format/port/related-commits.md`, "Static
+deltas of attachments", which also gives the rule of `<name>` and `<ref>`). The
+tool fetches no attachment, so it has no such refusal.
 
 A pull that returns an error removes the `state/<commit>.commitpartial` marker
 of each commit it marked whose commit object the destination does not hold, a
@@ -5073,27 +5079,27 @@ With `--remote`, a `REF` operand writes a remote ref, and an `@ID:REF` operand
 writes a ref under `refs/mirrors/` or `refs/heads/`, which a summary lists.
 
 The ref operands of `pull-local` of the port also take `@ID:REF` as a port
-extension (`../format-reference.md`, "The pull of collection refs"). One run
-takes plain operands and `@ID:REF` operands of more than one collection. The
-port reads `@ID:REF` from the summary of the source first: from field 0 when the
-summary states the collection id ID, and else from its collection map. If the
-summary does not list the ref, the port reads, with no summary verification,
-`refs/heads/REF` of the source when ID is the collection id of the source, and
-else `refs/mirrors/ID/REF`. The collection id of the source is its `[core]
-collection-id`, else the collection id of the summary. It writes the ref to
-`refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is the collection id of
-the destination, also with `--remote`. The tip commit of `@ID:REF` must hold the
-`ostree.collection-binding` `ID`, and `--disable-verify-bindings` does not skip
-this check. An operand that is not a ref `REF` or `@ID:REF`, and not a commit
-operand, gives `error: Invalid refspec <operand>` at exit 1, after the port
-opens the source, before it reads the summary, a ref, or an object of the
-source: `--remote=origin SRC 'a b'` gives `error: Invalid refspec a b`, and
-`@ID:main^` gives `error: Invalid refspec @ID:main^`. Two different operands
-that write one ref give `error: pull: the refs A and B write one ref <path>` at
-exit 1, after the port opens the source, before it reads a ref or an object of
-the source. An example is `REF` and `@ID:REF` with no `--remote`, into a
-destination whose collection id is ID. The port writes no object and no ref. An
-operand given two times counts one time.
+extension (`../en/format/port/collection-pull.md`, "The pull of collection
+refs"). One run takes plain operands and `@ID:REF` operands of more than one
+collection. The port reads `@ID:REF` from the summary of the source first: from
+field 0 when the summary states the collection id ID, and else from its
+collection map. If the summary does not list the ref, the port reads, with no
+summary verification, `refs/heads/REF` of the source when ID is the collection
+id of the source, and else `refs/mirrors/ID/REF`. The collection id of the
+source is its `[core] collection-id`, else the collection id of the summary. It
+writes the ref to `refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is the
+collection id of the destination, also with `--remote`. The tip commit of
+`@ID:REF` must hold the `ostree.collection-binding` `ID`, and
+`--disable-verify-bindings` does not skip this check. An operand that is not a
+ref `REF` or `@ID:REF`, and not a commit operand, gives `error: Invalid refspec
+<operand>` at exit 1, after the port opens the source, before it reads the
+summary, a ref, or an object of the source: `--remote=origin SRC 'a b'` gives
+`error: Invalid refspec a b`, and `@ID:main^` gives `error: Invalid refspec
+@ID:main^`. Two different operands that write one ref give `error: pull: the
+refs A and B write one ref <path>` at exit 1, after the port opens the source,
+before it reads a ref or an object of the source. An example is `REF` and
+`@ID:REF` with no `--remote`, into a destination whose collection id is ID. The
+port writes no object and no ref. An operand given two times counts one time.
 
 `pull REMOTE` of the port takes the operands `CHECKSUM`, `REF@CHECKSUM`, and
 `@ID:REF@CHECKSUM`. The tool takes the first two forms in `pull`
@@ -5282,7 +5288,7 @@ stand:
   same repository is sealed. fs-verity is a property of the inode, so a seal of
   a hardlinked object also seals the copy in the source repository. The port
   links no object into a repository whose `fsverity` is not `no`. It copies each
-  object and seals the copy (`../format-reference.md`, "Write path: fs-verity
+  object and seals the copy (`../en/format/fs-verity.md`, "Write path: fs-verity
   (ex-integrity)"). A repository that is sealed in part keeps its integrity
   guarantee only for the objects that it wrote itself. The object bytes agree;
 - an import from `bare-user` into `bare-user-only`. The tool hardlinks each
@@ -5298,20 +5304,20 @@ stand:
 - the attachments of a commit. The port imports the full set of attachments of
   each pulled commit: the attachments that field 2 names, and the attachments of
   each attachment, level by level. It imports each one at depth 0 and with no
-  ref, unless the pull is commit-only (`../format-reference.md`, "Attachments in
-  a local pull"). For an attachment that the destination holds complete, it
-  reads field 2 from the commit object of the destination, and imports each
-  attachment that field 2 names. It reads no tree of such an attachment. A field
-  2 entry with an empty name or with a checksum that is not 32 bytes fails the
-  pull at exit 1. At each level, an attachment that neither the source, a
-  localcache repository, nor the destination holds fails the pull at exit 1, and
-  so does an attachment that the first source that holds it marks partial. The
-  error names the commit that first names the attachment. The pull then writes
-  no object and no ref. Under `--require-static-deltas`, the port also looks for
-  a delta of each attachment, and an attachment with no delta fails the pull at
-  exit 1 before it writes an object (`../format-reference.md`, "Static deltas of
-  attachments"). The tool imports no attachment (`cli-behavior.md`, "Related
-  commits in a pull");
+  ref, unless the pull is commit-only (`../en/format/port/related-commits.md`,
+  "Attachments in a local pull"). For an attachment that the destination holds
+  complete, it reads field 2 from the commit object of the destination, and
+  imports each attachment that field 2 names. It reads no tree of such an
+  attachment. A field 2 entry with an empty name or with a checksum that is not
+  32 bytes fails the pull at exit 1. At each level, an attachment that neither
+  the source, a localcache repository, nor the destination holds fails the pull
+  at exit 1, and so does an attachment that the first source that holds it marks
+  partial. The error names the commit that first names the attachment. The pull
+  then writes no object and no ref. Under `--require-static-deltas`, the port
+  also looks for a delta of each attachment, and an attachment with no delta
+  fails the pull at exit 1 before it writes an object
+  (`../en/format/port/related-commits.md`, "Static deltas of attachments"). The
+  tool imports no attachment (`cli-behavior.md`, "Related commits in a pull");
 - a `--remote=REMOTE` that is not a valid remote name, such as `../x`. The port
   refuses it at exit 1 with `error: invalid input: invalid remote name: REMOTE`,
   before it reads a ref or an object of the source. It reads no keyring, and
@@ -5573,10 +5579,10 @@ Twenty-nine differences stand.
   only signature is 64 random bytes. A well-formed DER signature with wrong `r`
   and `s` fails, and 64 random bytes fail against an Ed25519, an RSA, and an
   ML-DSA-44 key. The port accepts a blob only when a trusted key of the key type
-  of the blob verifies it (`format-reference.md`, "Signing details", "spki").
-  For each blob above it writes `signature 1: no public key` and `verification
-  FAILED` at exit 1. The pull and the summary verify of the port use the same
-  rule;
+  of the blob verifies it (`../en/format/signing.md`, "Signing details",
+  "spki"). For each blob above it writes `signature 1: no public key` and
+  `verification FAILED` at exit 1. The pull and the summary verify of the port
+  use the same rule;
 - an spki key with explicit curve parameters, a `SEQUENCE` in the place of the
   curve OID. Observed on 2026-10-24 with the build above: the tool signs with a
   P-256 key made with `ec_param_enc:explicit`, and verifies the signature with
@@ -5657,7 +5663,7 @@ Twenty-nine differences stand.
   it signs, with the reason `the ML-DSA private key is not in a form of RFC
   9881`, in the forms of the entries above. The port gives this reason for
   content of 32 bytes or of the length of the expanded key that is not one DER
-  TLV (`format-reference.md`, "Signing details", "spki"). Content of these
+  TLV (`../en/format/signing.md`, "Signing details", "spki"). Content of these
   lengths that is one DER TLV is in no accepted form;
 - an SLH-DSA PKCS#8 secret key whose stored `PK.root` is not the root of its
   seeds. Observed on 2026-12-03 with the build above, with an SLH-DSA-SHA2-128f
@@ -6621,16 +6627,16 @@ ostrya static-delta generate ... [--x509-chain=FILE]... [--x509-crl=FILE]...
 ```
 
 The two options attach X.509 certificate chains and CRLs to the spki signatures
-of a run (`../format-reference.md`, "X.509 chains"). The tool has no such
-option, so no matrix cell compares them with the tool.
+of a run (`../en/format/port/x509-chains.md`, "X.509 chains"). The tool has no
+such option, so no matrix cell compares them with the tool.
 
 - `--x509-chain=FILE` names a file of the PEM `CERTIFICATE` blocks of one chain,
   the leaf first. `--x509-crl=FILE` names a file of PEM `X509 CRL` blocks. Each
   option can occur more than once, and takes no engine from its position among
   the `--sign-type` options.
 - Each spki signature of the run carries the chain of its key and each CRL of
-  the run, by the append rule of `../format-reference.md`. A signature of
-  another engine carries none.
+  the run, by the append rule of `../en/format/port/x509-chains.md`. A signature
+  of another engine carries none.
 - The key of the leaf certificate of each chain is the key of an spki secret key
   of the run. Otherwise the port refuses the run at exit 1 with `error:
   signature: --x509-chain FILE: the key of the first certificate is not the key
@@ -6689,9 +6695,10 @@ ostrya static-delta apply-offline ... [--x509-ca-file=FILE]... [--x509-identity=
 The three options check the chains of the spki signatures against X.509 anchors,
 with the meaning of the remote keys `verification-spki-ca-file`,
 `verification-spki-identity`, and `verification-spki-eku`
-(`../format-reference.md`, "The path check"). `static-delta apply-offline` takes
-the admission check, and the three other commands take the existing check. The
-tool has no such option, so no matrix cell compares them with the tool.
+(`../en/format/port/x509-chains.md`, "The path check"). `static-delta
+apply-offline` takes the admission check, and the three other commands take the
+existing check. The tool has no such option, so no matrix cell compares them
+with the tool.
 
 - `--x509-ca-file=FILE` is a key of the spki engine. It takes its engine from
   the nearest `--sign-type` before it, and it is the key of its own that a
@@ -6742,10 +6749,11 @@ tool has no such option, so no matrix cell compares them with the tool.
   `/usr/share/ostree`. A run with no key also reads `crl.x509` and `crl.x509.d/`
   in each `--keys-dir`. A run with the spki engine reads the cache, also with
   `--remote`, and a remote reads the system CRLs ("The trust of a remote" of
-  `../format-reference.md`). A run reads only the cache directories of the
-  candidate CRL signers of its verifiers and of the chains of the signature
-  ("The CRL cache" of `../format-reference.md`). `../format-reference.md`,
-  "Revocation", states the selection of the CRLs.
+  `../en/format/port/x509-chains.md`). A run reads only the cache directories of
+  the candidate CRL signers of its verifiers and of the chains of the signature
+  ("The CRL cache" of `../en/format/port/x509-chains.md`).
+  `../en/format/port/x509-chains.md`, "Revocation", states the selection of the
+  CRLs.
 - A CRL file of a key directory with a CRL that the port does not use is refused
   at exit 1 with `error: signature: the CRL file 'PATH': x509 CRL N: REASON`.
 - A revoked serial gives `signature N: BAD` in `sign --verify` and `summary
@@ -6795,13 +6803,13 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   that carries `ssh:NAME`, with the allow items and the deny items of the
   namespace of each ref. With no such group, the `Hello` gets `ref-denied`, and
   the command exits 1. The session uses no `anonymous` item and no `net:` item.
-  `../format-reference.md`, "Authentication of the receive endpoint", states the
-  rules.
+  `../en/format/port/serve-endpoints.md`, "Authentication of the receive
+  endpoint", states the rules.
 - The session checks the bindings of each new commit against the namespace of
-  its ref (`../format-reference.md`, "Commit and CommitReply", check 7). With
-  `disable-verify-bindings=true` in the client group, the session skips the
-  check of `ostree.ref-binding` (`ostrya-config(1)`, "Client keys"). The check
-  of `ostree.collection-binding` stays on.
+  its ref (`../en/format/port/push-session.md`, "Commit and CommitReply", check
+  7). With `disable-verify-bindings=true` in the client group, the session skips
+  the check of `ostree.ref-binding` (`ostrya-config(1)`, "Client keys"). The
+  check of `ostree.collection-binding` stays on.
 - `--client` is safe only under a forced `command=` in `authorized_keys`,
   because a user with a shell can give any name.
 - The command takes no `--policy`, and the option parser refuses it at exit 1.
@@ -6810,9 +6818,9 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   session, and `error: MESSAGE` on failure. It writes nothing else, also under
   `-v`.
 - It exits 0 after a committed session, also with warnings, and 1 otherwise.
-- `--one-way` reads one one-way stream (`../format-reference.md`, "The one-way
-  stream") from standard input, or from the file of `--input`, through
-  `Repo::receive_stream`, or `Repo::receive_stream_to_commit` with
+- `--one-way` reads one one-way stream (`../en/format/port/one-way-stream.md`,
+  "The one-way stream") from standard input, or from the file of `--input`,
+  through `Repo::receive_stream`, or `Repo::receive_stream_to_commit` with
   `--stop-at-commit`. `ostrya send --one-way` writes the stream. The command
   runs no session and writes nothing to standard output. It reads no client
   group, no server group, no key group, and no `LOGNAME`, so it runs with
@@ -7095,10 +7103,10 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
   the server reports its refs, and before the push sends an object. The client
   group of the push needs `t` or `w` on the tag in its namespace.
 
-- `--onto=BRANCH` makes a server commit (`../format-reference.md`, "Server
-  commit"). The push sends the objects of the tree of the local commit of `REF`
-  that the server does not hold. The server then makes a new commit over the
-  tree, moves `BRANCH` to it, and creates each `--tag` at it, in one
+- `--onto=BRANCH` makes a server commit (`../en/format/port/push-session.md`,
+  "Server commit"). The push sends the objects of the tree of the local commit
+  of `REF` that the server does not hold. The server then makes a new commit
+  over the tree, moves `BRANCH` to it, and creates each `--tag` at it, in one
   transaction. The parent is the commit of `BRANCH` on the server, or none when
   the server does not hold `BRANCH`. The new commit takes the subject, the body,
   the metadata, the field 2 entries, and the timestamp of the local commit. The
@@ -7180,18 +7188,18 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
 - The push also sends the full set of attachments of each offered commit: each
   attachment that field 2 of the commit names, and each attachment that field 2
   of such an attachment names, at each depth. It sends each at depth 0 and with
-  no ref (`../format-reference.md`, "Attachments in a push"). It sends no
-  supplement. It refuses at exit 1 a field 2 entry with an empty name or with a
-  checksum that is not 32 bytes, in a source commit, in each attachment of the
-  full set, and in each parent that the push walks: `N` parents with
-  `--depth=N`, and the whole local chain with `--depth=-1` or without `--depth`.
-  It also refuses an attachment of the full set that the local repository does
-  not hold or marks partial, also below an attachment that the server holds.
-  Each of these refusals comes before the ssh client starts, before the first
-  HTTP request, and before the first request to a bucket. Without `--depth`, the
-  push checks the attachments of the history commits after the server reports
-  its refs, or under the writer lock of a bucket. A refusal there comes before
-  the push sends an object.
+  no ref (`../en/format/port/related-commits.md`, "Attachments in a push"). It
+  sends no supplement. It refuses at exit 1 a field 2 entry with an empty name
+  or with a checksum that is not 32 bytes, in a source commit, in each
+  attachment of the full set, and in each parent that the push walks: `N`
+  parents with `--depth=N`, and the whole local chain with `--depth=-1` or
+  without `--depth`. It also refuses an attachment of the full set that the
+  local repository does not hold or marks partial, also below an attachment that
+  the server holds. Each of these refusals comes before the ssh client starts,
+  before the first HTTP request, and before the first request to a bucket.
+  Without `--depth`, the push checks the attachments of the history commits
+  after the server reports its refs, or under the writer lock of a bucket. A
+  refusal there comes before the push sends an object.
 
 - `--force` sends each update with any expected state, and asks the server to
   allow an update that is not a fast-forward. The server refuses such an update
@@ -7217,8 +7225,8 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
   two come together. The key must need no passphrase. Each of these options wins
   over the key of the remote with the same name. A relative path is relative to
   the current directory, and `~` is not expanded. `ostrya-config(1)`, "REMOTE
-  KEYS", states the keys. `../format-reference.md`, "The push token file of a
-  client", states the grammar of the token file.
+  KEYS", states the keys. `../en/format/port/credential-files.md`, "The push
+  token file of a client", states the grammar of the token file.
 
 - A token to an `http://` address is refused before any request. With
   `--allow-cleartext-credentials`, the push sends it. Use the switch for a
@@ -7327,7 +7335,7 @@ ostrya remote summary -u [--repo=PATH] NAME|s3://BUCKET[/PREFIX]
 ```
 
 A bucket repository is a repository in `archive` form in an S3 bucket, at the
-address `s3://BUCKET[/PREFIX]` (`../format-reference.md`, "The S3 bucket
+address `s3://BUCKET[/PREFIX]` (`../en/format/port/s3-bucket.md`, "The S3 bucket
 repository"). The tool has no such repository, so no matrix cell compares these
 commands with the tool. The `s3` feature of `ostrya-cli` builds the S3 options,
 `--break-lock`, `remote init`, `remote fsck`, `remote prune`, and `remote
@@ -7359,29 +7367,29 @@ allow-cleartext-credentials`.
   It refuses an address that is not `s3://`, a collection id that fails the
   collection-id rule before any request, and a bucket repository that holds a
   `config`, which stays as it is. It writes nothing to standard output.
-- `remote fsck` checks a bucket repository (`../format-reference.md`, "The fsck
-  of a bucket repository"). It takes the address of its operand as `remote init`
-  does, with no repository for an address. Unless `-q` is given, it first writes
-  `Listed N objects`, `Checked C commits and O objects, B bytes`, and `N objects
-  not reached by a commit` to standard output, then `N partial commits` when the
-  count is not zero. It writes one line for each finding to standard error,
-  sorted by key and then by kind: `KIND KEY: DETAIL`, then `; in commits C1, C2`
-  when the finding names commits. A note starts with `note: `. An attachment in
-  field 2 of a commit that is absent, partial, or defective gives an
-  `attachment` error on the key of that commit, with the reason of the finding
-  of `fsck` as its detail (`../format-reference.md`, "Attachments in the fsck").
-  A report with an error ends with `error: Bucket repository corruption
-  encountered` and exit status 1. Else the command writes `fsck of the bucket
-  repository ADDRESS: no errors found` and exits 0. Notes alone give exit
-  status 0. A ref key under `refs/mirrors/ID/` of the collection id of the
-  bucket gives a `ref` note, and the command reads no such ref file. A failed
-  write to standard output, for example on a full device, gives `error: i/o
-  error: ...` and exit status 1. With a remote name, the command verifies the
-  signature of the summary with the summary keys of the remote,
-  `gpg-verify-summary` and `sign-verify-summary`. A remote with `trust=NAME`
-  keeps this check. The command checks the trust group and the keys beside
-  `trust` as a pull does, and reads no key of the group. With an address, it
-  verifies no signature, and no option changes this.
+- `remote fsck` checks a bucket repository (`../en/format/port/s3-bucket.md`,
+  "The fsck of a bucket repository"). It takes the address of its operand as
+  `remote init` does, with no repository for an address. Unless `-q` is given,
+  it first writes `Listed N objects`, `Checked C commits and O objects, B
+  bytes`, and `N objects not reached by a commit` to standard output, then `N
+  partial commits` when the count is not zero. It writes one line for each
+  finding to standard error, sorted by key and then by kind: `KIND KEY: DETAIL`,
+  then `; in commits C1, C2` when the finding names commits. A note starts with
+  `note: `. An attachment in field 2 of a commit that is absent, partial, or
+  defective gives an `attachment` error on the key of that commit, with the
+  reason of the finding of `fsck` as its detail
+  (`../en/format/port/related-commits.md`, "Attachments in the fsck"). A report
+  with an error ends with `error: Bucket repository corruption encountered` and
+  exit status 1. Else the command writes `fsck of the bucket repository ADDRESS:
+  no errors found` and exits 0. Notes alone give exit status 0. A ref key under
+  `refs/mirrors/ID/` of the collection id of the bucket gives a `ref` note, and
+  the command reads no such ref file. A failed write to standard output, for
+  example on a full device, gives `error: i/o error: ...` and exit status 1.
+  With a remote name, the command verifies the signature of the summary with the
+  summary keys of the remote, `gpg-verify-summary` and `sign-verify-summary`. A
+  remote with `trust=NAME` keeps this check. The command checks the trust group
+  and the keys beside `trust` as a pull does, and reads no key of the group.
+  With an address, it verifies no signature, and no option changes this.
 - `remote fsck --delete` takes the writer lock, writes the marker
   `state/<checksum>.commitpartial` of each commit that reaches a missing or a
   bad object of a tree, deletes the marker of each commit whose tree is whole,
@@ -7401,9 +7409,9 @@ allow-cleartext-credentials`.
   repair of the bucket repository ADDRESS is incomplete: REASON; run the fsck
   with delete again before a push`, and exits 1.
 - `remote prune` deletes the objects of a bucket repository that no root reaches
-  (`../format-reference.md`, "The prune of a bucket repository"). It takes the
-  address of its operand as `remote init` does, with no repository for an
-  address. `--refs-only`, `--depth`, `--keep-younger-than`, and `--no-prune`
+  (`../en/format/port/s3-bucket.md`, "The prune of a bucket repository"). It
+  takes the address of its operand as `remote init` does, with no repository for
+  an address. `--refs-only`, `--depth`, `--keep-younger-than`, and `--no-prune`
   have the meaning and the values of `prune`, and the command refuses a
   `--keep-younger-than` value that `prune` refuses, with the same message,
   before any request. The option parser refuses the other options of `prune`.
@@ -7427,12 +7435,12 @@ allow-cleartext-credentials`.
   `--no-prune`. A commit or a dirtree whose bytes do not match its name fails
   the command before its first delete.
 - `remote summary -u` writes the summary of a bucket repository
-  (`../format-reference.md`, "The summary of a bucket repository"). It takes the
-  address of its operand as `remote init` does, with no repository for an
-  address. The summary holds the refs of `refs/heads/` in field 0 and the refs
-  of each `refs/mirrors/ID/` in the collection map, and names each static delta
-  with a superblock. The command skips each key under `refs/mirrors/ID/` of the
-  collection id of the bucket, and reads no such ref file. With the same
+  (`../en/format/port/s3-bucket.md`, "The summary of a bucket repository"). It
+  takes the address of its operand as `remote init` does, with no repository for
+  an address. The summary holds the refs of `refs/heads/` in field 0 and the
+  refs of each `refs/mirrors/ID/` in the collection map, and names each static
+  delta with a superblock. The command skips each key under `refs/mirrors/ID/`
+  of the collection id of the bucket, and reads no such ref file. With the same
   `--last-modified`, its `summary` holds the bytes that `ostrya summary -u`
   writes in a copy of the bucket repository with no collection id. With the same
   ed25519 keys, `summary.sig` holds the same bytes too. The command takes the
@@ -7485,8 +7493,8 @@ allow-cleartext-credentials`.
   `@ID:NAME` of each other collection gives `refs/mirrors/ID/NAME`. One push can
   write refs of more than one namespace. `--collection=ID` adds `@ID:` to each
   plain `DST`, with the rules of a push over a session. The push checks the
-  bindings of each ref as a server does (`../format-reference.md`, "The push to
-  a bucket repository"). A bucket has no client group, so
+  bindings of each ref as a server does (`../en/format/port/s3-bucket.md`, "The
+  push to a bucket repository"). A bucket has no client group, so
   `--disable-verify-bindings` alone skips the check of `ostree.ref-binding`. The
   push refuses `--tag`, `--compress`, `--onto`, a delete refspec, `:@ID:NAME`
   included, `--push-token-file`, `--push-user`, the keys `push-token-file` and
@@ -7543,7 +7551,7 @@ allow-cleartext-credentials`.
 - `pull --collection` reads the refs of a candidate at an `s3://` address from
   the summary of its bucket repository alone, and sends it no ref listing
   request. A candidate with no summary is skipped with a warning
-  (`format-reference.md`, "The pull of collection refs").
+  (`../en/format/port/collection-pull.md`, "The pull of collection refs").
 - With no summary verification, a pull of a named ref reads the ref file of the
   bucket when the summary does not list the ref, so a bucket repository with no
   summary serves `pull REMOTE REF`. Under the summary verification, the pull
@@ -7599,10 +7607,10 @@ ostrya push-tree [--repo=PATH] REMOTE DIR --onto=NAME|@ID:NAME
 - The command walks the directory `DIR` and sends the objects of its tree that
   the server does not hold. The server then makes one commit over the tree,
   moves `BRANCH` to it, and creates each `--tag` at it, in one transaction
-  (`../format-reference.md`, "The commit of `push-tree`"). The parent is the
-  commit of `BRANCH` on the server, or none when the server does not hold
-  `BRANCH`. The server writes the bindings and signs the commit with the keys of
-  the client group.
+  (`../en/format/port/push-tree-commit.md`, "The commit of `push-tree`"). The
+  parent is the commit of `BRANCH` on the server, or none when the server does
+  not hold `BRANCH`. The server writes the bindings and signs the commit with
+  the keys of the client group.
 - The option names and value forms of the commit options are those of `commit`.
 - The command reads `--owner-uid` and `--owner-gid` first, as `commit` does. It
   refuses a bad value before every other check.
@@ -7727,9 +7735,9 @@ ostrya push-tree [--repo=PATH] REMOTE DIR --onto=NAME|@ID:NAME
   `crates/ostrya-cli/tests/s3.rs`).
 - To an `s3://` destination, the command writes the bucket repository that
   `remote init` created, through `BucketRepo::push_tree`
-  (`../format-reference.md`, "The tree push to a bucket repository"). The push
-  makes the commit on the client, with the rules of the server commit and the
-  `config` of the bucket in the role of the server:
+  (`../en/format/port/s3-bucket.md`, "The tree push to a bucket repository").
+  The push makes the commit on the client, with the rules of the server commit
+  and the `config` of the bucket in the role of the server:
   - The parent is the commit of `BRANCH` in the bucket. `--orphan` makes a
     commit with no parent, and on a `BRANCH` that exists it replaces the commit
     of `BRANCH` with no check.
@@ -7791,13 +7799,13 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   mode other than `archive` each `.filez` object is built on request at
   `[archive] zlib-level`, and `deltas/` and `delta-indexes/` are not served. A
   path the server refuses and a path it does not find both get 404.
-  `../format-reference.md`, "The archive view", states the rules. Each content
-  object of a `bare-user-private` repository has the inode mode 0400, so the
-  server must run as the owner of the content objects or as root. An error of
-  the view, for example an object that the server cannot open, gets 500 with an
-  empty body. For each such request, the command writes one line to standard
-  error: `error: METHOD PATH: the read failed, and the server answers 500:
-  ERROR`.
+  `../en/format/port/serve-endpoints.md`, "The archive view", states the rules.
+  Each content object of a `bare-user-private` repository has the inode mode
+  0400, so the server must run as the owner of the content objects or as root.
+  An error of the view, for example an object that the server cannot open, gets
+  500 with an empty body. For each such request, the command writes one line to
+  standard error: `error: METHOD PATH: the read failed, and the server answers
+  500: ERROR`.
 - The command also answers `GET /_ostrya/refs/v1?pattern=P&collection=C`. The
   body is the ref listing, a summary GVariant built for each request, of the
   refs that the entries of the query select. Each entry is a ref pattern with an
@@ -7813,7 +7821,7 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   name is not a collection id, a listing writes one `warning:` line to standard
   error, one time in each run. A listing whose build fails gets 500, and the
   command writes one `error:` line for the request, as for an error of the view.
-  `../format-reference.md`, "The ref listing", states the rules.
+  `../en/format/port/ref-listing.md`, "The ref listing", states the rules.
 - The command always runs the receive endpoint of a push. The client groups of
   the config give the push rights.
 - The command takes its settings from `[ex-ostrya server]` (`ostrya-config(1)`,
@@ -7821,8 +7829,8 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   option replaces the key. A `--listen` option replaces the whole `listen` list.
   The command has no option for `sign-summary`, because `ostrya receive` reads
   it too. A path in `tls-cert`, `tls-key`, or `tls-client-ca` follows "Paths in
-  keys" in `../format-reference.md`: a relative path is relative to the
-  repository root, and a relative path with a `..` component is refused. A
+  keys" in `../en/format/port/config-keys.md`: a relative path is relative to
+  the repository root, and a relative path with a `..` component is refused. A
   relative path in an option is relative to the current directory: the command
   makes each `--tls-*` option absolute before the library reads it, a `..`
   component stays in the path, and the command does not refuse the option. A bad
@@ -7838,10 +7846,10 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   `true`. No option removes a set `trusted-proxy`, `trusted-proxy-header`, or
   `trusted-proxy-client-cert` key. A start check that fails ends the command
   with `error: invalid format: MESSAGE` at exit 1, for example `trusted-proxy is
-  set, and the server has no trusted-proxy-header`. `../format-reference.md`,
-  "Authentication of the receive endpoint", states the PROXY header, the walk of
-  the hops, the scheme `https` of a trusted proxy, and the forms of a forwarded
-  certificate.
+  set, and the server has no trusted-proxy-header`.
+  `../en/format/port/serve-endpoints.md`, "Authentication of the receive
+  endpoint", states the PROXY header, the walk of the hops, the scheme `https`
+  of a trusted proxy, and the forms of a forwarded certificate.
 - The server identifies the client of each request by the auth items of the
   client groups: a bearer token, a Basic credential, a client certificate, the
   client address, or `anonymous`. This applies to the reads of the archive view
@@ -7856,17 +7864,18 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   command writes one `error:` line that names the item, one time for each item
   in each run. A 200 and a 404 of the two paths carry `Cache-Control: private`.
   The command never serves the root `summary`, so it serves no `summary` that
-  the tool writes. `../format-reference.md`, "Read access" and "Summaries of
-  auth items", state the rules. The tool has no such rights. A `session` request
-  takes the policy of the client group that carries the item, with the items of
-  the namespace of each ref of its `Hello`. An item with no group gets 403 with
-  `unauthorized` and the message `no client group carries the item of the
-  request`. A group that opens no push session in any namespace gets 403 with
-  `unauthorized` and the message `client group 'NAME' opens no push session`.
-  With no client group in the config, the implicit group `anonymous` reads each
-  ref and opens no push session, so each push gets 403.
-  `../format-reference.md`, "Authentication of the receive endpoint", states the
-  order of the steps and the owner key of a session.
+  the tool writes. `../en/format/port/serve-endpoints.md`, "Read access", and
+  `../en/format/port/auth-summaries.md`, "Summaries of auth items", state the
+  rules. The tool has no such rights. A `session` request takes the policy of
+  the client group that carries the item, with the items of the namespace of
+  each ref of its `Hello`. An item with no group gets 403 with `unauthorized`
+  and the message `no client group carries the item of the request`. A group
+  that opens no push session in any namespace gets 403 with `unauthorized` and
+  the message `client group 'NAME' opens no push session`. With no client group
+  in the config, the implicit group `anonymous` reads each ref and opens no push
+  session, so each push gets 403. `../en/format/port/serve-endpoints.md`,
+  "Authentication of the receive endpoint", states the order of the steps and
+  the owner key of a session.
 - With `tls-client-ca`, a client certificate that the CA signed can match a
   `tls:*`, `tls:NAME`, or `tls-sha256:HEX` item.
 - Without `allow-cleartext-credentials`, a request with a bearer or Basic
@@ -7909,8 +7918,8 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   receive` does. `reply-not-delivered` states that the connection did not take
   the `CommitReply` response.
 - The paths, the methods, the status codes, and the order of the authentication
-  checks of the receive endpoint are in `../format-reference.md`, "The receive
-  endpoint" and "Authentication of the receive endpoint".
+  checks of the receive endpoint are in `../en/format/port/serve-endpoints.md`,
+  "The receive endpoint" and "Authentication of the receive endpoint".
 - `--listen` takes an IP address and a port. Give it once for each address. The
   default is `127.0.0.1:8080`, and port 0 lets the kernel choose a port. A host
   name is refused.
@@ -7994,15 +8003,16 @@ ostrya send [--repo=PATH] --one-way [--remote=REMOTE] [--compress[=LEVEL]]
   --client, or set LOGNAME` and exits 1 before it opens the repository. A name
   that an `ssh:` item cannot hold gets the error line of `receive` and exit 1.
   The session serves the refs that the client group of `ssh:NAME` reads, as
-  `serve` serves them to that item (`../format-reference.md`, "Read access"). In
-  a repository with client groups, a name that no group carries gets `error: no
-  client group carries the item ssh:NAME` and exit 1 before the command reads
-  its input. In a repository with no client group, the session takes the item
-  `anonymous`, so it serves each local ref, each mirror ref, and the summary. At
-  start, the command reads and checks the client groups and the server group. It
-  reads no key of a trust group or a key group, and a bad group ends it with
-  `error: MESSAGE` at exit 1. `--client` is safe only under a forced `command=`
-  in `authorized_keys`, because a user with a shell can give any name.
+  `serve` serves them to that item (`../en/format/port/serve-endpoints.md`,
+  "Read access"). In a repository with client groups, a name that no group
+  carries gets `error: no client group carries the item ssh:NAME` and exit 1
+  before the command reads its input. In a repository with no client group, the
+  session takes the item `anonymous`, so it serves each local ref, each mirror
+  ref, and the summary. At start, the command reads and checks the client groups
+  and the server group. It reads no key of a trust group or a key group, and a
+  bad group ends it with `error: MESSAGE` at exit 1. `--client` is safe only
+  under a forced `command=` in `authorized_keys`, because a user with a shell
+  can give any name.
 
 - The command serves one pull session over standard input and standard output,
   through `Repo::send_with`. An ssh pull runs it on the remote side. It answers
@@ -8060,9 +8070,9 @@ ostrya send [--repo=PATH] --one-way [--remote=REMOTE] [--compress[=LEVEL]]
   tests of the pull session.
 
 - `--one-way` writes the commits of the refspecs to standard output as one
-  one-way stream (`../format-reference.md`, "The one-way stream"), through
-  `Repo::export_updates` and `Repo::export_stream`. The command serves no
-  session and does not read standard input. It reads no client group and no
+  one-way stream (`../en/format/port/one-way-stream.md`, "The one-way stream"),
+  through `Repo::export_updates` and `Repo::export_stream`. The command serves
+  no session and does not read standard input. It reads no client group and no
   `LOGNAME`, so it runs with neither `--client` nor `LOGNAME`. `--one-way`
   conflicts with `--client`. `--remote`, `--compress`,
   `--disable-verify-bindings`, and a refspec each need `--one-way`. The option
@@ -8146,13 +8156,13 @@ ostrya composefs-image [--repo=PATH] --add=REV
 - The command takes no feature. `--add` is required. Without it, the option
   parser writes the usage text and the error, and the command exits 1.
 - `--add` writes the image commit of the commit and names it as the supplement
-  `composefs` of the commit (`../format-reference.md`, "The composefs image
-  commit"). The command refuses a commit that names an image commit as the
-  attachment `composefs`, with `error: invalid input: commit CHECKSUM names its
-  composefs image commit IMAGE as an attachment; a supplement is not written` at
-  exit 1. It then refuses a commit that carries no `ostree.composefs.digest.v0`,
-  with `error: invalid input: commit CHECKSUM carries no
-  ostree.composefs.digest.v0; a supplement is not written (commit
+  `composefs` of the commit (`../en/format/port/composefs-image-commit.md`, "The
+  composefs image commit"). The command refuses a commit that names an image
+  commit as the attachment `composefs`, with `error: invalid input: commit
+  CHECKSUM names its composefs image commit IMAGE as an attachment; a supplement
+  is not written` at exit 1. It then refuses a commit that carries no
+  `ostree.composefs.digest.v0`, with `error: invalid input: commit CHECKSUM
+  carries no ostree.composefs.digest.v0; a supplement is not written (commit
   --generate-composefs-metadata or --generate-composefs writes a commit that
   carries the key)` at exit 1: the lookup refuses a supplement of such a commit.
   If the supplement `composefs` names an image commit that passes the checks of
@@ -8217,8 +8227,9 @@ ostrya media export [--repo=PATH] [--commit=CHECKSUM] MOUNT [-c|--collection ID]
 
 - The command takes no feature. It writes the media repository
   `MOUNT/.ostree/repo` in the layout of `ostree create-usb`
-  (`../format-reference.md`, "Removable media"), and `ostree find-remotes
-  --pull` reads it. "P3", `create-usb`, records the differences from the tool.
+  (`../en/format/port/removable-media.md`, "Removable media"), and `ostree
+  find-remotes --pull` reads it. "P3", `create-usb`, records the differences
+  from the tool.
 - The operand forms:
   - `NAME` is the local ref `refs/heads/NAME`. It goes onto the media as
     `@OWN:NAME`, where `OWN` is the `[core] collection-id` of the repository. A
@@ -8258,9 +8269,10 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
 ```
 
 - The command takes no feature. It pulls collection refs from a media repository
-  in the layout of `ostree create-usb` (`../format-reference.md`, "Removable
-  media"). It reads the media of `media export` and the media of `ostree
-  create-usb`. "P3", `find-remotes`, records the differences from the tool.
+  in the layout of `ostree create-usb` (`../en/format/port/removable-media.md`,
+  "Removable media"). It reads the media of `media export` and the media of
+  `ostree create-usb`. "P3", `find-remotes`, records the differences from the
+  tool.
 - Without `--mount`, the command reads the mount table of the process.
   `--mount=PATH` probes the directory PATH alone, and PATH need not be a mount
   point. On each mount, the command probes each entry of `.ostree/repos.d/`,
@@ -8479,12 +8491,13 @@ Observed by running the tool (2026.1).
   as 0, which the tool clamps to 1, so a commit after `config set
   archive.zlib-level abc` writes the `.filez` bytes of level 1. The boolean
   reader of the tool ignores a run of trailing space, tab, or form feed before
-  it matches the four literals (`../format-reference.md`, "Config file
-  (`<repo>/config`, GKeyFile / INI)"). So `ostree` opens a repository holding
-  `lock-timeout-secs=bogus`, `lock-timeout-secs=+101`, `tmp-expiry-secs=bogus`,
-  `min-free-space-percent=bogus`, `min-free-space-percent=101x` (read as 101),
-  or `fsync=true `, and `ostrya` refuses each of them at exit 1, naming the
-  group, the key, and the value. Three reasons hold the refusal:
+  it matches the four literals (`../en/format/object-store-layout.md`, "Config
+  file (`<repo>/config`, GKeyFile / INI)"). So `ostree` opens a repository
+  holding `lock-timeout-secs=bogus`, `lock-timeout-secs=+101`,
+  `tmp-expiry-secs=bogus`, `min-free-space-percent=bogus`,
+  `min-free-space-percent=101x` (read as 101), or `fsync=true `, and `ostrya`
+  refuses each of them at exit 1, naming the group, the key, and the value.
+  Three reasons hold the refusal:
 
   - The tolerance belongs to the dialect of the C key-file library the tool
     links and the port does not. Reproducing it means hand-rolling that dialect,
@@ -8780,27 +8793,28 @@ Observed by running the tool (2026.1).
   --depth=0` exit 0, and the prune deletes no object. `refs -c
   --create=org.example.C:new` exits 0 and writes the new ref through the
   symlink. `ostree pull-local` takes no `REMOTE:NAME` form and no `ID:NAME`
-  form, so the probe gives no result for it. `../format-reference.md`, "Ref
-  files", states the read of the port.
+  form, so the probe gives no result for it.
+  `../en/format/object-store-layout.md`, "Ref files", states the read of the
+  port.
 
-- An alias in `refs/` that breaks the alias rule of `../format-reference.md`,
-  "Ref files", names no ref in the port. The rule refuses an absolute body, also
-  one into `refs/`, and a body that resolves outside `refs/`. `refs`, `summary
-  -u`, `fsck`, `prune`, and the other ref listings leave such an alias out, and
-  `rev-parse` of its name exits 1 with `error: not a ref: <name>: is an alias
-  whose target is not a relative path inside refs/`. So such an alias names no
-  prune root and no fsck root, and `prune` can delete a commit that only such an
-  alias names. `refs -A` lists the link. With libostree 2026.4 on 2026-11-13,
-  the tool follows each of these four aliases in `refs/heads`: `absin ->
-  <repo>/refs/heads/test/main`, `absout -> /var/tmp/p1probe/outside-ref`,
-  `relroot -> ../../inrepo-ref`, and `relout -> ../../../outside-ref`. `refs`
-  lists the four names, and `rev-parse` and `ls` resolve each name to the
-  commit, at exit 0. `refs -A` prints an absolute body unchanged, and a relative
-  body with no leading `../` components. `summary -u` writes each name as a ref
-  of the summary, with the commit of its target. `pull-local` of each name exits
-  1 with the binding check of the commit, `Commit has no requested ref ‘<name>’
-  in ref binding metadata (‘test/main’)`. `refs --delete absout` removes the
-  symlink and keeps its target.
+- An alias in `refs/` that breaks the alias rule of
+  `../en/format/object-store-layout.md`, "Ref files", names no ref in the port.
+  The rule refuses an absolute body, also one into `refs/`, and a body that
+  resolves outside `refs/`. `refs`, `summary -u`, `fsck`, `prune`, and the other
+  ref listings leave such an alias out, and `rev-parse` of its name exits 1 with
+  `error: not a ref: <name>: is an alias whose target is not a relative path
+  inside refs/`. So such an alias names no prune root and no fsck root, and
+  `prune` can delete a commit that only such an alias names. `refs -A` lists the
+  link. With libostree 2026.4 on 2026-11-13, the tool follows each of these four
+  aliases in `refs/heads`: `absin -> <repo>/refs/heads/test/main`, `absout ->
+  /var/tmp/p1probe/outside-ref`, `relroot -> ../../inrepo-ref`, and `relout ->
+  ../../../outside-ref`. `refs` lists the four names, and `rev-parse` and `ls`
+  resolve each name to the commit, at exit 0. `refs -A` prints an absolute body
+  unchanged, and a relative body with no leading `../` components. `summary -u`
+  writes each name as a ref of the summary, with the commit of its target.
+  `pull-local` of each name exits 1 with the binding check of the commit,
+  `Commit has no requested ref ‘<name>’ in ref binding metadata (‘test/main’)`.
+  `refs --delete absout` removes the symlink and keeps its target.
 
 - An alias whose target is an alias names no ref in the port, and the port
   writes no such alias. `refs -A --create=al2 al1`, where `al1` is an alias,
@@ -8842,10 +8856,10 @@ Observed by running the tool (2026.1).
   --refs-only` exits 0 and reads no root from that ref.
 
 - The port follows no symlink in `deltas/` and in `delta-indexes/`
-  (`../format-reference.md`, "Static delta directories"). Each case below fails
-  the port at exit 1 with `invalid format: <path> passes through a symlink;
-  ostrya refuses a symlink in the repository`, where `<path>` is relative to the
-  repository root:
+  (`../en/format/object-store-layout.md`, "Static delta directories"). Each case
+  below fails the port at exit 1 with `invalid format: <path> passes through a
+  symlink; ostrya refuses a symlink in the repository`, where `<path>` is
+  relative to the repository root:
 
   - A symlink at `deltas` or at `delta-indexes`, also a dangling one. This fails
     `static-delta list`, `reindex`, `reindex --to`, `indexes`, `generate`,
@@ -8911,9 +8925,9 @@ Observed by running the tool (2026.1).
   gives the I/O error `Permission denied` in place of `is not a regular file`,
   because the kernel checks the write access before the type. `<name>` is
   `.lock` or `.update.lock`. Under `[core] locking=false` the port does not open
-  `.lock`, so an entry there does not fail a command. `../format-reference.md`,
-  "Repository lock and staging", states the open. The test
-  `commit_refuses_a_symlink_at_the_repository_lock` in
+  `.lock`, so an entry there does not fail a command.
+  `../en/format/object-store-layout.md`, "Repository lock and staging", states
+  the open. The test `commit_refuses_a_symlink_at_the_repository_lock` in
   `crates/ostrya-cli/tests/cli.rs` pins the error of `commit`. With libostree
   2026.4 on 2026-11-15, `commit` and `prune --refs-only` open `.lock` with one
   `openat` with `O_RDWR|O_CREAT|O_CLOEXEC` and the mode `0660`, with no
@@ -9031,10 +9045,10 @@ Observed by running the tool (2026.1).
   tool. Both skip `cache`, and both remove an entry that is not a staging entry
   once its mtime is older than `tmp-expiry-secs`: a directory as a whole tree
   judged by its own mtime, and a symlink as the link itself.
-  `../format-reference.md`, "Old entries in `tmp/`", states the tool's rule and
-  the port's rule. `commit` over the same aged `tmp/` leaves the same entries on
-  both sides (`commit_reaps_aged_tmp_entries_as_the_tool_does` in
-  `crates/ostrya-cli/tests/cli.rs`). No matrix cell states the comparison,
+  `../en/format/object-store-layout.md`, "Old entries in `tmp/`", states the
+  tool's rule and the port's rule. `commit` over the same aged `tmp/` leaves the
+  same entries on both sides (`commit_reaps_aged_tmp_entries_as_the_tool_does`
+  in `crates/ostrya-cli/tests/cli.rs`). No matrix cell states the comparison,
   because `tmp/` carries no published state and the oracles read `objects/` and
   the refs tree. Six divergences stand:
 
@@ -9126,10 +9140,10 @@ Observed by running the tool (2026.1).
   directory that holds it after the move. It also runs `fsync`, with `[core]
   fsync`, on the parent of each directory that it makes under `deltas/` and
   `delta-indexes/`, and on each directory from which it removes a delta file or
-  an index file (`../format-reference.md`, "Static delta directories"). The tool
-  writes these files in another way. The observations below come from `strace`
-  of the tool, ostree 2026.4, on 2026-11-15, with no `[core] fsync` key in the
-  config. No published byte differs.
+  an index file (`../en/format/object-store-layout.md`, "Static delta
+  directories"). The tool writes these files in another way. The observations
+  below come from `strace` of the tool, ostree 2026.4, on 2026-11-15, with no
+  `[core] fsync` key in the config. No published byte differs.
 
   - `static-delta generate` takes no lock. It makes `deltas`, the fanout, and
     the delta directory with `mkdirat` and the mode 0775. For each part and then
@@ -9175,8 +9189,9 @@ Observed by running the tool (2026.1).
 - The port syncs the `.commitpartial` markers, and the directories of the
   removals of `prune` and of `fsck --delete`, by `[core] fsync` or by the
   `fsync` switch of the transaction of a pull. `--disable-fsync` and `[core]
-  fsync=false` turn each of these syncs off (`../format-reference.md`,
-  "Commit-state markers" and "Prune removal order").
+  fsync=false` turn each of these syncs off
+  (`../en/format/object-store-layout.md`, "Commit-state markers" and "Prune
+  removal order").
 
   - `pull`, `pull-local`, and `fsck` run `fsync` on `state/` after the create of
     each marker. They sync no marker content.

@@ -174,11 +174,13 @@ enters the graph.
 The design lives in `docs/` and is the source of truth. Keep it in sync with the
 code in the same change that alters behavior.
 
-- `docs/format-reference.md` -- the byte-exact on-disk format. The correctness
-  gate for every phase. Its part "Port extensions" specifies the formats and
-  the protocols of the port alone. Examples are the push and pull protocols,
-  the endpoints of `ostrya serve`, and the credential files. Each config key
-  is in `ostrya-config(1)`.
+- `docs/en/format/index.md` and the chapter files in `docs/en/format/` --
+  the byte-exact on-disk format. The correctness gate for every phase. The
+  part "Port extensions" is `docs/en/format/port/index.md` and the chapter
+  files in `docs/en/format/port/`. It specifies the formats and the
+  protocols of the port alone. Examples are the push and pull protocols, the
+  endpoints of `ostrya serve`, and the credential files. Each config key is
+  in `ostrya-config(1)`.
 - `docs/conformance/cli-behavior.md` -- the observed CLI behavior of the
   `ostree` command. It records the tree that a checkout writes, the tar
   options, the request order of a pull, and the `--fsync` vocabulary. It also

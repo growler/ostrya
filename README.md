@@ -130,8 +130,8 @@ Ostrya adds these functions, which the `ostree` command does not have:
 - Library functions: a staging tree with a tree merge, and the import of an
   overlay changeset.
 
-`docs/format-reference.md`, part "Port extensions", specifies the formats and
-the protocols of these functions.
+`docs/en/format/port/index.md` specifies the formats and the protocols of these
+functions.
 
 ## Relation to ostree
 
@@ -426,7 +426,7 @@ observed behavior of the `ostree` command. The LGPL source of libostree is not
 consulted on any stage of the development. 
 
 The on-disk format is an interoperability interface. A run of the `ostree`
-command can verify each fact of `docs/format-reference.md` outside the part
+command can verify each fact of `docs/en/format/index.md` outside the part
 "Port extensions", except a fact labeled "Not observed" or "Design target". A
 run of Ostrya can verify each fact of the part "Port extensions".
 
@@ -434,7 +434,7 @@ run of Ostrya can verify each fact of the part "Port extensions".
 
 The design documents in `docs/` are the source of truth:
 
-- `docs/format-reference.md`: the byte-exact on-disk format, and the formats
+- `docs/en/format/index.md`: the byte-exact on-disk format, and the formats
   and protocols of the port extensions.
 - `docs/conformance/cli-behavior.md`: the observed behavior of the `ostree`
   command.

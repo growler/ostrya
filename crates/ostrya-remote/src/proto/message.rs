@@ -337,7 +337,7 @@ pub struct GetReply {
     /// The length of the body, if the server knows it.
     ///
     /// A reply to a `ListRefs` must hold it, as the specification of
-    /// [`ListRefs`](https://github.com/growler/ostrya/blob/main/docs/format-reference.md#listrefs) states. If `found` is `false` and the length
+    /// [`ListRefs`](https://github.com/growler/ostrya/blob/main/docs/en/format/port/pull-session.md#listrefs) states. If `found` is `false` and the length
     /// is present, encode and decode return [`Error::Protocol`].
     pub len: Option<u64>,
 }
@@ -351,7 +351,7 @@ pub struct GetReply {
 /// [`MAX_REF_ENTRY_PARTS`](super::MAX_REF_ENTRY_PARTS), and
 /// [`MAX_REF_ENTRY_LEN`](super::MAX_REF_ENTRY_LEN) are the limits of a
 /// request. The two lists share the limit of entries. The specification of
-/// [`ListRefs`](https://github.com/growler/ostrya/blob/main/docs/format-reference.md#listrefs)
+/// [`ListRefs`](https://github.com/growler/ostrya/blob/main/docs/en/format/port/pull-session.md#listrefs)
 /// states the reply.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListRefsRequest {

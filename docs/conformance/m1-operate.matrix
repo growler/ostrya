@@ -52,7 +52,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: The mode is a port extension. The tool rejects it when the repository is
  opened, so it can neither create nor populate one, and this column has no
  producer. The reverse direction is covered in D2 below.
@@ -72,7 +72,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: The mode is a port extension. The tool refuses the mode string at init and
  when it opens the repository, so it cannot create or populate a repository of
  this mode, and this column has no producer. D2 below states the other
@@ -90,7 +90,7 @@ severity: interop
 identity: n-a
 oracle: manifest checksum-agreement
 evidence: ostrya::read_split_xattrs
-spec: format-reference.md#bare-split-xattrs-mode
+spec: en/format/bare-split-xattrs.md#format-bare-split-xattrs
 question: Establish first whether the tool can populate a repository in this mode
  at all. The tool refuses a commit into it ("Not allowed due to repo mode"). The
  port's read support is currently proven against hand-built objects rather than
@@ -109,7 +109,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 question: Record both refusal texts. The tool answers "Not allowed due to repo
  mode" for writes into this mode. Confirm the port refuses the same set of
  operations.
@@ -160,7 +160,7 @@ oracle: manifest checksum-agreement
 evidence: ostrya::read, ostrya::read_modes, ostrya::checkout, ostrya::tar,
  ostrya::delta, ostrya::delta::the_port_applies_the_tools_inline_delta,
  ostrya::delta::the_port_applies_the_tools_big_endian_inline_delta
-spec: format-reference.md#object-store-layout
+spec: en/format/object-store-layout.md#format-object-store-layout
 note: These are the paths the checked-in golden fixtures already exercise: the
  port reads the tool's archive tree and bare-user tarball, imports the tool's tar
  export, and applies a tool-generated delta. The applied deltas include one that
@@ -182,7 +182,7 @@ identity: n-a
 oracle: exit-status
 evidence: ostrya::maintenance::the_tool_prune_waits_on_a_lock_the_port_holds,
  ostrya::maintenance::prune_waits_while_the_tool_holds_the_repository
-spec: format-reference.md#repository-lock-and-staging
+spec: en/format/object-store-layout.md#repository-lock-and-staging
 note: The port takes a classic fcntl record lock, which shares a lock space with
  the tool's OFD locks, so the two exclude each other. Verified by holding each
  side's lock while the other acquires.
@@ -271,7 +271,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: Archive content objects are compressed, so a hardlink cannot present the
  file content.
 
@@ -304,11 +304,11 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement
 evidence: ostrya::composefs (against the golden image and digest)
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 question: The golden fixture proves the port reproduces, from the tool's
  `bare-user` and `archive` fixture repositories, the image the tool exported
  from `bare-user` for one tree. That the tool writes the same image from
- `archive` is the observation `format-reference.md`, "composefs", records.
+ `archive` is the observation `en/format/composefs.md`, "composefs", records.
  Confirm it for a repository the tool created and populated in each mode,
  comparing the fs-verity digest.
 
@@ -331,7 +331,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: Observed with ostree 2026.1. Every subcommand fails when the repository is
  opened, before the operation runs, with "error: opening repo: Invalid mode
  'bare-user-shared' in repository configuration" and exit status 1. The
@@ -356,7 +356,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: Observed with ostree 2026.1 on a repository whose config states
  mode=bare-user-private. `ostree refs`, `fsck`, `ls`, `commit`, and `summary -u`
  each fail when the repository is opened, before the operation runs, with
@@ -383,7 +383,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: format-reference.md#bare-split-xattrs-mode
+spec: en/format/bare-split-xattrs.md#format-bare-split-xattrs
 note: The port does not write this mode, so this column has no producer.
 
 family: M1
@@ -399,7 +399,7 @@ identity: full
 oracle: manifest checksum-agreement exit-status
 evidence: ostrya::commit::tool_accepts_a_port_created_commit,
  ostrya::commit::bare_user_only_commit_matches_the_tool, ostrya::checkout
-spec: format-reference.md#object-store-layout
+spec: en/format/object-store-layout.md#format-object-store-layout
 note: The tool reads, checks out, and fscks a repository the port created and
  populated in these three modes.
 
@@ -415,7 +415,7 @@ severity: interop
 identity: full
 oracle: manifest checksum-agreement exit-status
 evidence: ostrya::write::bare_objects_match_the_tool
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: Tier T0 covers a repository whose recorded ids are the invoking user's.
  Foreign ids raise the tier to T3.
 
@@ -453,7 +453,7 @@ identity: n-a
 oracle: checksum-agreement exit-status
 evidence: ostrya::delta_generate::the_tool_applies_a_port_inline_big_endian_delta,
  ostrya::delta_generate::the_tool_applies_a_port_file_part_little_endian_delta
-spec: format-reference.md#static-delta-wire-format
+spec: en/format/static-deltas.md#format-static-deltas
 note: The tool applies the port's deltas offline into a repository the port
  created, from scratch and from a source commit: with the parts inline under
  the big-endian byte, and with the parts in files under the little-endian
@@ -473,7 +473,7 @@ identity: n-a
 oracle: checksum-agreement exit-status
 evidence: ostrya::delta_generate::the_tool_applies_a_port_inline_big_endian_delta,
  ostrya::delta_generate::the_tool_applies_a_port_file_part_little_endian_delta
-spec: format-reference.md#static-delta-wire-format
+spec: en/format/static-deltas.md#format-static-deltas
 note: The tool applies the port's from-scratch delta, which carries splices
  alone, into an archive repository the port created, with the parts inline
  under the big-endian byte and with the parts in files under the
@@ -509,7 +509,7 @@ identity: n-a
 oracle: exit-status
 evidence: ostrya::maintenance::the_tool_prune_waits_on_a_lock_the_port_holds,
  ostrya::maintenance::prune_waits_while_the_tool_holds_the_repository
-spec: format-reference.md#repository-lock-and-staging
+spec: en/format/object-store-layout.md#repository-lock-and-staging
 
 family: M1
 created-by: p
@@ -523,7 +523,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement
 evidence: ostrya::composefs
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 question: Have the tool export the composefs image from a port-made repository
  in each mode and compare the fs-verity digest with the port's own export.
 
@@ -539,7 +539,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: Archive content objects are compressed, so a hardlink cannot present the
  file content.
 

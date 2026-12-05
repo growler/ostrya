@@ -2,7 +2,7 @@
 
 This document records the design decisions of the port and the alternatives that
 were rejected, with the reason for each. The on-disk format is in
-`format-reference.md`. The observed behavior of the `ostree` command is in
+`en/format/index.md`. The observed behavior of the `ostree` command is in
 `conformance/cli-behavior.md`, and each difference from it is in
 `conformance/cli-surface.md`. The rustdoc of each crate documents the API.
 
@@ -165,10 +165,10 @@ A symlink in a repository can be at these locations alone:
 - the staged copies of these entries in `tmp/`.
 
 The port reads such a symlink with `readlinkat`, and the kernel never follows
-it. An alias resolves by the alias rule of `format-reference.md`, "Ref files".
-Each other symlink fails the operation. This includes a symlink at a fixed name
-of the layout, for example `objects`, `refs/heads`, `tmp`, `deltas`, or
-`config`.
+it. An alias resolves by the alias rule of `en/format/object-store-layout.md`,
+"Ref files". Each other symlink fails the operation. This includes a symlink at
+a fixed name of the layout, for example `objects`, `refs/heads`, `tmp`,
+`deltas`, or `config`.
 
 These paths follow a symlink:
 
@@ -884,7 +884,8 @@ The rules of the mode:
 - `RepoMode` has no `#[non_exhaustive]` ("`#[non_exhaustive]` on the public
   types").
 
-`format-reference.md`, "bare-user-private mode", states the format.
+`en/format/port/bare-user-private.md`, "bare-user-private mode", states the
+format.
 
 These alternatives were rejected:
 
@@ -1472,13 +1473,14 @@ Rejected alternatives:
 ## The composefs image commit
 
 The composefs image of a commit A can be a second commit C, the image commit
-(`format-reference.md`, "The composefs image commit"). The tree of C holds one
-file, `/root.cfs`, which is the EROFS image. The file is `root:root` with the
-mode `0400`. The root directory is `root:root 0755` with no extended attributes.
-C has the subject "composefs image", the timestamp 0, no parent, and no metadata
-key, so it carries no `ostree.composefs.digest.v0`. The shape is fixed, so the
-same image gives the same C. C is a usual commit, so the `ostree` command reads
-it, and each transfer of the port carries it as it carries other commits.
+(`en/format/port/composefs-image-commit.md`, "The composefs image commit"). The
+tree of C holds one file, `/root.cfs`, which is the EROFS image. The file is
+`root:root` with the mode `0400`. The root directory is `root:root 0755` with no
+extended attributes. C has the subject "composefs image", the timestamp 0, no
+parent, and no metadata key, so it carries no `ostree.composefs.digest.v0`. The
+shape is fixed, so the same image gives the same C. C is a usual commit, so the
+`ostree` command reads it, and each transfer of the port carries it as it
+carries other commits.
 
 The image commit is the one form in which the port keeps an image, and only
 `commit --generate-composefs` and `composefs-image --add` build one. A rejected
@@ -2338,8 +2340,8 @@ parser stays possible.
 A verifier of the spki engine can trust X.509 anchors in place of each signing
 key. A signature is valid when the key of the leaf certificate of a chain in
 `ostrya.x509.chains` verifies it, and the chain passes the path check.
-`format-reference.md`, "X.509 chains", gives the format, the limits, and the
-check. The chains serve a vendor that holds a root offline and signs an
+`en/format/port/x509-chains.md`, "X.509 chains", gives the format, the limits,
+and the check. The chains serve a vendor that holds a root offline and signs an
 intermediate for each customer, where a CI system issues a short-lived leaf for
 each build and the hosts hold the root alone.
 
@@ -3716,8 +3718,8 @@ other. A prune removes an object that no ref reaches, and at the same time a
 push finds the object in its listing, does not upload it, and writes a ref that
 reaches it. Each writer therefore holds a writer lock, one object at
 `extensions/ostrya/lock`, which it writes with `If-None-Match: *` and removes at
-the end. A read takes no lock. `docs/format-reference.md`, "The writer lock",
-gives the body and the requests. `ostrya::bucket` holds the lock, and
+the end. A read takes no lock. `docs/en/format/port/s3-bucket.md`, "The writer
+lock", gives the body and the requests. `ostrya::bucket` holds the lock, and
 `BucketRepo` is in `ostrya`, because the push, the fsck, and the prune of a
 bucket repository need the parsers and the summary builder of the crate.
 
@@ -4744,7 +4746,8 @@ Two alternatives for the stop were rejected:
 ## Related commits
 
 A commit names its related commits in two fixed fields, both of type `a(say)`.
-`format-reference.md`, "Related commits", states the format and the rules.
+`en/format/port/related-commits.md`, "Related commits", states the format and
+the rules.
 
 - Field 2 of the commit object holds the attachments: the runtime needs of the
   commit, for example the UKI, the kernel, the initrd, or a container. The
@@ -6202,8 +6205,8 @@ These alternatives were rejected:
 ## The namespace of each pushed ref
 
 The push protocol carries the namespace of each ref in its name
-(`format-reference.md`, "Hello and HelloReply"). A user pushes local refs and
-the refs of more than one collection in one push. The rules:
+(`en/format/port/push-session.md`, "Hello and HelloReply"). A user pushes local
+refs and the refs of more than one collection in one push. The rules:
 
 - Each name field holds the text of a ref ("The ref syntax"): `NAME` or
   `@ID:NAME`, and in a one-way stream also `REMOTE:NAME`. The name fields are
@@ -6567,8 +6570,8 @@ whole queue against the ref store before the first write. The rules:
   fails with `Error::InvalidFormat`, and never goes through that symlink.
 - The reads follow no symlink above the path: the resolve, `rev-parse`, and the
   ref listings fail with `Error::InvalidFormat` for a path below a symlink. They
-  read an alias at the last component by the alias rule (`format-reference.md`,
-  "Ref files").
+  read an alias at the last component by the alias rule
+  (`en/format/object-store-layout.md`, "Ref files").
 - A queued write or removal whose path names an alias fails with
   `Error::RefNotWritable`, reason `names an alias`. This applies to an entry of
   `set_ref` and to an entry of `set_ref_expecting`. `Repo::set_ref_immediate`

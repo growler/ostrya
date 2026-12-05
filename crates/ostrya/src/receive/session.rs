@@ -346,8 +346,8 @@ impl Repo {
     /// clock. The session signs the commit with each server key of the
     /// policy, and signs no attachment. It moves the branch, and creates each
     /// tag, in one transaction commit. A bound name gets no ref.
-    /// `docs/format-reference.md`, "Server commit", states the metadata of
-    /// the commit.
+    /// `docs/en/format/port/push-session.md`, "Server commit", states the
+    /// metadata of the commit.
     ///
     /// # After the transaction commit
     ///

@@ -2,8 +2,8 @@
 
 This document lists the work that is not done: planned features, gaps in the
 commands and the library, open decisions, and gaps in the tests. Each done
-feature is documented in `format-reference.md`, in the conformance documents,
-and in the rustdoc of its crate. The design decisions are in `decisions.md`.
+feature is documented in `en/format/index.md`, in the conformance documents, and
+in the rustdoc of its crate. The design decisions are in `decisions.md`.
 
 ## Planned features
 
@@ -170,8 +170,8 @@ bootloaders. It is out of scope unless the maintainer asks for it.
 ## Gaps of bucket repositories
 
 A bucket repository is a repository at an `s3://` address
-(`format-reference.md`, "The S3 bucket repository"). These parts of the work on
-a local repository are not carried for it:
+(`en/format/port/s3-bucket.md`, "The S3 bucket repository"). These parts of the
+work on a local repository are not carried for it:
 
 - The deletion of a ref, and weak refs.
 - These options of `prune`: `--delete-commit`, `--only-branch`,

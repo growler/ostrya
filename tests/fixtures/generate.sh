@@ -154,7 +154,7 @@ emit_tree "$bare_repo" "bare"
 # forces owner 0:0 and reduces each permission set to `perm & 0755` (group and
 # other write and the setuid/setgid/sticky bits are dropped), so the objects are
 # deterministic and owner-independent. --no-xattrs keeps them free of host
-# SELinux labels. See format-reference.md, "Commit modifier: canonical
+# SELinux labels. See en/format/commit-modifier.md, "Commit modifier: canonical
 # permissions, consume, and devino", "Canonical permissions".
 CANON_SRC="$WORK/canon-src"
 mkdir -p "$CANON_SRC/dir0775"
@@ -195,7 +195,7 @@ emit_tar "$xattr_repo" "xattr"
 # object reachable in the commit -- content objects and the dirtree/dirmeta
 # metadata objects alike, each carrying its own object-type byte -- so the commit
 # object differs from the sizes-free archive fixture. Archive mode stores no
-# xattrs, so this is a plain tree. See format-reference.md, "Commit --
+# xattrs, so this is a plain tree. See en/format/metadata-objects.md, "Commit --
 # `(a{sv}aya(say)sstayay)`", "The `ostree.sizes` key".
 sizes_repo="$WORK/repo-sizes"
 ostree --repo="$sizes_repo" init --mode=archive-z2 >/dev/null
@@ -212,7 +212,7 @@ emit_tree "$sizes_repo" "sizes"
 # image is derived from the commit's tree alone: it is byte-identical whether or
 # not the commit carries the digest metadata. This fixture commits with
 # --generate-composefs-metadata so the commit's stored digest cross-checks the
-# image's measured fs-verity digest. See format-reference.md, "composefs".
+# image's measured fs-verity digest. See en/format/composefs.md, "composefs".
 #
 # --composefs writes the verity image (the boot-verified artifact); it computes
 # the backing-object digests in-process, so it needs no kernel fs-verity

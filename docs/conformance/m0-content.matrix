@@ -19,7 +19,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 question: Record both refusal texts. The tool answers "Not allowed due to repo
  mode" for every write. Confirm the port refuses when the transaction opens
  rather than failing later in the write.
@@ -38,7 +38,7 @@ oracle: checksum-agreement inventory
 evidence: ostrya::commit::commit_object_is_byte_identical_across_modes,
  ostrya::write::archive_objects_are_byte_identical_to_the_fixture,
  tests/fixtures/generated/MANIFEST
-spec: format-reference.md#checksum-computation
+spec: en/format/checksums.md#format-checksums
 
 family: M0
 corpus: C0
@@ -49,7 +49,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement
 evidence: ostrya::commit::bare_user_only_commit_matches_the_tool
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: The corpus records the invoking user's ids, which this mode discards. The
  loss becomes visible with C3 and C13.
 
@@ -62,7 +62,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement inventory
 evidence: ostrya::write::bare_objects_match_the_tool
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: The recorded ids are the invoking user's, which the writer owns, so no
  privilege is needed. The checked-in bare fixture is owner-specific for the same
  reason (MANIFEST bare_owner).
@@ -77,7 +77,7 @@ identity: full
 oracle: checksum-agreement
 evidence: ostrya::commit (cross-mode commit identity across archive, bare-user,
  and bare-user-shared)
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: The tool cannot read this mode, so the oracle is the cross-mode identity
  invariant rather than a direct comparison. Object bytes match the bare-user
  form; only the inode mode differs.
@@ -92,7 +92,7 @@ identity: full
 oracle: checksum-agreement
 evidence: ostrya::commit::commit_object_is_byte_identical_across_modes,
  ostrya::write::bare_user_private_shares_bare_user_identity_with_mode_0400
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: The tool cannot open this mode, so the oracle is the cross-mode identity
  invariant. The first cited test commits the corpus in this mode and compares
  the commit checksum with the archive fixture of the tool. The second test
@@ -120,7 +120,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement manifest
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 question: Confirm setuid, setgid, and the sticky bit survive a commit and a
  checkout in each mode. In bare-user the logical mode lives in
  user.ostreemeta while the inode mode is forced, so the bit should survive
@@ -135,7 +135,7 @@ severity: interop
 identity: unobserved
 oracle: exit-status checksum-agreement
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 question: This mode limits regular-file bits to 0775, so the setuid, setgid, and
  sticky bits have nowhere to live. Observe whether the tool refuses the commit,
  drops the bits silently, or stores them, and whether directories behave the same
@@ -171,7 +171,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement
 evidence: ostrya_cli::cli::declared_ownership_is_one_commit_across_modes
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: the tool cannot open this mode, so the oracle is the cross-mode identity
  invariant rather than a direct comparison, as it is for C0: the cited test
  commits the declared ownership into archive, bare-user, bare-user-shared, and
@@ -187,7 +187,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement
 evidence: ostrya_cli::cli::declared_ownership_is_one_commit_across_modes
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: the tool cannot open this mode, so the oracle is the cross-mode identity
  invariant, as it is for C0. The cited test commits the declared ownership into
  archive, bare-user, bare-user-shared, and bare-user-private, and holds the four
@@ -208,10 +208,10 @@ expect-stderr: empty
 oracle: exit-status checksum-agreement inventory
 loss: The uid and gid are discarded and read back as 0. The mode stores no
  user.ostreemeta.
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 note: both halves observed. The mode discards the declared ids, so the commit
  checksum is the same as for the tree committed without them, and the two
- implementations agree on it (`format-reference.md`, "Write path: loose-object
+ implementations agree on it (`en/format/write-path.md`, "Write path: loose-object
  inode modes and durability"). The stored objects carry no ownership, so
  `ostree ls` reads 0 for both ids out of either implementation's repository.
  The identity this mode's reduction gives is its own: the checksum differs from
@@ -227,7 +227,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement exit-status
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 question: Confirm the two implementations agree on the commit checksum at real
  root, where the chown the ids need succeeds. The unprivileged half is observed:
  a non-root writer is refused by both at exit 1, leaving no ref and no object,
@@ -245,7 +245,7 @@ identity: full
 oracle: checksum-agreement
 evidence: ostrya::ingest (against the xattr fixture),
  tests/fixtures/generated/MANIFEST xattr_commit
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 
 family: M0
 corpus: C4
@@ -256,7 +256,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement manifest
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 question: Confirm the stored xattr set is byte-wise name-sorted in each mode, and
  that the 1024-byte value survives. In bare mode the set lives on the object inode
  rather than in a header.
@@ -280,7 +280,7 @@ identity: not-required
 oracle: manifest
 loss: Every xattr is discarded. The mode stores no xattr metadata.
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 
 family: M0
 corpus: C5 C6
@@ -291,7 +291,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement manifest
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 question: Confirm the capability and trusted xattrs are stored and hashed
  identically by both implementations. Build and run these cells at real root
  only: a capability xattr written from a user namespace is stored in a
@@ -308,7 +308,7 @@ identity: not-required
 oracle: manifest
 loss: Every xattr is discarded, including the security and trusted namespaces.
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 
 family: M0
 corpus: C7
@@ -319,7 +319,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement manifest
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 question: The reference behavior drops an existing security.selinux xattr at
  commit and re-applies the policy label, so the label is not counted twice in the
  checksum. Confirm both implementations agree on the resulting checksum. Blocked
@@ -336,7 +336,7 @@ identity: not-required
 oracle: manifest
 loss: Every xattr is discarded, including the SELinux label.
 evidence: -
-spec: format-reference.md#extended-attributes
+spec: en/format/xattrs.md#format-xattrs
 
 family: M0
 corpus: C8
@@ -347,7 +347,7 @@ severity: interop
 identity: unobserved
 oracle: checksum-agreement inventory
 evidence: -
-spec: format-reference.md#commit-modifier-canonical-permissions-consume-and-devino
+spec: en/format/commit-modifier.md#format-commit-modifier
 question: Two paths sharing one inode and a third path with the same content on
  a separate inode all hash to one content object. Confirm the object inventory
  holds exactly one content object for the three paths in each mode, and that the
@@ -425,7 +425,7 @@ severity: interop
 identity: n-a
 oracle: exit-status refs-bytes inventory
 evidence: -
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: the tool does not open this mode, so the port's refusal has no counterpart
  to compare with. The port refuses the fifo and the socket as it does in the four
  modes above, at exit 1, with no ref and no object.
@@ -439,7 +439,7 @@ severity: interop
 identity: n-a
 oracle: exit-status refs-bytes inventory
 evidence: -
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: the tool does not open this mode, so the port's refusal has no counterpart
  to compare with. The port refuses the fifo and the socket as it does in the
  four tool modes above, at exit 1, with no ref and no object.
@@ -481,7 +481,7 @@ identity: not-required
 oracle: manifest
 loss: The uid and gid are discarded and read back as 0.
 evidence: -
-spec: format-reference.md#repository-modes-and-on-disk-storage
+spec: en/format/modes.md#format-modes
 
 family: M0
 corpus: C13

@@ -95,7 +95,7 @@ pub(crate) const SUMMARY_SIG_FILE: &str = "summary.sig";
 pub(crate) const OSTREE_METADATA_REF: &str = "ostree-metadata";
 /// The detached-metadata key of GPG signatures. The `ostree` command writes
 /// the summary signatures of this key first in `summary.sig`, and ostrya does
-/// the same. `docs/format-reference.md`, "Summary signature -- `a{sv}`",
+/// the same. `docs/en/format/summary.md`, "Summary signature -- `a{sv}`",
 /// records this order.
 const GPG_KEY: &str = "ostree.gpgsigs";
 /// The mode of the empty root directory of the anchor commit: `S_IFDIR | 0755`.

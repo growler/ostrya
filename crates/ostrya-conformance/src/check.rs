@@ -92,13 +92,24 @@ impl Report {
 /// A `spec:` value is `<document>#<anchor>`. The document name resolves first
 /// in the matrix directory, which holds `cli-behavior.md`, `cli-surface.md`,
 /// and `harness.md`.
-/// Then it resolves in the parent directory, which holds `format-reference.md`,
-/// `decisions.md`, and `roadmap.md`.
+/// Then it resolves in the parent directory, which holds `decisions.md`,
+/// `roadmap.md`, and the chapter files of the format reference in
+/// `en/format/`.
 ///
-/// The anchor is the fragment that GitHub makes from the heading text, so a
-/// resolved value links to the section in the rendered document.
+/// The rule for the anchor comes from the document name:
 ///
-/// If the parent directory has no `format-reference.md`, `check` does not
+/// - A document name that starts with `en/` names a page of the docbake site.
+///   The anchor is the ID that docbake 0.4.1 gives the heading. An explicit
+///   ID `{#id}` at the end of a heading gives the ID `id`, and the heading
+///   then has no automatic ID. Each other heading gets the automatic ID of
+///   docbake.
+/// - Each other document name names a document that GitHub renders. The
+///   anchor is the fragment that GitHub makes from the heading text.
+///
+/// So a resolved value names the heading as a link to the document does. For
+/// a page of the site, the link is the docbake link `<page>.md#<anchor>`.
+///
+/// If the parent directory has no `en/format/index.md`, `check` does not
 /// check the `spec:` values. This is the case when the record files are apart
 /// from the design documents, for example in a privileged run from a copied
 /// directory.
@@ -401,10 +412,10 @@ fn unused_probes(matrix: &Matrix, errors: &mut Vec<String>) {
 /// The `# Spec anchors` section of [`check`] states the rules. A file that
 /// cannot be read gives an empty set of headings.
 fn spec_anchors(matrix: &Matrix, errors: &mut Vec<String>) {
-    if !matrix.dir.join("../format-reference.md").is_file() {
+    if !matrix.dir.join("../en/format/index.md").is_file() {
         return;
     }
-    let mut cache: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut cache: BTreeMap<(std::path::PathBuf, bool), BTreeSet<String>> = BTreeMap::new();
 
     for record in &matrix.records {
         for field in &record.paragraph.fields {
@@ -432,8 +443,10 @@ fn spec_anchors(matrix: &Matrix, errors: &mut Vec<String>) {
                     ));
                     continue;
                 };
-                let headings = cache.entry(path.clone()).or_insert_with(|| {
+                let site = document.starts_with("en/");
+                let headings = cache.entry((path.clone(), site)).or_insert_with(|| {
                     match std::fs::read_to_string(path) {
+                        Ok(text) if site => site_anchors(&text),
                         Ok(text) => heading_anchors(&text),
                         Err(_) => BTreeSet::new(),
                     }
@@ -450,41 +463,223 @@ fn spec_anchors(matrix: &Matrix, errors: &mut Vec<String>) {
     }
 }
 
-/// Returns each anchor that the headings of a Markdown document give.
+/// Returns each anchor that GitHub gives the headings of a Markdown
+/// document.
 ///
-/// A heading in a fenced code block is text, so the function skips the
-/// content of each fence. A repeated anchor gets the suffix `-1`, then `-2`,
-/// and up.
+/// A repeated anchor gets the suffix `-1`, then `-2`, and up.
 fn heading_anchors(text: &str) -> BTreeSet<String> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut anchors = BTreeSet::new();
-    let mut fenced = false;
+    let mut counts = BTreeMap::new();
+    heading_titles(text, false)
+        .into_iter()
+        .map(|title| numbered(&mut counts, anchor_of(&title)))
+        .collect()
+}
 
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        let hashes = line.len() - line.trim_start_matches('#').len();
-        if !(1..=6).contains(&hashes) {
-            continue;
-        }
-        let Some(title) = line[hashes..].strip_prefix(' ') else {
-            continue;
+/// Returns each ID that docbake 0.4.1 gives the headings of a page of the
+/// site.
+///
+/// A heading with an explicit ID `{#id}` at its end gets the ID `id`. The ID
+/// starts directly after `{#`, so `{# id}` is not an explicit ID. docbake
+/// also reads the attribute forms `{ #id}` and `{.cls #id}`. This function
+/// does not read them, because the pages use the form `{#id}` alone.
+///
+/// Each other heading gets an automatic ID in two steps:
+///
+/// 1. The function takes the ID that [`site_anchor_of`] returns. If an
+///    earlier heading without an explicit ID got the same ID in this step,
+///    the function adds the suffix `-1`, `-2`, and up, and takes the first
+///    ID that no earlier heading got in this step.
+/// 2. If an earlier heading has the ID of step 1 as its final ID, the
+///    function adds the suffix `-1`, `-2`, and up to it, and takes the first
+///    ID that no earlier heading has. An explicit ID is a final ID.
+///
+/// So the headings `Repeat {#repeat}`, `Repeat`, and `Repeat` get the IDs
+/// `repeat`, `repeat-1`, and `repeat-1-1`. docbake refuses a page with an
+/// explicit ID that an earlier heading has, so a later explicit ID does not
+/// change an automatic ID.
+///
+/// The function numbers a repeat in the page alone. In the HTML of a site,
+/// docbake numbers a repeat across all the pages of the build. A docbake
+/// link `<page>.md#<anchor>` takes the anchor of the page alone, and
+/// docbake changes it to the ID in the HTML.
+fn site_anchors(text: &str) -> BTreeSet<String> {
+    let mut automatic = BTreeSet::new();
+    let mut anchors = BTreeSet::new();
+    for title in heading_titles(text, true) {
+        let id = match explicit_id(&title) {
+            Some(id) => id.to_owned(),
+            None => {
+                let id = first_free(&automatic, site_anchor_of(&title));
+                automatic.insert(id.clone());
+                first_free(&anchors, id)
+            }
         };
-        let base = anchor_of(title.trim());
-        let seen = counts.entry(base.clone()).or_insert(0);
-        anchors.insert(if *seen == 0 {
-            base
-        } else {
-            format!("{base}-{seen}")
-        });
-        *seen += 1;
+        anchors.insert(id);
     }
     anchors
+}
+
+/// Returns the text of each heading of a Markdown document, in order.
+///
+/// The function reads an ATX heading: 0 to 3 spaces, 1 to 6 `#`, and then a
+/// space, a tab, or the end of the line. It does not read a setext heading.
+/// In the text, each link `[text](url)` gives its text alone.
+///
+/// A heading in a fenced code block is text, so the function skips the
+/// content of each fence. A fence starts with 0 to 3 spaces and 3 or more
+/// backticks or tildes, and can have an info string. The info string of a
+/// backtick fence has no backtick. The closing fence has the same character,
+/// at least the same length, and no info string. If `includes` is `true`,
+/// the function also skips the content of each `:::include` block. docbake
+/// reads each line of such a block as a file to include, and makes no
+/// heading of it.
+fn heading_titles(text: &str, includes: bool) -> Vec<String> {
+    let mut titles = Vec::new();
+    let mut open: Option<(char, usize)> = None;
+    let mut included = false;
+
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent > 3 {
+            continue;
+        }
+        let line = &line[indent..];
+        if let Some((ch, len)) = open {
+            if let Some((closing, length, info)) = fence(line)
+                && closing == ch
+                && length >= len
+                && info.trim().is_empty()
+            {
+                open = None;
+            }
+            continue;
+        }
+        if let Some((ch, len, _)) = fence(line) {
+            open = Some((ch, len));
+            continue;
+        }
+        if includes {
+            if included {
+                included = line.trim() != ":::";
+                continue;
+            }
+            if line.trim() == ":::include" {
+                included = true;
+                continue;
+            }
+        }
+        let hashes = line.len() - line.trim_start_matches('#').len();
+        let rest = &line[hashes..];
+        if (1..=6).contains(&hashes) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+            titles.push(link_texts(rest.trim()));
+        }
+    }
+    titles
+}
+
+/// Returns the character and the length of the fence at the start of
+/// `line`, and the info string after it.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let ch = line.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
+    let len = line.len() - line.trim_start_matches(ch).len();
+    let info = &line[len..];
+    (len >= 3 && !(ch == '`' && info.contains('`'))).then_some((ch, len, info))
+}
+
+/// Returns the text of a heading with each link `[text](url)` changed to its
+/// text.
+fn link_texts(title: &str) -> String {
+    let mut text = String::new();
+    let mut rest = title;
+    while let Some(open) = rest.find('[') {
+        let Some((label, after)) = rest[open + 1..].split_once("](") else {
+            break;
+        };
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        text.push_str(&rest[..open]);
+        text.push_str(label);
+        rest = &after[close + 1..];
+    }
+    text.push_str(rest);
+    text
+}
+
+/// Returns `base` the first time, then `base` with the suffix `-1`, `-2`, and
+/// up for each repeat that `counts` records.
+fn numbered(counts: &mut BTreeMap<String, usize>, base: String) -> String {
+    let seen = counts.entry(base.clone()).or_insert(0);
+    let anchor = if *seen == 0 {
+        base
+    } else {
+        format!("{base}-{seen}")
+    };
+    *seen += 1;
+    anchor
+}
+
+/// Returns `base` if `taken` does not hold it. Else returns the first of
+/// `base` with the suffix `-1`, `-2`, and up that `taken` does not hold.
+fn first_free(taken: &BTreeSet<String>, base: String) -> String {
+    if !taken.contains(&base) {
+        return base;
+    }
+    let mut n = 1;
+    loop {
+        let id = format!("{base}-{n}");
+        if !taken.contains(&id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// Returns the explicit ID at the end of the text of a heading.
+///
+/// The ID is the first word after `{#` in the last `{#...}` group, and the
+/// group must end the text. The word starts directly after `{#`. A group
+/// with no word there, `{#}` or `{# id}`, gives no ID.
+fn explicit_id(title: &str) -> Option<&str> {
+    let group = title.strip_suffix('}')?;
+    let start = group.rfind("{#")?;
+    group[start + 2..]
+        .split(char::is_whitespace)
+        .next()
+        .filter(|id| !id.is_empty())
+}
+
+/// Returns the automatic ID that docbake 0.4.1 gives a heading.
+///
+/// The function reads the Markdown text of the heading. A code span gives
+/// its content, because the backticks are punctuation. The rule:
+///
+/// 1. Change each letter to lower case.
+/// 2. Keep each letter and each ASCII digit. Change each space, tab, hyphen,
+///    and underscore to a hyphen. Drop each other character.
+/// 3. Change each sequence of hyphens to one hyphen.
+/// 4. Remove each character before the first letter, and the hyphen at the
+///    end.
+/// 5. If no character stays, the ID is `heading`.
+///
+/// So the heading "Commit -- `(a{sv}aya(say)sstayay)`" gets the ID
+/// `commit-asvayasaysstayay`. docbake also keeps a combining mark and a
+/// decimal digit of other scripts, which this function drops. No heading of
+/// the site has such a character.
+fn site_anchor_of(title: &str) -> String {
+    let mut anchor = String::new();
+    for ch in title.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphabetic() || ch.is_ascii_digit() {
+            anchor.push(ch);
+        } else if matches!(ch, ' ' | '\t' | '-' | '_') && !anchor.ends_with('-') {
+            anchor.push('-');
+        }
+    }
+    let start = anchor.find(char::is_alphabetic).unwrap_or(anchor.len());
+    match anchor[start..].trim_end_matches('-') {
+        "" => "heading".to_owned(),
+        anchor => anchor.to_owned(),
+    }
 }
 
 /// Returns the anchor that GitHub makes from the text of one heading.
@@ -895,11 +1090,149 @@ mod tests {
         assert!(anchors.contains("trailing-"));
     }
 
+    #[test]
+    fn a_site_anchor_collapses_hyphens_and_drops_punctuation() {
+        assert_eq!(
+            site_anchor_of("Commit -- `(a{sv}aya(say)sstayay)`"),
+            "commit-asvayasaysstayay"
+        );
+        assert_eq!(
+            site_anchor_of("Config file (`<repo>/config`, GKeyFile / INI)"),
+            "config-file-repoconfig-gkeyfile-ini"
+        );
+        assert_eq!(site_anchor_of("GET /_ostrya/refs/v1"), "get-ostryarefsv1");
+        assert_eq!(
+            site_anchor_of("snake_case_name and dot.name: colon"),
+            "snake-case-name-and-dotname-colon"
+        );
+        assert_eq!(site_anchor_of("123 digits 4.5"), "digits-45");
+        assert_eq!(
+            site_anchor_of("-leading and trailing-"),
+            "leading-and-trailing"
+        );
+        assert_eq!(site_anchor_of("123"), "heading");
+    }
+
+    /// Returns the set of the given anchors.
+    fn anchor_set(anchors: &[&str]) -> BTreeSet<String> {
+        anchors.iter().map(|anchor| (*anchor).to_owned()).collect()
+    }
+
+    #[test]
+    fn site_anchors_take_an_explicit_id_and_skip_an_include_block() {
+        let anchors = site_anchors(
+            "# Format {#format}\n\
+             ```\n## Fenced\n```\n\
+             :::include\n## [Chapter](chapter.md)\n:::\n\
+             ## Repeat {#repeat}\n\
+             ## Repeat\n\
+             ## Repeat\n\
+             ## Trailing ##\n",
+        );
+        assert_eq!(
+            anchors,
+            anchor_set(&["format", "repeat", "repeat-1", "repeat-1-1", "trailing"])
+        );
+    }
+
+    #[test]
+    fn a_site_repeat_skips_each_id_that_an_earlier_heading_has() {
+        let cases: [(&str, &[&str]); 5] = [
+            (
+                "## Repeat {#repeat}\n## Repeat\n## Repeat\n",
+                &["repeat", "repeat-1", "repeat-1-1"],
+            ),
+            (
+                "## Repeat\n## Repeat\n## Repeat-1\n",
+                &["repeat", "repeat-1", "repeat-1-1"],
+            ),
+            (
+                "## X {#repeat-1}\n## Repeat\n## Repeat\n",
+                &["repeat-1", "repeat", "repeat-1-1"],
+            ),
+            (
+                "## Repeat-1\n## Repeat\n## Repeat\n",
+                &["repeat-1", "repeat", "repeat-2"],
+            ),
+            (
+                "## Repeat\n## Repeat {#y}\n## Repeat\n",
+                &["repeat", "y", "repeat-1"],
+            ),
+        ];
+        for (page, ids) in cases {
+            assert_eq!(site_anchors(page), anchor_set(ids), "{page}");
+        }
+        assert_eq!(
+            site_anchors("## X {#repeat}\n## Y {#repeat-1}\n## Repeat\n"),
+            anchor_set(&["repeat", "repeat-1", "repeat-2"])
+        );
+    }
+
+    #[test]
+    fn a_site_heading_ends_with_an_explicit_id_alone() {
+        assert_eq!(
+            site_anchors("## Foo {#foo-id} ##\n## Bar {# bar-id}\n## Trailing #\n##\n"),
+            anchor_set(&["foo-foo-id", "bar-bar-id", "trailing", "heading"])
+        );
+    }
+
+    #[test]
+    fn a_site_anchor_keeps_a_letter_of_another_script() {
+        assert_eq!(
+            site_anchors("## Über ΣΑΣ\n## ÄÖ straße\n"),
+            anchor_set(&["über-σασ", "äö-straße"])
+        );
+    }
+
+    #[test]
+    fn the_heading_scan_reads_fences_indents_and_links() {
+        let page = "```rust title=\"x\"\n## In an info fence\n```\n\
+                    ~~~\n## In a tilde fence\n```\n## Still tilde\n~~~\n\
+                    ````\n```\n## In a long fence\n```\n## Still long\n````\n\
+                    \x20  ## Indented three\n\
+                    \x20   ## Indented four\n\
+                    ## See [the link](https://example.com/a) here\n\
+                    ```` ```x\n## After a backtick info string\n\
+                    ````\n## In an open fence\n";
+        assert_eq!(
+            heading_titles(page, false),
+            [
+                "Indented three",
+                "See the link here",
+                "After a backtick info string"
+            ]
+        );
+        assert_eq!(
+            site_anchors(page),
+            anchor_set(&[
+                "indented-three",
+                "see-the-link-here",
+                "after-a-backtick-info-string"
+            ])
+        );
+        assert_eq!(
+            heading_anchors("## See [the link](https://example.com/a) here\n"),
+            anchor_set(&["see-the-link-here"])
+        );
+    }
+
+    #[test]
+    fn an_explicit_id_is_the_first_word_of_the_last_group() {
+        assert_eq!(explicit_id("Foo {#foo}"), Some("foo"));
+        assert_eq!(explicit_id("Foo{#foo}"), Some("foo"));
+        assert_eq!(explicit_id("Foo {#a b}"), Some("a"));
+        assert_eq!(explicit_id("Two {#one} {#two}"), Some("two"));
+        assert_eq!(explicit_id("Foo {#}"), None);
+        assert_eq!(explicit_id("Foo {# foo}"), None);
+        assert_eq!(explicit_id("Foo {#id} bar"), None);
+    }
+
     /// Creates a scratch directory and its child `conformance`, and returns
     /// the child.
     ///
     /// The layout is that of the design documents and the record files. The
-    /// parent holds `format-reference.md`, and the child holds one `doc.md`.
+    /// parent holds `en/format/index.md`, `en/format/object-store-layout.md`,
+    /// and `en/format/port/config-keys.md`, and the child holds one `doc.md`.
     fn scratch_docs(tag: u32) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "ostrya-conformance-spec-{}-{tag}",
@@ -908,8 +1241,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("conformance");
         std::fs::create_dir_all(&dir).expect("the scratch directories are created");
-        std::fs::write(root.join("format-reference.md"), "## Object store layout\n")
-            .expect("the parent document is written");
+        let format = root.join("en/format");
+        std::fs::create_dir_all(format.join("port")).expect("the format directories are created");
+        std::fs::write(format.join("index.md"), "# Format {#format}\n")
+            .expect("the index of the format reference is written");
+        std::fs::write(
+            format.join("object-store-layout.md"),
+            "# Object store layout {#format-object-store-layout}\n\n\
+             ## Commit -- `(a{sv}aya(say)sstayay)`\n",
+        )
+        .expect("the chapter file is written");
+        std::fs::write(
+            format.join("port/config-keys.md"),
+            "# Configuration keys of the port {#format-port-config-keys}\n",
+        )
+        .expect("the chapter file of the port extensions is written");
         std::fs::write(dir.join("doc.md"), "## P2 -- options that exist\n")
             .expect("the sibling document is written");
         dir
@@ -923,7 +1269,29 @@ mod tests {
             records: vec![
                 record(&[("spec", "doc.md#p2")]),
                 record(&[("spec", "doc.md#p2----options-that-exist")]),
-                record(&[("spec", "format-reference.md#object-store-layout")]),
+                record(&[("spec", "doc.md#p2-options-that-exist")]),
+                record(&[(
+                    "spec",
+                    "en/format/object-store-layout.md#format-object-store-layout",
+                )]),
+                record(&[(
+                    "spec",
+                    "en/format/object-store-layout.md#object-store-layout",
+                )]),
+                record(&[(
+                    "spec",
+                    "en/format/object-store-layout.md#commit-asvayasaysstayay",
+                )]),
+                record(&[(
+                    "spec",
+                    "en/format/object-store-layout.md#commit----asvayasaysstayay",
+                )]),
+                record(&[("spec", "en/format/object-store-layout.md#nope")]),
+                record(&[(
+                    "spec",
+                    "en/format/port/config-keys.md#format-port-config-keys",
+                )]),
+                record(&[("spec", "en/format/port/config-keys.md#nope")]),
                 record(&[("spec", "absent.md#anything")]),
                 record(&[("spec", "doc.md")]),
             ],
@@ -937,6 +1305,19 @@ mod tests {
             errors,
             vec![
                 "t:1: `spec: doc.md#p2` names no heading of `doc.md`".to_owned(),
+                "t:1: `spec: doc.md#p2-options-that-exist` names no heading of `doc.md`".to_owned(),
+                "t:1: `spec: en/format/object-store-layout.md#object-store-layout` names no \
+                 heading of `en/format/object-store-layout.md`"
+                    .to_owned(),
+                "t:1: `spec: en/format/object-store-layout.md#commit----asvayasaysstayay` names \
+                 no heading of `en/format/object-store-layout.md`"
+                    .to_owned(),
+                "t:1: `spec: en/format/object-store-layout.md#nope` names no heading of \
+                 `en/format/object-store-layout.md`"
+                    .to_owned(),
+                "t:1: `spec: en/format/port/config-keys.md#nope` names no heading of \
+                 `en/format/port/config-keys.md`"
+                    .to_owned(),
                 "t:1: `spec: absent.md#anything` names no document `absent.md`".to_owned(),
                 "t:1: `spec: doc.md` names no heading".to_owned(),
             ]
@@ -949,9 +1330,9 @@ mod tests {
         std::fs::remove_file(
             dir.parent()
                 .expect("the scratch root")
-                .join("format-reference.md"),
+                .join("en/format/index.md"),
         )
-        .expect("the parent document is removed");
+        .expect("the index of the format reference is removed");
 
         let matrix = Matrix {
             dir: dir.clone(),

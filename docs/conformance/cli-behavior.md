@@ -38,7 +38,7 @@ The port behaves as this document states, except where `cli-surface.md` records
 a difference. A sentence about the port names the port.
 
 The `spec:` values of the conformance records name the headings of this
-document. `../format-reference.md` specifies the on-disk format, the tar member
+document. `../en/format/index.md` specifies the on-disk format, the tar member
 format, and the files that a repository serves. `cli-surface.md` records the
 divergences between the tool and the port.
 
@@ -78,7 +78,7 @@ owner 1234:5678, with a capability and a `user.*` xattr, keeps its mode, its
 owner, and both xattrs.
 
 The port applies the owner, then the xattrs, then the mode to each regular file
-that it writes under the faithful checkout. `../format-reference.md`, "Write
+that it writes under the faithful checkout. `../en/format/write-path.md`, "Write
 path: loose-object inode modes and durability", gives the reason: a chown of a
 regular file removes `security.capability` and clears special bits. A chown of a
 directory removes no xattr and keeps the special bits.
@@ -86,7 +86,7 @@ directory removes no xattr and keeps the special bits.
 The mask of the unprivileged checkout applies to a regular file that the
 checkout writes. A regular file that the checkout hardlinks keeps the mode of
 the object inode. In `bare-user` that inode carries no special bit
-(`../format-reference.md`, "Write path: loose-object inode modes and
+(`../en/format/write-path.md`, "Write path: loose-object inode modes and
 durability"). So an unprivileged checkout of a `bare-user` object drops the
 sticky bit where it hardlinks, and keeps it where `-C` forces a copy.
 
@@ -119,7 +119,7 @@ copies. For a regular file, by repository mode and checkout mode:
   hardlink: a copy omits that xattr.
 - `bare-user-only` and either checkout mode: hardlink. The object carries no
   ownership and no xattrs, and its inode mode is the canonical form
-  (`../format-reference.md`, "Write path: loose-object inode modes and
+  (`../en/format/write-path.md`, "Write path: loose-object inode modes and
   durability"). So the tool never chowns the file that it checks out, and the
   owner of the file is the user that wrote the object. A faithful and an
   unprivileged checkout of a `bare-user-only` repository give identical trees.
@@ -127,12 +127,14 @@ copies. For a regular file, by repository mode and checkout mode:
   checkout, whatever checkout mode the command line asks for.
 - `bare-user-shared`: a mode of the port alone. The port copies under both
   checkout modes. The object inode does not carry the logical mode
-  (`../format-reference.md`, "bare-user-shared mode"), so the port never
-  hardlinks it. The copy applies the logical mode from `user.ostreemeta`.
+  (`../en/format/port/bare-user-shared.md`, "bare-user-shared mode"), so the
+  port never hardlinks it. The copy applies the logical mode from
+  `user.ostreemeta`.
 - `bare-user-private`: a mode of the port alone. The port copies under both
   checkout modes. The object inode is 0400 and does not carry the logical mode
-  (`../format-reference.md`, "bare-user-private mode"), so the port never
-  hardlinks it. The copy applies the logical mode from `user.ostreemeta`.
+  (`../en/format/port/bare-user-private.md`, "bare-user-private mode"), so the
+  port never hardlinks it. The copy applies the logical mode from
+  `user.ostreemeta`.
 - `bare-split-xattrs`. Not observed: the result of the tool. The port copies
   under both checkout modes.
 - `archive`: copy under both checkout modes. Under the unprivileged checkout the
@@ -155,7 +157,7 @@ The tool hardlinks a symlink only under `bare` and the faithful checkout. The
 destination link count is then 2. In each other case the tool creates the
 symlink again, with link count 1. This includes `bare-user-only`, whose object
 is a real symlink. `bare-user`, `bare-user-shared`, and `bare-user-private`
-store a symlink as a regular file (`../format-reference.md`, "Repository modes
+store a symlink as a regular file (`../en/format/modes.md`, "Repository modes
 and on-disk storage"), so a real destination symlink cannot share their inode.
 
 The tool hardlinks an object if and only if the object inode is already exactly
@@ -349,7 +351,7 @@ Under union-identical, a regular file is identical to the object in two cases:
 
 The tool reads neither the modification time nor the link count. In `bare-user`,
 the inode rule `(logical_perm & 0o775) | 0o400` drops some bits of the logical
-mode (`../format-reference.md`, "Write path: loose-object inode modes and
+mode (`../en/format/write-path.md`, "Write path: loose-object inode modes and
 durability"). So the permission-bit condition makes an object identical to
 nothing when its logical mode carries such a bit. These modes are `0666`,
 `0777`, and each mode with a setuid, setgid, or sticky bit. In `bare` the inode
@@ -376,8 +378,10 @@ object inode: 0644 in `bare-user-shared` and 0400 in `bare-user-private`. Under
 `-H`, the port refuses a regular file of non-zero length before the comparison,
 so the comparison reaches only a zero-length file. A checkout writes that file
 with its logical mode, so the file is identical only if its logical permission
-bits equal the bits of the object inode. `../format-reference.md`,
-"bare-user-shared mode" and "bare-user-private mode", state the rule.
+bits equal the bits of the object inode.
+`../en/format/port/bare-user-shared.md`, "bare-user-shared mode", and
+`../en/format/port/bare-user-private.md`, "bare-user-private mode", state the
+rule.
 
 ### Type conflicts
 
@@ -447,7 +451,7 @@ mode.
 
 A `chown` of a device node clears the setuid bit, and the setgid bit when group
 execute is set. This holds for root and where the ids do not change. A chown of
-a regular file follows the same rule (`../format-reference.md`, "Write path:
+a regular file follows the same rule (`../en/format/write-path.md`, "Write path:
 loose-object inode modes and durability"). So a marker recorded at 04755 or
 02755 keeps its bits only where the mode comes after the ownership. The chown
 after the xattrs also removes `security.capability` from the device, which has
@@ -651,7 +655,7 @@ its own revision, and the subpath of the pair decides nothing.
 
 ### The tar export options
 
-Four options shape the tar stream that `../format-reference.md`, "tar", states.
+Four options shape the tar stream that `../en/format/tar.md`, "tar", states.
 None of them changes the member order.
 
 `--no-xattrs` skips the xattrs. The stream of the tool holds none
@@ -698,7 +702,7 @@ the umask.
 
 A refusal after that open leaves the two trailing zero blocks at the
 destination, and no tar member (`cli-surface.md`, "P2", `export`). On standard
-output these blocks get the record padding that `../format-reference.md`, "tar",
+output these blocks get the record padding that `../en/format/tar.md`, "tar",
 states.
 
 A destination that does not open reports `error: Failed to open '<path>'` at
@@ -720,8 +724,8 @@ The tool accepts a repeated `--no-xattrs` (`cli-surface.md`, "P2", `export`).
 ### The tar import options
 
 `--tar-autocreate-parents` creates each absent parent directory of a member.
-Without the option, the tool refuses such a member (`../format-reference.md`,
-"The tar import"). The option acts by these rules:
+Without the option, the tool refuses such a member (`../en/format/tar.md`, "The
+tar import"). The option acts by these rules:
 
 - The tool creates an absent intermediate parent with mode `0755`, an empty
   xattr set, and the ownership of the member whose import created it. A created
@@ -771,8 +775,9 @@ stays in the name. `cli-surface.md`, "P2", `commit`, states the dialect in full.
 
 The commit modifiers act on an archive as they act on a filesystem walk. Over a
 `tar=` source, `--canonical-permissions` records owner `0:0` and `mode & 0o755`.
-Over a filesystem walk the option drops the xattrs (`../format-reference.md`,
-"Canonical permissions"). `--no-xattrs` drops them for both sources.
+Over a filesystem walk the option drops the xattrs
+(`../en/format/commit-modifier.md`, "Canonical permissions"). `--no-xattrs`
+drops them for both sources.
 
 Not observed: the xattrs that the tool records under `--canonical-permissions`
 over an archive that carries xattrs. `cli-surface.md`, "P2", `commit`, records
@@ -783,9 +788,9 @@ the port side.
 ### HTTP pull surface
 
 An HTTP server serves a published repository as the directory tree that
-`../format-reference.md`, "Object store layout", states. The request lists in
-this section are the requests that the tool sends to a static HTTP server. The
-server serves an archive repository that the tool built.
+`../en/format/object-store-layout.md`, "Object store layout", states. The
+request lists in this section are the requests that the tool sends to a static
+HTTP server. The server serves an archive repository that the tool built.
 
 #### Request order with a summary
 
@@ -1526,9 +1531,9 @@ rule of the directory that sorts first fetches no file there. `cli-surface.md`,
 
 The tool writes the ref, under `refs/heads` for `--mirror`. Each commit that the
 pull reaches keeps a marker, each parent that `--depth` reaches included
-(`../format-reference.md`, "Commit-state markers"). A subpath pull of a commit
-that is already complete writes no marker. With `--commit-metadata-only`, the
-tool fetches the commit alone.
+(`../en/format/object-store-layout.md`, "Commit-state markers"). A subpath pull
+of a commit that is already complete writes no marker. With
+`--commit-metadata-only`, the tool fetches the commit alone.
 
 Into `bare-user`, the tool applies a delta whole, from-scratch or from-to, for a
 commit that it does not hold. It keeps the marker. Into `archive`, the tool
@@ -1617,7 +1622,7 @@ mode 0000.
 #### Related commits in a pull
 
 The pulls in this subsection pull a commit C whose related-objects array names
-two commits, A and B (`../format-reference.md`, "Commit --
+two commits, A and B (`../en/format/metadata-objects.md`, "Commit --
 `(a{sv}aya(say)sstayay)`", field 2). The entries are `boot/kernel` for A and
 `container/fe` for B. C has the root tree of B. The three commits share one
 dirmeta, and A has its own dirtree and file object. So the commit objects of A
@@ -2032,9 +2037,9 @@ prints `grp`, and `config set` keeps the key and the group. `cli-surface.md`,
 #### Static deltas and signatures
 
 The tool checks a commit that a delta delivers against the copy of the detached
-metadata in the superblock (`../format-reference.md`, "Superblock fields"). So a
-delta generated while the commit carried an older signature fails the pull under
-a policy that the current `.commitmeta` satisfies.
+metadata in the superblock (`../en/format/static-deltas.md`, "Superblock
+fields"). So a delta generated while the commit carried an older signature fails
+the pull under a policy that the current `.commitmeta` satisfies.
 
 The tool cannot pull a signed delta. A from-scratch delta and a from-to delta
 that `static-delta generate --sign` signed both fail the pull with `error:
@@ -2664,8 +2669,8 @@ The commands of the tool take these spellings:
 `--per-object-fsync` is a separate valueless option of `pull` and `pull-local`.
 It controls write scheduling, outside this vocabulary. It turns on the
 per-object sync of `[core] per-object-fsync`, whatever value the key has. Its
-scope is the scope of the key, which `../format-reference.md`, "Durability and
-staging", states. It cannot turn off a configured `per-object-fsync=true`.
+scope is the scope of the key, which `../en/format/write-path.md`, "Durability
+and staging", states. It cannot turn off a configured `per-object-fsync=true`.
 `[core] fsync=false` and `--disable-fsync` each have precedence over it.
 
 `--per-object-fsync` takes no value. The tool reads an `=VALUE` suffix and
@@ -2730,16 +2735,17 @@ false          --fsync=true      0
 
 The nine `fsync` calls are one for each of the 8 fanout directories and one for
 `objects/`. The `fdatasync` is on the temp file of the ref.
-`../format-reference.md`, "Durability and staging" and "Ref durability", state
-the rules of these calls. So the count on the syncing row follows from the
-corpus. It is a property of the writer.
+`../en/format/write-path.md`, "Durability and staging", and
+`../en/format/object-store-layout.md`, "Ref durability", state the rules of
+these calls. So the count on the syncing row follows from the corpus. It is a
+property of the writer.
 
 The port makes the same calls, and it adds the directory syncs of a ref write
-(`../format-reference.md`, "Ref durability"). Under `main` the ref write creates
-no directory. The port syncs the temp file of the ref with `fsync`. So the count
-of the port on the syncing row is 12 (11 fsync, 1 syncfs). Under
-`deep/nest/leaf` the write creates `deep` and `nest`. This gives three directory
-syncs and a count of 14 (13 fsync, 1 syncfs).
+(`../en/format/object-store-layout.md`, "Ref durability"). Under `main` the ref
+write creates no directory. The port syncs the temp file of the ref with
+`fsync`. So the count of the port on the syncing row is 12 (11 fsync, 1 syncfs).
+Under `deep/nest/leaf` the write creates `deep` and `nest`. This gives three
+directory syncs and a count of 14 (13 fsync, 1 syncfs).
 
 The three rows that sync nothing state the narrowing rule. The port also makes 0
 calls on each of these rows.
@@ -2828,18 +2834,18 @@ fsync=false with --per-object-fsync            0      0
 
 The 11 calls of the tool are the 11 calls of the table in "Sync counts of a
 commit". The per-object rows add one `fsync` for each content object, which is 4
-over `C0` (`../format-reference.md`, "Durability and staging").
+over `C0` (`../en/format/write-path.md`, "Durability and staging").
 
-The port adds two directory syncs for the ref (`../format-reference.md`, "Ref
-durability"). `init` creates `refs/remotes`, and the ref write creates
-`refs/remotes/origin`. So the port syncs `refs/remotes/origin`, which holds the
-ref, and `refs/remotes`, which holds the created `origin` entry. A later pull
-from the same remote finds `refs/remotes/origin` in place, and the port syncs
-that directory alone.
+The port adds two directory syncs for the ref
+(`../en/format/object-store-layout.md`, "Ref durability"). `init` creates
+`refs/remotes`, and the ref write creates `refs/remotes/origin`. So the port
+syncs `refs/remotes/origin`, which holds the ref, and `refs/remotes`, which
+holds the created `origin` entry. A later pull from the same remote finds
+`refs/remotes/origin` in place, and the port syncs that directory alone.
 
 The port also syncs `state/` two times for the `.commitpartial` marker of the
 pulled commit: one time after the create of the marker, and one time after its
-removal (`../format-reference.md`, "Commit-state markers").
+removal (`../en/format/object-store-layout.md`, "Commit-state markers").
 
 A `--mirror` pull of each ref copies the summary of the remote. The tool makes
 11 calls and syncs no summary file. The port makes 16 calls:
@@ -2858,8 +2864,8 @@ The tool makes no sync call for this file. The input is `C0` committed with
 on `pull-local`, on `pull`, and on a `--mirror` pull. The port makes 15, 16, and
 17 calls. Under `--disable-fsync`, both make 0 calls.
 
-`../format-reference.md`, "Durability and staging", states how the port makes a
-pulled `.commitmeta` durable.
+`../en/format/write-path.md`, "Durability and staging", states how the port
+makes a pulled `.commitmeta` durable.
 
 In the port, `--disable-fsync` turns off each sync of the pull. This includes
 the per-object syncs, the publication step, and the ref writes. It also includes
@@ -2886,9 +2892,9 @@ Into `archive`, the pull hardlinks each object from the source, so no row syncs
 an object. Into `bare-user`, the pull ingests the content objects again and
 hardlinks the metadata objects. So the per-object rows add one sync for each
 content object. The port adds one `fsync` of `refs/heads`, the directory that
-holds the ref (`../format-reference.md`, "Ref durability"). It also adds two
-`fsync` calls of `state/` for the `.commitpartial` marker, as a pull does ("Sync
-counts of a pull").
+holds the ref (`../en/format/object-store-layout.md`, "Ref durability"). It also
+adds two `fsync` calls of `state/` for the `.commitpartial` marker, as a pull
+does ("Sync counts of a pull").
 
 The port extension `--force-copy` changes the count. Under `--force-copy
 --per-object-fsync` into `archive`, the port copies each object and makes 18
@@ -2934,8 +2940,8 @@ commit that names no branch writes no ref.
 #### The parent
 
 - `-b BRANCH` with no `--parent` takes as its parent what BRANCH resolves to as
-  a revision (`../format-reference.md`, "Branch names no revision reaches" and
-  `../format-reference.md`, "Abbreviated checksums"):
+  a revision (`../en/format/object-store-layout.md`, "Branch names no revision
+  reaches" and `../en/format/object-store-layout.md`, "Abbreviated checksums"):
   - A BRANCH of lowercase hex that prefixes one commit object takes that commit.
   - The command refuses a BRANCH that prefixes more than one commit object, with
     `error: Refspec BRANCH not unique` at exit 1, and no ref moves.
@@ -3060,8 +3066,9 @@ The process exits 1 for each value of `<N>`.
 #### The commit metadata
 
 The order of the entries in the commit metadata dict is part of the commit
-checksum (`../format-reference.md`, "Commit -- `(a{sv}aya(say)sstayay)`"). The
-tool writes the entries in this order, whatever the order of the command line:
+checksum (`../en/format/metadata-objects.md`, "Commit --
+`(a{sv}aya(say)sstayay)`"). The tool writes the entries in this order, whatever
+the order of the command line:
 
 1. The keys that the tree walk derives before the command assembles the commit:
    `ostree.linux`, then `ostree.bootable`.
@@ -3185,7 +3192,7 @@ the same result. `-0` is the id zero.
 In each repository mode except `bare-user-only`, a declared id changes the
 commit checksum. In `bare-user-only` the checksum is the same with and without
 the two options, because the mode discards the ownership
-(`../format-reference.md`, "Canonical permissions").
+(`../en/format/commit-modifier.md`, "Canonical permissions").
 
 The command refuses a value that no C `int` holds while it reads the options, at
 exit 1. This refusal comes before the repository opens and before each other
@@ -3559,11 +3566,11 @@ cases, so an unmatched `--statoverride` entry still fails the command at exit 1.
 Three options read the tree of the commit and store what they find in the
 metadata dict of the commit.
 
-`--generate-sizes` writes `ostree.sizes` (`../format-reference.md`, "The
-`ostree.sizes` key"). Only an `archive` repository holds the key. In `bare`,
-`bare-user`, and `bare-user-only`, the command accepts the option, writes no
-key, prints nothing on standard error, and exits 0. There the commit checksum is
-the same as without the option.
+`--generate-sizes` writes `ostree.sizes` (`../en/format/metadata-objects.md`,
+"The `ostree.sizes` key"). Only an `archive` repository holds the key. In
+`bare`, `bare-user`, and `bare-user-only`, the command accepts the option,
+writes no key, prints nothing on standard error, and exits 0. There the commit
+checksum is the same as without the option.
 
 Over a single source, the key covers the whole tree. So a second commit onto a
 branch also lists the objects that deduplicated against the first commit. The
@@ -3588,9 +3595,10 @@ commit depends on this scope. These rules hold for ten source lists:
   contributed it.
 
 `--bootable` writes `ostree.linux` and `ostree.bootable`
-(`../format-reference.md`, "Commit -- `(a{sv}aya(say)sstayay)`"). The value of
-`ostree.linux` is the name of the one directory under `/usr/lib/modules` of the
-committed tree that holds an entry with the name `vmlinuz`. The search rules:
+(`../en/format/metadata-objects.md`, "Commit -- `(a{sv}aya(say)sstayay)`"). The
+value of `ostree.linux` is the name of the one directory under
+`/usr/lib/modules` of the committed tree that holds an entry with the name
+`vmlinuz`. The search rules:
 
 - The search is exactly one level deep. It does not find a `vmlinuz` directly
   under `/usr/lib/modules` or a `vmlinuz` one more level down.
@@ -3622,7 +3630,7 @@ tool stops on an assertion (`cli-surface.md`, "P2", `commit`).
 
 `--generate-composefs-metadata` writes `ostree.composefs.digest.v0`, an `ay`
 that holds the 32-byte fs-verity digest of the composefs image of the tree
-(`../format-reference.md`, "Export path" and `../format-reference.md`,
+(`../en/format/composefs.md`, "Export path" and `../en/format/composefs.md`,
 "fs-verity digest").
 
 The three options run after the walk. The control-file reports, the empty-tree
@@ -3715,8 +3723,8 @@ not open. A refused timestamp does not restore what `--consume` removed.
 #### Signing
 
 Five options sign the commit that the command writes. The signatures go into the
-detached metadata of the commit by the rules of `../format-reference.md`,
-"Signing details". They go in before the ref moves (`../format-reference.md`,
+detached metadata of the commit by the rules of `../en/format/signing.md`,
+"Signing details". They go in before the ref moves (`../en/format/signing.md`,
 "Signing sequence").
 
 - `--gpg-sign=KEY-ID` adds one `ostree.gpgsigs` element for each occurrence, in
@@ -3731,8 +3739,8 @@ detached metadata of the commit by the rules of `../format-reference.md`,
 - `--sign=KEY_ID` adds one signature for each occurrence under the engine that
   `--sign-type` names, in command-line order, with no deduplication. For
   `ed25519` the value is the base64 form of the 64-byte secret key
-  (`../format-reference.md`, "ed25519"). For `spki` the value is the base64 of a
-  secret key DER (`static-delta`, "spki inline keys").
+  (`../en/format/signing.md`, "ed25519"). For `spki` the value is the base64 of
+  a secret key DER (`static-delta`, "spki inline keys").
 - `--sign-from-file=PATH` adds one signature for each occurrence. It reads the
   key from the first line of the file. The command ignores the rest of the file.
   A trailing newline is optional, and the decode skips surrounding whitespace.
@@ -3789,7 +3797,7 @@ error: Error opening file <path>: Is a directory
 error: Operation not supported
 ```
 
-`../format-reference.md`, "Dummy engine", states when the tool enables the
+`../en/format/signing.md`, "Dummy engine", states when the tool enables the
 `dummy` engine.
 
 The three GPG lines answer the three `--gpg-sign` outcomes:
@@ -3831,7 +3839,7 @@ commit in a run that signs nothing. `--gpg-sign` alone does not read
 
 The signing step comes after the tool writes the tree and after the branch-name
 guard. It comes before the publication and the ref write (`commit`, "Fault
-order", and `../format-reference.md`, "Signing sequence"). So each of these
+order", and `../en/format/signing.md`, "Signing sequence"). So each of these
 faults comes before a key that cannot sign:
 
 - a tree path that does not open
@@ -3888,22 +3896,22 @@ differs.
 Then the tool writes the tree and the commit object, and these steps follow:
 
 16. The branch-name guard for a name that the ref-name rule refuses
-    (`../format-reference.md`, "Ref name validation"). Examples are `bad//name`,
-    a name with a space, and `a^b`. The refusal leaves no object in `objects/`.
-    Not observed: the objects that the tool leaves for `a^b`. A branch name that
-    ends in `^` has an earlier position in the tool (`cli-surface.md`, "P2",
-    `commit`).
+    (`../en/format/object-store-layout.md`, "Ref name validation"). Examples are
+    `bad//name`, a name with a space, and `a^b`. The refusal leaves no object in
+    `objects/`. Not observed: the objects that the tool leaves for `a^b`. A
+    branch name that ends in `^` has an earlier position in the tool
+    (`cli-surface.md`, "P2", `commit`).
 17. The signing step, in the order of `commit`, "Signing". In the port, this
     step reads the keys, and the `--sign-type` values come after step 2
     (`cli-surface.md`, "P2", `commit`).
-18. The publication and the ref write (`../format-reference.md`, "Signing
+18. The publication and the ref write (`../en/format/signing.md`, "Signing
     sequence").
 
 The tool refuses a branch name of 64 lowercase hex characters after the
-publication and before the ref write (`../format-reference.md`, "Branch names no
-revision reaches"). So the tree and the commit object stay in `objects/`
-(`cli-surface.md`, "P2", `commit`). Not observed: the order of this refusal and
-a key that cannot sign.
+publication and before the ref write (`../en/format/object-store-layout.md`,
+"Branch names no revision reaches"). So the tree and the commit object stay in
+`objects/` (`cli-surface.md`, "P2", `commit`). Not observed: the order of this
+refusal and a key that cannot sign.
 
 #### The summary update
 
@@ -3967,10 +3975,10 @@ name of that row, so `refs test test/main` prints `main` and then `test/main`. A
 prefix that matches nothing prints nothing and exits 0.
 
 The default listing, `--list`, `-r`, `-A`, and `--delete` validate each `PREFIX`
-as a refspec, by the rule of `../format-reference.md`, "Ref name validation". A
-name that the rule refuses ends the invocation with exit 1. The tool reports
-`error: Listing refs: Invalid refspec <PREFIX>` (`cli-surface.md`, "P1",
-`refs`). The tool refuses these prefixes:
+as a refspec, by the rule of `../en/format/object-store-layout.md`, "Ref name
+validation". A name that the rule refuses ends the invocation with exit 1. The
+tool reports `error: Listing refs: Invalid refspec <PREFIX>` (`cli-surface.md`,
+"P1", `refs`). The tool refuses these prefixes:
 
 - `test/`, `/test`, `a//b`, `.`, `..`, `test/main/`, and `test/../main`
 - an empty argument, `:`, `:rr`, `origin:rr/`, and `origin:..`
@@ -4056,7 +4064,7 @@ A `PREFIX` that names a ref exactly selects that one ref, printed as `<PREFIX>
 -> <checksum>` for an alias. `refs -A test/main` and `refs -A origin:rr/x` print
 the same shape for a plain ref and for a remote ref, and neither of these refs
 is an alias. A bare 64-character checksum names no ref here, so it prints
-nothing (`../format-reference.md`, "Revision syntax").
+nothing (`../en/format/object-store-layout.md`, "Revision syntax").
 
 Each other prefix is a filter that keeps the aliases nested under it. With an
 alias at `grp/deep/z`, `refs -A grp` and `refs -A grp/deep` both print
@@ -4176,21 +4184,22 @@ The command reports these errors, each with exit 1:
   `error: Cannot create alias to non-existent ref: <rev>`.
 
 At this one site, the existence check of the target comes before the ref-name
-rule. So the check answers for a bare checksum (`../format-reference.md`,
-"Revision syntax"), an ancestry suffix, and a name that no ref holds. It also
-answers for each name that the ref rule refuses, and reports the target as
-given. These names each get it: `a/../b`, `a//b`, `.`, `..`, the empty argument,
-`origin:`, `a:b:c`, `a/b:x`, `te st`, `.test`, `origin::rr`, and `tes~t`. Both
-implementations also report this line for a target whose path runs through a ref
-file or names a directory (`cli-surface.md`, "P1", `refs`).
+rule. So the check answers for a bare checksum
+(`../en/format/object-store-layout.md`, "Revision syntax"), an ancestry suffix,
+and a name that no ref holds. It also answers for each name that the ref rule
+refuses, and reports the target as given. These names each get it: `a/../b`,
+`a//b`, `.`, `..`, the empty argument, `origin:`, `a:b:c`, `a/b:x`, `te st`,
+`.test`, `origin::rr`, and `tes~t`. Both implementations also report this line
+for a target whose path runs through a ref file or names a directory
+(`cli-surface.md`, "P1", `refs`).
 
 The command refuses a NEWREF or a positional revision whose path under `refs/`
 runs through a ref file, before it writes anything. The tool also refuses a
 NEWREF or a positional revision that names a directory under `refs/`. The
 exception is four directory shapes that the write of the tool replaces at
-exit 0. `../format-reference.md`, "Ref name validation", states the messages of
-the port. `cli-surface.md`, "P1", `refs`, records the messages of the tool and
-the four shapes.
+exit 0. `../en/format/object-store-layout.md`, "Ref name validation", states the
+messages of the port. `cli-surface.md`, "P1", `refs`, records the messages of
+the tool and the four shapes.
 
 #### NEWREF check order
 
@@ -4200,10 +4209,11 @@ revision.
 
 1. The positional count.
 2. The existence check. It resolves NEWREF as a revision in each case, by the
-   rule of `../format-reference.md`, "Revision syntax". `--force` suppresses the
-   refusal that a resolved NEWREF causes, and the resolution still runs.
-3. The ref-name check, by the rule of `../format-reference.md`, "Ref name
-   validation". The rule refuses a `^` in NEWREF.
+   rule of `../en/format/object-store-layout.md`, "Revision syntax". `--force`
+   suppresses the refusal that a resolved NEWREF causes, and the resolution
+   still runs.
+3. The ref-name check, by the rule of `../en/format/object-store-layout.md`,
+   "Ref name validation". The rule refuses a `^` in NEWREF.
 
 Step 2 reads a trailing `^` as ancestry:
 
@@ -4518,8 +4528,8 @@ prints its usage text to standard error, then `error: REV must be specified`,
 and exits 1.
 
 The command refuses a `REV` whose path under `refs/` runs through a ref file or
-names a directory (`../format-reference.md`, "Ref name validation").
-`cli-surface.md`, "P1", `rev-parse`, records the messages.
+names a directory (`../en/format/object-store-layout.md`, "Ref name
+validation"). `cli-surface.md`, "P1", `rev-parse`, records the messages.
 
 `-S`/`--single` takes no argument and prints the one commit checksum of the
 repository. The count is of the commit objects in `objects/`, and the refs do
@@ -4573,8 +4583,8 @@ The command has these refusals, each with exit 1:
   "P1", `cat`).
 - A `COMMIT` whose path under `refs/` runs through a ref file, or names a
   directory: the command refuses it before it reads the tree
-  (`../format-reference.md`, "Ref name validation"). `cli-surface.md`, "P1",
-  `cat`, records the messages.
+  (`../en/format/object-store-layout.md`, "Ref name validation").
+  `cli-surface.md`, "P1", `cat`, records the messages.
 - An absent `COMMIT` or an empty path list: the usage text and `error: A COMMIT
   and at least one PATH argument are required`.
 
@@ -4662,7 +4672,7 @@ this: as a string it is `'a"b'`, and as a bytestring it is `b'a\"b'`.
 #### Byte order
 
 The format stores its numeric fields in the variant as big-endian values, and
-the framing stays little-endian (`../format-reference.md`, "GVariant
+the framing stays little-endian (`../en/format/gvariant.md`, "GVariant
 serialization rule (applies to every metadata object)"). On a little-endian
 host, a value parsed from those bytes holds each numeric field byte-reversed.
 One byte swap of the whole value tree gives the numbers that the fields state.
@@ -4945,7 +4955,7 @@ The commit report has these lines, in this order:
 
 1. `Parent:  <checksum>`, if the commit has a parent.
 2. `ContentChecksum:  <checksum>`, the SHA-256 over the two root checksums that
-   `../format-reference.md`, "Checksum computation", defines.
+   `../en/format/checksums.md`, "Checksum computation", defines.
 3. `Date:  <YYYY-MM-DD HH:MM:SS +0000>`, the timestamp in UTC.
 4. `Version: <value>`, if the commit metadata holds a `version` key.
 
@@ -4987,10 +4997,10 @@ sorted order. Over an array that holds `zz/last` and then `aa/first`, the tool
 prints `zz/last` first, at exit 0, with nothing on standard error. The mode
 prints each entry also where the repository does not hold the commit that the
 entry names. No `commit` option of the tool writes such an entry
-(`../format-reference.md`, "Commit -- `(a{sv}aya(say)sstayay)`", field 2). So
-the array is empty on each commit that the tool writes. Over such a commit, the
-mode prints nothing at exit 0. `ostrya commit --related` writes entries
-(`cli-surface.md`, "P2", `commit`).
+(`../en/format/metadata-objects.md`, "Commit -- `(a{sv}aya(say)sstayay)`", field
+2). So the array is empty on each commit that the tool writes. Over such a
+commit, the mode prints nothing at exit 0. `ostrya commit --related` writes
+entries (`cli-surface.md`, "P2", `commit`).
 
 `--list-metadata-keys` and `--list-detached-metadata-keys` print one key on each
 line, in sorted order. A commit with no `.commitmeta` reports `error: No
@@ -5021,7 +5031,7 @@ port reports `error: i/o error: No space left on device (os error 28)` and exits
 #### `--print-sizes`
 
 `--print-sizes` totals the `ostree.sizes` metadata of the commit
-(`../format-reference.md`, "The `ostree.sizes` key") over three lines:
+(`../en/format/metadata-objects.md`, "The `ostree.sizes` key") over three lines:
 
 ```text
 Compressed size (needed/total): <n> bytes/<n> bytes
@@ -5069,7 +5079,7 @@ different verdict line, or more lines, for these cases:
 
 The exit status stays 0 for each verdict. The keyring is the `gpgkeys.gpg` of
 the repository. With `--gpg-verify-remote=REMOTE`, the command reads the trusted
-keyrings of that remote in place of `gpgkeys.gpg` (`../format-reference.md`,
+keyrings of that remote in place of `gpgkeys.gpg` (`../en/format/signing.md`,
 "GPG"). `--gpg-homedir=HOMEDIR` adds the `*.gpg` files of the named directory as
 keyrings.
 
@@ -5222,7 +5232,7 @@ no columns, no target, and no newline. It overrides `-C` and `-X`.
 #### Order and recursion
 
 A directory reports itself, then its files, then its subdirectories. Each group
-is in the order of its list in the dirtree (`../format-reference.md`,
+is in the order of its list in the dirtree (`../en/format/metadata-objects.md`,
 "Dirtree -- `(a(say)a(sayay))`"). So a directory `aaa` comes after a file `zzz`.
 `-R`/`--recursive` prints the contents of each subdirectory directly after the
 line that names it. `-d`/`--dironly` reports the directory alone.
@@ -5251,7 +5261,7 @@ and the argument is a whole key name, dots included.
 #### The value
 
 The command prints the value after the reader unescapes it and removes the
-whitespace after the `=` (`../format-reference.md`, "Config file
+whitespace after the `=` (`../en/format/object-store-layout.md`, "Config file
 (`<repo>/config`, GKeyFile / INI)"). A `"` in the value is an ordinary
 character. A value with nothing after the `=` prints an empty line.
 
@@ -5303,7 +5313,8 @@ first `.`, or a whole key name with `--group=GROUP`.
 - A key that the group holds keeps its position and takes the new value.
 
 The command escapes the value with the writer escapes of
-`../format-reference.md`, "Config file (`<repo>/config`, GKeyFile / INI)".
+`../en/format/object-store-layout.md`, "Config file (`<repo>/config`, GKeyFile /
+INI)".
 
 `unset` takes a key. If the command removes the last key of a group, the group
 header stays in the file with no entries. If the document does not hold the key
@@ -5552,7 +5563,7 @@ the form under `TZ=UTC`.
 
 A run of `summary -m` with no mirror ref writes no map of its own. Such a run
 can store each value under `ostree.summary.collection-map`
-(`../format-reference.md`, "Summary and summary signature"). The report reads
+(`../en/format/summary.md`, "Summary and summary signature"). The report reads
 such a map with no refusal.
 
 A map value of type `a{sa(s(taya{sv}))}` lists its refs. A value of each other
@@ -5805,11 +5816,10 @@ does not list its remote, and `remote add` writes into `config`.
 
 ### `export`
 
-The command writes the tar stream and no line of its own.
-`../format-reference.md`, "tar", states the member names, the metadata
-conventions, and the member order of the stream. "The tar export options" states
-the four options that shape the stream and the effect of `-o` on its
-destination.
+The command writes the tar stream and no line of its own. `../en/format/tar.md`,
+"tar", states the member names, the metadata conventions, and the member order
+of the stream. "The tar export options" states the four options that shape the
+stream and the effect of `-o` on its destination.
 
 ### `prune`
 
@@ -5943,8 +5953,8 @@ tombstone lines, the partial-commit line, the summary line, and each finding
 stay.
 
 `<N>` is the number of commit objects in the store that have no
-`state/<commit>.commitpartial` marker (`../format-reference.md`, "Commit-state
-markers").
+`state/<commit>.commitpartial` marker (`../en/format/object-store-layout.md`,
+"Commit-state markers").
 
 Phase 1 reads each ref under `refs/heads` and `refs/remotes`. It loads the
 commit object that each ref names. Phase 2 reads each collection ref: the local
@@ -6247,7 +6257,7 @@ hold. It reads no payload.
 
 - A regular file or a symlink differs where its content object checksum differs.
   That checksum covers the uid, the gid, the mode, the xattrs, the symlink
-  target, and the payload (`../format-reference.md`, "Checksum computation").
+  target, and the payload (`../en/format/checksums.md`, "Checksum computation").
 - A directory differs where its dirmeta checksum differs. That checksum covers
   the uid, the gid, the mode, and the xattrs.
 - A device node, a fifo, and a socket have no prefix of their own. Such an entry
@@ -6268,8 +6278,8 @@ The metadata of the root directory is outside the comparison.
 
 Not observed: a directory side of the tool in a `bare-user-only` repository. In
 the port, a commit of such a repository records the reduced form
-(`../format-reference.md`, "Checksum computation"). The comparison holds these
-reduced objects against the full form that the directory has.
+(`../en/format/checksums.md`, "Checksum computation"). The comparison holds
+these reduced objects against the full form that the directory has.
 
 In the tool, a directory side names an entry with the bytes that the directory
 returned. So the tool lists a name that is not valid UTF-8, descends into it,
@@ -6301,7 +6311,7 @@ The order of a side is:
 
 - For a commit side, the files of the directory in stored order, then the
   subdirectories of the directory in stored order. The dirtree object holds both
-  arrays sorted by name (`../format-reference.md`, "Dirtree --
+  arrays sorted by name (`../en/format/metadata-objects.md`, "Dirtree --
   `(a(say)a(sayay))`"). So the order is the sorted file names, then the sorted
   subdirectory names.
 - For a directory side, the order in which the directory returns its entries.
@@ -6604,7 +6614,7 @@ that was added after the last regeneration.
    engine. The port looks up a gpg selector here with the refusals of check 2.
 6. In the port, each `-m` key in a repository with a collection id. The port
    refuses it with `error: unsupported: summary metadata keys in a repository
-   with a collection id` (`../format-reference.md`, "The `ostree-metadata`
+   with a collection id` (`../en/format/summary.md`, "The `ostree-metadata`
    anchor commit"). The tool adds such keys to the anchor commit
    (`cli-surface.md`, "P2", `summary`).
 7. In the port, the client groups of the config (`ostrya-config(1)`, "Start
@@ -6612,12 +6622,12 @@ that was added after the last regeneration.
 
 The regeneration then removes `summary.sig`. The port then writes all signatures
 in one write of `summary.sig`. The order of the signatures is the order that
-`../format-reference.md`, "Summary signature -- `a{sv}`", states. The port
+`../en/format/summary.md`, "Summary signature -- `a{sv}`", states. The port
 writes one summary for each auth item of the client groups, with the same
-signatures, as `../format-reference.md`, "Summaries of auth items", states. With
-the port extension `-c`, the port writes the summaries of the auth items alone,
-and leaves `summary` and `summary.sig` as they are (`cli-surface.md`, "P2",
-`summary`).
+signatures, as `../en/format/port/auth-summaries.md`, "Summaries of auth items",
+states. With the port extension `-c`, the port writes the summaries of the auth
+items alone, and leaves `summary` and `summary.sig` as they are
+(`cli-surface.md`, "P2", `summary`).
 
 #### The reading options
 
@@ -6653,7 +6663,7 @@ order").
 
 The report converts each labeled `t` field, and reads each other value in host
 order (`remote`, "`remote summary`"). `summary -m` stores a value in host order.
-The `t` fields of the format are big-endian (`../format-reference.md`,
+The `t` fields of the format are big-endian (`../en/format/summary.md`,
 "Summary -- `(a(s(taya{sv}))a{sv})`"). So the report and the annotated forms
 state different numbers for a value from `-m`.
 
@@ -6737,8 +6747,8 @@ lowercase hex characters:
   first such byte: `70` for `F`, `71` for `G`, `65` for `A`, and `103` for `g`.
 
 A name in the valid form reads `deltas/<fanout>/<rest>/superblock` in the
-repository. `../format-reference.md`, "Static delta directories", states this
-directory. A failed read reports one of these lines:
+repository. `../en/format/object-store-layout.md`, "Static delta directories",
+states this directory. A failed read reports one of these lines:
 
 - An absent delta reports `error: openat(deltas/<fanout>/<rest>/superblock): No
   such file or directory`.
@@ -6751,9 +6761,9 @@ for the source and the target that the superblock names. The tool opens no file
 beside the path. `cli-surface.md`, "P2", `static-delta`, records the port side.
 
 In `show`, `delete`, and `verify`, the tool reads no inline part
-(`../format-reference.md`, "Inline parts"). In both forms it opens the part
-file, and it refuses where the repository holds none. `cli-surface.md`, "P2",
-`static-delta`, records the port side.
+(`../en/format/static-deltas.md`, "Inline parts"). In both forms it opens the
+part file, and it refuses where the repository holds none. `cli-surface.md`,
+"P2", `static-delta`, records the port side.
 
 #### `show`
 
@@ -6783,7 +6793,7 @@ Total Uncompressed Size: <n> (<size>)
 
 The `From <scratch>` line has no colon. The `From: <hex>` line has a colon. The
 three `Part` lines repeat for each part, in part order. Each field comes from
-the superblock (`../format-reference.md`, "Static delta wire format"):
+the superblock (`../en/format/static-deltas.md`, "Static delta wire format"):
 
 - `Signed` is `yes` for a superblock in the signed envelope.
 - `Endianness` is `big` where the `ostree.endianness` byte is `B`, and `little`
@@ -6791,21 +6801,21 @@ the superblock (`../format-reference.md`, "Static delta wire format"):
   delta whose sizes are little-endian. It also prints `invalid` where the byte
   has another value, such as `x`. It prints `big (heuristic)` where the key is
   absent over a delta written under `B`, and then swaps the sizes.
-  `../format-reference.md`, "Endianness", states the heuristic.
+  `../en/format/static-deltas.md`, "Endianness", states the heuristic.
   `cli-surface.md`, "P2", `static-delta`, records the port side for these three
   cases.
-- `Timestamp` is field 1, read big-endian (`../format-reference.md`,
+- `Timestamp` is field 1, read big-endian (`../en/format/static-deltas.md`,
   "Endianness").
 - `Number of parents` is the byte length of field 5, the recursion array,
-  divided by 64 and rounded down. `../format-reference.md`, "Static delta wire
-  format", states that this array is always empty.
+  divided by 64 and rounded down. `../en/format/static-deltas.md`, "Static delta
+  wire format", states that this array is always empty.
 - The fallback line prints each fallback checksum. The two fallback totals add
   the compressed size and the uncompressed size of each fallback.
 - `PartMeta<i>` prints the object count, `size`, and `usize` of meta entry `i`.
 - `PartPayload<i>` and `PartPayloadOps<i>` read part `i`. They print the table
   counts and the member sizes that the payload framing states
-  (`../format-reference.md`, "Part framing"). They also print the count of each
-  opcode in the operation stream (`S`, `o`, `w`, `r`, `R`, `c`, `B`).
+  (`../en/format/static-deltas.md`, "Part framing"). They also print the count
+  of each opcode in the operation stream (`S`, `o`, `w`, `r`, `R`, `c`, `B`).
 - `Total Part Size` adds the `size` of each part, and `Total Part Uncompressed
   Size` adds the `usize`. `Total Size` is the part size plus the fallback size.
   `Total Uncompressed Size` is the part `usize` plus the fallback uncompressed
@@ -6911,8 +6921,8 @@ map of a summary, and a prune read:
 
 `cli-surface.md`, "P2", `prune`, records two more rules of the port prune. One
 is for a delta name that does not decode. The other is for a delta whose target
-commit is absent. `../format-reference.md`, "Prune removal order", states the
-two rules.
+commit is absent. `../en/format/object-store-layout.md`, "Prune removal order",
+states the two rules.
 
 #### `list`
 
@@ -7051,7 +7061,7 @@ SubjectPublicKeyInfo DER ("spki inline keys").
 - With a KEY-ID or a `--keys-file`, the tool reads no `--keys-dir` and no system
   key directory, and it revokes no key.
 - With neither, the last `--keys-dir` supplies `trusted.<type>`,
-  `revoked.<type>`, and their `.d` directories. `../format-reference.md`,
+  `revoked.<type>`, and their `.d` directories. `../en/format/signing.md`,
   "Signing details", states this key store. Without `--keys-dir`, the system key
   directories supply them. An empty `--keys-dir` names the working directory.
 - No trusted key reports `error: signature: <type>: no keys loaded`. This check
@@ -7544,8 +7554,8 @@ that it cannot parse (`cli-surface.md`, "P2", `sign`).
 
 An spki signature of the port can carry X.509 chains and CRLs in the
 detached-metadata keys `ostrya.x509.chains` and `ostrya.x509.crls`
-(`../format-reference.md`, "X.509 chains"). The `ostree` 2026.1 build with
-OpenSSL on the NixOS development host treats them as follows. Observed on
+(`../en/format/port/x509-chains.md`, "X.509 chains"). The `ostree` 2026.1 build
+with OpenSSL on the NixOS development host treats them as follows. Observed on
 2026-12-01. The port signs the commit of a copy of the `archive` fixture with
 the P-256 leaf key of `tests/fixtures/x509/`, with the chain of that leaf and
 the CRL of the intermediate. It also writes a static delta from scratch to the
@@ -7621,14 +7631,14 @@ names the superblock file, and `/..` names `/`. The directory of the part files
 comes from the folded PATH.
 
 The tool reads a part that the superblock carries inline from the superblock in
-both PATH forms (`../format-reference.md`, "Inline parts"). The options are the
-options of `verify`, under the same last-value rule.
+both PATH forms (`../en/format/static-deltas.md`, "Inline parts"). The options
+are the options of `verify`, under the same last-value rule.
 
 On success, both streams are empty and the exit status is 0. The objects of the
 target commit are in the repository, and no ref is written.
 
 Where the superblock carries a copy of the detached metadata of the target
-(`../format-reference.md`, "Superblock fields"), the apply writes the
+(`../en/format/static-deltas.md`, "Superblock fields"), the apply writes the
 `.commitmeta` of the target from that copy. These runs show this, each with a
 target C that has a `.commitmeta` and a related-objects array that names the
 commits A and B:
@@ -7706,7 +7716,7 @@ The checks run in this order, and each refusal writes no object and no ref:
   three size thresholds, default 4, 64, and 32.
 - `--disable-bsdiff`, `--sign=KEY`, `--sign-type=NAME`, and `--keys-file=PATH`.
 - `--inline` -- the parts go into the superblock, and the tool writes no part
-  file (`../format-reference.md`, "Inline parts").
+  file (`../en/format/static-deltas.md`, "Inline parts").
 - `--set-endianness=l|B` and `--swap-endianness` -- the `ostree.endianness` byte
   and the order of the four size fields.
 
@@ -7842,19 +7852,19 @@ generate`).
 
 #### `reindex`
 
-`reindex` with no option runs the full pass that `../format-reference.md`,
-"Static delta index files", states. `reindex --to=REV` rewrites the index file
-of REV alone, by the rule of `static-delta`, "Delta selection". A delta
-directory that holds no `superblock` does not count. With no delta into REV, the
-tool removes the index file of REV. The fanout directory that the removal
-empties stays.
+`reindex` with no option runs the full pass that
+`../en/format/object-store-layout.md`, "Static delta index files", states.
+`reindex --to=REV` rewrites the index file of REV alone, by the rule of
+`static-delta`, "Delta selection". A delta directory that holds no `superblock`
+does not count. With no delta into REV, the tool removes the index file of REV.
+The fanout directory that the removal empties stays.
 
 The index files of other targets stay as they are. This includes stale index
 files, also one whose deltas are all gone. A target with no delta and no index
 file changes nothing. A repository with no `deltas/` gets no `delta-indexes/`.
 The file that `--to` writes is byte-identical to the file of REV that the full
-pass writes. `../format-reference.md`, "Static delta directories", states its
-mode.
+pass writes. `../en/format/object-store-layout.md`, "Static delta directories",
+states its mode.
 
 On success, both streams are empty and the exit status is 0. The tool opens the
 repository first. An absent `--repo` path reports the error of the repository

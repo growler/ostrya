@@ -85,7 +85,7 @@ note: `--mode=archive` and `--mode=archive-z2` name the same mode, which both
  `init/mode=archive-z2` cell below states the same for the other one, so the
  two cells together state that the port normalizes each spelling the way the
  tool does. Neither cell reads the `mode` value itself; that the value is
- `archive-z2` is `format-reference.md`'s claim.
+ `archive-z2` is `en/format/modes.md`'s claim.
 
 family: M10
 subcommand: init
@@ -112,7 +112,7 @@ expect-stderr: empty
 oracle: exit-status config-bytes
 outcome: full
 severity: interop
-spec: format-reference.md#bare-user-shared-mode
+spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
 note: `bare-user-shared` is a port extension the tool has no `--mode` value
  for; the tool refuses to even open a repository ostrya created in this mode
  (`error: opening repo: Invalid mode 'bare-user-shared' in repository
@@ -132,7 +132,7 @@ expect-stderr: empty
 oracle: exit-status config-bytes
 outcome: full
 severity: interop
-spec: format-reference.md#bare-user-private-mode
+spec: en/format/port/bare-user-private.md#format-port-bare-user-private
 note: `bare-user-private` is a port extension. The tool has no `--mode` value
  for it: `ostree init --mode=bare-user-private` exits 1 with `error: Invalid
  mode 'bare-user-private' in repository configuration`. The tool also refuses
@@ -893,7 +893,7 @@ ref-expect-stderr: contains "error: Refspec 'nosuch' not found"
 oracle: exit-status stderr-text refs-bytes
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 
 family: M10
 subcommand: refs
@@ -946,7 +946,7 @@ ref-expect-stderr: contains "error: Invalid refspec a/../b"
 oracle: exit-status stderr-text refs-bytes
 outcome: refused-both
 severity: interop
-spec: format-reference.md#ref-name-validation
+spec: en/format/object-store-layout.md#ref-name-validation
 note: a NEWREF holding a traversal component would leave the `refs/` tree, and
  both implementations refuse it in the same words, naming the refspec as it was
  given. `refs-bytes` states that neither wrote a ref.
@@ -980,7 +980,7 @@ ref-expect-stderr: contains "error: --create specified but ref  already exists"
 oracle: exit-status refs-bytes
 outcome: refused-both
 severity: interop
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: an empty NEWREF is refused by both and written by neither, in different
  words. The empty refspec is the zero-length case of the tool's
  abbreviated-checksum scan, and this setup holds exactly one commit, so the
@@ -1012,7 +1012,7 @@ setup: repo-with-commit
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::invalid_refspec_matches_the_tool
-spec: format-reference.md#ref-name-validation
+spec: en/format/object-store-layout.md#ref-name-validation
 note: the refused-name cases the single-branch setup does not bind: every shape
  an alias target takes, which both report as `Cannot create alias to non-existent
  ref: <target>` -- the existence check standing ahead of the name rule there --
@@ -1232,7 +1232,7 @@ expect-exit: 0
 oracle: exit-status stdout-text
 outcome: full
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: a bare 64-character checksum resolves to itself in both.
 
 family: M10
@@ -1249,7 +1249,7 @@ ref-expect-stderr: contains "error: Refspec 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: a 64-character name is a checksum in lowercase hex alone, so an uppercase
  one is a ref name and no ref carries it. Both report the line they give a name
  that resolves to nothing, in the same words, where the cell above resolves the
@@ -1266,7 +1266,7 @@ loss: the case a ref file's own content may take. The tool refuses a
  non-lowercase rendering there and the port resolves it (`cli-surface.md`,
  "P1").
 evidence: ostrya_cli::cli::checksum_case_matches_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: the rest of the case rule, which needs the repository's own commit
  checksum raised and a ref written under it, neither of which the setup binds.
  The cited test compares the uppercase and mixed-case forms of a resolvable
@@ -1299,7 +1299,7 @@ ref-expect-stderr: contains "error: Refspec 'nosuch' not found"
 oracle: exit-status stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 
 family: M10
 subcommand: rev-parse
@@ -1373,7 +1373,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::rev_parse_ancestry_matches_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: `REV^` walking one generation, `REV^^` walking two, and the root
  commit's parent reported as `error: Commit <checksum> has no parent`. Needs a
  parent chain, which the setup's single commit does not hold; the cited test
@@ -1395,7 +1395,7 @@ ref-expect-stderr: contains "error: Invalid refspec a/../b"
 oracle: exit-status stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#ref-name-validation
+spec: en/format/object-store-layout.md#ref-name-validation
 note: the refused name is reported without the ancestry suffix, so the same line
  states `a/../b^` and `a/../b`, and the suffix is stripped before the base is
  read as a name in both.
@@ -1412,7 +1412,7 @@ ref-expect-stdout: equals "00000000000000000000000000000000000000000000000000000
 oracle: exit-status stdout-text
 outcome: full
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: a checksum resolves to itself and reaches no object, so a checksum the
  store carries no commit for prints at exit 0 in both.
  `rev-parse/absent-commit-object` below is the same checksum where a `^` suffix
@@ -1432,7 +1432,7 @@ ref-expect-stderr: contains "error: No such metadata object"
 oracle: exit-status stdout-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: the `^` walk loads the base commit, so an absent one is refused here where
  the bare checksum above resolves. Both exit 1 and write nothing, in different
  words -- the tool names the loose object file and the port names the object type
@@ -1594,7 +1594,7 @@ ref-expect-stderr: contains "error: Refspec 'nosuch' not found"
 oracle: exit-status stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 
 family: M10
 subcommand: cat
@@ -1608,7 +1608,7 @@ ref-expect-stderr: contains "error: Invalid refspec a/../b"
 oracle: exit-status stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#ref-name-validation
+spec: en/format/object-store-layout.md#ref-name-validation
 note: the COMMIT argument is a revision, so a name the ref rule refuses is
  reported here in the words `refs` and `rev-parse` report it in, before any path
  is looked up.
@@ -1627,7 +1627,7 @@ ref-expect-stderr: contains "error: Refspec 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: the case rule of a 64-character name reaches this site too, so an uppercase
  name is looked up as a ref and reported as resolving to nothing, in the same
  words in both, before any path is read. `rev-parse/checksum-upper-case` is the
@@ -1695,7 +1695,7 @@ setup: repo-with-commit
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::absent_commit_object_matches_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: the same pair where the revision is a ref pointing at an absent commit,
  which takes two invocations -- `refs --create=dangling <checksum>` and then the
  read -- so the setup cannot bind it in one `run:` line. The cited test holds the
@@ -1723,7 +1723,7 @@ ref-expect-stderr: contains "error: Rev name 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 oracle: exit-status stdout-text stderr-text refs-bytes
 outcome: refused-both
 severity: interop
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: a branch name of 64 lowercase hex characters is the shape resolution reads
  as a checksum, so a ref carrying it is reachable by no revision. Both refuse it
  in the same words at the same step, and `refs-bytes` states that neither wrote
@@ -1742,7 +1742,7 @@ expect-stderr: empty
 oracle: exit-status stdout-text refs-bytes
 outcome: full
 severity: interop
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: the same 64 characters in uppercase are a branch name to both, so each
  writes `refs/heads/<BRANCH>` and prints the commit it made. The normalizer
  masks each side's own checksum, so `stdout-text` states that both printed one
@@ -1762,7 +1762,7 @@ ref-expect-stderr: contains "error: Rev name 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 oracle: exit-status stdout-text stderr-text refs-bytes
 outcome: refused-both
 severity: interop
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: `--orphan` leaves the branch-name guard standing, since `-b` writes the
  ref under it too. `inventory` is no oracle here, for the reason
  `commit/checksum-branch-name` states.
@@ -1779,7 +1779,7 @@ expect-stderr: contains "error: Invalid refspec main^"
 oracle: exit-status stdout-text stderr-text refs-bytes inventory
 outcome: refused-clean
 severity: interop
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: a branch name ending in `^` is the second shape resolution shadows, read
  as ancestry, so a ref carrying it is reachable by no revision. The port refuses
  it at the ref write in the words it gives that shape at `refs --create`, and
@@ -1804,7 +1804,7 @@ ref-expect-stderr: contains "error: Invalid refspec "
 oracle: exit-status stdout-text refs-bytes inventory
 outcome: refused-both
 severity: interop
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: the suffix alone, whose base is empty. Both refuse at exit 1 and write
  nothing, and each names what it read: the port the branch as given and the tool
  the empty base it split off, the tool's empty refspec being the zero-length
@@ -1822,7 +1822,7 @@ setup: repo-with-commit
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::commit_ancestry_branch_name_matches_the_tool
-spec: format-reference.md#branch-names-no-revision-reaches
+spec: en/format/object-store-layout.md#branch-names-no-revision-reaches
 note: the bases the `repo tree` setup cannot bind, which need a repository
  holding a commit and a tree the commit can read, and the consequence the guard
  stands for. The cited test holds the port's one message against each of the
@@ -2232,7 +2232,7 @@ ref-expect-stderr: equals "error: Cannot specify both --canonical-permissions an
 oracle: exit-status stdout-text stderr-text refs-bytes inventory
 outcome: refused-both
 severity: interop
-spec: format-reference.md#commit-modifier-canonical-permissions-consume-and-devino
+spec: en/format/commit-modifier.md#format-commit-modifier
 note: canonical ingest owns every object 0:0, so a declared non-zero id
  contradicts it and both refuse the pair, naming the option whose id they read.
  A declared zero is no contradiction and is accepted, which
@@ -2250,7 +2250,7 @@ oracle: exit-status checksum-agreement
 outcome: full
 severity: interop
 identity: full
-spec: format-reference.md#commit-modifier-canonical-permissions-consume-and-devino
+spec: en/format/commit-modifier.md#format-commit-modifier
 note: the ids canonical ingest itself records, stated explicitly, which is the
  form the fixture generator uses. Both implementations accept the pair and reach
  one checksum.
@@ -2588,7 +2588,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `--composefs` writes the EROFS image whose metacopy xattr carries the
  36-byte fs-verity record of each backed object. This is the image the
  no-verity cells below contrast against. No oracle reads a cell's own checkout
@@ -2604,7 +2604,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `--composefs-noverity` writes the EROFS image whose metacopy xattr carries
  no fs-verity digest. No oracle reads a cell's own checkout destination, so the
  cited test reads the image both implementations wrote for one commit and states
@@ -2618,7 +2618,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `--composefs --composefs-noverity` writes the no-verity image. The two
  switches are independent and the no-verity switch decides. The cited test holds
  the bytes against the tool's own image and against the image
@@ -2632,7 +2632,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `--composefs-noverity --composefs` writes the no-verity image too, so the
  command-line order does not decide. The cited test states the same bytes for
  both orders.
@@ -2645,7 +2645,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: both implementations export from an `archive` repository. The image
  redirects each regular file to its `.file` loose path, which the repository
  holds in `.filez` form, so the image mounts over a store that holds the same
@@ -2660,7 +2660,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: both implementations export from a `bare` repository. The cited test
  states the bytes equal to the tool's for all four switch forms.
 
@@ -2672,7 +2672,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_switches_match_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: both implementations export from a `bare-user-only` repository. The
  cited test states the bytes equal to the tool's for all four switch forms.
 
@@ -2684,7 +2684,7 @@ setup: repo
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_child_name_bound_matches_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: a child name of 255 bytes is the longest a composefs image holds, and
  both switches write the tool's image bytes for a tree that holds one. The
  cited test commits the tree from a tar archive whose member name comes from a
@@ -2699,7 +2699,7 @@ setup: repo
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::checkout_composefs_child_name_bound_matches_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: a child name of 256 bytes has no place in a composefs image. Both
  switches exit 1 and write no image, and `commit --generate-composefs-metadata`
  exits 1 and writes no commit and no ref. The tool reports `File name too long`
@@ -4050,7 +4050,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::checkout_batch_ignores_subpath_and_takes_composefs
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `--composefs` and `--composefs-noverity` are each taken alongside a batch
  option, and every pair writes the image of its own revision into the one
  destination, the pair's subpath deciding nothing. No oracle reads a cell's own
@@ -4356,7 +4356,7 @@ oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::checkout_materialization_switches_refuse_composefs_in_both
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: a composefs export writes an image of the commit tree and takes no
  hardlink, so the switch decides nothing there. Both implementations refuse the
  pair under the same words, write no image, and leave a destination that already
@@ -4379,7 +4379,7 @@ oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::checkout_materialization_switches_refuse_composefs_in_both
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 
 family: M10
 subcommand: checkout
@@ -4437,7 +4437,7 @@ oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::checkout_materialization_switches_refuse_composefs_in_both
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 
 family: M10
 subcommand: checkout
@@ -4510,7 +4510,7 @@ oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::checkout_materialization_switches_refuse_composefs_in_both
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 
 family: M10
 subcommand: checkout
@@ -5133,7 +5133,7 @@ loss: the refusal of a `gpgkeypath` entry that does not exist parts the
  report (`cli-surface.md`, "P1", states it). An empty entry, as in
  `;<keyring>`, takes the same outcome, and the tool writes `opendir()`.
 evidence: ostrya_cli::cli::show_gpg_verify_remote_reads_gpgkeypath
-spec: cli-behavior.md#show format-reference.md#gpg
+spec: cli-behavior.md#show en/format/signing.md#gpg
 note: a signed commit needs a generated key, which no setup binds. The port
  signs the commit, and each implementation reads the repository through
  `show --gpg-verify-remote=origin`. The remote holds a `gpgkeypath` entry, the
@@ -5155,7 +5155,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::show_gpg_verify_remote_reads_the_global_directory_as_a_fallback
-spec: cli-behavior.md#show cli-behavior.md#the-verification-keys format-reference.md#gpg
+spec: cli-behavior.md#show cli-behavior.md#the-verification-keys en/format/signing.md#gpg
 note: a signed commit needs a generated key, which no setup binds. The port
  signs the commit, and each implementation reads the repository through
  `show --gpg-verify-remote=origin`, with `OSTREE_GPG_HOME` naming a global
@@ -5179,7 +5179,7 @@ setup: repo-with-commit
 outcome: refused-clean
 severity: interop
 evidence: ostrya_cli::cli::show_gpg_verify_remote_refuses_an_armored_global_keyring
-spec: cli-surface.md#gpg-verification-differences format-reference.md#gpg
+spec: cli-surface.md#gpg-verification-differences en/format/signing.md#gpg
 note: a signed commit needs a generated key, which no setup binds. The port
  signs the commit. With no `origin.trustedkeys.gpg`, the global trusted
  directory holds the key in `a.gpg` and its armored export in `m.gpg`. The
@@ -7847,7 +7847,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_checkout_speedup_matches_the_tool
-spec: format-reference.md#commit-modifier-canonical-permissions-consume-and-devino
+spec: en/format/commit-modifier.md#format-commit-modifier
 note: the option resolves a source file that is a hardlink to one of the
  repository's own objects, so the cell needs a checkout no setup builds. The
  cited test commits the walk tree and checks it out over four arms, each a
@@ -7874,7 +7874,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_checkout_speedup_matches_the_tool
-spec: format-reference.md#commit-modifier-canonical-permissions-consume-and-devino
+spec: en/format/commit-modifier.md#format-commit-modifier
 note: `-I` takes a resolved object verbatim, so the commit modifiers are
  skipped for every entry that resolves. The claim the cited test carries is
  agreement with the tool: it compares `-I` beside `--statoverride`,
@@ -8182,7 +8182,7 @@ oracle: exit-status checksum-agreement inventory
 outcome: full
 severity: interop
 identity: full
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: `ostree.composefs.digest.v0` holds the fs-verity digest of the tree's
  composefs image, so the agreeing checksum states that both implementations
  built the same image bytes out of the same tree.
@@ -8199,7 +8199,7 @@ oracle: exit-status checksum-agreement inventory
 outcome: full
 severity: interop
 identity: full
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 
 family: M10
 subcommand: commit
@@ -8213,7 +8213,7 @@ oracle: exit-status checksum-agreement inventory
 outcome: full
 severity: interop
 identity: full
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 
 family: M10
 subcommand: commit
@@ -8227,7 +8227,7 @@ oracle: exit-status checksum-agreement inventory
 outcome: full
 severity: interop
 identity: full
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: this mode canonicalizes the tree, so its digest is not the one the other
  three reach. Both implementations reach the same one here, which is the claim.
 
@@ -8240,7 +8240,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_generate_composefs_metadata_matches_the_tool
-spec: format-reference.md#composefs
+spec: en/format/composefs.md#format-composefs
 note: the digest depends on the committed tree and not on the repository mode,
  so `archive`, `bare`, and `bare-user` holding one tree reach one value and
  `bare-user-only`, which canonicalizes the tree, reaches another. Four
@@ -8696,7 +8696,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_tar_source_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: an archive is not a placeholder any setup binds, so every `tar=` claim is
  stated here: an archive alone and beside a filesystem source, a hardlink
  member, each modifier that reaches a filesystem source reaching an archive
@@ -8721,7 +8721,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_tar_source_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the flag supplies a missing root as mode `0755` owned `0:0`, and supplies
  a missing intermediate parent as mode `0755` with the triggering member's
  ownership, rewriting the root's metadata to match. The cited test states each
@@ -8737,7 +8737,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_tar_pathname_filter_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the value splits at its first comma, the replacement is global, a member
  the expression does not match is unchanged, a directory member carries its
  trailing slash, the archive's own root member is the empty string, and a
@@ -8834,7 +8834,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_tar_pathname_filter_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: `^dir1/(.*)$,\1` maps the directory member `dir1/` onto the empty string,
  which names the tree root, and both implementations write the same commit for
  the stripped tree. Needs a `tar=` source no setup binds.
@@ -9142,7 +9142,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_sign_ed25519_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: one `--sign` key writes one 64-byte element under `ostree.sign.ed25519`,
  which the cited test reads back out of both repositories, both implementations
  reach one commit checksum, and the `.commitmeta` files hold the same bytes,
@@ -9157,7 +9157,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_sign_ed25519_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: `--sign` is repeatable with no deduplication and the elements follow the
  command line, so two keys in each order and one key twice are three distinct
  `.commitmeta` files, each of which the two implementations write alike. The
@@ -9206,7 +9206,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_sign_ed25519_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: an orphan commit is signed the same way and writes no ref, which states
  that the signature is detached and outside the commit's own hash. The cited
  test compares the run, then the `.commitmeta` bytes at the orphan checksum,
@@ -9268,7 +9268,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::commit_sign_precedes_the_ref_write
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: two forced faults state the order. A key that cannot sign leaves the ref
  at the checksum it held, with no commit object published and no `.commitmeta`;
  a `refs/heads` that cannot be written leaves the commit object beside its
@@ -9284,7 +9284,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_sign_replace_and_append_match_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: six runs onto one orphan checksum. `--add-detached-metadata-string`
  replaces the whole stored dict and a signing option appends to what stands, so
  a signature survives a later signing run and not a later replace, which the
@@ -9301,7 +9301,7 @@ outcome: full
 severity: interop
 identity: full
 evidence: ostrya_cli::cli::commit_gpg_sign_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: `--gpg-sign` is repeatable with no deduplication and writes one
  `ostree.gpgsigs` element per occurrence, which the cited test counts in both
  repositories. The signature bytes carry a creation instant, so the claim is the
@@ -9433,7 +9433,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::commit_gpg_sign_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: each implementation's `--gpg-sign` signature verifies through the other's
  `show --gpg-verify-remote` over a remote holding the exported public keyring,
  in all four pairings.
@@ -9452,7 +9452,7 @@ loss: the order the `.commitmeta` dict stores its keys in, over a set holding a
  `show --list-detached-metadata-keys` sorts, so the two listings agree, and the
  commit object each writes is the same, which `commit/gpg-sign` above states.
 evidence: ostrya_cli::cli::commit_gpg_sign_matches_the_tool
-spec: format-reference.md#signing-details
+spec: en/format/signing.md#format-signing
 note: the port stores insertion order -- the caller's detached-metadata keys in
  command-line order, then `ostree.sign.<type>`, then `ostree.gpgsigs` --
  whatever order the signing options take on the command line, and `show
@@ -9468,7 +9468,7 @@ note: the port stores insertion order -- the caller's detached-metadata keys in
 # Abbreviated checksum resolution, Phase 17f (`X1` and `F10a`).
 #
 # A revision shorter than a full checksum names the one commit object whose
-# checksum starts with it (`../format-reference.md`, "Abbreviated checksums").
+# checksum starts with it (`en/format/object-store-layout.md`, "Abbreviated checksums").
 # Every case rests on a prefix of a checksum, which no placeholder holds a
 # substring of, so these cells cite `evidence:` and the tests they name derive
 # the prefix from the checksum the two implementations printed for the same
@@ -9484,7 +9484,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: a prefix of the one commit resolves to it at one, two, three, four, eight,
  32, and 63 characters, and the whole 64 resolve as they did before. One
  character past a checksum, and an uppercase rendering of a prefix, are ref names
@@ -9499,7 +9499,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: the match set holds commit objects alone, so a prefix carried by a dirtree,
  a dirmeta, or a file object and by no commit resolves to nothing in both, at one,
  four, and eight characters. The cited test reads the object it names out of
@@ -9520,7 +9520,7 @@ ref-expect-stderr: contains "error: Refspec 'ffffffff' not found"
 oracle: exit-status stdout-text stderr-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: a hex prefix no commit object carries is a ref name, so resolution falls
  through to the ref store and reports the not-found line both implementations
  share. `rev-parse/abbreviated-checksum-ref-fall-through` states the case where
@@ -9534,7 +9534,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: a hex name no commit begins with is an ordinary ref name: `refs
  --create=dddd` writes it and `rev-parse dddd` reads it back in both. Two
  invocations, so the claim is the cited test's.
@@ -9547,7 +9547,7 @@ setup: repo tree
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: the ancestry suffix applies to what the prefix resolved to, so
  `rev-parse <prefix>^` over a root commit reports `error: Commit <checksum> has
  no parent` in both, naming the resolved checksum in full.
@@ -9560,7 +9560,7 @@ setup: repo tree
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::ambiguous_abbreviated_checksum_is_refused_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: a prefix more than one commit carries reports `error: Refspec <prefix> not
  unique` at exit 1, the prefix unquoted, and the same line stands at `show`,
  `log`, `ls`, `cat`, `diff`, `refs --create`, and a following `^`. The cited test
@@ -9576,7 +9576,7 @@ setup: repo tree
 outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: the existence check of `--create=NEWREF` resolves NEWREF, so a NEWREF
  prefixing a commit reports `error: --create specified but ref <NEWREF> already
  exists` in both and writes nothing, the line a NEWREF of 64 lowercase hex
@@ -9591,7 +9591,7 @@ outcome: refused-both
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool,
  ostrya_cli::cli::ambiguous_abbreviated_checksum_is_refused_like_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: `refs -A --create` takes a ref name and not a revision, so a prefix there
  reports `error: Cannot create alias to non-existent ref: <prefix>` in both, for a
  unique prefix and an ambiguous one alike, and neither writes a ref. The first
@@ -9609,7 +9609,7 @@ outcome: full
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool,
  ostrya_cli::cli::ambiguous_abbreviated_checksum_is_refused_like_the_tool
-spec: format-reference.md#revision-syntax
+spec: en/format/object-store-layout.md#revision-syntax
 note: a `refs -A <prefix>` listing matches the prefix against the ref names and
  the alias names rather than resolving it, so a prefix naming no ref and no alias
  prints nothing at exit 0 in both, whether one commit carries the prefix or more
@@ -9627,7 +9627,7 @@ setup: repo tree
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: `show`, `log`, `ls`, `cat`, and `diff` each take an abbreviated name.
  `show` and `log` print the resolved commit, `ls` lists its tree, and `cat
  <prefix> /file.txt` prints the content that commit holds, identically in both.
@@ -9645,7 +9645,7 @@ outcome: full
 severity: interop
 oracle: checksum-agreement
 evidence: ostrya_cli::cli::abbreviated_checksum_resolves_like_the_tool
-spec: format-reference.md#abbreviated-checksums
+spec: en/format/object-store-layout.md#abbreviated-checksums
 note: `--tree=ref=<prefix>` and `--base=<prefix>` resolve one, so the commit
  checksum both implementations print states that each read the same committed
  tree through the abbreviated name.
@@ -9689,7 +9689,7 @@ note: `commit -b <prefix>` where the prefix names more than one commit stops at
 # The tar stream is a transport interface. The two implementations write
 # different tar dialects, so the claim over a stream is the member list, the
 # member metadata, and the tree the stream extracts to, and never the bytes
-# (`../format-reference.md`, "tar"). No text oracle reads standard output for
+# (`en/format/tar.md`, "tar"). No text oracle reads standard output for
 # a cell whose invocation writes a stream there: such a cell states a member
 # name the stream holds and cites the test that compares the two streams
 # member by member.
@@ -9711,7 +9711,7 @@ outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool,
  ostrya_cli::cli::export_no_xattrs_imports_to_one_commit
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: item `F17`. The option drops every `SCHILY.xattr.*` record the port
  emits, and the tool emits none in any case, so this is the form whose stream
  the two write in agreement over every fact an ostree tree carries. The second
@@ -9732,7 +9732,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the directory the value names becomes the archive root, carrying its own
  dirmeta, and every member below it takes a name relative to it. The leading
  slash is optional. The rerooting is stated by `export/subpath-and-prefix`
@@ -9753,7 +9753,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: `/` names the whole tree in both, so the nested member keeps its `dir`
  component and the stream is the one the option-free export writes.
 
@@ -9770,7 +9770,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the value goes in front of every member name, the directory members
  included, and the root member is the value itself where it ends in `/`. A
  hardlink's link name carries the prefix and a symlink's target does not, which
@@ -9789,7 +9789,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the value and the member name are joined with no separator between them,
  so a value that is to act as a directory ends in `/`. The root member is the
  one name that takes a separator: it is the value with one `/` appended. The
@@ -9808,7 +9808,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_options_match_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the two compose in one order: `--subpath` reroots the walk and `--prefix`
  names the rerooted members. The asserted name holds no `dir` component, which
  states the rerooting, and carries the prefix, which states the order.
@@ -9826,7 +9826,7 @@ oracle: exit-status
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_repeated_options_take_the_last_value
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: item `F17`. Each of `--subpath`, `--prefix`, and `-o` takes the last
  occurrence where the command line names it more than once. The asserted member
  name carries the second value, which states that the last value decides. The
@@ -9849,7 +9849,7 @@ oracle: exit-status stdout-text
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_output_switch_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the stream goes to the named path and standard output stays empty in
  both. The cited test states that the destination holds the same members as the
  stream, that a fresh destination takes `0o666` reduced by the umask, and that
@@ -9870,7 +9870,7 @@ oracle: exit-status stdout-text
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::export_output_switch_matches_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: `--output=PATH` and `-o PATH` name one option, and the cited test holds
  the two archives to each other.
 
@@ -9888,7 +9888,7 @@ ref-expect-stderr: contains "Failed to open"
 oracle: exit-status stdout-text
 outcome: refused-both
 severity: interop
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: a destination whose parent directory is absent ends the export at exit 1
  in both, and neither creates the parent. The words part: the tool reports
  `Failed to open '<path>'` and the port reports the system's own reason, so
@@ -9907,7 +9907,7 @@ ref-expect-stderr: contains "No such file or directory: /nope"
 oracle: exit-status
 outcome: refused-both
 severity: interop
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: a subpath naming nothing ends the export at exit 1 in both, and neither
  writes a tar member. The words part the way they part at `checkout`
  (`cli-surface.md`, "P2"), so `stderr-text` is no oracle here. Standard output
@@ -9997,11 +9997,11 @@ loss: the member order, and with it which path of a content-sharing group is
  directions. A hardlink's own header carries mtime 0, mode 0, and owner 0:0 in
  the port. The tool side needs observation (`cli-surface.md`, "P2"). The port
  emits one `SCHILY.xattr.*` record per stored xattr and the tool emits none
- (`../format-reference.md`, "tar"). Neither option in this section changes
+ (`en/format/tar.md`, "tar"). Neither option in this section changes
  either side's order.
 evidence: ostrya_cli::cli::export_options_match_the_tool,
  ostrya_cli::cli::export_hardlink_direction_parts_from_the_tool
-spec: format-reference.md#tar
+spec: en/format/tar.md#format-tar
 note: the order is a property of the stream and no oracle reads it. The first
  cited test holds each side's member order under every option to the order that
  side set in its option-free export, which is the claim that no option reorders
@@ -10793,7 +10793,7 @@ outcome: full
 severity: interop
 evidence: ostrya_cli::cli::prune_writes_a_tombstone_for_every_commit_it_removes,
  ostrya::prune_options::a_tombstone_is_written_for_every_commit_a_delete_commit_run_removes
-spec: format-reference.md#object-types
+spec: en/format/object-types.md#format-object-types
 note: `--delete-commit` turns tombstone writing on for the whole run, not for
  its own target alone, so every commit the run removes gains a
  `.tombstone-commit` and every commit it keeps gains none. The cited CLI test
@@ -10808,7 +10808,7 @@ outcome: full
 severity: interop
 evidence: ostrya_cli::cli::prune_writes_a_tombstone_for_every_commit_it_removes,
  ostrya::prune_options::a_tombstone_is_written_when_the_config_key_is_set
-spec: format-reference.md#object-types
+spec: en/format/object-types.md#format-object-types
 note: `[core] tombstone-commits` turns the same behavior on for a run that names
  no commit, and `--no-prune`, which removes nothing, writes none. A marker is
  never pruned itself and is outside both numbers the next run reports. Needs a
@@ -11140,10 +11140,10 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::fsck_add_tombstones_matches_the_tool
-spec: cli-behavior.md#fsck format-reference.md#object-types
+spec: cli-behavior.md#fsck en/format/object-types.md#format-object-types
 note: the child of an absent parent commit is deleted and tombstoned, one
  `Adding tombstone for commit <c>` line is written after the walk, and the run
- exits 0. The marker holds the 78 bytes `format-reference.md`, "Object types"
+ exits 0. The marker holds the 78 bytes `en/format/object-types.md`, "Object types"
  records, which the cited test compares between the two byte for byte. A run
  with no option over the same repository reports nothing and writes nothing.
 
@@ -12724,7 +12724,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::summary_sign_matches_the_tool
-spec: format-reference.md#summary-signature----asv
+spec: en/format/summary.md#summary-signature-asv
 note: `-u --sign=K1 --sign=K2` writes one `ostree.sign.ed25519` array holding
  both signatures in command-line order, and a key given twice is signed twice.
  ed25519 is deterministic, so the cited test gives the port the tool's
@@ -12976,7 +12976,7 @@ setup: repo-with-commit
 outcome: refused-clean
 severity: interop
 evidence: ostrya_cli::cli::summary_add_metadata_in_a_collection_repository_is_refused
-spec: format-reference.md#the-ostree-metadata-anchor-commit
+spec: en/format/summary.md#the-ostree-metadata-anchor-commit
 note: in a repository with a collection id the port refuses `-u -m` at exit 1
  before the regeneration, with `error: unsupported: summary metadata keys in a
  repository with a collection id`, and `summary`, `summary.sig`, and the
@@ -13078,7 +13078,7 @@ setup: repo-with-commit
 outcome: full
 severity: interop
 evidence: ostrya_cli::cli::summary_gpg_sign_matches_the_tool
-spec: format-reference.md#summary-signature----asv
+spec: en/format/summary.md#summary-signature-asv
 note: with `--gpg-sign` and `--sign` together, `summary.sig` holds
  `ostree.gpgsigs` ahead of `ostree.sign.ed25519` whatever the command-line
  order, and two `--gpg-sign` keys store their signatures in command-line order.
@@ -13792,7 +13792,7 @@ note: --min-fallback-size, --max-bsdiff-size, and --max-chunk-size are decimal
  delta and the port's. The port patches a 1,024-byte edit with bspatch at
  --max-bsdiff-size=1, which a 1-byte limit does not allow, and not at 0. The
  bspatch count is not compared: the two generators choose bspatch by different
- rules (`format-reference.md`, "Diff-source pairing"). The port refuses a
+ rules (`en/format/static-deltas.md`, "Diff-source pairing"). The port refuses a
  value outside whole decimal digits, which the tool accepts (`cli-surface.md`,
  "P2"); `static-delta/generate-size-junk-refused` below states it.
 

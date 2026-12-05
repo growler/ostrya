@@ -220,7 +220,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement inventory
 evidence: ostrya::commit::commit_matches_the_tool
-spec: format-reference.md#checksum-computation
+spec: en/format/checksums.md#format-checksums
 ```
 
 Recognized descriptive fields: `family`, `corpus`, `op`, `modes`, `src-mode`,
@@ -231,15 +231,33 @@ Recognized descriptive fields: `family`, `corpus`, `op`, `modes`, `src-mode`,
 The `spec:` field holds one or more `<document>#<anchor>` values. The document
 name resolves in this directory, which holds `cli-behavior.md`,
 `cli-surface.md`, and `harness.md`, and then in `../`, which holds
-`format-reference.md`, `decisions.md`, and `roadmap.md`. The anchor is the
-fragment GitHub derives from the heading text: the text lowercased, with every
-character outside letters, digits, hyphens, and underscores dropped, and every
-space turned into a hyphen. A heading of the form `P2 -- options missing from
-commands that exist` therefore carries the anchor
-`p2----options-missing-from-commands-that-exist`. `check` reports a value that
-names no document and a value that names no heading of its document. A run whose
-record directory sits apart from the design documents leaves the field
-unchecked.
+`decisions.md`, `roadmap.md`, and the chapter files of the format reference in
+`en/format/`. The rule for the anchor comes from the document name:
+
+- A document name that starts with `en/` names a page of the docbake site. The
+  anchor is the ID that docbake 0.4.1 gives the heading. An explicit ID `{#id}`
+  at the end of a heading gives the ID `id`. Each other heading gets the
+  automatic ID of docbake: the text in lower case, with each space, hyphen, and
+  underscore changed to a hyphen, each other character apart from letters and
+  digits dropped, each sequence of hyphens changed to one hyphen, each character
+  before the first letter removed, and the hyphen at the end removed. If no
+  character stays, the ID is `heading`. The heading `` Commit --
+  `(a{sv}aya(say)sstayay)` `` gets the ID `commit-asvayasaysstayay`. A repeated
+  ID gets a suffix in two steps. First, the ID gets the first free suffix of
+  `-1`, `-2`, and up against the IDs that this step gave the earlier headings
+  without an explicit ID. Then the result gets the first free suffix against the
+  final IDs of the earlier headings. So the headings `Repeat {#repeat}`,
+  `Repeat`, and `Repeat` get the IDs `repeat`, `repeat-1`, and `repeat-1-1`.
+- Each other document name names a document that GitHub renders. The anchor is
+  the fragment that GitHub makes from the heading text: the text in lower case,
+  with each character apart from letters, digits, hyphens, and underscores
+  dropped, and each space changed to a hyphen. The heading `P2 -- options
+  missing from commands that exist` gets the anchor
+  `p2----options-missing-from-commands-that-exist`.
+
+`check` reports a value that names no document and a value that names no heading
+of its document. A run whose record directory sits apart from the design
+documents leaves the field unchecked.
 
 A record carries executable fields as well once its claim is observed: `cell`,
 `setup`, `run`, `ref-run`, `probe`, `expect-exit`, `expect-stdout`,
@@ -284,7 +302,7 @@ vocabulary, the assertion forms, and the verdict rules.
 
 ## Clean-room note
 
-Every claim in these files traces to `../format-reference.md` or to the observed
+Every claim in these files traces to `../en/format/index.md` or to the observed
 behavior of the `ostree` tool run as a black box. The upstream shell test suite
 ships as part of libostree's LGPL source distribution and is out of scope like
 the rest of that source: it is never read, copied, run, or vendored, and no

@@ -15,9 +15,8 @@ Four properties govern every design decision below.
   reports as skipped, with the reason. Conformance is reported only when both
   implementations ran and their observations agreed.
 - The cost of Rust code grows with the number of verbs, and the verb set is
-  closed: corpora, setups, oracles, and probes. M0 and M1 hold 336 cells
-  between them today, M10 is growing with Phase 17, and eight families remain
-  to write.
+  closed: corpora, setups, oracles, and probes. M0 and M1 hold 336 cells between
+  them today, M10 is growing with Phase 17, and eight families remain to write.
 - The harness drives the two binaries. It links neither implementation's
   library, so it observes the same surface a user observes.
 
@@ -47,15 +46,15 @@ Tier detection calls `rustix::process::geteuid` for the effective uid and
 oracle calls `fs::llistxattr` and `fs::lgetxattr`, and the corpora call
 `fs::lsetxattr`, `fs::mknodat`, and `fs::chownat`. `crates/ostrya` and
 `crates/ostrya-sys` already declare `rustix` at the same major version with
-`fs`, so the crate adds no package to the dependency graph and `process` is
-the only feature added over what those two enable.
+`fs`, so the crate adds no package to the dependency graph and `process` is the
+only feature added over what those two enable.
 
-SELinux detection reads `/sys/fs/selinux/enforce`. The initial user namespace
-is recognized by `/proc/self/uid_map` holding the identity map over the whole
-id space. User-namespace availability is probed by running `unshare -r true`.
+SELinux detection reads `/sys/fs/selinux/enforce`. The initial user namespace is
+recognized by `/proc/self/uid_map` holding the identity map over the whole id
+space. User-namespace availability is probed by running `unshare -r true`.
 
-The harness carries its own SHA-256 for the `manifest` oracle's content
-digest, because it links no repository-format code.
+The harness carries its own SHA-256 for the `manifest` oracle's content digest,
+because it links no repository-format code.
 
 No other external crate enters this manifest. `crates/ostrya-cli` takes the
 crate as a dev-dependency for the test target under "Cargo and CI wiring".
@@ -69,8 +68,8 @@ Two implementation handles:
 - `reference` -- the `ostree` binary, from `--ostree PATH`, then `OSTREE_BIN`,
   then a `PATH` lookup.
 
-Each handle resolves at startup. A handle that does not resolve makes every
-cell that names it report as skipped with the reason `reference-absent`.
+Each handle resolves at startup. A handle that does not resolve makes every cell
+that names it report as skipped with the reason `reference-absent`.
 
 ## Cell identity
 
@@ -97,23 +96,23 @@ For one cell, in order:
 
 1. Compute the required tier: the highest of the record's `tier` and the tier
    each named corpus declares. Report `skip: tier` when the detected tier is
-   lower. This comes first, ahead of the record's own state, so a cell the
-   host cannot observe at all says so whatever its record holds. The same cell
-   run at the tier it needs then reports what its record is missing, and the
-   difference between an unprivileged run and a root run is exactly what the
-   privilege unlocked.
+   lower. This comes first, ahead of the record's own state, so a cell the host
+   cannot observe at all says so whatever its record holds. The same cell run at
+   the tier it needs then reports what its record is missing, and the difference
+   between an unprivileged run and a root run is exactly what the privilege
+   unlocked.
 2. Resolve the implementations the cell names. Report `skip: reference-absent`
-   when the cell compares against the reference and the reference handle did
-   not resolve.
+   when the cell compares against the reference and the reference handle did not
+   resolve.
 3. Create the scratch root, `<artifact-dir>/<cell-id>/`, holding `port/` and
    `ref/`. Each implementation gets its own subtree, so the two never share a
    repository or a source tree.
 4. Materialize the named setups and corpus into both subtrees, and bind the
    placeholders. `created-by` and `populated-by` select which binary performs
-   each setup step; a record naming neither has each side build its subtree
-   with its own implementation, which is what an M10 cell wants.
-5. Substitute the placeholders into the `run:` line, and into `ref-run:` when
-   it is present.
+   each setup step; a record naming neither has each side build its subtree with
+   its own implementation, which is what an M10 cell wants.
+5. Substitute the placeholders into the `run:` line, and into `ref-run:` when it
+   is present.
 6. Execute the port line in `port/` and the reference line in `ref/`. Capture
    the exit status, stdout, stderr, and elapsed time of each.
 7. Apply each oracle named in `oracle:` to each side, producing one artifact per
@@ -142,8 +141,8 @@ every invocation, is bound for every cell whatever its setups. The setups:
 - `repo-with-commit` binds `$REPO`, `$BRANCH`, and `$REV`, with the corpus
   committed by the implementation `populated-by` names.
 - `two-repos` binds `$REPO`, `$REPO2`, and `$BRANCH`. Each repository holds one
-  commit of a tree holding `which.txt`, whose content is `distinguish-repo-1`
-  in the first and `distinguish-repo-2` in the second, so a cell states which
+  commit of a tree holding `which.txt`, whose content is `distinguish-repo-1` in
+  the first and `distinguish-repo-2` in the second, so a cell states which
   repository an invocation read by naming the marker it expects.
 - `src-dst` binds `$SRC` in the record's `src-mode` and `$DST` in its
   `dst-mode`, for the transfer families.
@@ -151,9 +150,9 @@ every invocation, is bound for every cell whatever its setups. The setups:
 - `out-dir` binds `$OUT`, an empty directory.
 
 The corpus has one path per side, so two setups in one record share the tree the
-first of them materialized: `repo-with-commit tree` binds `$TREE` to the tree the
-setup already committed, which is what a cell committing a second time onto the
-setup's branch wants.
+first of them materialized: `repo-with-commit tree` binds `$TREE` to the tree
+the setup already committed, which is what a cell committing a second time onto
+the setup's branch wants.
 
 A cell that names no mode gets `bare`, and a cell that names no corpus gets
 `C0`. The branch a setup commits to is `conformance`, and the timestamp it
@@ -167,9 +166,9 @@ that binds a placeholder another setup in the same record already bound is a
 static error. A record needs a setup only when its invocation names a
 placeholder; a cell that states none runs in an empty `$SCRATCH`.
 
-`$$` in a `run:` line produces a literal dollar sign. A `$` followed by any
-name outside the bound set is a static error, which is how the checker keeps a
-record and its setup in agreement.
+`$$` in a `run:` line produces a literal dollar sign. A `$` followed by any name
+outside the bound set is a static error, which is how the checker keeps a record
+and its setup in agreement.
 
 ## Argument parsing
 
@@ -197,48 +196,47 @@ artifact. The set is closed and matches the vocabulary in `README.md`.
   `$REV` and any other checksum reads `<checksum>`. The masking keeps a cell
   comparable when its own invocation commits without a timestamp, which every
   cell that does not state a checksum as its claim is free to do.
-- `inventory` -- every loose object: relative path, extension, and size,
-  sorted by path. The size is the stored size, so in `archive` mode the oracle
-  carries the DEFLATE divergence between the two implementations: it holds for
-  a payload the two encoders compress to one length and parts for the rest
+- `inventory` -- every loose object: relative path, extension, and size, sorted
+  by path. The size is the stored size, so in `archive` mode the oracle carries
+  the DEFLATE divergence between the two implementations: it holds for a payload
+  the two encoders compress to one length and parts for the rest
   (`cli-surface.md`, "P2").
 - `manifest` -- a checkout walked by the harness and reduced to one line per
   path: path, type, mode, uid, gid, the sorted xattr names and values, and a
   SHA-256 digest of the content. Sorted by path.
 - `checksum-agreement` -- the commit checksum the operation produced. Both
-  implementations print it as the sole line of `commit`'s standard output, so
-  a commit cell reads it there. A cell whose operation is another command
-  resolves the checksum through `rev-parse`, against `$BRANCH` when a setup
-  bound one and `$REV` otherwise; a cell binding neither reports the oracle as
-  unavailable. The artifact is the raw checksum, with none of the masking
-  `refs-bytes` applies, so a cell naming this oracle states a timestamp: either
-  its own `run:` line passes `commit --timestamp`, or its claim rests on the
-  setup commit, which passes one. Without a fixed timestamp two checksums differ
-  by wall-clock time and the oracle would fail on every cell.
-- `fsck` -- the exit status of each implementation's own `fsck` run against
-  its own repository. The claim is that both find the repository sound, so the
-  captured text goes to the artifact directory and not into the comparison.
-  Two properties keep it out: the tool writes a progress line the port does
-  not, and it emits its findings in the iteration order of its own hash
-  containers (`cli-surface.md`, "fsck").
+  implementations print it as the sole line of `commit`'s standard output, so a
+  commit cell reads it there. A cell whose operation is another command resolves
+  the checksum through `rev-parse`, against `$BRANCH` when a setup bound one and
+  `$REV` otherwise; a cell binding neither reports the oracle as unavailable.
+  The artifact is the raw checksum, with none of the masking `refs-bytes`
+  applies, so a cell naming this oracle states a timestamp: either its own
+  `run:` line passes `commit --timestamp`, or its claim rests on the setup
+  commit, which passes one. Without a fixed timestamp two checksums differ by
+  wall-clock time and the oracle would fail on every cell.
+- `fsck` -- the exit status of each implementation's own `fsck` run against its
+  own repository. The claim is that both find the repository sound, so the
+  captured text goes to the artifact directory and not into the comparison. Two
+  properties keep it out: the tool writes a progress line the port does not, and
+  it emits its findings in the iteration order of its own hash containers
+  (`cli-surface.md`, "fsck").
 
 Some oracles depend on CLI surface that arrives during Phase 17. A cell whose
 oracle is unavailable reports `skip: unimplemented-cli` and names the missing
 command, so an unread oracle never reads as a pass on the assertions that did
 run. See "Availability by sub-phase".
 
-A cell whose `ref-run` is `n-a` produces its oracle artifacts for the port
-alone and reports each oracle as `unpaired`, which states that nothing was
-compared.
+A cell whose `ref-run` is `n-a` produces its oracle artifacts for the port alone
+and reports each oracle as `unpaired`, which states that nothing was compared.
 
 ### Normalization
 
 Every invocation runs with `OSTREE_REPO` and `G_DEBUG` removed from the
 environment and `LC_ALL` set to `C.UTF-8`, so a cell that exercises the
-environment fallback states that itself, a `fatal-criticals` or
-`fatal-warnings` setting on the operator's host cannot turn a GLib critical in
-the reference into an abort, and the two implementations' messages compare in
-one language and one encoding.
+environment fallback states that itself, a `fatal-criticals` or `fatal-warnings`
+setting on the operator's host cannot turn a GLib critical in the reference into
+an abort, and the two implementations' messages compare in one language and one
+encoding.
 
 The encoding is part of the comparison. GLib holds its option-parser messages
 with U+201C and U+201D around the offending value and converts them to the
@@ -258,36 +256,36 @@ messages through the locale.
 
 The reference tool resolves a repository from the current directory, then
 `OSTREE_REPO`, then the compiled-in `/ostree/repo`. The port resolves the same
-chain. When `OSTREE_REPO` is set and not empty, the chain ends at that source:
-a value that does not open gives no repository, and neither command tries the
+chain. When `OSTREE_REPO` is set and not empty, the chain ends at that source: a
+value that does not open gives no repository, and neither command tries the
 third source. The help text of the tool names `/sysroot/ostree/repo`, and the
-observed third source is `/ostree/repo`. On an ostree host, `/ostree` leads
-to `/sysroot/ostree`, so the two paths name one repository. The harness reads
-the two paths from the host: startup records the first of `/ostree/repo` and
+observed third source is `/ostree/repo`. On an ostree host, `/ostree` leads to
+`/sysroot/ostree`, so the two paths name one repository. The harness reads the
+two paths from the host: startup records the first of `/ostree/repo` and
 `/sysroot/ostree/repo` that is present, and the `host:` banner line ends with
-`system repo PATH` or `no system repo` on every run. Where the host carries
-one, every invocation the harness makes binds a repository -- through
-`--repo`, through `OSTREE_REPO`, or through a working directory that opens as
-one -- and an invocation binding none is refused before the process starts.
-Declared cells, probes, setups, oracles, and `observe` all reach the one
-function that starts a process, which is where the refusal sits. The argv and
-the bound environment are read textually, and the check refuses where the
-reading is uncertain, as it is for an argv ending in a bare `--repo`. The
-working directory is read from disk, since it is the first source in the chain
-and an invocation resolving there never reaches the third.
+`system repo PATH` or `no system repo` on every run. Where the host carries one,
+every invocation the harness makes binds a repository -- through `--repo`,
+through `OSTREE_REPO`, or through a working directory that opens as one -- and
+an invocation binding none is refused before the process starts. Declared cells,
+probes, setups, oracles, and `observe` all reach the one function that starts a
+process, which is where the refusal sits. The argv and the bound environment are
+read textually, and the check refuses where the reading is uncertain, as it is
+for an argv ending in a bare `--repo`. The working directory is read from disk,
+since it is the first source in the chain and an invocation resolving there
+never reaches the third.
 
 Captured text holds scratch paths, wall-clock values, and checksums, so the text
 oracles and `refs-bytes` normalize before comparison:
 
 - a bound placeholder's value becomes the placeholder name, longest value first
-  so a value holding another one is rewritten whole. Every placeholder is a
-  path but `$BRANCH` and `$REV`, which are a ref name and a checksum;
+  so a value holding another one is rewritten whole. Every placeholder is a path
+  but `$BRANCH` and `$REV`, which are a ref name and a checksum;
 - a 64-character lowercase hex run becomes `<checksum>`, unless the cell names
   the `checksum-agreement` oracle;
 - progress lines are dropped: a line carrying a rate or an elapsed time, and
-  `fsck`'s own `fsck objects (n/total) pct%`, which the tool writes and the
-  port does not (`cli-surface.md`, "fsck"). This step applies to the text
-  oracles alone, a ref name not being a progress line.
+  `fsck`'s own `fsck objects (n/total) pct%`, which the tool writes and the port
+  does not (`cli-surface.md`, "fsck"). This step applies to the text oracles
+  alone, a ref name not being a progress line.
 
 The raw bytes go to the artifact directory in every case, so a comparison
 failure is diagnosed against what the process actually wrote.
@@ -304,8 +302,8 @@ Two kinds, and a record may carry both.
 The fields:
 
 - `expect-exit: N` -- the port's exit status.
-- `expect-stdout:` and `expect-stderr:`, each taking `empty`, or
-  `contains "TEXT"`, or `equals "TEXT"`.
+- `expect-stdout:` and `expect-stderr:`, each taking `empty`, or `contains
+  "TEXT"`, or `equals "TEXT"`.
 - `ref-expect-exit:`, `ref-expect-stdout:`, and `ref-expect-stderr:`, the same
   three forms against the reference.
 
@@ -344,23 +342,23 @@ told apart from one that never did.
 
 ## Probes
 
-A record naming `probe:` hands the cell to a registered Rust function. The
-probe receives the scratch root, the bound placeholders, and both
-implementation handles, and returns the observations it made. Tier gating,
-reference resolution, artifact retention, and the verdict rules apply to a
-probe cell the same way they apply to a declared one.
+A record naming `probe:` hands the cell to a registered Rust function. The probe
+receives the scratch root, the bound placeholders, and both implementation
+handles, and returns the observations it made. Tier gating, reference
+resolution, artifact retention, and the verdict rules apply to a probe cell the
+same way they apply to a declared one.
 
-A probe is justified when declaring the cell would distort the record: a
-command line holding a name the `run:` grammar cannot express, an interleaved
-sequence of invocations across two repositories, or a comparison that reads
-state between two steps. A cell that a `run:` line and an oracle can state uses
-them. The checker fails a probe that no record names, so the registry cannot
-outgrow the matrix.
+A probe is justified when declaring the cell would distort the record: a command
+line holding a name the `run:` grammar cannot express, an interleaved sequence
+of invocations across two repositories, or a comparison that reads state between
+two steps. A cell that a `run:` line and an oracle can state uses them. The
+checker fails a probe that no record names, so the registry cannot outgrow the
+matrix.
 
 ## Records the runner reads
 
-The runner reads these fields in addition to the descriptive fields
-`README.md` lists.
+The runner reads these fields in addition to the descriptive fields `README.md`
+lists.
 
 - `cell:` -- the identifier tail, for families with no corpus and mode grid.
 - `setup:` -- one or more setup names.
@@ -378,11 +376,10 @@ or `evidence:` is a declaration, and its cells report `skip: declaration` with
 the outcome the record states. Every declared cell therefore appears in every
 run, and the summary counts how much of the matrix is still declaration.
 
-A record carrying `evidence:` and no `run:` cites proof that lives in a
-library test. Its cells report `skip: proved-elsewhere` with the test name.
-`check --verify-evidence` confirms the named test exists by matching it against
-`cargo test --workspace --all-features -- --list` output, at the cost of a
-compile.
+A record carrying `evidence:` and no `run:` cites proof that lives in a library
+test. Its cells report `skip: proved-elsewhere` with the test name. `check
+--verify-evidence` confirms the named test exists by matching it against `cargo
+test --workspace --all-features -- --list` output, at the cost of a compile.
 
 ## Verdicts
 
@@ -399,14 +396,14 @@ A `system-repo` skip states that the host carries `/ostree/repo` or
 `/sysroot/ostree/repo` and the cell holds an invocation binding no repository.
 When `/ostree/repo` exists, the reference tool and the port open it for such an
 invocation, so the claim the cell states cannot be made here. When
-`/sysroot/ostree/repo` exists and `/ostree` does not, the tool reports
-`Command requires a --repo argument` for such an invocation. The harness skips
-the cell on that host too, because the help text of the tool names
-`/sysroot/ostree/repo`. This guard is wider than the rule of the tool.
-The skip names the path and the invocation. It is decided for both
-implementation handles together, so a cell whose premise fails for either side
-skips whole. The host decides it, and `--require` carries no flag that promotes
-it, so the cell is observed on a host carrying no system repository.
+`/sysroot/ostree/repo` exists and `/ostree` does not, the tool reports `Command
+requires a --repo argument` for such an invocation. The harness skips the cell
+on that host too, because the help text of the tool names
+`/sysroot/ostree/repo`. This guard is wider than the rule of the tool. The skip
+names the path and the invocation. It is decided for both implementation handles
+together, so a cell whose premise fails for either side skips whole. The host
+decides it, and `--require` carries no flag that promotes it, so the cell is
+observed on a host carrying no system repository.
 
 The `tier` skip is the one an operator lifts by re-running, so the summary
 breaks it down by the tier each skipped cell needs and states what lifting it
@@ -441,13 +438,13 @@ describes the tool's build and states nothing about the port, and it would
 otherwise satisfy a test asserting the tool rejects a signature.
 `OSTRYA_REQUIRE_OSTREE_ED25519` turns the skip into a failure.
 
-The spki engine of the tool gates the tests in which the tool verifies the
-spki signatures of the port: `<type>_tool_verifies_port_signatures` in
-`crates/ostrya/tests/sign_spki_fixtures.rs`. Each test runs its port part
-first. The port signs the commit, a static delta, and the summary, and
-verifies the signatures of the delta and of the summary. Where `ostree
---version` does not list the `openssl` and `sign-spki` features, the test
-then skips. `OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure.
+The spki engine of the tool gates the tests in which the tool verifies the spki
+signatures of the port: `<type>_tool_verifies_port_signatures` in
+`crates/ostrya/tests/sign_spki_fixtures.rs`. Each test runs its port part first.
+The port signs the commit, a static delta, and the summary, and verifies the
+signatures of the delta and of the summary. Where `ostree --version` does not
+list the `openssl` and `sign-spki` features, the test then skips.
+`OSTRYA_REQUIRE_OSTREE_SPKI` turns the skip into a failure.
 
 ## Severity and exit status
 
@@ -465,22 +462,22 @@ Binary exit status:
 
 ## Subcommands
 
-- `check` -- static validation, running no binaries. It confirms deb822
-  syntax, that every field name is recognized, that every value drawn from a
-  vocabulary is in it, that the completeness rule in `README.md` holds for each
-  family, that no two records state the same cell, that every placeholder in a
-  `run:` line is bound by the record's setups, that every `expect-*` claim
-  parses, that every named corpus, setup, oracle, and probe is registered,
-  that every registered probe is named by some record, and that every `spec:`
-  value names a heading its document holds.
+- `check` -- static validation, running no binaries. It confirms deb822 syntax,
+  that every field name is recognized, that every value drawn from a vocabulary
+  is in it, that the completeness rule in `README.md` holds for each family,
+  that no two records state the same cell, that every placeholder in a `run:`
+  line is bound by the record's setups, that every `expect-*` claim parses, that
+  every named corpus, setup, oracle, and probe is registered, that every
+  registered probe is named by some record, and that every `spec:` value names a
+  heading its document holds.
 - `run` -- executes the selected cells. Selection comes from `--family`,
   `--cell`, `--corpus`, `--mode`, and `--tier`.
 - `observe` -- runs the reference alone against a cell's setup, writes the raw
   artifacts, and prints a record skeleton with the observed exit status,
-  standard error, and oracle values filled in. `--cell` names the cell;
-  `--run` and `--setup` supply the invocation and the setups a declaration
-  states none of. This is the path from a declaration to an executable record,
-  and the cells the matrix still declares need it.
+  standard error, and oracle values filled in. `--cell` names the cell; `--run`
+  and `--setup` supply the invocation and the setups a declaration states none
+  of. This is the path from a declaration to an executable record, and the cells
+  the matrix still declares need it.
 - `report` -- reads a `check --format json` or `run --format json` document and
   writes the per-family mode grids as Markdown.
 
@@ -494,8 +491,8 @@ Binary exit status:
 - `tap` emits TAP13. A skip emits `ok N - <cell-id> # SKIP <reason>`.
 - `json` emits one document holding a `cells` array and a `summary` object. A
   cell entry carries its identifier, verdict, skip reason, severity, the result
-  of each oracle, the artifact path, and the elapsed time. This document is
-  what `report` renders and what a future status page reads.
+  of each oracle, the artifact path, and the elapsed time. This document is what
+  `report` renders and what a future status page reads.
 
 ## Artifacts
 
@@ -507,10 +504,10 @@ stdout and stderr of each side, and each oracle's artifact from each side.
 A passing cell's directory is removed. `--keep` retains it. Any other verdict
 retains it, and the report names the path.
 
-A run as root writes root-owned files, so a privileged run against a source
-tree names an `--artifact-dir` outside it. The path is made absolute at
-startup, because every invocation runs with its working directory inside a
-cell's scratch tree.
+A run as root writes root-owned files, so a privileged run against a source tree
+names an `--artifact-dir` outside it. The path is made absolute at startup,
+because every invocation runs with its working directory inside a cell's scratch
+tree.
 
 ## Cargo and CI wiring
 
@@ -518,23 +515,21 @@ cell's scratch tree.
   `check`. It needs no built binaries and gates every record on every run of
   `cargo test --workspace`. Evidence verification stays outside it, because it
   runs `cargo` itself.
-- `.github/workflows/ci.yml` runs
-  `cargo run -p ostrya-conformance -- check --verify-evidence` as a step of its
-  own, after the test step has built the test targets it lists. A citation
-  naming no test fails the workflow, so a renamed library test cannot void the
-  cells that cite it silently.
+- `.github/workflows/ci.yml` runs `cargo run -p ostrya-conformance -- check
+  --verify-evidence` as a step of its own, after the test step has built the
+  test targets it lists. A citation naming no test fails the workflow, so a
+  renamed library test cannot void the cells that cite it silently.
 - `crates/ostrya-cli/tests/conformance.rs` holds one `#[test]` that calls the
   library with `env!("CARGO_BIN_EXE_ostrya")` as the port handle, runs the T0
   selection, fails on any `interop` failure, and prints the skip summary. This
   keeps the workspace test run as the gate with no workflow change.
-- A machine holding the reference tool runs
-  `ostrya-conformance run --require tool=ostree`.
-- Privileged tiers run
-  `sudo ostrya-conformance run --tier T3 --require tier=T3`, and
-  `unshare -r ostrya-conformance run --tier T2 --require tier=T2`. `--tier`
-  selects the cells needing exactly that tier, so a privileged run states the
-  cells the privilege exists for; dropping `--tier` runs everything the host
-  admits.
+- A machine holding the reference tool runs `ostrya-conformance run --require
+  tool=ostree`.
+- Privileged tiers run `sudo ostrya-conformance run --tier T3 --require
+  tier=T3`, and `unshare -r ostrya-conformance run --tier T2 --require tier=T2`.
+  `--tier` selects the cells needing exactly that tier, so a privileged run
+  states the cells the privilege exists for; dropping `--tier` runs everything
+  the host admits.
 - A machine with no source tree names the records with `--matrix DIR` or
   `OSTRYA_MATRIX_DIR`, and the binaries with `--ostrya` and `--ostree` or
   `OSTRYA_BIN` and `OSTREE_BIN`.
@@ -553,39 +548,38 @@ Oracle and setup availability follows the CLI surface `cli-surface.md` orders.
 - Phase 17b completed the `checksum-agreement` resolution path with `rev-parse`:
   a cell whose operation is not a commit resolves the checksum instead of
   reporting the oracle unavailable. Phase 17b also added `refs` and `cat`, so a
-  cell can state a ref listing or a file's content as `stdout-text` alongside the
-  `refs-bytes` files on disk.
-- Phase 17b1 made a setup able to build a parent chain: `ostrya commit -b BRANCH`
-  carries the tool's implicit parent, so two commits onto one branch leave an
-  ancestry both implementations resolve. A cell that reads a parent still needs a
-  second invocation, so those cells cite `evidence:`.
+  cell can state a ref listing or a file's content as `stdout-text` alongside
+  the `refs-bytes` files on disk.
+- Phase 17b1 made a setup able to build a parent chain: `ostrya commit -b
+  BRANCH` carries the tool's implicit parent, so two commits onto one branch
+  leave an ancestry both implementations resolve. A cell that reads a parent
+  still needs a second invocation, so those cells cite `evidence:`.
 - Phase 17c opened `checksum-agreement` to cells: `commit --timestamp` makes a
   commit reproducible, so every setup that commits states a timestamp and a cell
   may compare raw checksums. It also added `--owner-uid`, `--owner-gid`, and
   `--no-xattrs` on `commit`, which corpus `C3` states through the CLI and corpus
   `C13` will, and `checkout -U` and `--subpath`. No oracle reads a cell's own
   checkout destination -- `manifest` checks the setup's revision out itself --
-  so the two checkout options state their destination trees through
-  `evidence:`.
+  so the two checkout options state their destination trees through `evidence:`.
 - Phase 17d added the GVariant text-form printer, which `show --raw` and the
   `--print-*` forms need, and the four reading commands over it: `show`, `log`,
   `ls`, and `config get`. A cell can now state a metadata object, a commit
   report, a parent-chain walk, a tree listing, or a configuration value as
-  `stdout-text`, so the harness's own readers -- decoding a commit's GVariant and
-  reading `config` by hand -- have a CLI equivalent to be held against. The
+  `stdout-text`, so the harness's own readers -- decoding a commit's GVariant
+  and reading `config` by hand -- have a CLI equivalent to be held against. The
   `repo-with-commit` setup binds one root commit, so a walk over a parent chain
   and a listing carrying an xattr are stated through `evidence:` instead.
 
-A cell whose oracle or option is not yet available reports
-`skip: unimplemented-cli` and names what is missing, so the matrix reports the
-CLI gap rather than hiding it.
+A cell whose oracle or option is not yet available reports `skip:
+unimplemented-cli` and names what is missing, so the matrix reports the CLI gap
+rather than hiding it.
 
-Two corpus builders are absent. `C5` needs a `security.capability` value in
-the form real root writes, which the harness does not synthesize, and `C7`
-needs an SELinux-enforcing kernel, which this development host is not. Both
-corpora sit at tier T3 or above, so a host below that tier reports their cells
-as `skip: tier` and never reaches the builder; a host at that tier gets a
-failure naming what is missing.
+Two corpus builders are absent. `C5` needs a `security.capability` value in the
+form real root writes, which the harness does not synthesize, and `C7` needs an
+SELinux-enforcing kernel, which this development host is not. Both corpora sit
+at tier T3 or above, so a host below that tier reports their cells as `skip:
+tier` and never reaches the builder; a host at that tier gets a failure naming
+what is missing.
 
 ## Constraints
 
@@ -593,11 +587,11 @@ failure naming what is missing.
   observation comes from a process's exit status, its output, or the bytes on
   disk.
 - No shell interprets a `run:` line.
-- The upstream shell test suite is never read, run, or vendored. See
-  CLAUDE.md, "Licensing and clean-room discipline".
-- No repository a setup builds carries an `[ex-ostrya]` group. The key of
-  that group parts `ostrya pull` from the tool (`cli-surface.md`, "P2"), so a
-  cell run against a repository holding it would read a port extension where
-  it states it reads the tool's behavior. The rule holds by construction: a setup
+- The upstream shell test suite is never read, run, or vendored. See CLAUDE.md,
+  "Licensing and clean-room discipline".
+- No repository a setup builds carries an `[ex-ostrya]` group. The key of that
+  group parts `ostrya pull` from the tool (`cli-surface.md`, "P2"), so a cell
+  run against a repository holding it would read a port extension where it
+  states it reads the tool's behavior. The rule holds by construction: a setup
   creates its repository through `init`, which writes `[core]` alone, and no
   setup edits `config`.

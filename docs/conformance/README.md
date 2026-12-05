@@ -55,8 +55,8 @@ possible" precise.
 - `needs-priv` -- possible only at the privilege tier the record states.
 - `refused-both` -- both implementations refuse, and the refusal is the
   conformance requirement.
-- `refused-clean` -- the operator refuses, leaves the repository unmodified,
-  and reports why.
+- `refused-clean` -- the operator refuses, leaves the repository unmodified, and
+  reports why.
 - `impossible` -- excluded by the format or the transport. The record names the
   reason.
 - `unobserved` -- the reference behavior is not yet recovered. The record
@@ -69,10 +69,9 @@ Three outcomes take a field that states what the outcome leaves open:
 `unobserved` takes `question:`, `lossy` takes `loss:`, and `unimplemented-cli`
 takes `cli-gap:`. `check` reports a record that states one of the three and
 omits its field. The `cli-gap:` pairing holds in both directions, so `check`
-also reports a `cli-gap:` field on a record stating another outcome: the
-command it names has landed, and the field is stale. A `question:` field is
-free of that rule, since a record of any outcome can state what is still to
-observe.
+also reports a `cli-gap:` field on a record stating another outcome: the command
+it names has landed, and the field is stale. A `question:` field is free of that
+rule, since a record of any outcome can state what is still to observe.
 
 ## Severity
 
@@ -125,7 +124,8 @@ tier at which the tree can be built.
 - `C4` user xattrs -- one `user.*` xattr; three whose stored order differs from
   their creation order; one with an empty value; one with a 1024-byte value.
   Tier T0.
-- `C5` capability xattr -- an executable carrying `security.capability`. Tier T3.
+- `C5` capability xattr -- an executable carrying `security.capability`. Tier
+  T3.
 - `C6` trusted xattrs -- a file carrying `trusted.demo`. Tier T3.
 - `C7` SELinux label -- a file carrying `security.selinux`. Tier T4.
 - `C8` hardlinks -- two paths sharing one inode, plus a third path with the same
@@ -147,8 +147,7 @@ The `C3` and `C13` pair separates two properties. `C3` shows whether a mode can
 carry foreign ids at all, and it needs no privilege. `C13` shows whether the
 ingest path reads real ids from the filesystem. Only `bare` mode places the ids
 on the object inode, so only `bare` needs privilege to store them; the other
-modes hold the ids in a header or an xattr and store any ownership
-unprivileged.
+modes hold the ids in a header or an xattr and store any ownership unprivileged.
 
 Interoperability comparison does not require canonical ownership. Both
 implementations run in the same environment, so a checksum that embeds the
@@ -162,11 +161,11 @@ invoking user's ids compares validly between them.
   and populated: operation against mode, in both directions.
 - `m10-cli-behavior.matrix` -- `ostrya`'s CLI surface against the `ostree`
   tool's: option acceptance, stdout/stderr text, and exit status, per
-  subcommand. This family is the conformance gate of the `ostrya` command.
-  The reference behavior is the tool's own observed output, recorded
-  the same way every other fact in this directory is. A cell is one CLI
-  invocation, so a record carries a `subcommand` and a `cell` identifier tail
-  in place of M0/M1's corpus and mode grid.
+  subcommand. This family is the conformance gate of the `ostrya` command. The
+  reference behavior is the tool's own observed output, recorded the same way
+  every other fact in this directory is. A cell is one CLI invocation, so a
+  record carries a `subcommand` and a `cell` identifier tail in place of M0/M1's
+  corpus and mode grid.
 
 These families are planned and not yet written:
 
@@ -206,10 +205,10 @@ what each one reads and how its text is normalized before comparison.
 
 ## Record format
 
-Each family file holds records in deb822 form: blank-line separated, `key: value`
-per line, continuation lines indented by one space. The `modes`, `corpus`, and
-`op` fields each hold one or more values, and the record covers the product of
-them, so a single record states an outcome shared by many cells.
+Each family file holds records in deb822 form: blank-line separated, `key:
+value` per line, continuation lines indented by one space. The `modes`,
+`corpus`, and `op` fields each hold one or more values, and the record covers
+the product of them, so a single record states an outcome shared by many cells.
 
 ```
 family: M0
@@ -232,17 +231,18 @@ Recognized descriptive fields: `family`, `corpus`, `op`, `modes`, `src-mode`,
 The `spec:` field holds one or more `<document>#<anchor>` values. The document
 name resolves in this directory, which holds `cli-behavior.md`,
 `cli-surface.md`, and `harness.md`, and then in `../`, which holds
-`format-reference.md`, `decisions.md`, and `roadmap.md`. The anchor is the fragment GitHub
-derives from the heading text: the text lowercased, with every character outside
-letters, digits, hyphens, and underscores dropped, and every space turned into a
-hyphen. A heading of the form `P2 -- options missing from commands that exist`
-therefore carries the anchor `p2----options-missing-from-commands-that-exist`.
-`check` reports a value that names no document and a value that names no heading
-of its document. A run whose record directory sits apart from the design
-documents leaves the field unchecked.
+`format-reference.md`, `decisions.md`, and `roadmap.md`. The anchor is the
+fragment GitHub derives from the heading text: the text lowercased, with every
+character outside letters, digits, hyphens, and underscores dropped, and every
+space turned into a hyphen. A heading of the form `P2 -- options missing from
+commands that exist` therefore carries the anchor
+`p2----options-missing-from-commands-that-exist`. `check` reports a value that
+names no document and a value that names no heading of its document. A run whose
+record directory sits apart from the design documents leaves the field
+unchecked.
 
-A record carries executable fields as well once its claim is observed:
-`cell`, `setup`, `run`, `ref-run`, `probe`, `expect-exit`, `expect-stdout`,
+A record carries executable fields as well once its claim is observed: `cell`,
+`setup`, `run`, `ref-run`, `probe`, `expect-exit`, `expect-stdout`,
 `expect-stderr`, `ref-expect-exit`, `ref-expect-stdout`, and
 `ref-expect-stderr`. `harness.md` defines each one, together with the setup and
 placeholder vocabulary the `run` line draws on. A record carrying none of them
@@ -250,14 +250,14 @@ is a declaration, and the harness reports its cells as skipped with the reason
 the `outcome` field states.
 
 Completeness rule: within one family, for each row key -- the corpus for M0, the
-operation and direction for M1 -- the `modes` values of the records cover all seven
-modes exactly once. A missing mode and a mode named twice are both errors. This
-makes the matrix provably complete rather than merely long.
+operation and direction for M1 -- the `modes` values of the records cover all
+seven modes exactly once. A missing mode and a mode named twice are both errors.
+This makes the matrix provably complete rather than merely long.
 
 ## M10 record format
 
-A cell is one CLI invocation, so an M10 record carries a `subcommand`, a
-`cell` identifier tail, and the invocation itself.
+A cell is one CLI invocation, so an M10 record carries a `subcommand`, a `cell`
+identifier tail, and the invocation itself.
 
 ```
 family: M10
@@ -279,9 +279,8 @@ needs, holding one value, since a cell is one invocation; a record naming none
 gets `bare`, and one naming two is a static error. `ref-run` overrides the line
 for the reference tool, and `ref-run: n-a` states that the tool has no
 equivalent invocation, which leaves the record's absolute `expect-*` claims as
-the cell's only assertions.
-`harness.md` holds the setup and placeholder vocabulary, the assertion forms,
-and the verdict rules.
+the cell's only assertions. `harness.md` holds the setup and placeholder
+vocabulary, the assertion forms, and the verdict rules.
 
 ## Clean-room note
 

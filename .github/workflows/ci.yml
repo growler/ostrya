@@ -455,3 +455,86 @@ jobs:
       # against `cargo test -- --list`, which the step above already built.
       - name: Conformance evidence check
         run: cargo run -p ostrya-conformance -- check --verify-evidence
+
+  docs:
+    name: docs / package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      # The action installs docbake, checks the links of the site, and builds
+      # the site from its parent document. It puts docbake on the path of the
+      # steps that follow.
+      - name: Build the documentation site
+        uses: growler/docbake@v0.4.1
+        with:
+          format: site
+          input: docs/en/index.md
+          output: target/site
+          base: .
+
+      # `docbake check` exits with zero when it writes a warning, for example
+      # for a caption with no table or figure. This step fails on each
+      # warning.
+      - name: The documentation check has no warning
+        run: |
+          status=0
+          out=$(docbake check -f html -i docs/en/index.md -b . 2>&1) || status=$?
+          echo "$out"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          if grep -qi warning <<<"$out"; then
+            echo "docbake check wrote a warning"
+            exit 1
+          fi
+
+      # Each Markdown file of `docs/` has the format of `docbake fmt`. The
+      # files of `docs/en/man/` are generated, and the step does not check
+      # them.
+      - name: The documentation files have the docbake format
+        run: |
+          find docs -name '*.md' -not -path 'docs/en/man/*' -print0 \
+            | xargs -0 -n 1 docbake fmt --check
+
+      # A published crate ships no file of `docs/`. The step lists the files of
+      # the package of each published crate and fails on a path under `docs/`.
+      # `--allow-dirty` lets the step run on a working tree with changes.
+      # Cargo puts a `readme` or a `license-file` from outside the crate at the
+      # root of the package under its file name, so the list does not show its
+      # path. The step also fails when the `readme` or the `license-file` of a
+      # published crate is in the `docs/` directory of the workspace root.
+      - name: No published crate ships a documentation file
+        run: |
+          metadata=$(cargo metadata --format-version 1 --no-deps)
+          crates=$(jq -r '.packages[] | select(.publish != []) | .name' \
+            <<<"$metadata")
+          test -n "$crates"
+          status=0
+          for crate in $crates; do
+            files=$(cargo package --list --allow-dirty -p "$crate")
+            if found=$(grep '^docs/' <<<"$files"); then
+              echo "the package of $crate holds:"
+              echo "$found"
+              status=1
+            fi
+          done
+          docs=$(realpath -m "$(jq -r '.workspace_root' <<<"$metadata")")/docs/
+          paths=$(jq -r '.packages[] | select(.publish != [])
+            | (.manifest_path | sub("/[^/]*$"; "")) as $dir
+            | .name as $name
+            | (.readme, .license_file) | select(. != null)
+            | [$name, $dir, .] | @tsv' <<<"$metadata")
+          while IFS=$'\t' read -r crate dir file; do
+            path=$(cd "$dir" && realpath -m -- "$file")
+            if [[ "$path" == "$docs"* ]]; then
+              echo "the package of $crate holds $path"
+              status=1
+            fi
+          done <<<"$paths"
+          exit "$status"

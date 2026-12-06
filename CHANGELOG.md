@@ -844,8 +844,6 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   under the key of one engine with `error: signature: the signature dict
   holds more than 64 signatures under '<key>'` at exit 1. `remote fsck`
   gives the message as a finding. The `ostree` command reads each blob.
-  `cli-surface.md`, "The signature limit of one engine", records the
-  difference.
 - `ostrya static-delta apply-offline` and `ostrya pull` refuse a static
   delta part whose xz stream needs more than 128 MiB of decoder memory, at
   exit 1, with `error: invalid format: static delta: part payload needs

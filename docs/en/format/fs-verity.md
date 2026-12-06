@@ -24,8 +24,7 @@ of `bare` and `bare-user-only`. A deduplicated write (the object is already in
 `objects/`) does not touch the object. fs-verity is a property of the inode, and
 a seal of a hardlinked object also seals the copy in the source repository. The
 port does not hardlink an object that it imports into a repository whose
-effective `fsverity` is not `no`. It copies the object and seals the copy
-(`conformance/cli-surface.md`, "P2", `pull-local`).
+effective `fsverity` is not `no`. It copies the object and seals the copy.
 
 Under `no`, the write seals nothing, and the staging path does not change. On a
 filesystem without verity, `FS_IOC_ENABLE_VERITY` returns `ENOTTY`. Under
@@ -50,8 +49,7 @@ in both repositories.
 `FS_IOC_ENABLE_VERITY` needs write permission on the inode, also through a
 read-only descriptor. Without it the kernel returns `EACCES`. A caller with
 `CAP_DAC_OVERRIDE` passes the check. For a content object with the logical mode
-0444, 0555, or 0400, the order of the mode and the seal thus decides the result
-(`conformance/cli-surface.md`, "P2", `commit`).
+0444, 0555, or 0400, the order of the mode and the seal thus decides the result.
 
 The argument of `FS_IOC_ENABLE_VERITY` is `fsverity_enable_arg { version 1,
 hash_algorithm 1 (SHA-256), block_size 4096, salt_size 0 }`. It is a 128-byte

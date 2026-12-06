@@ -80,8 +80,6 @@ is larger than its cap of 134217728 bytes`, at the open and during a streamed
 read. A `bare-user` symlink object holds its target and one NUL byte as content.
 The port reads at most 65536 bytes of this content, and a larger content fails
 the read with the message `<path> is larger than its cap of 65536 bytes`.
-`conformance/cli-surface.md`, "Global conventions", records the reads of the
-tool in these cases.
 
 ## Ref files
 
@@ -148,8 +146,7 @@ passes through a symlink`, `is an alias to an entry that is not a regular file`,
 and `is an alias to an alias`. So an alias to a path outside the repository or
 outside `refs/` names no prune root and no fsck root, and a prune can delete a
 commit that only such an alias names. Only a write from outside the port makes
-such an alias. `conformance/cli-surface.md`, "Global conventions", records the
-divergences of the alias rule.
+such an alias.
 
 An alias write (`Repo::set_ref_alias_immediate`, `UpdateGuard::set_ref_alias`,
 `refs -A --create`) reads the type of the target with one `lstat` under the
@@ -169,8 +166,7 @@ under `refs/remotes` as a ref of a collection.
 
 Both implementations write the 64 lowercase hex characters, and the port reads a
 ref file in either case. Only an out-of-band write puts other content in a ref
-file. `conformance/cli-surface.md`, "P1", records how the tool reads it, and
-"P2" records the same reader at `commit --parent`.
+file.
 
 The tool replaces an alias symlink with a regular ref file when it writes a ref
 at the path of the alias, and the alias target stays unchanged. The tool renames
@@ -183,8 +179,7 @@ removal at the path of an alias with `Error::RefNotWritable`, reason `names an
 alias`, and changes no ref. It refuses a ref write, a ref removal, or an alias
 write below a symlink with the reason `passes through an alias`. A symlink at
 each directory from `refs/` down counts. The tool writes a ref below an alias to
-a directory through the link. `conformance/cli-surface.md`, "P1" and "P2",
-records the commands where the two implementations differ.
+a directory through the link.
 
 ## Ref name validation
 
@@ -208,14 +203,13 @@ remotes of `é:main`, `o.:main`, and `_o:main`. It refuses these names with
 The port applies the same rule to the remote and to the name part of every ref
 name and refspec. It refuses an empty name and a name part with a `:`.
 
-The collection id rule is the rule of the tool (`conformance/cli-behavior.md`,
-"CLI output formats", `refs`). A collection id is two or more elements separated
-by `.`. Each element starts with an ASCII letter or `_`, and continues with
-ASCII letters, ASCII digits, or `_`. The ref store takes a collection id that
-passes this rule and is at most 255 bytes. The id is one name under
-`refs/mirrors/`, and a file system takes a name of 255 bytes at most. A write or
-a read of a collection ref with another id fails with `InvalidRefspec`, which
-holds `@<id>:<name>`, and writes nothing.
+The collection id rule is the rule of the tool. A collection id is two or more
+elements separated by `.`. Each element starts with an ASCII letter or `_`, and
+continues with ASCII letters, ASCII digits, or `_`. The ref store takes a
+collection id that passes this rule and is at most 255 bytes. The id is one name
+under `refs/mirrors/`, and a file system takes a name of 255 bytes at most. A
+write or a read of a collection ref with another id fails with `InvalidRefspec`,
+which holds `@<id>:<name>`, and writes nothing.
 
 A directory under `refs/mirrors/` whose name fails the collection id rule stays
 in the repository. Prune and the ref writers of the port do not change it.
@@ -236,11 +230,9 @@ and enclosed letters, and characters that its Unicode tables do not hold.
 The port accepts a non-ASCII character if `char::is_alphanumeric` is true for
 it, except for 571 of these characters. The 571 characters are spacing combining
 marks, circled and enclosed letters, and letters outside the Unicode tables of
-the tool. The port refuses each other non-ASCII character
-(`conformance/cli-surface.md`, "P1", records the characters that the tool
-accepts and the port refuses). The port reads a name as UTF-8. Both
-implementations refuse an argument that is not valid UTF-8 with exit 1 and write
-no ref. The port refuses it when it decodes the arguments.
+the tool. The port refuses each other non-ASCII character. The port reads a name
+as UTF-8. Both implementations refuse an argument that is not valid UTF-8 with
+exit 1 and write no ref. The port refuses it when it decodes the arguments.
 
 Both implementations report a refused name as `error: Invalid refspec <refspec>`
 and exit 1. This applies at each site that takes a name: a revision, a NEWREF,
@@ -248,8 +240,7 @@ and the `-b` branch of a commit. The message holds the refspec as given, with
 its `<remote>:` or `<collection-id>:` prefix, and without a trailing run of `^`.
 So `rev-parse a/../b^` and `rev-parse a/../b` report the same line. At the
 target of `refs -A --create`, an existence check comes before the rule. There a
-refused name is reported as a name that no ref holds
-(`conformance/cli-behavior.md`, "CLI output formats", `refs`).
+refused name is reported as a name that no ref holds.
 
 A name that passes the rule also names a path below `refs/`. An implementation
 opens that path where it resolves or writes the name: `rev-parse <name>`, `cat
@@ -261,10 +252,7 @@ directory under `refs/`, the port refuses it at each site with `error: i/o
 error: Is a directory (os error 21)` and writes nothing.
 
 `refs --delete` leaves an empty directory behind in both implementations when it
-removes the last ref of a directory. `conformance/cli-surface.md`, "P1", records
-the messages of the tool, and the four directory shapes that the write of the
-tool replaces. The `PREFIX` form of the path rule is in
-`conformance/cli-behavior.md`, "CLI output formats", `refs`.
+removes the last ref of a directory.
 
 ## Revision syntax
 
@@ -324,8 +312,7 @@ rule in their own way:
 A revision resolves whether or not the store holds the commit that it names. An
 absent commit is reported where the commit is read: at `cat`, `checkout`, and
 `export`. A revision with a `^` suffix also reads it, because the walk loads the
-base commit. Both implementations exit 1 and write nothing there, and
-`conformance/cli-surface.md`, "P1", records the two messages.
+base commit. Both implementations exit 1 and write nothing there.
 
 These sites take a checksum, do not read the commit, and accept an absent one at
 exit 0:
@@ -362,8 +349,7 @@ resolve it by one rule:
   <UPPER-PREFIX>` reports the not-found line.
 
 The rule starts at one character. The port refuses the empty name in every
-repository with `error: Invalid refspec ` (`conformance/cli-surface.md`, "P1",
-records how the tool reads an empty revision).
+repository with `error: Invalid refspec `.
 
 ## Branch names no revision reaches
 
@@ -377,9 +363,8 @@ character is written too.
 
 The refusal runs at the ref write, so a fault before it is reported first. An
 unresolvable `--parent` and a tree path that does not open each end the
-invocation, in the words of each implementation (`conformance/cli-surface.md`,
-"P2"). `--orphan` keeps the refusal in both implementations, because `-b` also
-writes the ref under it.
+invocation, in the words of each implementation. `--orphan` keeps the refusal in
+both implementations, because `-b` also writes the ref under it.
 
 Both implementations write a branch whose name prefixes a commit, and no
 revision reaches that ref. The guard does not cover this shape, because what a
@@ -387,8 +372,7 @@ hex name hides depends on the commits that the store holds at that time. A guard
 for this shape must refuse a name that is free now, because the next commit can
 hide it. The implicit parent of `commit -b BRANCH` is what BRANCH resolves to as
 a revision. So each commit onto such a branch takes the prefixed commit as its
-parent (`conformance/cli-behavior.md`, "CLI output formats", `commit`, "The
-parent").
+parent.
 
 A branch name that ends in `^` is the second hidden shape. Resolution reads the
 suffix as ancestry, so no revision reaches the commit that a ref of that name
@@ -401,8 +385,7 @@ The port refuses a branch name that ends in `^` with `error: Invalid refspec
 ref write, after it reads the tree. So a tree error, such as a path that does
 not open, can come first. A branch name that the rule refuses is not read as the
 implicit parent. The port thus refuses the name after it writes the commit, and
-it aborts the transaction (`conformance/cli-surface.md`, "P2", `commit`, records
-the order of the tool).
+it aborts the transaction.
 
 A push guards the checksum shape at each site where it writes a commit to a
 target ref:
@@ -450,14 +433,12 @@ A ref of either hidden shape can arrive in these ways:
   `Transaction::set_ref_expecting`, and `Repo::set_ref_immediate` write both
   shapes;
 - a pull of every ref of a source that holds a ref of the checksum shape, which
-  the port copies (`conformance/cli-surface.md`, "P2");
+  the port copies;
 - an out-of-band write into `refs/`.
 
 Over a ref of the checksum shape, the tool lists the ref and its `fsck`
 validates it. Its `prune --refs-only` reads the commit of the ref as reachable
 and keeps it. The port enumerates a ref of either shape.
-`conformance/cli-surface.md`, "P1", records how the tool lists, checks, and
-prunes a ref of the ancestry shape.
 
 ## Ref durability
 
@@ -518,8 +499,6 @@ same as for one ref.
 
 `fsync=false` makes all of these syncs no-ops. The syscall sequence carries no
 byte-exact requirement, and the ref bytes are identical either way.
-`conformance/cli-surface.md`, "P2", `commit`, records the directory `fsync` of
-the port.
 
 ## Repository lock and staging
 
@@ -559,8 +538,6 @@ symlink, a FIFO, a socket, a device, or a directory at the name fails the lock,
 and the entry stays. `O_NONBLOCK` keeps the open of a FIFO from a wait for a
 writer. The open of an existing file needs write access to it, also for a shared
 lock. Under `[core] locking=false` the port does not open `.lock`.
-`conformance/cli-surface.md`, "Global conventions", records how the tool opens
-these files.
 
 `[core] lock-timeout-secs` sets the limit of the wait for `.lock`. The port
 reads the value in this way:
@@ -572,15 +549,11 @@ reads the value in this way:
 - a value less than `-1`: it refuses the value, because it does not run a
   repository write with no lock.
 
-`conformance/cli-surface.md`, "P2", `prune`, records how the tool reads the
-value.
-
 The port removes its staging directory and the lock sibling on every path out of
 a transaction, the refusals included. So a run that exits non-zero leaves `tmp/`
-with no `staging-` entry (`conformance/cli-surface.md`, "P2"). A transaction
-that commits, aborts, or drops removes the pair itself. A process that ends
-without unwinding removes the pair of every transaction that it still holds
-immediately before the exit.
+with no `staging-` entry. A transaction that commits, aborts, or drops removes
+the pair itself. A process that ends without unwinding removes the pair of every
+transaction that it still holds immediately before the exit.
 
 A repository handle of the port opens `tmp/` at its first use and keeps it. The
 open makes `tmp/` and `tmp/cache/` if they are absent. Each clone of the handle
@@ -631,8 +604,10 @@ marker is local state and does not enter any checksum.
 - A pull does not write over a marker that is present. A pull over a commit that
   `fsck` marked keeps the one-byte state.
 
-`conformance/cli-surface.md`, "P2", `pull`, records the markers that a failed
-pull leaves.
+A pull of the port that returns an error removes the marker of each commit that
+it marked and whose commit object the repository does not hold, a marker that it
+found in place included. A pull of the tool that fails part way leaves its
+zero-length marker.
 
 The port writes and removes each marker relative to a handle of `state/`. The
 open of `state/` follows no symlink. A symlink or an entry that is not a
@@ -763,8 +738,6 @@ a removed directory stops the removal of that tree. The mount point, its
 content, and the entries that the removal did not get to stay.
 
 Each transaction creates a new staging directory, and the port reuses none.
-`conformance/cli-surface.md`, "Global conventions", records the differences
-between the two reaps.
 
 The port writes a ref, an alias, a `.commitmeta`, a `.tombstone-commit`, a file
 of a static delta, and a delta index file through the temp entries
@@ -945,13 +918,11 @@ into that commit.
 the index files. `reindex` with no option rebuilds the index files from the
 deltas present. It writes one index file per target and removes the index file
 of a target with no delta left. The fanout directory that the removal empties
-stays. `conformance/cli-behavior.md`, "CLI output formats", `static-delta`,
-states `reindex --to`, `indexes`, and `delete`. `static-delta delete` does not
-refresh the index files.
+stays. `static-delta delete` does not refresh the index files.
 
 The port writes the entries of an index file in name order. An index file of one
-entry is byte-identical between the two writers. `conformance/cli-surface.md`,
-"P2", records the order of an index file with two or more entries.
+entry is byte-identical between the two writers. The tool writes the entries of
+an index file with two or more entries in the order of a hash table.
 
 ## Config file (`<repo>/config`, GKeyFile / INI)
 
@@ -971,23 +942,19 @@ comes last in `[ex-ostrya]`.
 The port opens `config` with one `openat2` relative to the repository root, with
 `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open mode. A
 symlink at `config` and an entry that is not a regular file fail the open. A
-FIFO does not block it. The tool follows a symlink at `config`
-(`conformance/cli-surface.md`, "Global conventions"). A new `config` gets the
-mode 0644 at each umask, as the tool gives it. The create of the port writes
-`config` to a temp file in `tmp/`, syncs it, and puts it at `config` only if no
-entry `config` exists. Each later write of `config` by the port, for example by
-`ostrya config set` or by a remote command, writes a named temp file
+FIFO does not block it. The tool follows a symlink at `config`. A new `config`
+gets the mode 0644 at each umask, as the tool gives it. The create of the port
+writes `config` to a temp file in `tmp/`, syncs it, and puts it at `config` only
+if no entry `config` exists. Each later write of `config` by the port, for
+example by `ostrya config set` or by a remote command, writes a named temp file
 `.ostrya-tmp-<pid>-XXXXXX` in `tmp/` with the mode 0644, runs `fsync` on it when
 fsync is on, and moves it over `config` with one `renameat`. A symlink at
 `config` is replaced. The write makes `tmp/` if it is absent, and fails on a
 symlink or an entry that is not a directory at `tmp` or `tmp/cache`.
 
 `ostrya-config(1)` lists each key of `config`, its type, and its default. The
-list includes the keys of the port, the client groups, and the server group.
-`conformance/cli-behavior.md`, "Signature verification during a pull", states
-what the verification keys of a remote select and how each value is spelled.
-`conformance/cli-surface.md`, "Global conventions", records the size cap that
-the port applies to `config`.
+list includes the keys of the port, the client groups, and the server group. The
+port reads at most 1048576 bytes of `config`, and refuses a larger file.
 
 A remotes directory holds remotes in `.conf` files. Each file is a key file with
 the rules of `config` below. The remotes of a file are its `[remote "NAME"]`
@@ -1017,19 +984,18 @@ the repository holds no keyring of the remote ("GPG").
 The port writes a file of the remotes directory in this form. An add of the
 remote `NAME` into the directory writes the file `<dir>/NAME.conf` with the one
 group `[remote "NAME"]` and no blank line before it, as the tool writes it. The
-keys follow in the order of `remote add` (`conformance/cli-behavior.md`,
-"`remote add`"). The file mode is `0666` with the umask applied. Such an add
-creates an absent directory and each absent parent at mode `0777` with the umask
-applied. In a `bare-user-shared` repository, each directory that an add creates
-for a relative value of `remotes-config-dir` gets mode `02770`. A rewrite of a
-regular file keeps its mode, and a rewrite of a symlink replaces the link with a
-regular file at the mode of a new file. An add writes into the directory when
-the value in effect of `[core] add-remotes-config-dir` is `true`, and into
-`config` when it is `false`. The default of the key is `false`. The `ostrya`
-command takes `true` for the system repository when `config` does not set the
-key and no `--remotes-config-dir` is given. The key has no effect in a `.conf`
-file. A rewrite of a file writes the groups in the layout of `config`, with one
-blank line between two groups.
+keys follow in the order of `remote add`. The file mode is `0666` with the umask
+applied. Such an add creates an absent directory and each absent parent at mode
+`0777` with the umask applied. In a `bare-user-shared` repository, each
+directory that an add creates for a relative value of `remotes-config-dir` gets
+mode `02770`. A rewrite of a regular file keeps its mode, and a rewrite of a
+symlink replaces the link with a regular file at the mode of a new file. An add
+writes into the directory when the value in effect of `[core]
+add-remotes-config-dir` is `true`, and into `config` when it is `false`. The
+default of the key is `false`. The `ostrya` command takes `true` for the system
+repository when `config` does not set the key and no `--remotes-config-dir` is
+given. The key has no effect in a `.conf` file. A rewrite of a file writes the
+groups in the layout of `config`, with one blank line between two groups.
 
 The port reads `[core] auto-update-summary` through the key type
 `config::repo::AutoUpdateSummary`, and does not read `commit-update-summary`.
@@ -1046,8 +1012,6 @@ is not a remote ref. For `ostrya refs --delete`, a removal that fails with an
 I/O error counts as a removal of the ref. `ostrya media import` calls it after
 the last pull of a run that writes a ref, also when the run refuses other refs.
 A run that writes or removes no such ref does not read the key.
-`conformance/cli-surface.md`, "P2", `commit` and `pull`, records the effect of
-the key on a commit and on a pull, and "P1", `refs`, records it on `refs`.
 
 Observed behavior: the tool reads and writes `config` by these rules.
 
@@ -1103,5 +1067,5 @@ Observed behavior: the tool reads and writes `config` by these rules.
 - The writer puts each group as `[name]`, followed by its `key=value` lines. It
   puts a blank line between groups and no spaces around `=`.
 
-`conformance/cli-surface.md`, "Global conventions", states how the port reads a
-boolean and an integer.
+The port reads a boolean as `true`, `false`, `1`, or `0` with no other bytes,
+and an integer as a whole decimal number with an optional `-` sign.

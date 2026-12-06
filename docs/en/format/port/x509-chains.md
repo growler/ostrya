@@ -427,11 +427,10 @@ when the run has the spki engine.
 
 ## The `ostree` tool
 
-Observed behavior (`conformance/cli-behavior.md`, "X.509 chains of the port"):
-the tool verifies an spki signature with a chain when its key file holds the
-leaf key, in `sign --verify`, `static-delta verify`, a pull, and the summary
-check of a remote. `fsck` passes. `sign` appends its signature to the
-`ostree.sign.spki` array and keeps the two keys of the chains and the CRLs. A
-pull copies the `.commitmeta` byte for byte. `summary -u` writes a `summary.sig`
-with no chain and no CRL. The tool refuses `--x509-chain` and `--x509-crl` as
-unknown options.
+Observed behavior: the tool verifies an spki signature with a chain when its key
+file holds the leaf key, in `sign --verify`, `static-delta verify`, a pull, and
+the summary check of a remote. `fsck` passes. `sign` appends its signature to
+the `ostree.sign.spki` array and keeps the two keys of the chains and the CRLs.
+A pull copies the `.commitmeta` byte for byte. `summary -u` writes a
+`summary.sig` with no chain and no CRL. The tool refuses `--x509-chain` and
+`--x509-crl` as unknown options.

@@ -234,16 +234,15 @@ tie goes to the first candidate in the config. After the selection, the pull
 ends the session of each candidate with no selected ref and no commit of a
 commit operand. The pull then takes the objects of the refs of each selected
 candidate, in the order of the config, as a pull from that remote does at the
-listed commit (`conformance/cli-behavior.md`, "HTTP pull surface"). It takes the
-commits of the commit operands of a candidate in the same pull, and requests
-each such commit object again unless this repository holds the commit. It uses
-one transaction for each such candidate. If the probe read the refs from the
-summary, the pull uses those bytes. Otherwise it reads the `summary.sig` and the
-`summary` of the candidate, unless each operand is a commit operand. It reads
-the `config` of the candidate, and no ref file. It reads the `config` of a
-bucket repository through the bucket client. The keys of that candidate verify
-its commits. A failure of a selected candidate stops the pull, and the refs of
-the earlier candidates stay written.
+listed commit. It takes the commits of the commit operands of a candidate in the
+same pull, and requests each such commit object again unless this repository
+holds the commit. It uses one transaction for each such candidate. If the probe
+read the refs from the summary, the pull uses those bytes. Otherwise it reads
+the `summary.sig` and the `summary` of the candidate, unless each operand is a
+commit operand. It reads the `config` of the candidate, and no ref file. It
+reads the `config` of a bucket repository through the bucket client. The keys of
+that candidate verify its commits. A failure of a selected candidate stops the
+pull, and the refs of the earlier candidates stay written.
 
 The pull from a selected local candidate is a local pull of the commits that the
 probe read, as `Repo::pull_local` below states, with the keys of the candidate

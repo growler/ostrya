@@ -81,8 +81,7 @@ Archive `.filez` layout (the framing is in "File content object header"):
 - The object checksum covers the uncompressed bytes, so the stored compressed
   bytes can differ between writers. For the small fixture payloads, the
   raw-DEFLATE bytes of the port (miniz_oxide) are the bytes of the tool's zlib
-  at each level 1-9. `conformance/cli-surface.md`, "P2", records the stored
-  lengths over a real tree.
+  at each level 1-9.
 - Golden SHA-256 vectors pin the bytes of the port's encoder
   (`crates/ostrya-core/src/deflate.rs`, `tests`). There is one vector per level
   1-9, over a payload of one and a half output chunks. The nine vectors differ,
@@ -118,9 +117,6 @@ Observed behavior: the tool ingests each object into an unnamed temp file
   object that `pull-local` links from another repository. The `syncfs(repo)` and
   the directory `fsync`s still run at publication.
 - `fsync=false`: the tool issues no `syncfs`, `fsync`, or `fdatasync`.
-
-`conformance/cli-behavior.md`, "The fsync vocabulary", gives the command
-switches of the two keys and the sync counts.
 
 The port makes the temp file of each object of a transaction in the staging
 directory. The temp file is an `O_TMPFILE` file, which the port links at its
@@ -159,20 +155,20 @@ step created a fanout directory.
 
 Every other `.commitmeta` write, and each `.tombstone-commit` write, creates a
 named temp file `.ostrya-tmp-<pid>-XXXXXX` in `tmp/` and moves it over the
-target in `objects/<xx>/` with one `renameat` (`conformance/cli-surface.md`,
-"Global conventions"). The write needs no `/proc`. When fsync is on, the port
-runs `fsync` on the temp file before the move, and on `objects/<xx>` after the
-move. When the write makes `objects/<xx>`, it also runs `fsync` on `objects/`.
-If `tmp/` is on a different filesystem from `objects/`, the move fails with
-`EXDEV` and the write fails. The write first moves the temp file. When the open
-of `objects/<xx>` for the move gives `ENOENT`, the write makes the directory,
-writes a new temp file, and moves it one more time. A write outside a
-transaction uses the `tmp/` that the repository handle keeps ("Repository lock
-and staging"). A write at the commit of a transaction uses the `tmp/` that the
-transaction opened at its start. A symlink at `tmp`, at `tmp/cache`, or at
-`objects/<xx>`, and an entry there that is not a directory, fail the write. The
-port stages the `.commitmeta` of a pull in the same way: a named temp file in
-the staging directory, moved to its staging name with one `renameat`.
+target in `objects/<xx>/` with one `renameat`. The write needs no `/proc`. When
+fsync is on, the port runs `fsync` on the temp file before the move, and on
+`objects/<xx>` after the move. When the write makes `objects/<xx>`, it also runs
+`fsync` on `objects/`. If `tmp/` is on a different filesystem from `objects/`,
+the move fails with `EXDEV` and the write fails. The write first moves the temp
+file. When the open of `objects/<xx>` for the move gives `ENOENT`, the write
+makes the directory, writes a new temp file, and moves it one more time. A write
+outside a transaction uses the `tmp/` that the repository handle keeps
+("Repository lock and staging"). A write at the commit of a transaction uses the
+`tmp/` that the transaction opened at its start. A symlink at `tmp`, at
+`tmp/cache`, or at `objects/<xx>`, and an entry there that is not a directory,
+fail the write. The port stages the `.commitmeta` of a pull in the same way: a
+named temp file in the staging directory, moved to its staging name with one
+`renameat`.
 
 The layout of the staging directory is transient and is not part of the on-disk
 format ("Repository lock and staging" gives its place).

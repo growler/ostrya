@@ -43,8 +43,6 @@ ends at offset 77.
 
 A prune writes the marker for every commit that it removes when the command line
 has `--delete-commit` or the config sets `[core] tombstone-commits`. A prune
-never removes a marker. `conformance/cli-behavior.md`, "CLI output formats",
-`prune`, states what the counts of a prune cover. `fsck --add-tombstones` writes
-the same bytes (`conformance/cli-behavior.md`, "CLI output formats", `fsck`).
-Observed behavior: `fsck` reports no error over a repository that holds markers,
-and `log` does not read them.
+never removes a marker. `fsck --add-tombstones` writes the same bytes. Observed
+behavior: `fsck` reports no error over a repository that holds markers, and
+`log` does not read them.

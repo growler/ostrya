@@ -533,7 +533,7 @@ Then the server builds the commit under the update lock:
   server. The server does not read `SOURCE_DATE_EPOCH`.
 
 - The metadata dict holds these entries, in this order, which is the order of
-  `commit` (`conformance/cli-behavior.md`, "CLI output formats", `commit`):
+  `commit`:
 
   1. each entry of the client, in order, with duplicate keys kept. The server
      drops each entry under `ostree.ref-binding` and

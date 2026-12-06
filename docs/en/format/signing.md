@@ -23,8 +23,7 @@ keys `ostrya.x509.chains` and `ostrya.x509.crls` of the same dict. "X.509
 chains" in "Port extensions" states the two keys.
 
 The port verifies at most 64 blobs under the key of one engine in one dict, and
-refuses a dict with more. `cli-surface.md`, "The signature limit of one engine",
-states the rule.
+refuses a dict with more.
 
 ## Signing sequence
 
@@ -44,8 +43,7 @@ The keys of the `a{sv}` dict keep the order in which the writer stored them.
 insertion order. A `commit` inserts in a fixed order, whatever the command line:
 the detached-metadata keys of the caller in command-line order, then
 `ostree.sign.<type>`, then `ostree.gpgsigs`. The stored order carries no
-meaning, because each reader looks up keys by name. The order the tool stores is
-in `conformance/cli-surface.md`, "P2", `commit`.
+meaning, because each reader looks up keys by name.
 
 The keys `ostrya.x509.chains` and `ostrya.x509.crls` go after the signature
 append that carries them. A writer of the port appends the signature, then the
@@ -212,8 +210,7 @@ and a length whose value ends at the last byte of the content. A seed that is
 not 32 bytes, an expanded key of another length, and a `both` form with bytes
 after its `SEQUENCE` are in no accepted form. This also applies to content that
 is one DER TLV of 32 bytes or of the length of the expanded key, for example the
-tag `[0]` with a seed of 30 bytes. `conformance/cli-surface.md`, "P2", `sign`,
-records the forms that the tool also takes.
+tag `[0]` with a seed of 30 bytes.
 
 An SLH-DSA secret key is a PKCS#8 key alone. Its `privateKey` `OCTET STRING`
 holds the raw key of RFC 9909, `SK.seed || SK.prf || PK.seed || PK.root`, `4n`
@@ -224,10 +221,9 @@ PK.root` in its `[1]` field. The port refuses a key of version 2 whose public
 key is not the `PK.seed || PK.root` of its `privateKey` field, by a compare of
 the key bytes. Then the port computes `PK.root` from `SK.seed`, `SK.prf`, and
 `PK.seed`, and refuses a key whose stored `PK.root` is not this root. The tool
-signs with such a key, and `conformance/cli-surface.md`, "P2", `sign`, records
-the difference. Content of another length, the three seeds alone, and the raw
-key in an inner `OCTET STRING` or with the tag `[0]` are in no accepted form.
-OpenSSL 3.6.5 refuses these forms too.
+signs with such a key. Content of another length, the three seeds alone, and the
+raw key in an inner `OCTET STRING` or with the tag `[0]` are in no accepted
+form. OpenSSL 3.6.5 refuses these forms too.
 
 The `privateKey` `OCTET STRING` of a SEC1 key holds the secret scalar as an
 unsigned big-endian integer. It can be shorter than the field size of the curve,
@@ -355,8 +351,7 @@ in these conditions:
   lines is in this group.
 
 A refused file of the key store fails the verify, also a file of the revoked
-set. `conformance/cli-surface.md`, "P2", `static-delta`, records the differences
-from the tool.
+set.
 
 A secret key file holds PEM `PRIVATE KEY` blocks, and each block holds one
 PKCS#8 `PrivateKeyInfo` DER of a P-256, a P-384, an Ed25519, an RSA, an ML-DSA,
@@ -508,8 +503,7 @@ decode to a keyring and a packet stream that the parser refuses are examples.
 
 Observed behavior: the `--gpg-sign` signature of each implementation verifies
 through `show --gpg-verify-remote` of the other, with the exported public
-keyring on the remote. All four pairings pass (conformance record
-`commit/gpg-sign-round-trip`).
+keyring on the remote. All four pairings pass.
 
 ## Dummy engine
 
@@ -521,7 +515,7 @@ signature type is only for ostree testing". With the variable unset,
 `static-delta apply-offline --sign-type=dummy` applies a delta at exit 0.
 `static-delta verify --sign-type=dummy` reports `Verification fails` at exit 1,
 with the reason `no signature for 'ostree.sign.dummy' in static-delta
-superblock` (`conformance/cli-surface.md`, "P2", `static-delta`).
+superblock`.
 
 A dummy signature is the raw bytes of the key identifier, and the secret key and
 the public key are the same byte string. Signing appends these bytes as one `ay`

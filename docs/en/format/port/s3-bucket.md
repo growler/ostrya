@@ -9,8 +9,6 @@ signs each request with AWS Signature Version 4.
 The keys have the layout of a static `archive` repository, which the `ostree`
 command reads over HTTP with no signature, at the URL of the bucket followed by
 `/PREFIX`. The `ostree` command reads no key under `extensions/`.
-`conformance/cli-behavior.md`, "A 403 for an optional file", records the reads
-of the `ostree` command with a bucket policy that gives no `s3:ListBucket`.
 
 ## The address
 

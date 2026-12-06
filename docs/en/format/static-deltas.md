@@ -27,8 +27,7 @@ The dictionary size that the xz block header of a part states sets the memory of
 the xz decoder. A part that the generator of the tool or of the port writes
 states a 32 MiB dictionary. The port decompresses each xz part with a decoder
 memory limit of 128 MiB, in `apply-offline`, in a pull, and in `show`. It
-refuses a part whose xz stream needs more (`conformance/cli-surface.md`, "P2",
-`static-delta`).
+refuses a part whose xz stream needs more.
 
 A `PART_PAYLOAD_FORMAT_V0` payload of `n` bytes ends with three framing offsets
 of `z` bytes each. `z` is the offset width of a GVariant container of `n` bytes
@@ -91,8 +90,7 @@ The port reads an inline part in `apply-offline`, in a pull, and in `show`. It
 checks the part against the size and the checksum of its meta-entry before it
 decompresses it. It refuses a value under a part key that is not a `(yay)`
 variant. An inline superblock is as large as its parts, and the port reads and
-writes a superblock of 128 MiB at most (`conformance/cli-surface.md`, "P2",
-`static-delta`).
+writes a superblock of 128 MiB at most.
 
 ## Object delivery
 
@@ -107,8 +105,7 @@ The `part-checksum` is the SHA-256 of the part file on disk, the `(y@ay)`
 framing bytes. A fallback object travels outside the parts as a plain loose
 object. A reader takes the fallback array as the superblock lists it, with no
 threshold. An offline application requires each fallback object to be present
-already. `conformance/cli-surface.md`, "P2", `static-delta`, records the limits
-of the tool's `apply-offline`.
+already.
 
 A delta carries its target commit alone, and no field of the superblock names an
 attachment. A pull of the port looks for one delta for each attachment of the
@@ -168,9 +165,9 @@ The generator of the tool leaves the target of a symlink and the file header out
 of `usize`. `usize` is the uncompressed payload of the part, summed over its
 objects. A metadata object adds its serialized length, and a regular file its
 content length. The generator of the port also counts the target length of each
-symlink (`conformance/cli-surface.md`, "P2", `static-delta generate`). `size` is
-the on-disk byte size of the part file, compression byte included. It is the
-length that the part checksum covers, and the field that bounds a part.
+symlink. `size` is the on-disk byte size of the part file, compression byte
+included. It is the length that the part checksum covers, and the field that
+bounds a part.
 
 For a part of splices alone, the `usize` of the tool is the size of the
 data-source blob less the symlink targets in it. For a rollsum or bspatch part
@@ -196,8 +193,7 @@ Metadata objects come before content objects. Observed behavior:
 `--max-chunk-size=2` over five 1,000,000-byte objects gives payloads of
 1,000,218 (the two metadata objects and one file), 2,000,000, and 2,000,000. A
 meta-entry names the contents of its part, so a delta applies with any part
-boundaries, and the boundaries change its size alone. The part boundaries of the
-port are in `conformance/cli-surface.md`, "P2", `static-delta generate`.
+boundaries, and the boundaries change its size alone.
 
 ## Diff-source pairing
 
@@ -210,8 +206,8 @@ shared chunk, and bsdiff only where chunking finds nothing.
 Observed behavior: a 40,000-byte object pairs after it grows to 40,800 or 56,000
 bytes. It does not pair after it grows to 59,600 or shrinks to 26,800. An
 8,192-byte object whose chunking matches 1,133 bytes uses rollsum. A 1,024-byte
-object with a small edit uses bsdiff. `conformance/cli-surface.md`, "P2",
-`static-delta generate`, records the pairing of the port.
+object with a small edit uses bsdiff. The port pairs by path alone and has no
+size-ratio rule.
 
 ## Opcodes
 
@@ -286,8 +282,7 @@ The port's generator writes the byte and swaps the same four fields under
 `DeltaEndianness::Big`. An application reads one of the four, the `size` of a
 meta-entry, as the ceiling a part is read under. `static-delta show` reads all
 four, and the port swaps each where the byte states `B`, and reads it as
-little-endian otherwise (`conformance/cli-surface.md`, "P2", `static-delta`). No
-other read depends on the byte, so a big-endian delta applies through the same
-path. An application reads the parts by name and checks the SHA-256 of each. The
-modes have a fixed big-endian form, and the embedded commit is normal-form
-little-endian.
+little-endian otherwise. No other read depends on the byte, so a big-endian
+delta applies through the same path. An application reads the parts by name and
+checks the SHA-256 of each. The modes have a fixed big-endian form, and the
+embedded commit is normal-form little-endian.

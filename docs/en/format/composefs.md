@@ -29,8 +29,6 @@ another digest. A `bare-split-xattrs` repository exports the same image (see
 
 The image file at the destination has mode 0644, whatever the process umask and
 whatever mode an earlier file at the destination held.
-`conformance/cli-surface.md`, "P2", `checkout`, records the temporary file that
-each side writes the image through.
 
 ## fs-verity digest
 
@@ -145,8 +143,7 @@ symlink target outside the block of its inode.
 
 No export writes an image for a tree with a longer target. Observed behavior:
 the tool writes the image at 4063 bytes and writes nothing at 4064 and 4095
-bytes. `conformance/cli-surface.md`, "P2", `checkout`, records how each side
-fails. `PATH_MAX` is 4096, so a checkout produces no tree that reaches the
+bytes. `PATH_MAX` is 4096, so a checkout produces no tree that reaches the
 bound. A tar import can produce one.
 
 ## Overlay whiteout table
@@ -185,11 +182,11 @@ The name offset of the first dirent divided by 12 gives the entry count.
 A child name is at most 255 bytes. The bound holds for a regular file, a
 directory, a symlink, and an entry in a subdirectory. Each composefs switch and
 `commit --generate-composefs-metadata` refuse a longer name and write no image,
-no commit, and no ref (`conformance/cli-surface.md`, "P2", `checkout`). At 255
-bytes the port image is byte-identical to the tool image. The object store holds
-a longer name: `fsck`, `ls`, and a plain `commit` take such a tree. A Linux
-filesystem stores no name of more than 255 bytes, so a checkout produces no tree
-that reaches the bound. A tar import can produce one, from a pax `path` record.
+no commit, and no ref. At 255 bytes the port image is byte-identical to the tool
+image. The object store holds a longer name: `fsck`, `ls`, and a plain `commit`
+take such a tree. A Linux filesystem stores no name of more than 255 bytes, so a
+checkout produces no tree that reaches the bound. A tar import can produce one,
+from a pax `path` record.
 
 `composefs-info ls` refuses an image that holds a name of 256 bytes or more with
 `File name too long`. `composefs-info ls` and `composefs-info dump` refuse an
@@ -237,9 +234,8 @@ name, prefix included: `system.posix_acl_access` spends 22 bytes of name. A
 regular file has the same budget as a directory. The `trusted.overlay.redirect`
 and `trusted.overlay.metacopy` attributes that the export adds to a backed inode
 are outside the budget. Past the budget, an export writes no image and a commit
-records no digest (`conformance/cli-surface.md`, "P2", `checkout`). At the
-budget, the tool and the port write the same image. Observed behavior: the tool
-holds to this budget in each of these cases:
+records no digest. At the budget, the tool and the port write the same image.
+Observed behavior: the tool holds to this budget in each of these cases:
 
 - one attribute with a name of 6, 8, 37, or 200 bytes;
 - 2, 3, 8, and 100 attributes;

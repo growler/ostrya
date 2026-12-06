@@ -3,9 +3,7 @@
 The writer stores each metadata object as normal-form GVariant. It converts each
 big-endian field at the value level, so the stored bytes have no whole-variant
 byte swap. The raw text reports (`summary --raw`, `show` without `-B`, `log
---raw`) byte-swap the whole loaded variant for display
-(`conformance/cli-behavior.md`, "CLI output formats", "The GVariant text form",
-"Byte order").
+--raw`) byte-swap the whole loaded variant for display.
 
 - Container framing (element offsets and framing bytes) is little-endian. Each
   scalar that the next item does not name is also little-endian. This is the

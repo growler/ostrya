@@ -8,11 +8,8 @@ only the port writes.
 
 The facts come from the public ostree documentation
 (https://ostreedev.github.io/ostree/) and from the objects and output of the
-`ostree` tool. No fact derives from the LGPL source (see CLAUDE.md, "Licensing
-and clean-room discipline"). The GVariant serialization is the format that GLib
-documents. `conformance/cli-behavior.md` records the CLI behavior of the tool.
-`conformance/cli-surface.md` records each difference between the tool and the
-port.
+`ostree` tool. No fact derives from the LGPL source (see "Relation to ostree").
+The GVariant serialization is the format that GLib documents.
 
 Three labels give the source of a statement:
 

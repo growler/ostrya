@@ -74,12 +74,11 @@ symlink: the checkout creates the link again, as in `bare-user`.
 Under `checkout --require-hardlinks --union-identical`, the port refuses a
 regular file of non-zero length before the comparison. So the comparison reaches
 only a zero-length regular file. Such a file is identical to its object only if
-its permission bits are 0400, the bits of the object inode
-(`conformance/cli-behavior.md`, "Checkout", "Overwrite policy"). A checkout
-writes a zero-length file with its logical mode. So `checkout -H
---union-identical` over an earlier `checkout -H` of the same commit exits 1 at
-the first zero-length file whose logical permission bits are not 0400. The error
-is `error: checkout: <name>: destination entry already exists`.
+its permission bits are 0400, the bits of the object inode. A checkout writes a
+zero-length file with its logical mode. So `checkout -H --union-identical` over
+an earlier `checkout -H` of the same commit exits 1 at the first zero-length
+file whose logical permission bits are not 0400. The error is `error: checkout:
+<name>: destination entry already exists`.
 
 A local pull into a repository of this mode can hardlink these objects:
 

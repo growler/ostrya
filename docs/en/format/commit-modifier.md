@@ -10,8 +10,8 @@ The tool's `--canonical-permissions` option (the port's `CANONICAL_PERMISSIONS`)
 sets the owner to 0:0 and reduces each permission set to a canonical form. Over
 a filesystem walk, the option records no xattrs. Observed behavior: the tool
 records these results. Not observed: the xattrs that the tool records under the
-option over a `tar=` source. `conformance/cli-surface.md`, "P2", `commit`,
-states the port rule over a `tar=` source.
+option over a `tar=` source. Over a `tar=` source, the port keeps the xattrs
+that the archive carries under the option.
 
 - uid and gid become 0. The tool refuses a non-zero `--owner-uid`/`--owner-gid`
   together with `--canonical-permissions`, so canonical ingest always owns the
@@ -27,9 +27,9 @@ states the port rule over a `tar=` source.
   at `S_IFLNK | 0o777` and records that. If a `--statoverride` entry for the
   symlink ran first, the symlink keeps the mode that the entry set. This
   includes the bits that the reduction removes from a regular file: `=448 /link`
-  gives `l00700` and `2048 /link` gives `l04777`. `conformance/cli-behavior.md`,
-  "CLI output formats", `commit`, "The mode modifiers", gives the order of the
-  mode modifiers.
+  gives `l00700` and `2048 /link` gives `l04777`. The three mode modifiers run
+  in this order: `--mode-ro-executables`, then `--statoverride`, then the
+  reduction.
 - The reduction records the file type that the walk found. `--statoverride` is
   the one modifier that can set file-type bits. When an entry changes the file
   type of a mode, the reduction puts back the type that the walk found. Over a
@@ -58,8 +58,6 @@ The tool's `--consume` option (the port's `CONSUME`) deletes the source content
 after the commit ingests it. Observed behavior: under `--consume base/src`, the
 commit deletes each file when it ingests it. It deletes each directory when its
 entries are deleted, bottom up. The parent of the walk root stays.
-`conformance/cli-behavior.md`, "The tree sources", gives the walk-root rule, the
-entries that a walk filter skips, and the failures.
 
 The tool can adopt a source inode by a rename into the object store. It does so
 when the inode already has the on-disk form of the target mode and the source is
@@ -109,8 +107,7 @@ again from the stored payload. Under `-I` the commit takes the object as it is
 and skips the filter and the modifiers for that entry. A `--statoverride` or
 `--skip-list` entry for a resolved path stays unmatched, and `--owner-uid`
 reaches only the entries that resolve nothing. A resolved regular file writes no
-content object under `-I`, so `-I` also masks a failure of the content write
-(`conformance/cli-surface.md`, "P2", `commit`).
+content object under `-I`, so `-I` also masks a failure of the content write.
 
 Neither option changes the commit checksum in twelve of the fourteen checkout
 variants of `archive`, `bare-user`, and `bare`. The two others are a `bare-user`

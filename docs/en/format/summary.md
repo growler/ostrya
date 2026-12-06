@@ -28,7 +28,6 @@ the refs of `ID` are the refs of `refs/heads/`. No writer of the port writes
 `refs/mirrors/ID/`, and the summary writer of the port does not read that
 directory. Its field 0 holds the refs of `refs/heads/` alone, so it differs from
 the field 0 of the tool when `refs/mirrors/ID/` holds a ref.
-`docs/conformance/cli-surface.md` records the divergence.
 
 `Repo::resolve_ref_tip` reads the collection ref `@ID:NAME` of the collection
 `ID` at `refs/heads/NAME`, and does not read `refs/mirrors/ID/`. For each other
@@ -65,10 +64,9 @@ order, and a key is absent when its condition is false:
   only when the repository has static deltas. A summary of the port that does
   not hold each ref lists fewer deltas ("Summaries of auth items"). Outside the
   `archive` mode, the summary of an auth item has no such key ("The refs and the
-  deltas of a summary"). The port writes the entries in name order
-  (`conformance/cli-surface.md`, "P2", `summary`, records the order of the
-  tool). Observed behavior: the tool writes the key between `tombstone-commits`
-  and `indexed-deltas`. Not observed: the order of the key relative to
+  deltas of a summary"). The port writes the entries in name order. Observed
+  behavior: the tool writes the key between `tombstone-commits` and
+  `indexed-deltas`. Not observed: the order of the key relative to
   `ostree.summary.collection-map` in the tool.
 - `ostree.summary.collection-map` -> `a{sa(s(taya{sv}))}`, present only when the
   repository holds mirror refs (`refs/mirrors/<collection>/<ref>`) of a
@@ -103,8 +101,7 @@ names no delta.
 
 A repeated caller key is stored once, with its last value. The value is the
 GVariant text form. The port appends the caller keys in the order of their first
-occurrence (`conformance/cli-surface.md`, "P2", `summary`, records the order of
-the tool).
+occurrence.
 
 For a repository with a collection id, see "The `ostree-metadata` anchor
 commit".
@@ -135,8 +132,7 @@ The anchor ref is in field 0 by name, as any other local ref. `ostrya summary -u
 ("Removable media").
 
 The port adds no caller key to the anchor. In a repository with a collection id
-it refuses any caller key before the anchor advances and before any write
-(`conformance/cli-surface.md`, "P2", `summary`).
+it refuses any caller key before the anchor advances and before any write.
 
 ## Summary signature -- `a{sv}`
 
@@ -157,6 +153,5 @@ with one ed25519 key over one `summary` write the same bytes.
 The port makes every signature of a summary before it writes the summary. Then
 it removes the old signature file, writes the summary, and writes the new
 signature file. A signer that fails thus leaves that summary and its signature
-file as they were. A signing with no regeneration (`conformance/cli-surface.md`,
-"P2", `summary`) makes every signature of each summary of the port, and then
-replaces each signature file.
+file as they were. A signing with no regeneration makes every signature of each
+summary of the port, and then replaces each signature file.

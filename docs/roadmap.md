@@ -2,15 +2,13 @@
 
 This document lists the work that is not done: planned features, gaps in the
 commands and the library, open decisions, and gaps in the tests. Each done
-feature is documented in `en/format/index.md`, in the conformance documents, and
-in the rustdoc of its crate. The design decisions are in `decisions.md`.
+feature is documented in `en/format/index.md` and in the rustdoc of its crate.
 
 ## Planned features
 
-### P3 commands
+### Commands of the ostree command that the port does not carry
 
 The `ostrya` command does not carry these commands of the `ostree` command.
-`conformance/cli-surface.md`, "P3", states the surface of each.
 
 - `reset`.
 - `checksum`, with `--ignore-xattrs`.
@@ -19,11 +17,12 @@ The `ostrya` command does not carry these commands of the `ostree` command.
   removes a signature, so the alias needs a delete mode of its own.
 
 The cookie commands of `remote` (`add-cookie`, `delete-cookie` and
-`list-cookies`) are out of scope. `conformance/cli-surface.md`, "P3", states the
-reason.
+`list-cookies`) are out of scope. The fetcher refuses a `Cookie` header over
+cleartext `http`, and no option of `pull` lifts the refusal for an HTTP remote,
+so cookie-jar support needs a design of its own.
 
 Verification: the basic form of each command agrees with the `ostree` command
-for a case that the matrix does not cover.
+for a case that no conformance test covers.
 
 ### Sysroot and deployments (optional)
 
@@ -52,8 +51,7 @@ bootloaders. It is out of scope unless the maintainer asks for it.
   `ostree` command checks the commit out into a directory of the current
   directory, which it names after the COMMIT argument. This needs a black-box
   observation first: the name can be the given revision string or the resolved
-  checksum, and a ref name with `/` needs a rule. `conformance/cli-surface.md`,
-  "Global conventions", records the difference.
+  checksum, and a ref name with `/` needs a rule.
 - `cat`, `log`, `ls`, `checkout` and `export` print `object not found: Commit
   <checksum>` for an absent commit. `show` and `fsck` print the text of the
   `ostree` command.
@@ -68,18 +66,16 @@ bootloaders. It is out of scope unless the maintainer asks for it.
   reads the global trusted directory there, and the port reads `gpgkeys.gpg` and
   `--gpg-homedir` alone. The port reads each file of `--gpg-homedir` whose
   extension is `gpg`, binary or armored, and the read of the `ostree` command is
-  not compared. `conformance/cli-surface.md`, "P1", `show`, records both.
+  not compared.
 - `ostrya pull --trust=NAME`, also with `--collection`. The library field
   `PullOptions::trust_group` applies to each pull, and the command takes
-  `--trust` on `pull-local` alone (`decisions.md`, "The trust group of one
-  pull").
+  `--trust` on `pull-local` alone.
 - A pipe with no reader on standard output. The reading options of `summary` and
   `remote summary`, and the metadata key options of `show`, drop the rest of the
   output and exit 0, as the `ostree` command does. `ls`, `refs`, `log`,
   `rev-parse`, and `show` with no metadata key option end with a panic at exit
   101, and the `ostree` command exits 0 for them. `cat` and `export` exit 1 in
-  the `ostree` command and in the port. `conformance/cli-surface.md`, "Global
-  conventions", records the observations.
+  the `ostree` command and in the port.
 
 ## Gaps in the library
 
@@ -111,10 +107,7 @@ bootloaders. It is out of scope unless the maintainer asks for it.
   objects. The `Slots` driver of the pull has the necessary shape.
 - The detached metadata in an offline apply. `Repo::apply_static_delta_offline`
   and `Repo::apply_static_delta` write no `.commitmeta`. The `ostree` command
-  writes the `.commitmeta` of the target from the copy in the superblock
-  (`conformance/cli-behavior.md`, "CLI output formats", `static-delta`,
-  "`apply-offline`"). `conformance/cli-surface.md`, "P2", `static-delta`,
-  records the difference.
+  writes the `.commitmeta` of the target from the copy in the superblock.
 - The partial marker of an attachment in an offline apply.
   `Repo::apply_static_delta_offline` and `Repo::apply_static_delta` refuse a
   target whose attachment has a `.commitpartial` marker, and do not remove the
@@ -158,9 +151,8 @@ bootloaders. It is out of scope unless the maintainer asks for it.
     reads the first entry of the id.
   - A ref name that fails the ref-name rule. The import leaves out the name.
 - A limit on the write paths of signatures. Each verification refuses more than
-  64 blobs under the key of one engine (`conformance/cli-surface.md`, "The
-  signature limit of one engine"). The write paths still append a 65th blob of
-  one engine: `Repo::sign_commit`, `Transaction::sign_commit`,
+  64 blobs under the key of one engine. The write paths still append a 65th blob
+  of one engine: `Repo::sign_commit`, `Transaction::sign_commit`,
   `Repo::sign_summary`, `Repo::sign_summary_all`, `Repo::sign_static_delta`,
   `DeltaOptions::signers`, and the signatures of the server keys of the receive
   endpoint. Each verification of the dict then refuses it.
@@ -247,18 +239,16 @@ until each one is made.
   `crates/ostrya/src/checkout.rs`.
 - An xattr with a zero-length value at ingest. The port records it and the
   `ostree` command drops it, so the object checksums differ for a tree that has
-  one. `conformance/m0-content.matrix`, row C4, states this, and no cell states
-  the corpus in the affected modes.
+  one. No conformance test checks such a tree in the modes `archive`, `bare`,
+  `bare-user-shared`, and `bare-user-private`.
 - `.` and `..` in a subpath. `checkout` and `export` write the whole tree for
   `--subpath=..` and `--subpath=.`, and the port drops `.` at any position. The
   `ostree` command exits 1. The decision is whether `/` alone names the root.
-  `conformance/cli-surface.md` records both differences.
 - `summary -m` in a repository with a collection id. The port refuses caller
   keys there. The alternative carries the keys into the `ostree-metadata` anchor
-  commit in the order of the port, and records the anchor checksum as a
-  difference.
-- Four differences in the bytes of the repository, which
-  `conformance/cli-surface.md`, "P2", records as open:
+  commit in the order of the port, and the anchor checksum then differs from the
+  checksum that the `ostree` command writes.
+- Four open differences in the bytes of the repository:
   - `sign` with a repeated `--keys-file`;
   - `static-delta generate` with a repeated `--keys-file`;
   - the `usize` of the meta-entry of a delta part;
@@ -272,8 +262,9 @@ until each one is made.
 - No advisory scan runs over the dependency graph. The scan needs a scanner that
   reads the RustSec database over `Cargo.lock`, at a pinned version, with
   RUSTSEC-2023-0071 on a reviewed ignore list. Then an unexplained advisory
-  fails the build. `CLAUDE.md`, "Advisory exceptions", states the two known
-  advisories.
+  fails the build. RUSTSEC-2023-0071 against `rsa` 0.9.10 has a written
+  exception, and RUSTSEC-2024-0447 against `pgp` is patched in the version that
+  the tree takes.
 - No environment variable turns a skip for an absent fixture into a failure, as
   `OSTRYA_REQUIRE_GNUPG` does for GnuPG.
 - No test compares `ostrya-composefs` with the `composefs-rs` writer. The golden

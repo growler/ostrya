@@ -84,9 +84,8 @@ names start with `ex-ostrya `, and ignores them.
   `remote list -u` exit 0. `config get` prints a value as written, for example
   the list `app.roots;app.other;`. `config set` keeps each group and its keys in
   order. `remote list` shows no such group as a remote.
-- Dotted `config get` splits `GROUP.KEY` at the first `.`
-  (`conformance/cli-behavior.md`, "`config get`"). So `config --group=GROUP get
-  KEY` reads a key of a group whose pattern holds a `.`.
+- Dotted `config get` splits `GROUP.KEY` at the first `.`. So `config
+  --group=GROUP get KEY` reads a key of a group whose pattern holds a `.`.
 
 Observed behavior: the tool keeps the push and pull keys of a remote, and
 ignores them. The keys form three sets:
@@ -113,13 +112,7 @@ In each observation, the remote also has an HTTP `url`:
 Observed behavior: the tool keeps the remote key `trust` and ignores it. A
 `pull` from a `file://` URL and a `pull-local --remote=NAME` import an unsigned
 commit with `trust=grp`, with and without the group `[ex-ostrya trust "grp"]`,
-and with `trust=` (`conformance/cli-behavior.md`, "Signature verification during
-a pull").
-
-`conformance/cli-surface.md`, "P2", `pull`, records how the tool and the port
-treat a remote with `pull-url` and no `url`, and an ssh address in `url`.
-`conformance/cli-behavior.md`, "`remote`", states how `remote list -u` stops at
-a remote with no `url`.
+and with `trust=`.
 
 ## Paths in keys
 
@@ -153,6 +146,4 @@ read and does not block it. A directory entry of `gpgkeypath` is the exception
 rules and the refusals.
 
 The `ostree` tool resolves a relative path of the keys of a remote against its
-working directory, and accepts a `..` component (`conformance/cli-behavior.md`,
-"Paths of the remote keys"). `conformance/cli-surface.md` records the
-divergence.
+working directory, and accepts a `..` component.

@@ -24,8 +24,7 @@ Mode strings: `bare`, `bare-user`, `bare-user-only`, `archive-z2` (alias
   mounts its deployments with composefs ("bare-user-private mode").
 
 "Write path: loose-object inode modes and durability" states the inode mode and
-the owner in each mode. `conformance/cli-behavior.md`, "Checkout", "Hardlink and
-copy", states when a checkout hardlinks an object.
+the owner in each mode.
 
 Metadata objects are always stored uncompressed. The `z` suffix applies only to
 a `File` content object in archive mode (`.filez`). The auxiliary objects

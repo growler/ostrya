@@ -6,8 +6,7 @@ separate `ostree-ext` (Rust) construct and is out of scope here.
 
 Tar is a transport interface. Its contract is interoperability and round-trip
 stability: GNU tar and the `ostree` tool read what the port writes, and the port
-reads what they write. The bytes of the stream are outside the contract
-(`conformance/cli-surface.md`, "P2", `export`).
+reads what they write. The bytes of the stream are outside the contract.
 
 Observed behavior: the stream of `ostree export` has these properties.
 
@@ -39,9 +38,6 @@ Observed behavior: the stream of `ostree export` has these properties.
   first member that the walk reaches for a content object is the one written in
   full.
 
-`conformance/cli-behavior.md`, "The tar export options", states the four options
-that shape this stream.
-
 `Repo::export_tar` writes POSIX ustar and pax through the `smol-tar` writer. It
 uses the member naming of `ostree export` (`./` root, bare relative names, a
 trailing slash on a directory), numeric ownership, and the commit timestamp as
@@ -58,9 +54,7 @@ name, and the import adds it again. The `ostree` tool imports a port export into
 a byte-identical tree (the same dirtree and dirmeta objects).
 
 `TarExportOptions` carries `subpath`, `prefix`, and `skip_xattrs`. `skip_xattrs`
-drops every xattr record. The CLI adds `-o`. `conformance/cli-surface.md`, "P2",
-`export`, records where the stream and the option values of the port part from
-the tool.
+drops every xattr record. The CLI adds `-o`.
 
 `ostree commit --tree=tar=FILE` commits an arbitrary filesystem tar into the
 repository. It resolves the hardlinks at the end of the import, and it can apply
@@ -78,8 +72,7 @@ An earlier member of the same archive or an earlier source in the list can
 create this directory. A member whose parent directory is absent is refused with
 `error: No such file or directory: <name>`. The name is the own name of the
 first absent ancestor. The tree root is not one of these ancestors. An archive
-with no root member supplies no root metadata. `conformance/cli-behavior.md`,
-"The tree sources", states when the commit then refuses.
+with no root member supplies no root metadata.
 
 Each member records the numeric ownership of its header. It also records the low
 12 bits of its octal mode field, `mode & 0o7777`, under the file type that the
@@ -115,11 +108,10 @@ Observed behavior: the tool reads the member headers by these rules.
 - Two `SCHILY.xattr.<name>` records of one member with the same name give two
   xattrs of that name in the file header. Both values are kept.
 
-`conformance/cli-surface.md`, "P2", `commit`, records where the port parts from
-the rule of the pax global header and from the last two rules. The port gives
-the `uid`, `gid`, and `SCHILY.xattr.<name>` records of a global header to each
-member that follows it. It refuses a user name or a group name that is not valid
-UTF-8. It keeps the last value of two xattr records with the same name.
+The port gives the `uid`, `gid`, and `SCHILY.xattr.<name>` records of a global
+header to each member that follows it. It refuses a user name or a group name
+that is not valid UTF-8. It keeps the last value of two xattr records with the
+same name.
 
 `Repo::import_tar_into` follows each other rule of this section. It reads into a
 tree that an earlier source filled. So one archive composes with a filesystem

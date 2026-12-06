@@ -15,4 +15,4 @@ When a commit modifier carries a label callback, the commit removes an existing
 `security.selinux` xattr and applies the label that the callback returns. The
 checksum thus counts the label once. With no label callback, the commit records
 a `security.selinux` xattr read from disk as it is. The port has no SELinux
-policy backend (`conformance/cli-surface.md`, "P2", `commit`).
+policy backend.

@@ -9327,7 +9327,8 @@ output of the tool. This file records each difference in output at its command.
 
 ## Open work
 
-`../roadmap.md`, "P3 commands", lists the commands of "P3" that the port does
-not carry. An option that the port does not carry by decision is not in a
-`Missing:` list. The text of its command states it as a difference, as it states
-`remote add-cookie` and `remote refs --cache-dir`.
+`../roadmap.md`, "Commands of the ostree command that the port does not carry",
+lists the commands of "P3" that the port does not carry. An option that the port
+does not carry by decision is not in a `Missing:` list. The text of its command
+states it as a difference, as it states `remote add-cookie` and `remote refs
+--cache-dir`.

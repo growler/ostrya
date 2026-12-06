@@ -141,8 +141,7 @@ they reach:
 The prune of a bucket repository reads field 2 alone ("The prune of a bucket
 repository").
 
-The `ostree` command keeps no commit for an entry of field 2
-(`conformance/cli-behavior.md`, "Related commits in a prune").
+The `ostree` command keeps no commit for an entry of field 2.
 
 ## Attachments in a pull from a remote
 
@@ -230,8 +229,7 @@ error of the first object that the remote does not hold. A failure of the pull
 writes no object and no ref, and leaves no `.commitpartial` marker that the pull
 wrote.
 
-The pull of the `ostree` command fetches no attachment
-(`conformance/cli-behavior.md`, "Related commits in a pull").
+The pull of the `ostree` command fetches no attachment.
 
 ## Attachments in a local pull
 
@@ -321,8 +319,7 @@ error that names the commit that first names the attachment, and writes no
 object, no ref, and no marker. The walk gives the same error if the commit
 object of such an attachment is absent when the walk reads its field 2.
 
-The `pull-local` command of `ostree` imports no attachment
-(`conformance/cli-behavior.md`, "Related commits in a pull").
+The `pull-local` command of `ostree` imports no attachment.
 
 ## Static deltas of attachments
 

@@ -113,18 +113,16 @@ carries the key keeps it. Examples are a commit from a pull and the server
 commit of a push with the entries of the client.
 
 A checkout never hardlinks a regular file of this mode, because the inode does
-not carry the logical mode (`conformance/cli-behavior.md`, "Checkout", "Hardlink
-and copy").
+not carry the logical mode.
 
 Under `checkout --require-hardlinks --union-identical`, the port refuses a
 regular file of non-zero length before the comparison. So the comparison reaches
 only a zero-length regular file. Such a file is identical to its object only if
-its permission bits are 0644, the bits of the object inode
-(`conformance/cli-behavior.md`, "Checkout", "Overwrite policy"). A checkout
-writes a zero-length file with its logical mode. So `checkout -H
---union-identical` over an earlier `checkout -H` of the same commit exits 1 at
-the first zero-length file whose logical permission bits are not 0644. The error
-is `error: checkout: <name>: destination entry already exists`.
+its permission bits are 0644, the bits of the object inode. A checkout writes a
+zero-length file with its logical mode. So `checkout -H --union-identical` over
+an earlier `checkout -H` of the same commit exits 1 at the first zero-length
+file whose logical permission bits are not 0644. The error is `error: checkout:
+<name>: destination entry already exists`.
 
 `fsck` and prune act as in `bare-user`. `fsck` checks `SHA256(header-from-xattr
 ‖ payload) == object name`. The mode has no auxiliary objects and no extra

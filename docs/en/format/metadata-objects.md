@@ -23,10 +23,9 @@
 The metadata dict is an array of key-value tuples. It holds the entries in the
 order that its writer produced, and this order is part of the commit checksum.
 The port serializes the dict in insertion order. A caller that reproduces a tool
-commit gives the keys in the order of the tool (`conformance/cli-behavior.md`,
-"CLI output formats", `commit`, "The commit metadata"). A reader finds a key by
-name, in any slot. A name can occur twice, and a lookup by that name finds the
-first entry.
+commit gives the keys in the order of the tool. A reader finds a key by name, in
+any slot. A name can occur twice, and a lookup by that name finds the first
+entry.
 
 These metadata keys are well known:
 
@@ -49,8 +48,7 @@ writes the `[core] collection-id` of the repository in
 `ostree.linux` and `ostree.bootable` mark a commit that holds a kernel.
 `ostree.linux` holds the name of the directory under `/usr/lib/modules` that
 holds the kernel, and `ostree.bootable` holds true. `commit --bootable` writes
-the two together (`conformance/cli-behavior.md`, "CLI output formats",
-`commit`).
+the two together.
 
 ### The `ostree.sizes` key
 
@@ -73,9 +71,7 @@ commit reaches. These are the content objects, the dirtree objects, and the
 dirmeta objects. The trailing byte of each entry holds the type of its object
 (`File`=1, `DirTree`=2, `DirMeta`=3). The commit object has no entry, because it
 does not exist when the key is computed. The writer appends the key after every
-other entry of the dict. `conformance/cli-behavior.md`, "CLI output formats",
-`commit`, states which objects the key holds over a source list, and the order
-of the keys in the dict.
+other entry of the dict.
 
 Each entry holds two sizes:
 
@@ -126,8 +122,8 @@ changes the commit checksum. A commit thus has one checksum in all modes only
 when the archive side has size generation off.
 
 The compressed size records the output of the writer's DEFLATE encoder. Two
-writers agree on the key only where their compressed payloads have equal lengths
-(`conformance/cli-surface.md`, "P2", `commit`).
+writers agree on the key only where their compressed payloads have equal
+lengths.
 
 ## Dirtree -- `(a(say)a(sayay))`
 
@@ -146,9 +142,6 @@ these dirtrees:
   UTF-8. This is the path-traversal defense.
 - A name in both lists. The write path and the owned parse refuse it. The
   borrowed read iterators read each list alone.
-
-`conformance/cli-surface.md`, "P1", records how the tool reads a name in both
-lists.
 
 ## Dirmeta -- `(uuua(ayay))`
 

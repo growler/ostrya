@@ -244,6 +244,10 @@ again after the change:
 OSTRYA_BLESS_MAN=1 cargo test -p ostrya-cli --bin ostrya man_pages
 ```
 
+The test writes each page in two forms: the roff page in
+`crates/ostrya-cli/man/` and the Markdown page of the site in
+`docs/en/man/`.
+
 ## Requirement: repository file access goes through `repo_fs`
 
 The module `repo_fs` of `ostrya` is `crates/ostrya/src/repo_fs.rs` and the
@@ -1543,8 +1547,9 @@ until the maintainer asks for that step in words.
    OSTRYA_BLESS_MAN=1 cargo test -p ostrya-cli --bin ostrya man_pages
    ```
 
-   Read the diff of `crates/ostrya-cli/man/`. Each change must come from a
-   change to the help text or to a file in `crates/ostrya-cli/man/extra/`.
+   Read the diff of `crates/ostrya-cli/man/` and of `docs/en/man/`. Each
+   change must come from a change to the help text or to a file in
+   `crates/ostrya-cli/man/extra/`.
 4. Add an entry for the new version at the top of
    `crates/ostrya-cli/debian/changelog` and of
    `crates/ostrya-mountd/debian/changelog`. Each Debian package takes its

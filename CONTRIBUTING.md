@@ -786,7 +786,10 @@ against GnuPG, so CI sets `OSTRYA_REQUIRE_GNUPG`.
 
 The man pages of the `ostrya` command are in `crates/ostrya-cli/man/`. A unit
 test of `ostrya-cli` generates the pages from the `clap` definition. The test
-fails if a checked-in page is different.
+writes each page in two forms: the roff page in `crates/ostrya-cli/man/` and
+the Markdown page of the documentation site in `docs/en/man/`. It also writes
+`docs/en/man/index.md`, the list of the pages. The test fails if a checked-in
+file is different. Do not edit a file in `docs/en/man/`.
 
 After a change to the help text, write the pages again:
 
@@ -798,7 +801,8 @@ The hand-written sections, for example ENVIRONMENT and EXAMPLES, are in
 `crates/ostrya-cli/man/extra/<page>.roff`.
 
 The man pages `ostrya-mountd(8)` and `mount.ostrya(8)` are in
-`crates/ostrya-mountd/man/`, and their hand-written sections are in
+`crates/ostrya-mountd/man/`, and their Markdown pages are in `docs/en/man/`.
+Their hand-written sections are in
 `crates/ostrya-mountd/man/extra/ostrya-mountd.8.roff` and
 `crates/ostrya-mountd/man/extra/mount.ostrya.8.roff`. Write them again with:
 

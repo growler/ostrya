@@ -11,6 +11,9 @@ the `ostree` command writes.
 
 This site describes Ostrya version 0.20.0.
 
+The user guide is for the operator. It describes the repository, the relation to
+ostree, the install, and a first procedure. See [User guide](user-guide.md).
+
 The manual pages are for the operator. They give each option of each command,
 each key of the configuration file, and the layout of a repository. See [Manual
 pages](man/index.md).
@@ -30,6 +33,7 @@ The source code is in the repository <https://github.com/growler/ostrya>. The
 crate `ostrya` is on crates.io: <https://crates.io/crates/ostrya>.
 
 :::include
+## [User guide](user-guide.md)
 ## [Manual pages](man/index.md)
 ## [Library guide](library/index.md)
 ## [Format reference](format/index.md)

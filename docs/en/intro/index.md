@@ -1,0 +1,153 @@
+# Overview {#intro}
+
+This part is for the operator who starts to use Ostrya. It describes the parts
+of a repository, the groups of commands of `ostrya`, the library, and the
+functions that Ostrya adds to ostree.
+
+## The repository {#intro-repository}
+
+A repository is a directory. It holds objects, refs, and the file `config`.
+`ostrya init` makes a repository.
+
+An object is a file below `objects/`. The name of an object is a SHA-256
+checksum, and the suffix of the name gives the object type. The checksum of a
+file object covers the owner, the mode, the extended attributes, and the content
+of the file. The checksum of a dirtree, a dirmeta, or a commit object covers its
+serialized bytes. Two files with the same content and the same metadata thus
+give one object. See [Objects](../man/ostrya-repo.5.md#ostrya-repo-5-objects) in
+`ostrya-repo(5)` and the chapters [Object types](../format/object-types.md) and
+[Checksum computation](../format/checksums.md).
+
+A commit object records one tree of files. It holds the checksums of the root
+dirtree and dirmeta objects and the checksum of the parent commit. It also holds
+the subject, the body, the time, and a metadata dictionary. A dirtree object
+lists the files and the subdirectories of one directory. A dirmeta object holds
+the owner, the mode, and the extended attributes of a directory. The checksum of
+a commit thus covers the content and the metadata of each file in its tree. See
+the chapter [Metadata object formats](../format/metadata-objects.md).
+
+A ref is a name that points to a commit, for example `exampleos/stable`. A ref
+is a file below `refs/` that holds the checksum of the commit. The local refs
+are in `refs/heads/`, the refs that a pull wrote are in `refs/remotes/`, and the
+collection refs are in `refs/mirrors/`. See
+[Layout](../man/ostrya-repo.5.md#ostrya-repo-5-layout) in `ostrya-repo(5)`.
+
+The mode of a repository sets how a file object is stored. The mode `archive`
+stores each file object compressed, and an HTTP server can serve the repository
+as static files. The modes `bare`, `bare-user`, and `bare-user-only` store each
+file object uncompressed, and a checkout can make a hard link to it. Ostrya
+reads the mode `bare-split-xattrs` and does not write it. Ostrya adds the modes
+`bare-user-shared` and `bare-user-private`. See
+[Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in `ostrya-repo(5)` and the
+chapter [Repository modes and on-disk storage](../format/modes.md).
+
+## The ostrya command {#intro-command}
+
+The `ostrya` command has a subcommand for each operation. Each subcommand has a
+manual page. The subcommands are in these groups:
+
+- Make and read commits: [init](../man/ostrya-init.1.md),
+  [config](../man/ostrya-config.1.md), [commit](../man/ostrya-commit.1.md),
+  [checkout](../man/ostrya-checkout.1.md), [export](../man/ostrya-export.1.md),
+  [log](../man/ostrya-log.1.md), [ls](../man/ostrya-ls.1.md),
+  [cat](../man/ostrya-cat.1.md), [show](../man/ostrya-show.1.md),
+  [diff](../man/ostrya-diff.1.md), and
+  [rev-parse](../man/ostrya-rev-parse.1.md).
+- Refs: [refs](../man/ostrya-refs.1.md).
+- Remotes and transfer: [remote](../man/ostrya-remote.1.md),
+  [pull](../man/ostrya-pull.1.md), [pull-local](../man/ostrya-pull-local.1.md),
+  [push](../man/ostrya-push.1.md), [push-tree](../man/ostrya-push-tree.1.md),
+  [send](../man/ostrya-send.1.md), [receive](../man/ostrya-receive.1.md),
+  [serve](../man/ostrya-serve.1.md), and [media](../man/ostrya-media.1.md).
+- Signatures: [sign](../man/ostrya-sign.1.md).
+- Maintenance: [summary](../man/ostrya-summary.1.md),
+  [static-delta](../man/ostrya-static-delta.1.md),
+  [prune](../man/ostrya-prune.1.md), and [fsck](../man/ostrya-fsck.1.md).
+- composefs: [composefs-image](../man/ostrya-composefs-image.1.md). The mount
+  helper [mount.ostrya(8)](../man/mount.ostrya.8.md) and the mount daemon
+  [ostrya-mountd(8)](../man/ostrya-mountd.8.md) mount a commit.
+
+## The library {#intro-library}
+
+The library is the crate `ostrya`. It reads and writes repositories from Rust
+code, through an async API. It uses other published crates of Ostrya, for
+example the GVariant codec, the signing engines, and the HTTP client. Ostrya
+publishes eleven crates in all. See the [Library guide](../library/index.md) and
+[The crates](../library/crates.md).
+
+## Port extensions {#intro-extensions}
+
+Ostrya adds these functions, which the `ostree` command does not have:
+
+- Concurrent transactions: many transactions write to one repository at the same
+  time, in one process. See the crate
+  [ostrya](../../../crates/ostrya/README.md).
+- Push: `ostrya push` sends commits to a remote over ssh or HTTP, and `ostrya
+  receive` is the server side over ssh. See
+  [ostrya-push(1)](../man/ostrya-push.1.md) and
+  [ostrya-receive(1)](../man/ostrya-receive.1.md).
+- A commit on the server: `ostrya push --onto` and `ostrya push-tree` send a
+  tree, and the server makes the commit. See
+  [ostrya-push-tree(1)](../man/ostrya-push-tree.1.md).
+- Pull over ssh: `ostrya pull` reads from an ssh address, and `ostrya send` is
+  the server side. See [ostrya-send(1)](../man/ostrya-send.1.md).
+- One-way stream: `ostrya send --one-way` writes commits as one stream, and
+  `ostrya receive --one-way` reads it with no reply. See
+  [`--one-way`](../man/ostrya-send.1.md#ostrya-send-1-opt-one-way).
+- Bucket repositories: a repository in an S3 bucket, with no server program. See
+  [Bucket
+  repositories](../man/ostrya-repo.5.md#ostrya-repo-5-bucket-repositories) in
+  `ostrya-repo(5)`.
+- HTTP server: `ostrya serve` serves a repository for pull and receives pushes.
+  See [ostrya-serve(1)](../man/ostrya-serve.1.md).
+- Client access: client groups in the `config` file give each client its access
+  to each ref. See [Client and server
+  groups](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups) in
+  `ostrya-config(1)`.
+- Related commits: a commit names its attachments and supplements, and each
+  transfer of the commit carries its attachments. See the chapter [Related
+  commits](../format/port/related-commits.md).
+- The modes `bare-user-shared` and `bare-user-private`: a repository that one
+  group shares, and the host repository of a host that mounts with composefs.
+  See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in `ostrya-repo(5)`.
+- The composefs image commit: a second commit holds the composefs image of a
+  commit. See [ostrya-composefs-image(1)](../man/ostrya-composefs-image.1.md)
+  and the chapter [The composefs image
+  commit](../format/port/composefs-image-commit.md).
+- composefs mounts: `mount.ostrya` and the daemon `ostrya-mountd` mount a commit
+  as a read-only tree. See [mount.ostrya(8)](../man/mount.ostrya.8.md) and
+  [ostrya-mountd(8)](../man/ostrya-mountd.8.md).
+- Removable media: `ostrya media export` copies commits onto a volume for a host
+  with no network, and `ostrya media import` pulls them from it. See
+  [ostrya-media(1)](../man/ostrya-media.1.md).
+- X.509 chains: an spki signature carries the certificate chain of its key and
+  CRLs. See the chapter [X.509 chains](../format/port/x509-chains.md).
+- Library functions: a staging tree with a tree merge, and the import of an
+  overlay changeset. See
+  [`StagingTree::merge`](https://docs.rs/ostrya/latest/ostrya/staging_tree/struct.StagingTree.html#method.merge)
+  and
+  [`Transaction::merge_overlay_dfd_to_mtree`](https://docs.rs/ostrya/latest/ostrya/transaction/struct.Transaction.html#method.merge_overlay_dfd_to_mtree).
+
+## Functions of ostree that Ostrya does not have {#intro-not-carried}
+
+Ostrya has no counterpart of six `ostree` commands: `admin`, `reset`,
+`checksum`, `create-usb`, `find-remotes`, and `gpg-sign`. `admin` holds the
+sysroot and deployment functions. The three cookie commands of `ostree remote`
+also have no counterpart. See [Commands with no
+counterpart](ostree.md#intro-ostree-no-counterpart).
+
+## Reference {#intro-reference}
+
+- [ostrya(1)](../man/ostrya.1.md): the global options and the list of
+  subcommands.
+- [ostrya-repo(5)](../man/ostrya-repo.5.md): the layout of a repository.
+- [ostrya-config(1)](../man/ostrya-config.1.md): the keys of the `config` file.
+- [Format reference](../format/index.md): the byte format of each object.
+- [Port extensions](../format/port/index.md): the formats and the protocols that
+  only Ostrya writes.
+
+:::include
+## [Relation to ostree](ostree.md)
+## [Install](install.md)
+## [Quick start](quick-start.md)
+:::

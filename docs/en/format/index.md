@@ -8,8 +8,9 @@ only the port writes.
 
 The facts come from the public ostree documentation
 (https://ostreedev.github.io/ostree/) and from the objects and output of the
-`ostree` tool. No fact derives from the LGPL source (see "Relation to ostree").
-The GVariant serialization is the format that GLib documents.
+`ostree` tool. No fact derives from the LGPL source (see [Relation to
+ostree](../intro/ostree.md)). The GVariant serialization is the format that GLib
+documents.
 
 Three labels give the source of a statement:
 

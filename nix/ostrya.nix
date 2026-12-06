@@ -47,6 +47,7 @@ rustPlatform.buildRustPackage {
   postInstall = ''
     shopt -s failglob
     installManPage crates/ostrya-cli/man/*.1
+    installManPage crates/ostrya-cli/man/*.5
     shopt -u failglob
   '';
 

@@ -14,9 +14,8 @@ checksum, and the suffix of the name gives the object type. The checksum of a
 file object covers the owner, the mode, the extended attributes, and the content
 of the file. The checksum of a dirtree, a dirmeta, or a commit object covers its
 serialized bytes. Two files with the same content and the same metadata thus
-give one object. See [Objects](../man/ostrya-repo.5.md#ostrya-repo-5-objects) in
-`ostrya-repo(5)` and the chapters [Object types](../format/object-types.md) and
-[Checksum computation](../format/checksums.md).
+give one object. See [Content
+addressing](../repository/model.md#repository-model-addressing).
 
 A commit object records one tree of files. It holds the checksums of the root
 dirtree and dirmeta objects and the checksum of the parent commit. It also holds
@@ -24,22 +23,21 @@ the subject, the body, the time, and a metadata dictionary. A dirtree object
 lists the files and the subdirectories of one directory. A dirmeta object holds
 the owner, the mode, and the extended attributes of a directory. The checksum of
 a commit thus covers the content and the metadata of each file in its tree. See
-the chapter [Metadata object formats](../format/metadata-objects.md).
+[The commit graph](../repository/model.md#repository-model-graph).
 
 A ref is a name that points to a commit, for example `exampleos/stable`. A ref
 is a file below `refs/` that holds the checksum of the commit. The local refs
 are in `refs/heads/`, the refs that a pull wrote are in `refs/remotes/`, and the
 collection refs are in `refs/mirrors/`. See
-[Layout](../man/ostrya-repo.5.md#ostrya-repo-5-layout) in `ostrya-repo(5)`.
+[Refs](../repository/model.md#repository-model-refs).
 
 The mode of a repository sets how a file object is stored. The mode `archive`
-stores each file object compressed, and an HTTP server can serve the repository
-as static files. The modes `bare`, `bare-user`, and `bare-user-only` store each
-file object uncompressed, and a checkout can make a hard link to it. Ostrya
-reads the mode `bare-split-xattrs` and does not write it. Ostrya adds the modes
-`bare-user-shared` and `bare-user-private`. See
-[Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in `ostrya-repo(5)` and the
-chapter [Repository modes and on-disk storage](../format/modes.md).
+compresses the content of each regular file, and an HTTP server can serve the
+repository as static files. The modes `bare`, `bare-user`, and `bare-user-only`
+store each file object uncompressed, and a checkout can make a hard link to it.
+Ostrya reads the mode `bare-split-xattrs` and does not write it. Ostrya adds the
+modes `bare-user-shared` and `bare-user-private`. See
+[Modes](../repository/model.md#repository-model-modes).
 
 ## The ostrya command {#intro-command}
 
@@ -140,6 +138,8 @@ counterpart](ostree.md#intro-ostree-no-counterpart).
 
 - [ostrya(1)](../man/ostrya.1.md): the global options and the list of
   subcommands.
+- [The repository](../repository/index.md): the model of a repository and the
+  order of the pages that describe it.
 - [ostrya-repo(5)](../man/ostrya-repo.5.md): the layout of a repository.
 - [ostrya-config(1)](../man/ostrya-config.1.md): the keys of the `config` file.
 - [Format reference](../format/index.md): the byte format of each object.

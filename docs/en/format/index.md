@@ -22,6 +22,7 @@ Three labels give the source of a statement:
   of the tool confirms it.
 
 :::include
+## [A tour of the byte formats](tour.md)
 ## [Foundational constants](constants.md)
 ## [GVariant serialization rule (applies to every metadata object)](gvariant.md)
 ## [Object types](object-types.md)

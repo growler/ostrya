@@ -50,20 +50,25 @@ manual page. The subcommands are in these groups:
   [log](../man/ostrya-log.1.md), [ls](../man/ostrya-ls.1.md),
   [cat](../man/ostrya-cat.1.md), [show](../man/ostrya-show.1.md),
   [diff](../man/ostrya-diff.1.md), and
-  [rev-parse](../man/ostrya-rev-parse.1.md).
-- Refs: [refs](../man/ostrya-refs.1.md).
+  [rev-parse](../man/ostrya-rev-parse.1.md). See [Commit and check
+  out](../guide/commit.md).
+- Refs: [refs](../man/ostrya-refs.1.md). See [Refs and
+  collections](../guide/refs.md).
 - Remotes and transfer: [remote](../man/ostrya-remote.1.md),
   [pull](../man/ostrya-pull.1.md), [pull-local](../man/ostrya-pull-local.1.md),
   [push](../man/ostrya-push.1.md), [push-tree](../man/ostrya-push-tree.1.md),
   [send](../man/ostrya-send.1.md), [receive](../man/ostrya-receive.1.md),
   [serve](../man/ostrya-serve.1.md), and [media](../man/ostrya-media.1.md).
-- Signatures: [sign](../man/ostrya-sign.1.md).
+- Signatures: [sign](../man/ostrya-sign.1.md). See [Sign and
+  verify](../guide/signing.md).
 - Maintenance: [summary](../man/ostrya-summary.1.md),
   [static-delta](../man/ostrya-static-delta.1.md),
-  [prune](../man/ostrya-prune.1.md), and [fsck](../man/ostrya-fsck.1.md).
+  [prune](../man/ostrya-prune.1.md), and [fsck](../man/ostrya-fsck.1.md). See
+  [Maintain a repository](../guide/maintain.md).
 - composefs: [composefs-image](../man/ostrya-composefs-image.1.md). The mount
   helper [mount.ostrya(8)](../man/mount.ostrya.8.md) and the mount daemon
-  [ostrya-mountd(8)](../man/ostrya-mountd.8.md) mount a commit.
+  [ostrya-mountd(8)](../man/ostrya-mountd.8.md) mount a commit. See [composefs
+  images and mounts](../guide/composefs.md).
 
 ## The library {#intro-library}
 
@@ -107,19 +112,21 @@ Ostrya adds these functions, which the `ostree` command does not have:
   commits](../format/port/related-commits.md).
 - The modes `bare-user-shared` and `bare-user-private`: a repository that one
   group shares, and the host repository of a host that mounts with composefs.
-  See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in `ostrya-repo(5)`.
+  See [Share a repository in a
+  group](../guide/maintain.md#guide-maintain-shared) and [Make a host
+  repository](../guide/composefs.md#guide-composefs-host).
 - The composefs image commit: a second commit holds the composefs image of a
-  commit. See [ostrya-composefs-image(1)](../man/ostrya-composefs-image.1.md)
-  and the chapter [The composefs image
-  commit](../format/port/composefs-image-commit.md).
+  commit. See [Write a commit with its image
+  commit](../guide/composefs.md#guide-composefs-image-commit).
 - composefs mounts: `mount.ostrya` and the daemon `ostrya-mountd` mount a commit
-  as a read-only tree. See [mount.ostrya(8)](../man/mount.ostrya.8.md) and
-  [ostrya-mountd(8)](../man/ostrya-mountd.8.md).
+  as a read-only tree. See [Mount a
+  commit](../guide/composefs.md#guide-composefs-mount).
 - Removable media: `ostrya media export` copies commits onto a volume for a host
   with no network, and `ostrya media import` pulls them from it. See
   [ostrya-media(1)](../man/ostrya-media.1.md).
 - X.509 chains: an spki signature carries the certificate chain of its key and
-  CRLs. See the chapter [X.509 chains](../format/port/x509-chains.md).
+  CRLs. See [Sign with an X.509 certificate
+  chain](../guide/signing.md#guide-signing-x509).
 - Library functions: a staging tree with a tree merge, and the import of an
   overlay changeset. See
   [`StagingTree::merge`](https://docs.rs/ostrya/latest/ostrya/staging_tree/struct.StagingTree.html#method.merge)
@@ -141,6 +148,9 @@ counterpart](ostree.md#intro-ostree-no-counterpart).
 - [The repository](../repository/index.md): the model of a repository and the
   order of the pages that describe it.
 - [ostrya-repo(5)](../man/ostrya-repo.5.md): the layout of a repository.
+- [Configuration](../config/index.md): the file `config`, its groups, and the
+  command `ostrya config`.
+- [Use of the command](../guide/index.md): the task pages of the command.
 - [ostrya-config(1)](../man/ostrya-config.1.md): the keys of the `config` file.
 - [Format reference](../format/index.md): the byte format of each object.
 - [Port extensions](../format/port/index.md): the formats and the protocols that

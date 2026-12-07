@@ -1,4 +1,4 @@
-//! The value types of the keys of the port that use the access rules or the
+//! The value types of the keys of Ostrya that use the access rules or the
 //! trust groups of this crate.
 
 use std::collections::HashSet;

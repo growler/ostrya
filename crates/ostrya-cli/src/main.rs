@@ -13679,8 +13679,8 @@ async fn delete_prefixes(
             // Each selected name parses before the first removal.
             let mut removed: Vec<Ref> = Vec::new();
             for refspec in &selected {
-                // A listed name is a refspec. A name with `@` from outside the
-                // port fails here, and it is not read as a collection ref.
+                // A listed name is a refspec. A name with `@` from outside
+                // Ostrya fails here, and it is not read as a collection ref.
                 let r = refspec.parse::<Ref>().map_err(Error::from)?;
                 if matches!(r, Ref::Collection { .. }) {
                     return Err(Error::InvalidRefspec(refspec.clone()).into());
@@ -15729,17 +15729,17 @@ fn remote_add_keys(args: &RemoteAddArgs, name: &str, url: &str) -> Result<Vec<(S
     let mut set = |key: &str, value: &str| keyfile.set_string(&group, key, value);
 
     // The `ostree` command also reads `url`, and it reads no ssh address and
-    // no `s3://` address, so these addresses go to the keys of the port
+    // no `s3://` address, so these addresses go to the keys of Ostrya
     // alone.
     let metalink = url.strip_prefix("metalink=");
-    let port_only = metalink.is_none()
+    let ostrya_only = metalink.is_none()
         && matches!(
             ostrya::endpoint::address_kind(url),
             ostrya::endpoint::AddressKind::Ssh | ostrya::endpoint::AddressKind::S3
         );
     match metalink {
         Some(metalink) => set("metalink", metalink)?,
-        None if port_only => {}
+        None if ostrya_only => {}
         None => set("url", url)?,
     }
     if !args.branches.is_empty() {
@@ -15752,7 +15752,7 @@ fn remote_add_keys(args: &RemoteAddArgs, name: &str, url: &str) -> Result<Vec<(S
         }
         set("branches", &list)?;
     }
-    if port_only {
+    if ostrya_only {
         set("pull-url", url)?;
         set("push-url", url)?;
     }

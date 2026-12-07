@@ -13,14 +13,14 @@ Add the crate `ostrya` to the manifest of your package:
 cargo add ostrya
 ```
 
-This line takes the default feature set, which selects the `smol` backend. To
+This command takes the default feature set, which selects the `smol` backend. To
 select the `tokio` backend, give the feature `tokio` and no default features:
 
 ```sh
 cargo add ostrya --no-default-features --features tokio
 ```
 
-The library needs Rust 1.97.1 or later, and it builds on Linux. See [Runtime,
+The library needs Rust 1.97.1 or later. It builds on Linux. See [Runtime,
 cancellation, and errors](runtime.md) for the two backends.
 
 ## Features {#library-features}
@@ -67,7 +67,7 @@ fn main() -> ostrya::Result<()> {
 ```
 
 The second argument of `resolve_rev` is `true`, so a ref that does not exist
-gives `None`. With `false`, such a ref gives an error.
+gives `None`. If the argument is `false`, such a ref gives an error.
 
 ## The pages of the guide {#library-pages}
 

@@ -665,9 +665,9 @@ impl Repo {
     /// # Refs of the own collection id
     ///
     /// The refs of the `[core] collection-id` of the repository are the
-    /// local refs, under `refs/heads`. The port writes no ref under
+    /// local refs, under `refs/heads`. Ostrya writes no ref under
     /// `refs/mirrors/ID/` of that id, and the ref resolve, the collection ref
-    /// listings, and the summary ignore that directory. Such a ref comes from outside the port, for
+    /// listings, and the summary ignore that directory. Such a ref comes from outside Ostrya, for
     /// example from a hand edit or from the `ostree` command.
     /// [`FsckReport::own_mirror_refs`] holds the name of each such ref. The
     /// list is not an error, and the run repairs nothing for it. Remove such

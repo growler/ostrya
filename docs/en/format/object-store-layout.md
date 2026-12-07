@@ -4,14 +4,14 @@
 <repo>/
   config                          GKeyFile INI, repo root
   .lock                           repository lock file (advisory)
-  .update.lock                    port-only update lock file (lazy)
+  .update.lock                    Ostrya-only update lock file (lazy)
   objects/<c0c1>/<c2..c63>.<ext>[z]   loose objects
   refs/heads/<ref>                local refs (ref may contain '/')
   refs/remotes/<remote>/<ref>     remote refs
   refs/mirrors/<collection>/<ref> collection refs (<collection>/ lazy)
   state/<checksum>.commitpartial  incomplete-commit markers
   tmp/                            staging (staging-<bootid>-XXXXXX + -lock), cache/
-  tmp/.ostrya-tmp-<pid>-XXXXXX    port temp entry of a ref, an alias, a .commitmeta, a .tombstone-commit,
+  tmp/.ostrya-tmp-<pid>-XXXXXX    Ostrya temp entry of a ref, an alias, a .commitmeta, a .tombstone-commit,
                                   config, summary, summary.sig, a keyring, a file of the summary of an item,
                                   a file of a static delta, or a delta index file
   tmp/cache/summaries/            summary cache
@@ -25,24 +25,26 @@
 
 Outside `bare-user-shared` mode, a create makes the root, `objects/`, `tmp/`,
 `tmp/cache/`, `refs/`, `refs/heads/`, `refs/remotes/`, `refs/mirrors/`,
-`state/`, and `extensions/` with the request mode 0775, which the umask reduces.
-The tool requests the same mode (libostree 2026.4, umask 0000, 0022, and 0077).
-`config` gets 0644 at each umask.
+`state/`, and `extensions/`. It requests the mode 0775, and the umask reduces
+this mode. The tool requests the same mode (libostree 2026.4, umask 0000, 0022,
+and 0077). `config` gets 0644 at each umask.
 
-Loose object path: `objects/<first 2 hex>/<remaining 62 hex>.<typestr>`, with
-the `z` suffix that "Repository modes and on-disk storage" states. The checksum
-must be exactly 64 hex characters.
+The path of a loose object is `objects/<first 2 hex>/<remaining 62
+hex>.<typestr>`, with the `z` suffix that [Repository modes and on-disk
+storage](modes.md) states. The checksum must be exactly 64 hex characters.
 
-The port reads each loose object with one `openat2` relative to `objects/`, with
+Ostrya reads each loose object with one `openat2` relative to `objects/`, with
 `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open mode.
 One `statx` on the open file then refuses each entry that is not a regular file,
 with the message `<path> is not a regular file`. The open of a FIFO does not
-wait for a writer. A symlink at `objects/<xx>`, or at the path of an object that
-the repository mode stores as a regular file, fails the read with the message
-`<path> passes through a symlink; ostrya refuses a symlink in the repository`.
-`<path>` is relative to the repository root. In the `bare`, `bare-user-only`,
-and `bare-split-xattrs` modes, a symlink at the path of a `.file` object is a
-symlink content object. The port reads its target with `readlinkat` and does not
+wait for a writer.
+
+A symlink at `objects/<xx>`, or at the path of an object that the repository
+mode stores as a regular file, fails the read with the message `<path> passes
+through a symlink; ostrya refuses a symlink in the repository`. `<path>` is
+relative to the repository root. In the `bare`, `bare-user-only`, and
+`bare-split-xattrs` modes, a symlink at the path of a `.file` object is a
+symlink content object. Ostrya reads its target with `readlinkat` and does not
 follow it. A target of more than 4095 bytes fails the read.
 
 The check of the presence of an object is one `openat2` of the object path with
@@ -50,36 +52,43 @@ The check of the presence of an object is one `openat2` of the object path with
 also a symlink. An absent `objects/<xx>` gives no object. A listing of
 `objects/` reads each entry whose name is two hexadecimal characters as a
 fan-out directory. A symlink there, or an entry that is not a directory, fails
-the listing of the objects, the device and inode cache of a commit with
-`--link-checkout-speedup`, and the resolve of an abbreviated checksum.
+these operations:
 
-The port writes each object relative to `objects/` by the same rule. A symlink
-at `objects/<xx>`, or an entry there that is not a directory, fails the check of
-the presence of an object before a write, with the message `objects/<xx>/<leaf>
+- the listing of the objects;
+- the device and inode cache of a commit with `--link-checkout-speedup`;
+- the resolve of an abbreviated checksum.
+
+Ostrya writes each object relative to `objects/` by the same rule. A symlink at
+`objects/<xx>`, or an entry there that is not a directory, fails the check of
+the presence of an object before a write. The message is `objects/<xx>/<leaf>
 passes through a symlink; ostrya refuses a symlink in the repository` or
-`objects/<xx>/<leaf> is not a directory`. The publish of a transaction moves
-each staged object into `objects/<xx>/` with `renameat2` and `RENAME_NOREPLACE`.
-Where the file system refuses the flag, a `linkat` puts the object in place, and
-an `unlinkat` then removes the staged name. When the open of `objects/<xx>` for
-the move gives `ENOENT`, the publish makes the directory and moves the object
-one more time. The move fails at such an entry with the message `objects/<xx>
-passes through a symlink; ostrya refuses a symlink in the repository` or
-`objects/<xx> is not a directory`. An object that `objects/` holds at the move
-stays, also when another writer put it there after the check of the presence.
+`objects/<xx>/<leaf> is not a directory`.
+
+The publish of a transaction moves each staged object into `objects/<xx>/` with
+`renameat2` and `RENAME_NOREPLACE`. Where the file system refuses the flag, a
+`linkat` puts the object in place, and an `unlinkat` then removes the staged
+name. When the open of `objects/<xx>` for the move gives `ENOENT`, the publish
+makes the directory and moves the object one more time. A symlink or an entry
+that is not a directory at `objects/<xx>` fails the move with the message
+`objects/<xx> passes through a symlink; ostrya refuses a symlink in the
+repository` or `objects/<xx> is not a directory`. If `objects/` already holds
+the object at the move, that object stays. This also applies when another writer
+put it there after the check of the presence.
 
 The object writes of a transaction thus need `renameat2` with `RENAME_NOREPLACE`
 or `linkat` on the file system of the repository. The publish into
 `objects/<xx>/` uses one of the two, and so does the move of a named temp file
-or a temp symlink to its staging name ("Durability and staging"). On a file
-system with no `RENAME_NOREPLACE` and no hard links, each object write fails
-with the errno of the `linkat`.
+or a temp symlink to its staging name ([Durability and
+staging](write-path.md "Durability and staging")). On a file system with no
+`RENAME_NOREPLACE` and no hard links, each object write fails with the errno of
+the `linkat`.
 
-The port reads at most 134217728 bytes of a metadata object
-(`MAX_METADATA_SIZE`). A larger object fails the read with the message `<path>
-is larger than its cap of 134217728 bytes`, at the open and during a streamed
-read. A `bare-user` symlink object holds its target and one NUL byte as content.
-The port reads at most 65536 bytes of this content, and a larger content fails
-the read with the message `<path> is larger than its cap of 65536 bytes`.
+Ostrya reads at most 134217728 bytes of a metadata object (`MAX_METADATA_SIZE`).
+A larger object fails the read with the message `<path> is larger than its cap
+of 134217728 bytes`, at the open and during a streamed read. A `bare-user`
+symlink object holds its target and one NUL byte as content. Ostrya reads at
+most 65536 bytes of this content, and a larger content fails the read with the
+message `<path> is larger than its cap of 65536 bytes`.
 
 ## Ref files
 
@@ -89,26 +98,30 @@ The refspec `remote:ref` maps to `refs/remotes/remote/ref`, and a bare `ref`
 maps to `refs/heads/ref`. A NULL rev deletes the ref. An alias is a relative
 symlink.
 
-The port reads each ref path with one `openat2` relative to the repository root,
+Ostrya reads each ref path with one `openat2` relative to the repository root,
 with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`. So the open of
 a FIFO does not wait for a writer. One `statx` on the open file then checks the
-type. A symlink at a directory above the ref fails the read with the message
-`<path> passes through a symlink; ostrya refuses a symlink in the repository`,
-where `<path>` is the path of the ref. This includes a symlink at `refs`,
-`refs/heads`, `refs/remotes/R`, and `refs/mirrors/ID`. A listing of
-`refs/heads`, `refs/remotes`, or `refs/mirrors` fails in the same way when
-`refs` or the listed directory is a symlink, and so does a listing that opens
-`refs/remotes/R` or `refs/mirrors/ID` by its name. A listing of `refs/remotes`
-or `refs/mirrors` also fails when an entry directly in it is a symlink, with the
-message `refs/remotes/R passes through a symlink; ostrya refuses a symlink in
-the repository` or the same message for `refs/mirrors/ID`. This applies to each
-listing of these directories: the ref listings, `refs`, the summary, prune, and
-fsck. So a prune and an fsck fail, and the prune deletes nothing, when a ref is
-below such a symlink. Below that level, a listing reads a symlink entry as an
-alias, and never goes into it. A prefix of a listing whose path passes through a
-symlink fails with the message `<path> passes through a symlink; ostrya refuses
-a symlink in the repository`, where `<path>` is the path of the prefix below the
-repository.
+type.
+
+A symlink at a directory above the ref fails the read with the message `<path>
+passes through a symlink; ostrya refuses a symlink in the repository`, where
+`<path>` is the path of the ref. This includes a symlink at `refs`,
+`refs/heads`, `refs/remotes/R`, and `refs/mirrors/ID`.
+
+A listing of `refs/heads`, `refs/remotes`, or `refs/mirrors` fails in the same
+way when `refs` or the listed directory is a symlink. A listing that opens
+`refs/remotes/R` or `refs/mirrors/ID` by its name fails by the same rule. If an
+entry directly in `refs/remotes` or `refs/mirrors` is a symlink, a listing of
+that directory also fails. The message is `refs/remotes/R passes through a
+symlink; ostrya refuses a symlink in the repository` or the same message for
+`refs/mirrors/ID`. This applies to each listing of these directories: the ref
+listings, `refs`, the summary, prune, and fsck. So when a ref is below such a
+symlink, a prune and an fsck fail, and the prune deletes nothing.
+
+Below that level, a listing reads a symlink entry as an alias, and never goes
+into it. A prefix of a listing whose path passes through a symlink fails with
+the message `<path> passes through a symlink; ostrya refuses a symlink in the
+repository`. There `<path>` is the path of the prefix below the repository.
 
 A ref file holds 4096 bytes at most. A larger file fails the read with the
 message `<path> is larger than its cap of 4096 bytes`, in a resolve, in a
@@ -118,13 +131,14 @@ A read of one ref name, for example `rev-parse` or `Repo::resolve_ref_tip`,
 gives no ref for an absent entry and for a path through a ref file. A directory,
 a FIFO, a socket, or a device file at the path fails the read with `not a ref:
 NAME: is not a regular file`. The read opens the path first, also at a FIFO, and
-checks the type after the open. A ref listing reads the type of each entry
-before the open, and it does not open a FIFO, a socket, or a device file. So the
-listing leaves out such an entry also when the permissions refuse its open. When
-the permissions refuse the open of a ref file or of an alias target, the read
-fails with the error of the open.
+checks the type after the open. When the permissions refuse the open of a ref
+file or of an alias target, the read fails with the error of the open.
 
-An alias is a symlink in `refs/`. The port reads the body of the link with
+A ref listing reads the type of each entry before the open, and it does not open
+a FIFO, a socket, or a device file. So the listing leaves out such an entry also
+when the permissions refuse its open.
+
+An alias is a symlink in `refs/`. Ostrya reads the body of the link with
 `readlinkat`, and never follows the link through the file system. The body
 resolves against the directory of the alias by name. The alias rule:
 
@@ -132,54 +146,58 @@ resolves against the directory of the alias by name. The alias rule:
   leaves `refs/`, an empty component, and a component that starts with `.` break
   the rule.
 - No component of the target path is a symlink.
-- The target is a regular file. The port reads the type of the target with an
+- The target is a regular file. Ostrya reads the type of the target with an
   `lstat` before its open, so no read opens a FIFO, a socket, or a device
   through an alias.
 - The target is not an alias. An alias to itself is an alias to an alias.
 
 An alias whose target is absent, or whose target path passes through a ref file,
-names no ref. An alias that breaks the rule also names no ref: the ref listings,
-`refs`, the summary, the archive view, prune, and fsck leave it out, and a read
-of its name fails with `not a ref: NAME: REASON`. The reasons are `is an alias
-whose target is not a relative path inside refs/`, `is an alias whose target
-passes through a symlink`, `is an alias to an entry that is not a regular file`,
-and `is an alias to an alias`. So an alias to a path outside the repository or
-outside `refs/` names no prune root and no fsck root, and a prune can delete a
-commit that only such an alias names. Only a write from outside the port makes
-such an alias.
+names no ref. An alias that breaks the rule also names no ref. The ref listings,
+`refs`, the summary, the archive view, prune, and fsck leave it out. A read of
+its name fails with `not a ref: NAME: REASON`. The reasons are:
+
+- `is an alias whose target is not a relative path inside refs/`;
+- `is an alias whose target passes through a symlink`;
+- `is an alias to an entry that is not a regular file`;
+- `is an alias to an alias`.
+
+So an alias to a path outside the repository or outside `refs/` names no prune
+root and no fsck root. A prune can delete a commit that only such an alias
+names. Only a write from outside Ostrya makes such an alias.
 
 An alias write (`Repo::set_ref_alias_immediate`, `UpdateGuard::set_ref_alias`,
 `refs -A --create`) reads the type of the target with one `lstat` under the
 update lock. It refuses an alias whose target is an alias, or is the alias
 itself, with `Error::RefNotWritable`, reason `targets an alias`. A symlink above
 the target gives the reason `passes through an alias`. An absent target is
-allowed. The check reads the new alias alone: an alias write over a ref file
-that other aliases name makes these aliases name an alias, and they then name no
-ref.
+allowed. The check reads the new alias alone. An alias write over a ref file
+that other aliases name makes these aliases name an alias. These aliases then
+name no ref.
 
 A remote ref `refs/remotes/R/REF` belongs to the collection that the
-`collection-id` of the remote `R` names. The port lists it under that id in the
+`collection-id` of the remote `R` names. Ostrya lists it under that id in the
 collection ref listing and in `refs -c` alone, and never under the `[core]
 collection-id` of the repository. The `@ID:REF` resolve,
 `Repo::list_collection_refs_in`, the summary, and the pulls do not take a ref
 under `refs/remotes` as a ref of a collection.
 
-Both implementations write the 64 lowercase hex characters, and the port reads a
+Both implementations write the 64 lowercase hex characters, and Ostrya reads a
 ref file in either case. Only an out-of-band write puts other content in a ref
 file.
 
-The tool replaces an alias symlink with a regular ref file when it writes a ref
-at the path of the alias, and the alias target stays unchanged. The tool renames
-a new temp file over the ref name, and the rename replaces the symlink at that
-name. Example: `refs/heads/foo` is a relative symlink to the sibling `bar`. A
-commit onto `foo`, or `ostree refs --create --force` on it, makes
+When the tool writes a ref at the path of an alias, it replaces the alias
+symlink with a regular ref file. The alias target stays unchanged. The tool
+renames a new temp file over the ref name, and the rename replaces the symlink
+at that name. Example: `refs/heads/foo` is a relative symlink to the sibling
+`bar`. A commit onto `foo`, or `ostree refs --create --force` on it, makes
 `refs/heads/foo` a 65-byte regular file that holds the new checksum.
-`refs/heads/bar` keeps its old checksum. The port refuses a ref write or a ref
-removal at the path of an alias with `Error::RefNotWritable`, reason `names an
-alias`, and changes no ref. It refuses a ref write, a ref removal, or an alias
-write below a symlink with the reason `passes through an alias`. A symlink at
-each directory from `refs/` down counts. The tool writes a ref below an alias to
+`refs/heads/bar` keeps its old checksum. The tool writes a ref below an alias to
 a directory through the link.
+
+Ostrya refuses a ref write or a ref removal at the path of an alias with
+`Error::RefNotWritable`, reason `names an alias`, and changes no ref. It refuses
+a ref write, a ref removal, or an alias write below a symlink with the reason
+`passes through an alias`. A symlink at each directory from `refs/` down counts.
 
 ## Ref name validation
 
@@ -200,7 +218,7 @@ remotes of `é:main`, `o.:main`, and `_o:main`. It refuses these names with
 - the remotes of `o r:main`, `o*:main`, `-o:main`, `.o:main`, `o~:main`, and
   `a/b:x`.
 
-The port applies the same rule to the remote and to the name part of every ref
+Ostrya applies the same rule to the remote and to the name part of every ref
 name and refspec. It refuses an empty name and a name part with a `:`.
 
 The collection id rule is the rule of the tool. A collection id is two or more
@@ -212,9 +230,9 @@ write or a read of a collection ref with another id fails with `InvalidRefspec`,
 which holds `@<id>:<name>`, and writes nothing.
 
 A directory under `refs/mirrors/` whose name fails the collection id rule stays
-in the repository. Prune and the ref writers of the port do not change it.
-`ostrya refs --delete -c` refuses a ref under it. Only a manual removal, for
-example with `rm`, removes it.
+in the repository. Prune and the ref writers of Ostrya do not change it. `ostrya
+refs --delete -c` refuses a ref under it. Only a manual removal, for example
+with `rm`, removes it.
 
 For non-ASCII characters, the tool accepts letters, numbers, nonspacing
 combining marks (Unicode category Mn), and non-ASCII connector punctuation
@@ -227,12 +245,12 @@ and enclosed letters, and characters that its Unicode tables do not hold.
 `U+00D7`, `U+2013`, `U+200B`, `U+20AC`, `U+FEFF`, `U+E000`, `U+1F600`, and
 `U+FFFD` are refused.
 
-The port accepts a non-ASCII character if `char::is_alphanumeric` is true for
-it, except for 571 of these characters. The 571 characters are spacing combining
+Ostrya accepts a non-ASCII character if `char::is_alphanumeric` is true for it,
+except for 571 of these characters. The 571 characters are spacing combining
 marks, circled and enclosed letters, and letters outside the Unicode tables of
-the tool. The port refuses each other non-ASCII character. The port reads a name
-as UTF-8. Both implementations refuse an argument that is not valid UTF-8 with
-exit 1 and write no ref. The port refuses it when it decodes the arguments.
+the tool. Ostrya refuses each other non-ASCII character. Ostrya reads a name as
+UTF-8. Both implementations refuse an argument that is not valid UTF-8 with exit
+1 and write no ref. Ostrya refuses it when it decodes the arguments.
 
 Both implementations report a refused name as `error: Invalid refspec <refspec>`
 and exit 1. This applies at each site that takes a name: a revision, a NEWREF,
@@ -243,13 +261,18 @@ target of `refs -A --create`, an existence check comes before the rule. There a
 refused name is reported as a name that no ref holds.
 
 A name that passes the rule also names a path below `refs/`. An implementation
-opens that path where it resolves or writes the name: `rev-parse <name>`, `cat
-<name> PATH`, the positional revision of `refs --create`, `refs
---create=<name>`, and `refs -A --create=<name>`. If the path runs through a ref
-file, both implementations exit 1 and write no ref. The port reports `error: i/o
-error: Not a directory (os error 20)` at each site. If the name names a
-directory under `refs/`, the port refuses it at each site with `error: i/o
-error: Is a directory (os error 21)` and writes nothing.
+opens that path where it resolves or writes the name:
+
+- `rev-parse <name>`;
+- `cat <name> PATH`;
+- the positional revision of `refs --create`;
+- `refs --create=<name>`;
+- `refs -A --create=<name>`.
+
+If the path runs through a ref file, both implementations exit 1 and write no
+ref. Ostrya reports `error: i/o error: Not a directory (os error 20)` at each
+site. If the name names a directory under `refs/`, Ostrya refuses it at each
+site with `error: i/o error: Is a directory (os error 21)` and writes nothing.
 
 `refs --delete` leaves an empty directory behind in both implementations when it
 removes the last ref of a directory.
@@ -259,19 +282,21 @@ removes the last ref of a directory.
 A revision names a commit in five ways:
 
 - a 64-character lowercase hex checksum;
-- an abbreviated checksum ("Abbreviated checksums");
+- an abbreviated checksum ([Abbreviated
+  checksums](object-store-layout.md "Abbreviated checksums"));
 - a refspec;
-- a collection ref `@ID:NAME`, which is a port extension;
+- a collection ref `@ID:NAME`, which is an Ostrya extension;
 - one of these four, followed by one or more `^` characters.
 
-The port reads `@ID:NAME` as the ref `NAME` of the collection `ID`:
+Ostrya reads `@ID:NAME` as the ref `NAME` of the collection `ID`:
 `refs/mirrors/ID/NAME`, or `refs/heads/NAME` when `ID` is the `[core]
 collection-id` of the repository. So `@ID:NAME` and `NAME` name the same ref in
 a repository whose collection id is `ID`. The text after `@` splits at its first
 `:`. `ID` follows the collection id rule, and `NAME` follows the ref-name rule
-("Ref name validation"). The ref-name rule refuses `@`, so no refspec starts
-with `@`, and the form gives a new meaning to no refspec. An error of the port
-names a collection ref as `@ID:NAME`.
+([Ref name validation](object-store-layout.md "Ref name validation")). The
+ref-name rule refuses `@`, so no refspec starts with `@`. Thus the form gives a
+new meaning to no refspec. An error of Ostrya names a collection ref as
+`@ID:NAME`.
 
 Each `^` steps one generation back along the `parent` field of the commit. A
 walk past a root commit reports `error: Commit <checksum> has no parent` and
@@ -279,7 +304,7 @@ exits 1.
 
 `~N` and `^N` are not revision syntax. `ostree rev-parse test/main~1` and
 `test/main^2` each report `error: Invalid refspec <rev>`. The ref-name rule
-refuses `~` and `^` inside a name, so the port reads the whole revision as a
+refuses `~` and `^` inside a name, so Ostrya reads the whole revision as a
 refspec and reports the same line. This applies at `rev-parse`, at `cat`, and at
 the positional of `refs --create`. A checksum with either suffix takes the same
 path, because the name holds more than 64 characters. Both implementations exit
@@ -322,7 +347,9 @@ exit 0:
 - `commit --parent=<checksum>` writes a commit that names it.
 
 So a ref that points at an absent commit can come from either CLI. A revision
-read through that ref reports the same two messages.
+read through that ref fails at the same sites as the checksum. The tool reports
+`error: No such metadata object <checksum>.commit`, and Ostrya reports `error:
+object not found: Commit <checksum>`.
 
 ## Abbreviated checksums
 
@@ -348,7 +375,7 @@ resolve it by one rule:
 - One uppercase character makes the name a refspec, so `rev-parse
   <UPPER-PREFIX>` reports the not-found line.
 
-The rule starts at one character. The port refuses the empty name in every
+The rule starts at one character. Ostrya refuses the empty name in every
 repository with `error: Invalid refspec `.
 
 ## Branch names no revision reaches
@@ -380,12 +407,12 @@ holds. The ref-name rule refuses every name that holds a `^`. Both
 implementations refuse `a^b` as a ref name, whatever the store holds, and report
 `error: Invalid refspec a^b`.
 
-The port refuses a branch name that ends in `^` with `error: Invalid refspec
+Ostrya refuses a branch name that ends in `^` with `error: Invalid refspec
 <name>`, the message it gives that shape at `refs --create`. It refuses at the
 ref write, after it reads the tree. So a tree error, such as a path that does
 not open, can come first. A branch name that the rule refuses is not read as the
-implicit parent. The port thus refuses the name after it writes the commit, and
-it aborts the transaction.
+implicit parent. Ostrya thus refuses the name after it writes the commit, and it
+aborts the transaction.
 
 A push guards the checksum shape at each site where it writes a commit to a
 target ref:
@@ -413,19 +440,23 @@ target ref:
   `OWN` from the `config` of the bucket and refuses the ref before its first
   upload, with the same errors.
 - The server of a push session or of a one-way stream refuses an update that
-  writes a commit to such a ref at `Commit` ("Commit and CommitReply"). It
-  refuses a server commit whose branch or tag has that shape with `invalid-ref`.
+  writes a commit to such a ref at `Commit` ([Commit and
+  CommitReply](extensions/push-session.md "Commit and CommitReply")). It refuses
+  a server commit whose branch or tag has that shape with `invalid-ref`.
 
 `Hello` names the refs of a session and does not tell a write from a delete, so
 the server does not check the shape at `Hello`. The client passes a push delete
-(`:<name>`) of a ref of that shape. Check 1 of "Commit and CommitReply" states
-the server side. A remote ref `REMOTE:<name>` and a collection ref `@ID:<name>`
-are not 64 characters, so a revision reads each as a ref. The guard of a push
-site does not apply to a remote ref, or to a collection ref of an id other than
-the collection id of the destination. A `send --one-way` stream and
-`Repo::export_stream` do not know the collection id of the receiver, so they
-take each collection ref. The receiver refuses `@OWN:<name>` at `Commit`. Ref
-reads, local ref deletes, pull, and prune do not apply the guard.
+(`:<name>`) of a ref of that shape. Check 1 of [Commit and
+CommitReply](extensions/push-session.md "Commit and CommitReply") states the
+server side.
+
+A remote ref `REMOTE:<name>` and a collection ref `@ID:<name>` are not 64
+characters, so a revision reads each as a ref. The guard of a push site does not
+apply to a remote ref, or to a collection ref of an id other than the collection
+id of the destination. A `send --one-way` stream and `Repo::export_stream` do
+not know the collection id of the receiver, so they take each collection ref.
+The receiver refuses `@OWN:<name>` at `Commit`. Ref reads, local ref deletes,
+pull, and prune do not apply the guard.
 
 A ref of either hidden shape can arrive in these ways:
 
@@ -433,12 +464,12 @@ A ref of either hidden shape can arrive in these ways:
   `Transaction::set_ref_expecting`, and `Repo::set_ref_immediate` write both
   shapes;
 - a pull of every ref of a source that holds a ref of the checksum shape, which
-  the port copies;
+  Ostrya copies;
 - an out-of-band write into `refs/`.
 
 Over a ref of the checksum shape, the tool lists the ref and its `fsck`
 validates it. Its `prune --refs-only` reads the commit of the ref as reachable
-and keeps it. The port enumerates a ref of either shape.
+and keeps it. Ostrya enumerates a ref of either shape.
 
 ## Ref durability
 
@@ -450,26 +481,28 @@ This includes the parent of the ref, `refs/heads`, and the repository root.
 (`refs -A --create`) runs `symlinkat` into `<repo>/tmp` and `renameat` over the
 ref name, with no sync. `refs --delete` runs `unlinkat` alone.
 
-The port creates the temp file of a ref write, and the symlink of an alias
-write, in `<repo>/tmp`, with the name `.ostrya-tmp-<pid>-XXXXXX`. Each of these
-writes, also a ref write at the commit of a transaction, uses the `tmp/` that
-the repository handle opened at its first write, and the handle creates
-`<repo>/tmp` if it is absent. The port sets the mode `0644` of the temp file of
-a ref write, and then runs `fsync` on it, so the sync covers the mode. It opens
-the directory that holds the ref with no symlink followed, and renames the temp
-entry over the ref name relative to that directory. So the rename never goes
-through a symlink. Then it runs `fsync` on the directory that holds the ref. A
-ref removal does not use `tmp/`. It unlinks the ref relative to the directory
-that holds it, and the port runs the same directory `fsync` after it.
+Ostrya creates the temp file of a ref write, and the symlink of an alias write,
+in `<repo>/tmp`, with the name `.ostrya-tmp-<pid>-XXXXXX`. Each of these writes,
+also a ref write at the commit of a transaction, uses the `tmp/` that the
+repository handle opened at its first write. If `<repo>/tmp` is absent, the
+handle creates it.
 
-A ref listing reads every entry under `refs/`, so the port keeps no temp entry
+Ostrya sets the mode `0644` of the temp file of a ref write, and then runs
+`fsync` on it, so the sync covers the mode. It opens the directory that holds
+the ref with no symlink followed, and renames the temp entry over the ref name
+relative to that directory. So the rename never goes through a symlink. Then it
+runs `fsync` on the directory that holds the ref. A ref removal does not use
+`tmp/`. It unlinks the ref relative to the directory that holds it, and Ostrya
+runs the same directory `fsync` after it.
+
+A ref listing reads every entry under `refs/`, so Ostrya keeps no temp entry
 there. If `<repo>/tmp` is on a different filesystem from the ref, the rename
-fails with `EXDEV`. The write then fails, the port removes the temp entry, and
-the ref stays unchanged.
+fails with `EXDEV`. The write then fails, Ostrya removes the temp entry, and the
+ref stays unchanged.
 
 A ref name with a `/` can make the write create directories. A `mkdirat` records
 a name in the directory where it is called, so for a created
-`refs/heads/deep/nest` the directory to sync is `refs/heads/deep`. The port
+`refs/heads/deep/nest` the directory to sync is `refs/heads/deep`. Ostrya
 creates the directories from the top down. When it creates a directory, it runs
 `fsync` at once on the directory that holds it. After the rename, it runs
 `fsync` on the directory that holds the ref. If `refs/` is absent, the write
@@ -508,23 +541,25 @@ and exclusive (`F_WRLCK`) for destructive maintenance. It releases the lock
 (`F_UNLCK`) at the end.
 
 A transaction stages objects in `tmp/staging-<bootid>-XXXXXX` (mode `0775`).
-`<bootid>` is `/proc/sys/kernel/random/boot_id` verbatim, dashes kept, and
+`<bootid>` is `/proc/sys/kernel/random/boot_id` verbatim, with its dashes.
 `XXXXXX` is a six-character `mkdtemp` suffix. The transaction holds an exclusive
 OFD lock on a sibling file `tmp/staging-<bootid>-XXXXXX-lock` (mode `0600`)
 while it uses the staging directory. So a later transaction can tell a live
-staging directory from one that a dead transaction left. The port requests the
-same names and modes. In `bare-user-shared` it then sets the modes that
-"bare-user-shared mode" states. These locks are advisory and cross-process, and
-the checksums and the object bytes do not depend on them.
+staging directory from one that a dead transaction left.
 
-The port takes a classic `fcntl` record lock (`F_SETLK`) on `.lock` and on the
+Ostrya requests the same names and modes. In `bare-user-shared` it then sets the
+modes that [bare-user-shared mode](extensions/bare-user-shared.md) states. These
+locks are advisory and cross-process, and the checksums and the object bytes do
+not depend on them.
+
+Ostrya takes a classic `fcntl` record lock (`F_SETLK`) on `.lock` and on the
 staging lock sibling, in the same kinds. Record locks and OFD locks share one
-lock space, so the port and the tool exclude each other on one repository. This
+lock space, so Ostrya and the tool exclude each other on one repository. This
 was verified in both directions: each side held its lock while the other side
-tried to take the lock. A record lock belongs to the process, so the port keeps
-one descriptor for each lock file in a process (`crates/ostrya/src/lock.rs`).
+tried to take the lock. A record lock belongs to the process, so Ostrya keeps
+one descriptor for each lock file in a process.
 
-The port opens `.lock`, `.update.lock`, and each staging lock file in two steps:
+Ostrya opens `.lock`, `.update.lock`, and each staging lock file in two steps:
 
 1. It creates the file with one `openat2` with `O_CREAT|O_EXCL|O_NOFOLLOW` and
    the mode of the file. An entry at the name, also a symlink, makes the create
@@ -533,14 +568,14 @@ The port opens `.lock`, `.update.lock`, and each staging lock file in two steps:
    `O_RDWR|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY` and `RESOLVE_NO_SYMLINKS`, and reads
    the file type with one `statx` on the descriptor.
 
-If the entry is gone before step 2, the port runs the two steps one more time. A
+If the entry is gone before step 2, Ostrya runs the two steps one more time. A
 symlink, a FIFO, a socket, a device, or a directory at the name fails the lock,
-and the entry stays. `O_NONBLOCK` keeps the open of a FIFO from a wait for a
+and the entry stays. With `O_NONBLOCK`, the open of a FIFO does not wait for a
 writer. The open of an existing file needs write access to it, also for a shared
-lock. Under `[core] locking=false` the port does not open `.lock`.
+lock. Under `[core] locking=false` Ostrya does not open `.lock`.
 
-`[core] lock-timeout-secs` sets the limit of the wait for `.lock`. The port
-reads the value in this way:
+`[core] lock-timeout-secs` sets the limit of the wait for `.lock`. Ostrya reads
+the value in this way:
 
 - a positive value: it retries a non-blocking request every 100 ms, and fails at
   the timeout;
@@ -549,69 +584,81 @@ reads the value in this way:
 - a value less than `-1`: it refuses the value, because it does not run a
   repository write with no lock.
 
-The port removes its staging directory and the lock sibling on every path out of
-a transaction, the refusals included. So a run that exits non-zero leaves `tmp/`
+Ostrya removes its staging directory and the lock sibling on every path out of a
+transaction, the refusals included. So a run that exits non-zero leaves `tmp/`
 with no `staging-` entry. A transaction that commits, aborts, or drops removes
-the pair itself. A process that ends without unwinding removes the pair of every
-transaction that it still holds immediately before the exit.
+the pair itself. Immediately before the exit, a process that ends without
+unwinding removes the pair of every transaction that it still holds.
 
-A repository handle of the port opens `tmp/` at its first use and keeps it. The
+A repository handle of Ostrya opens `tmp/` at its first use and keeps it. The
 open makes `tmp/` and `tmp/cache/` if they are absent. Each clone of the handle
 uses the same `tmp/`. These writes of the handle make their temp files there:
-each ref write and each alias write, also the ref writes at the commit of a
-transaction, a `.commitmeta` and a `.tombstone-commit` outside a transaction,
-and the seal probe of `fsverity=maybe`. If another process removes `tmp/`, these
-writes of the handle fail, and the caller opens the repository again. The port
-itself does not remove `tmp/`. Each transaction begin makes `tmp/` and
-`tmp/cache/` again if they are absent, and opens `tmp/` for the transaction.
+
+- each ref write and each alias write, also the ref writes at the commit of a
+  transaction;
+- a `.commitmeta` and a `.tombstone-commit` outside a transaction;
+- the seal probe of `fsverity=maybe`.
+
+If another process removes `tmp/`, these writes of the handle fail, and the
+caller opens the repository again. Ostrya itself does not remove `tmp/`. Each
+transaction begin makes `tmp/` and `tmp/cache/` again if they are absent, and
+opens `tmp/` for the transaction.
 
 ## The update lock
 
-The file `<repo>/.update.lock` holds the update lock of the port. The port takes
-an exclusive `fcntl` record lock on it, after it takes the repository lock
-shared. Under `[core] locking=false` it takes the update lock alone, because the
-update lock ignores that key. The lock serializes every port write of refs and
-ref aliases, `config` and the remote keyrings, `summary` and `summary.sig`, the
-files under `extensions/ostrya/summary/` ("Summaries of auth items"), and
-`.commitmeta` files. The writers are an update guard (`Repo::begin_update`),
-each writer outside a transaction, and the step of a transaction commit that
-writes detached metadata and refs. A prune takes no update lock. It deletes weak
-refs and `.commitmeta` files under the repository lock exclusive, which it holds
-if `[core] locking` is true.
+The file `<repo>/.update.lock` holds the update lock of Ostrya. Ostrya takes an
+exclusive `fcntl` record lock on it, after it takes the repository lock shared.
+Under `[core] locking=false` it takes the update lock alone, because the update
+lock ignores that key. The lock serializes every write of Ostrya to these files:
+
+- refs and ref aliases;
+- `config` and the remote keyrings;
+- `summary` and `summary.sig`;
+- the files under `extensions/ostrya/summary/` ([Summaries of auth
+  items](extensions/auth-summaries.md));
+- `.commitmeta` files.
+
+The writers are an update guard (`Repo::begin_update`), each writer outside a
+transaction, and the step of a transaction commit that writes detached metadata
+and refs. A prune takes no update lock. It deletes weak refs and `.commitmeta`
+files under the repository lock exclusive, which it holds if `[core] locking` is
+true.
 
 A transaction commit outside a receive publishes its objects before it takes the
-lock. A receive takes the lock before its transaction commit ("Locks and on-disk
-state of a receive"). A transaction that writes no ref and no detached metadata
-takes no lock. So two port processes that sign one commit at the same time keep
-both signatures. The port creates the file on the first acquire with the rules
-of `.lock`, and never unlinks it. A file that already exists keeps its mode. The
-tool never opens this file, so the lock excludes port processes alone.
+lock. A receive takes the lock before its transaction commit ([Locks and on-disk
+state of a
+receive](extensions/push-session.md "Locks and on-disk state of a receive")). A
+transaction that writes no ref and no detached metadata takes no lock. So two
+Ostrya processes that sign one commit at the same time keep both signatures.
+Ostrya creates the file on the first acquire with the rules of `.lock`, and
+never unlinks it. A file that already exists keeps its mode. The tool never
+opens this file, so the lock excludes Ostrya processes alone.
 
 ## Commit-state markers
 
 A commit-state marker is the file `state/<checksum>.commitpartial`. The reader
-only tests that the marker is present, which makes the commit `Partial`. The
-marker is local state and does not enter any checksum.
+only tests that the marker is present. A present marker makes the commit
+`Partial`. The marker is local state and does not enter any checksum.
 
 - `fsck` writes the marker as a single byte `0x66` when it finds a commit that
   misses a referenced object.
 - A pull writes the marker zero-length, and removes it when the objects of the
-  commit are published. `pull-local --commit-metadata-only` keeps the 0-byte
-  marker, and a later full pull removes it.
+  commit are published. `pull-local --commit-metadata-only` keeps the
+  zero-length marker, and a later full pull removes it.
 - A pull with `--subpath` keeps the zero-length marker of each commit that it
   reaches, because it fetched part of the tree. A later pull of the commit
   without `--subpath` removes the marker.
 - A pull does not write over a marker that is present. A pull over a commit that
   `fsck` marked keeps the one-byte state.
 
-A pull of the port that returns an error removes the marker of each commit that
-it marked and whose commit object the repository does not hold, a marker that it
-found in place included. A pull of the tool that fails part way leaves its
-zero-length marker.
+When a pull of Ostrya returns an error, it removes the marker of each commit
+that it marked and whose commit object the repository does not hold. This
+includes a marker that it found in place. A pull of the tool that fails part way
+leaves its zero-length marker.
 
-The port writes and removes each marker relative to a handle of `state/`. The
-open of `state/` follows no symlink. A symlink or an entry that is not a
-directory at `state` fails the operation with an `InvalidFormat` error:
+Ostrya writes and removes each marker relative to a handle of `state/`. The open
+of `state/` follows no symlink. A symlink or an entry that is not a directory at
+`state` fails the operation with an `InvalidFormat` error:
 
 - A pull fails at the write of its first marker, before it stages an object of
   that commit.
@@ -621,19 +668,25 @@ directory at `state` fails the operation with an `InvalidFormat` error:
   `--no-prune` run fails in the same way.
 - The removal of the markers after a receive gives one warning.
 
-A writer that finds no `state/` makes it. Each port writer creates a marker with
-`O_CREAT|O_EXCL|O_NOFOLLOW` and the mode 0644, which the umask reduces. In a
-`bare-user-shared` repository, the port forces the mode 0644 on a marker that it
-creates. An entry of any type at the name of a marker stays as it is. A symlink
-at the name is such an entry, so no writer writes through it, and no writer
-opens a FIFO at the name. A pull then keeps the entry and reads the commit as
-partial. `fsck` writes the byte `0x66` into a marker that it creates, and writes
-nothing into an entry that is present. Each removal of a marker is one
-`unlinkat` in `state/`. It unlinks a symlink and keeps its target. A directory
-at the name of a marker gives `EISDIR`: a pull fails with it, a receive gives a
-warning, and the leftover sweep of a prune keeps the directory.
+A writer that finds no `state/` makes it. Each writer of Ostrya creates a marker
+with `O_CREAT|O_EXCL|O_NOFOLLOW` and the mode 0644, which the umask reduces. In
+a `bare-user-shared` repository, Ostrya forces the mode 0644 on a marker that it
+creates.
 
-The port syncs the markers under `[core] fsync`, or under the `fsync` switch of
+An entry of any type at the name of a marker stays as it is. A symlink at the
+name is such an entry, so no writer writes through it, and no writer opens a
+FIFO at the name. A pull then keeps the entry and reads the commit as partial.
+`fsck` writes the byte `0x66` into a marker that it creates, and writes nothing
+into an entry that is present.
+
+Each removal of a marker is one `unlinkat` in `state/`. It unlinks a symlink and
+keeps its target. A directory at the name of a marker gives `EISDIR`:
+
+- a pull fails with it;
+- a receive gives a warning;
+- the leftover sweep of a prune keeps the directory.
+
+Ostrya syncs the markers under `[core] fsync`, or under the `fsync` switch of
 the transaction of a pull. With `fsync`, each writer syncs `state/` after the
 create of each marker, and syncs no marker content. A pull and a receive sync
 `state/` one time after the removal of their markers, if they removed an entry.
@@ -646,20 +699,22 @@ exists before the transaction commits. So the `syncfs` at the start of
 publication makes the marker durable before the first object rename, also with
 no `fsync`. The removal is the last operation of the pull. With no `fsync`, no
 barrier follows it, so a crash immediately after a successful pull can restore
-the marker of a complete commit. `fsck --delete` writes its markers before it
-unlinks the objects. With `fsync`, each marker is durable before the first
-unlink.
+the marker of a complete commit.
+
+`fsck --delete` writes its markers before it unlinks the objects. With `fsync`,
+each marker is durable before the first unlink.
 
 The tool writes a marker with no `O_NOFOLLOW`. As observed, `fsck` of the tool
 writes the marker with `openat(repo, "state/<checksum>.commitpartial",
 O_WRONLY|O_CREAT|O_EXCL|O_NOCTTY|O_CLOEXEC, 0644)` and then writes the byte `f`.
-It makes no `state/`. With `state` a symlink to a directory outside the
-repository, it writes the marker in the target of the symlink, and gives no
-error. A dangling symlink at the name of the marker makes the create fail with
-`EEXIST`: the tool writes nothing and reports no error. The tool skips a commit
-whose marker opens for read, also through a symlink, so it never writes over a
-marker. `fsck --delete` of the tool unlinks the object first, and then writes
-the marker.
+It makes no `state/`.
+
+If `state` is a symlink to a directory outside the repository, the tool writes
+the marker in the target of the symlink and gives no error. A dangling symlink
+at the name of the marker makes the create fail with `EEXIST`: the tool writes
+nothing and reports no error. The tool skips a commit whose marker opens for
+read, also through a symlink, so it never writes over a marker. `fsck --delete`
+of the tool unlinks the object first, and then writes the marker.
 
 The tool `pull-local` runs these syscalls in this order:
 
@@ -710,7 +765,7 @@ current boot whose lock it can take. It sets the times of that directory with
 `tmp-expiry-secs`. The next transaction then takes that staging directory, which
 now has no lock file, for its own.
 
-The port reaps `tmp/` at the start of each transaction, with the same top-level
+Ostrya reaps `tmp/` at the start of each transaction, with the same top-level
 read:
 
 - It skips `cache`.
@@ -722,7 +777,8 @@ read:
 - It does not apply the age test to a staging lock file. The lock of a
   transaction that lives longer than `tmp-expiry-secs` is still held.
 - It removes a `staging-*` directory when it can take its lock. It opens the
-  lock file with the open of step 2 in "Repository lock and staging", and never
+  lock file with the open of step 2 in [Repository lock and
+  staging](object-store-layout.md "Repository lock and staging"), and never
   creates it. A symlink, a FIFO, a socket, a device, or a directory at the lock
   name keeps the staging directory and the lock entry.
 - It removes a staging directory with no lock file only when its age is more
@@ -730,38 +786,38 @@ read:
   and the lock create.
 - It skips each entry whose name is not UTF-8, at any age.
 
-The reap of the port follows no symlink. The `lstat` of an entry does not follow
+The reap of Ostrya follows no symlink. The `lstat` of an entry does not follow
 it, and a listing types an entry of unknown type with no follow. The removal of
 a tree unlinks each symlink as the link. Each open of the removal of a tree uses
 `RESOLVE_NO_XDEV`, so the removal does not go into a mount. A mount point below
 a removed directory stops the removal of that tree. The mount point, its
 content, and the entries that the removal did not get to stay.
 
-Each transaction creates a new staging directory, and the port reuses none.
+Each transaction creates a new staging directory, and Ostrya reuses none.
 
-The port writes a ref, an alias, a `.commitmeta`, a `.tombstone-commit`, a file
-of a static delta, and a delta index file through the temp entries
-`.ostrya-tmp-*`. These entries get the age test like each other entry. With a
-very small or negative `tmp-expiry-secs`, the reap of another transaction can
-unlink such an entry before its rename. The write then fails with `ENOENT`, and
-the ref, the object, or the delta file stays unchanged.
+Ostrya writes a ref, an alias, a `.commitmeta`, a `.tombstone-commit`, a file of
+a static delta, and a delta index file through the temp entries `.ostrya-tmp-*`.
+These entries get the age test like each other entry. With a very small or
+negative `tmp-expiry-secs`, the reap of another transaction can unlink such an
+entry before its rename. The write then fails with `ENOENT`, and the ref, the
+object, or the delta file stays unchanged.
 
 ## Prune removal order
 
-The port's prune removes what it dooms in the order below. Thus a run that stops
-part way through leaves no commit object whose tree it started to remove. A pull
-reads a commit with no `.commitpartial` marker as complete, so such a commit is
-damage that no reader reports.
+The prune of Ostrya removes what it dooms in the order below. Thus a run that
+stops part way through leaves no commit object whose tree it started to remove.
+A pull reads a commit with no `.commitpartial` marker as complete, so such a
+commit is damage that no reader reports.
 
-1. The commit phase. For each doomed commit, the port writes the tombstone where
+1. The commit phase. For each doomed commit, Ostrya writes the tombstone where
    the run writes tombstones, unlinks the commit object, and then unlinks its
    `.commitmeta`. Then it unlinks each `.commitmeta` whose commit is absent.
-2. The barrier. If `[core] fsync` is true, the port syncs each `objects/` fanout
+2. The barrier. If `[core] fsync` is true, Ostrya syncs each `objects/` fanout
    directory in which the commit phase removed an entry, one time for each
    directory. If `[core] fsync` is false, a crash gives no guarantee of the
    order in which the removals reach the disk.
-3. The content phase. The port removes each other doomed object, in any order.
-   If `[core] fsync` is true, it then syncs each `objects/` fanout directory in
+3. The content phase. Ostrya removes each other doomed object, in any order. If
+   `[core] fsync` is true, it then syncs each `objects/` fanout directory in
    which the content phase removed an entry, one time for each directory.
 4. The leftover sweep. See below. If `[core] fsync` is true, the sweep syncs
    `state/` one time after the last unlink of a marker, if it unlinked one.
@@ -775,15 +831,15 @@ phase. It syncs the fanout directory of the commit before the other phases
 start.
 
 No phase before the leftover sweep removes a `state/<commit>.commitpartial`
-marker. The commit can already be partial. If a crash made the unlink of the
-marker durable and not the unlink of the commit, a partial commit would look
+marker. The commit can already be partial. If a crash makes the unlink of the
+marker durable and not the unlink of the commit, a partial commit looks
 complete.
 
-The order changes no count. The port reads the size of each doomed object before
+The order changes no count. Ostrya reads the size of each doomed object before
 its unlink and counts the object one time. A `.commitmeta` that the commit phase
-removes with its commit is in no count. An object that is absent when the port
+removes with its commit is in no count. An object that is absent when Ostrya
 reads its size is in no count. A `--no-prune` run goes through the same phases,
-removes nothing, and reports the counts that the removal would give.
+removes nothing, and reports the counts of a run that removes the objects.
 
 A run that stops part way through leaves two kinds of entries that no later walk
 finds: the static deltas of the commits it removed, and the markers of these
@@ -805,8 +861,9 @@ directory at `state` fails the run before it removes anything. A repository with
 no `state/` has no marker to remove. Each unlink of an object follows no symlink
 at `objects/<xx>`. Such a symlink fails the run with an `InvalidFormat` error.
 
-The prune of a bucket repository deletes its keys in the same order ("The prune
-of a bucket repository").
+The prune of a bucket repository deletes its keys in the same order ([The prune
+of a bucket
+repository](extensions/s3-bucket.md "The prune of a bucket repository")).
 
 A `--static-deltas-only` run removes the deltas of the commit it names and
 nothing more. It removes no marker, and it keeps a delta name that does not
@@ -817,110 +874,125 @@ inside its transaction, which holds the lock shared until the commit is
 published. The prune holds the lock exclusive. Thus no pull is between the write
 of a marker and the store of its commit while the sweep runs. `fsck` writes a
 marker with no lock, but only for a commit that it read from the store. If
-`[core] locking` is false, a prune can remove the marker of a concurrent pull,
-and the static delta of a commit that another writer stores after the prune
-lists the store.
+`[core] locking` is false, a prune can remove the marker of a concurrent pull.
+It can also remove the static delta of a commit that another writer stores after
+the prune lists the store.
 
-The leftover sweep is a port behavior. The tool's handling of a static delta
-whose target commit is absent, and of a marker whose commit is absent, is not
-observed. As observed, the prune of the tool unlinks the marker of each commit
-that it deletes, with `unlinkat(repo, "state/<checksum>.commitpartial")`, and
-then the `.commitmeta` and the commit object. The tool gets `ENOENT` for an
-absent marker. A `--refs-only` prune of the tool with `[core] fsync` unset runs
-no `fsync`, `fdatasync`, `syncfs`, or `sync_file_range`.
+The leftover sweep is a behavior of Ostrya. The behavior of the tool for a
+static delta whose target commit is absent, and for a marker whose commit is
+absent, is not observed. As observed, the prune of the tool unlinks the marker
+of each commit that it deletes, with `unlinkat(repo,
+"state/<checksum>.commitpartial")`, and then the `.commitmeta` and the commit
+object. The tool gets `ENOENT` for an absent marker. A `--refs-only` prune of
+the tool with `[core] fsync` unset runs no `fsync`, `fdatasync`, `syncfs`, or
+`sync_file_range`.
 
 ## Static delta directories
 
 Static delta directories use a fanout of the modified-base64 checksum (see
-"Checksum computation"). A from-scratch delta is at
+[Checksum computation](checksums.md)). A from-scratch delta is at
 `deltas/<to_b64[0:2]>/<to_b64[2:]>/<target>`, and a from->to delta at
 `deltas/<from_b64[0:2]>/<from_b64[2:]>-<to_b64>/<target>`. The targets are
 `superblock` and one numeric part file per part, `0`, `1`, ..., and nothing
 else. This holds for a from-scratch delta, a from->to delta, a four-part delta
 (`--max-chunk-size=0.1`), and a delta with a fallback object
-(`--min-fallback-size=1`). A fallback object adds no file here ("Object
-delivery").
+(`--min-fallback-size=1`). A fallback object adds no file here ([Object
+delivery](static-deltas.md "Object delivery")).
 
 Outside a `bare-user-shared` repository, the `superblock`, each part file, and
 each index file have mode 0644 at any umask. This applies at the repository
 location and in a `--filename` directory, and to `reindex` with and without
-`--to`. The directories that the port creates get mode 0755, reduced by the
-umask. The tool requests 0775 for each new directory (`mkdirat`, observed on
-ostree 2026.4). In a `bare-user-shared` repository, the port gives 02770 to
-`deltas/`, to `delta-indexes/`, and to each new directory below them, and 0640
-to each file in them ("bare-user-shared mode"). A file in a `--filename` or
-`--output-dir` directory has mode 0644 in each repository mode.
+`--to`. The directories that Ostrya creates get mode 0755, reduced by the umask.
+The tool requests 0775 for each new directory (`mkdirat`, observed on ostree
+2026.4). In a `bare-user-shared` repository, Ostrya gives 02770 to `deltas/`, to
+`delta-indexes/`, and to each new directory below them, and 0640 to each file in
+them ([bare-user-shared mode](extensions/bare-user-shared.md)). A file in a
+`--filename` or `--output-dir` directory has mode 0644 in each repository mode.
 
-The port reads and writes the deltas of the repository below the handles of
+Ostrya reads and writes the deltas of the repository below the handles of
 `deltas/` and of `delta-indexes/`. Each open is one `openat2` with
 `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`, and each open of a file adds
-`O_NONBLOCK`. A symlink at `deltas`, at `delta-indexes`, at a fanout directory
-that a command names, or at an index file or a part file that a read names fails
-the call with `invalid format: PATH passes through a symlink; ostrya refuses a
+`O_NONBLOCK`.
+
+A symlink at one of these entries fails the call:
+
+- `deltas` or `delta-indexes`;
+- a fanout directory that a command names;
+- an index file or a part file that a read names.
+
+The message is `invalid format: PATH passes through a symlink; ostrya refuses a
 symlink in the repository`. A dangling symlink fails in the same way. A symlink
 at a delta directory that a command names fails each command other than
 `static-delta delete` in the same way. A symlink at a `superblock` fails each
 read and each listing of the delta, and `static-delta generate -n`, in the same
 way. `static-delta generate` replaces a symlink at `superblock` with a regular
 file. `static-delta reindex --to` reads only the superblocks of its target, so a
-symlink at a `superblock` of another target does not fail it. A file at `deltas`
-or at a fanout directory that a command names fails with `invalid format: PATH
-is not a directory`. A listing of the deltas and a listing of the index files
-skip a symlink at a fanout directory or at a delta directory. A listing counts
-each entry at `superblock` as a superblock, a directory and an empty file
-included, and refuses a symlink there. The index walk of a summary update counts
-a symlink at an index file or at its fanout as no index file. A superblock and
-an index file are read under 128 MiB. A larger file fails with `invalid format:
-PATH is larger than its cap of 134217728 bytes`. `PATH` is relative to the
-repository root.
+symlink at a `superblock` of another target does not fail it.
+
+A file at `deltas` or at a fanout directory that a command names fails with
+`invalid format: PATH is not a directory`. A listing of the deltas and a listing
+of the index files skip a symlink at a fanout directory or at a delta directory.
+A listing counts each entry at `superblock` as a superblock, a directory and an
+empty file included, and refuses a symlink there. The index walk of a summary
+update counts a symlink at an index file or at its fanout as no index file.
+
+Ostrya reads at most 128 MiB of a superblock or of an index file. A larger file
+fails with `invalid format: PATH is larger than its cap of 134217728 bytes`. In
+each message of this section, `PATH` is relative to the repository root.
 
 `static-delta delete` removes the entry at the delta path with no symlink
 followed. A directory goes with its tree, and each other entry, a symlink
 included, is unlinked. A dangling symlink at the delta path is removed.
 
-The port writes each part, each superblock, and each index file at the
-repository location to a temp file `tmp/.ostrya-tmp-<pid>-XXXXXX`. It streams a
-part into its temp file and sets the mode of the file. With `[core] fsync`, it
-syncs the file with `fsync`, renames it into place, and syncs the directory that
-holds it. Without `[core] fsync`, the write syncs nothing. The port also syncs,
-with `[core] fsync`, the parent of each directory that it makes under `deltas/`
-or `delta-indexes/`, the delta directory after the removal of an old superblock,
-the delta directory after the cleanup of old part files, each fanout directory
-after the removal of a delta by a delete or a prune, and each fanout directory
-of `delta-indexes/` after the removal of an index file. A rename does not cross
-a file system, so `deltas/`, `delta-indexes/`, and each directory below them
-must be on the file system of `tmp/`. A directory below them on another mount
-fails each write with `EXDEV`. `static-delta generate` compares the device of
-the delta directory with the device of `tmp/` before it removes or writes a file
-in the delta directory. A delta directory on another file system fails with
-`EXDEV` before that removal, and the previous delta stays. A bind mount of the
-file system of `tmp/` has the same device, so a delta directory on such a mount
-still fails with `EXDEV` at the first rename, after the removal of the old
-superblock.
+Ostrya writes each part, each superblock, and each index file at the repository
+location to a temp file `tmp/.ostrya-tmp-<pid>-XXXXXX`. It streams a part into
+its temp file and sets the mode of the file. Then it renames each file into
+place. With `[core] fsync`, it syncs the file with `fsync` before the rename,
+and syncs the directory that holds the file after the rename. Without `[core]
+fsync`, the write syncs nothing.
+
+With `[core] fsync`, Ostrya also syncs these directories:
+
+- the parent of each directory that it makes under `deltas/` or
+  `delta-indexes/`;
+- the delta directory after the removal of an old superblock;
+- the delta directory after the cleanup of old part files;
+- each fanout directory after the removal of a delta by a delete or a prune;
+- each fanout directory of `delta-indexes/` after the removal of an index file.
+
+A rename does not cross a file system, so `deltas/`, `delta-indexes/`, and each
+directory below them must be on the file system of `tmp/`. A directory below
+them on another mount fails each write with `EXDEV`. `static-delta generate`
+compares the device of the delta directory with the device of `tmp/` before it
+removes or writes a file in the delta directory. A delta directory on another
+file system fails with `EXDEV` before that removal, and the previous delta
+stays. A bind mount of the file system of `tmp/` has the same device. So a delta
+directory on such a mount still fails with `EXDEV` at the first rename, after
+the removal of the old superblock.
 
 The cleanup after a generation removes the part files of a longer previous
 delta. It also removes each name `.<name>.tmp-<pid>-<n>` that is one hour old or
 older from the delta directory.
 
-In a `--filename` or `--output-dir` directory, the port writes each file through
-a temp name `.<name>.tmp-<pid>-<n>` in that directory, and with `[core] fsync`
-it syncs the file with `fdatasync` and the directory after the rename.
+In a `--filename` or `--output-dir` directory, Ostrya writes each file through a
+temp name `.<name>.tmp-<pid>-<n>` in that directory, and with `[core] fsync` it
+syncs the file with `fdatasync` and the directory after the rename.
 
 ## Static delta index files
 
 An index file is at `delta-indexes/<to_b64[0:2]>/<to_b64[2:]>.index`. It is an
 `a{sv}` with one entry, `ostree.static-deltas`, whose variant is the `a{sv}` map
-that the summary holds under the same key ("Summary --
-`(a(s(taya{sv}))a{sv})`"). One index file per target commit lists every delta
-into that commit.
+that the summary holds under the same key ([Summary --
+`(a(s(taya{sv}))a{sv})`](summary.md "Summary -- `(a(s(taya{sv}))a{sv})`")). One
+index file per target commit lists every delta into that commit.
 
-`static-delta generate` does not write or refresh an index, and `reindex` writes
-the index files. `reindex` with no option rebuilds the index files from the
-deltas present. It writes one index file per target and removes the index file
-of a target with no delta left. The fanout directory that the removal empties
-stays. `static-delta delete` does not refresh the index files.
+`static-delta generate` does not write or refresh an index. `reindex` writes the
+index files. `reindex` with no option rebuilds the index files from the deltas
+present. It writes one index file per target and removes the index file of a
+target with no delta left. The fanout directory that the removal empties stays.
+`static-delta delete` does not refresh the index files.
 
-The port writes the entries of an index file in name order. An index file of one
+Ostrya writes the entries of an index file in name order. An index file of one
 entry is byte-identical between the two writers. The tool writes the entries of
 an index file with two or more entries in the order of a hash table.
 
@@ -931,30 +1003,36 @@ The file `config` is a key file. A new repository gets a `[core]` group with
 of a new archive repository is exactly
 `[core]\nrepo_version=1\nmode=archive-z2\n`. A library create with a remotes
 directory given as a path also writes the group `[ex-ostrya]` with the key
-`remotes-config-dir`. "Configuration keys of the port" in "Port extensions"
-states the value. A library create can also write the keys that a program gives
-with `CreateOptions::set`. The `[core]` group then holds `repo_version`, `mode`,
-and `collection-id` first, and the other keys follow in the order of their first
-call. Each other group comes at the place of its first key, with one blank line
-before its header. The key `remotes-config-dir` of a remotes directory value
-comes last in `[ex-ostrya]`.
+`remotes-config-dir`. [Configuration keys of Ostrya](extensions/config-keys.md)
+in [Ostrya extensions](extensions/index.md) states the value. A library create
+can also write the keys that a program gives with `CreateOptions::set`. The
+`[core]` group then holds `repo_version`, `mode`, and `collection-id` first, and
+the other keys follow in the order of their first call. Each other group comes
+at the place of its first key, with one blank line before its header. The key
+`remotes-config-dir` of a remotes directory value comes last in `[ex-ostrya]`.
 
-The port opens `config` with one `openat2` relative to the repository root, with
+Ostrya opens `config` with one `openat2` relative to the repository root, with
 `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open mode. A
 symlink at `config` and an entry that is not a regular file fail the open. A
-FIFO does not block it. The tool follows a symlink at `config`. A new `config`
-gets the mode 0644 at each umask, as the tool gives it. The create of the port
-writes `config` to a temp file in `tmp/`, syncs it, and puts it at `config` only
-if no entry `config` exists. Each later write of `config` by the port, for
-example by `ostrya config set` or by a remote command, writes a named temp file
-`.ostrya-tmp-<pid>-XXXXXX` in `tmp/` with the mode 0644, runs `fsync` on it when
-fsync is on, and moves it over `config` with one `renameat`. A symlink at
-`config` is replaced. The write makes `tmp/` if it is absent, and fails on a
-symlink or an entry that is not a directory at `tmp` or `tmp/cache`.
+FIFO does not block it. The tool follows a symlink at `config`.
+
+A new `config` gets the mode 0644 at each umask, as the tool gives it. The
+create of Ostrya writes `config` to a temp file in `tmp/`, syncs it, and puts it
+at `config` only if no entry `config` exists. Each later write of `config` by
+Ostrya, for example by `ostrya config set` or by a remote command, runs these
+steps:
+
+1. It writes a named temp file `.ostrya-tmp-<pid>-XXXXXX` in `tmp/` with the
+   mode 0644.
+2. When fsync is on, it runs `fsync` on the temp file.
+3. It moves the temp file over `config` with one `renameat`.
+
+A symlink at `config` is replaced. The write makes `tmp/` if it is absent, and
+fails on a symlink or an entry that is not a directory at `tmp` or `tmp/cache`.
 
 `ostrya-config(1)` lists each key of `config`, its type, and its default. The
-list includes the keys of the port, the client groups, and the server group. The
-port reads at most 1048576 bytes of `config`, and refuses a larger file.
+list includes the keys of Ostrya, the client groups, and the server group.
+Ostrya reads at most 1048576 bytes of `config`, and refuses a larger file.
 
 A remotes directory holds remotes in `.conf` files. Each file is a key file with
 the rules of `config` below. The remotes of a file are its `[remote "NAME"]`
@@ -965,10 +1043,11 @@ repository alone. The system repository of the tool is the directory of
 system repository. `/sysroot/ostree/repo` is the system repository only when
 `/ostree` leads to the same directory.
 
-The port library reads the directory that `[ex-ostrya] remotes-config-dir` names
-("Configuration keys of the port" in "Port extensions"), or the directory that a
-library caller gives at the open. The library detects no system repository. The
-`ostrya` command selects the remotes directory in this order:
+The library of Ostrya reads the directory that `[ex-ostrya] remotes-config-dir`
+names ([Configuration keys of Ostrya](extensions/config-keys.md) in [Ostrya
+extensions](extensions/index.md)), or the directory that a library caller gives
+at the open. The library detects no system repository. The `ostrya` command
+selects the remotes directory in this order:
 
 1. the global option `--remotes-config-dir`;
 2. the key `[ex-ostrya] remotes-config-dir`;
@@ -977,40 +1056,47 @@ library caller gives at the open. The library detects no system repository. The
 4. no remotes directory.
 
 `ostrya-config(1)`, "Remotes directory", states the rules of the read and the
-write of the port. A remotes directory can also hold the GPG keyring
+write of Ostrya. A remotes directory can also hold the GPG keyring
 `<remote>.trustedkeys.gpg` of a remote, which the verification reads only when
-the repository holds no keyring of the remote ("GPG").
+the repository holds no keyring of the remote ([GPG](signing.md "GPG")).
 
-The port writes a file of the remotes directory in this form. An add of the
-remote `NAME` into the directory writes the file `<dir>/NAME.conf` with the one
-group `[remote "NAME"]` and no blank line before it, as the tool writes it. The
-keys follow in the order of `remote add`. The file mode is `0666` with the umask
+Ostrya writes a file of the remotes directory in this form. An add of the remote
+`NAME` into the directory writes the file `<dir>/NAME.conf` with the one group
+`[remote "NAME"]` and no blank line before it, as the tool writes it. The keys
+follow in the order of `remote add`. The file mode is `0666` with the umask
 applied. Such an add creates an absent directory and each absent parent at mode
 `0777` with the umask applied. In a `bare-user-shared` repository, each
 directory that an add creates for a relative value of `remotes-config-dir` gets
 mode `02770`. A rewrite of a regular file keeps its mode, and a rewrite of a
-symlink replaces the link with a regular file at the mode of a new file. An add
-writes into the directory when the value in effect of `[core]
-add-remotes-config-dir` is `true`, and into `config` when it is `false`. The
-default of the key is `false`. The `ostrya` command takes `true` for the system
-repository when `config` does not set the key and no `--remotes-config-dir` is
-given. The key has no effect in a `.conf` file. A rewrite of a file writes the
-groups in the layout of `config`, with one blank line between two groups.
+symlink replaces the link with a regular file at the mode of a new file. A
+rewrite of a file writes the groups in the layout of `config`, with one blank
+line between two groups.
 
-The port reads `[core] auto-update-summary` through the key type
+If the value in effect of `[core] add-remotes-config-dir` is `true`, an add
+writes into the directory. If the value is `false`, an add writes into `config`.
+The default of the key is `false`. The `ostrya` command takes `true` for the
+system repository when `config` does not set the key and no
+`--remotes-config-dir` is given. The key has no effect in a `.conf` file.
+
+Ostrya reads `[core] auto-update-summary` through the key type
 `config::repo::AutoUpdateSummary`, and does not read `commit-update-summary`.
-Its readers in the port are the reader of the receive policies,
+Its readers in Ostrya are the reader of the receive policies,
 `ReceivePolicies::from_config`, `Repo::regenerate_summaries_if_configured`, and
 the commands `ostrya pull` and `ostrya pull-local`. Before the pull, the two
 commands read the key to decide if they list the refs that the pull changes.
-`ostrya commit` calls `Repo::regenerate_summaries_if_configured` after a run
-that writes a tag or a branch that is not a remote ref. `ostrya pull` and
-`ostrya pull-local` call it after a run that creates or moves a ref that is not
-a remote ref, except `ostrya pull --mirror` with no ref. `ostrya refs --create`
-and `ostrya refs --delete` call it after a run that writes or removes a ref that
-is not a remote ref. For `ostrya refs --delete`, a removal that fails with an
-I/O error counts as a removal of the ref. `ostrya media import` calls it after
-the last pull of a run that writes a ref, also when the run refuses other refs.
+
+These commands call `Repo::regenerate_summaries_if_configured`:
+
+- `ostrya commit`, after a run that writes a tag or a branch that is not a
+  remote ref;
+- `ostrya pull` and `ostrya pull-local`, after a run that creates or moves a ref
+  that is not a remote ref, except `ostrya pull --mirror` with no ref;
+- `ostrya refs --create` and `ostrya refs --delete`, after a run that writes or
+  removes a ref that is not a remote ref. For `ostrya refs --delete`, a removal
+  that fails with an I/O error counts as a removal of the ref;
+- `ostrya media import`, after the last pull of a run that writes a ref, also
+  when the run refuses other refs.
+
 A run that writes or removes no such ref does not read the key.
 
 Observed behavior: the tool reads and writes `config` by these rules.
@@ -1054,12 +1140,12 @@ Observed behavior: the tool reads and writes `config` by these rules.
 - The value of `min-free-space-size` must match `^([0-9]+)(G|M|T)B$`. The reader
   takes the value as written, with no trim of trailing bytes. So
   `min-free-space-size=1MB ` is refused with `error: opening repo: Invalid
-  min-free-space-size '1MB '`. The port refuses the same value.
+  min-free-space-size '1MB '`. Ostrya refuses the same value.
 - The reader unescapes a string value. `\s` becomes a space, `\n` a newline,
   `\t` a tab, `\r` a carriage return, `\\` a backslash, and `\;` a `;`. The
   `gpgkeypath` key of a remote is an exception: the reader takes its raw value
-  and decodes no escape sequence (see "GPG"). The port reads the `gpgkeypath`
-  key of an `[ex-ostrya trust "NAME"]` group by the same rule.
+  and decodes no escape sequence (see [GPG](signing.md "GPG")). Ostrya reads the
+  `gpgkeypath` key of an `[ex-ostrya trust "NAME"]` group by the same rule.
 - The writer escapes a backslash as `\\`, a newline as `\n`, and a carriage
   return as `\r` anywhere in a string value. In the leading run of white space,
   it writes each space as `\s` and each tab as `\t`. It writes a space or tab in
@@ -1067,5 +1153,5 @@ Observed behavior: the tool reads and writes `config` by these rules.
 - The writer puts each group as `[name]`, followed by its `key=value` lines. It
   puts a blank line between groups and no spaces around `=`.
 
-The port reads a boolean as `true`, `false`, `1`, or `0` with no other bytes,
-and an integer as a whole decimal number with an optional `-` sign.
+Ostrya reads a boolean as `true`, `false`, `1`, or `0` with no other bytes, and
+an integer as a whole decimal number with an optional `-` sign.

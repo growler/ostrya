@@ -94,7 +94,7 @@ crate::__config_group! {
         IndexedDeltas: bool = "indexed-deltas", default true, overridable;
         /// `true` if the repository stores no xattrs.
         ///
-        /// The default is `false`. No operation of the port reads the key. A
+        /// The default is `false`. No operation of Ostrya reads the key. A
         /// read gives [`ConfigError::Core`](crate::config::ConfigError::Core)
         /// if the value is not a boolean.
         DisableXattrs: bool = "disable-xattrs", default false;
@@ -102,8 +102,8 @@ crate::__config_group! {
         ///
         /// The default is `["config", "mount"]`. For the `ostree` command, the
         /// key sets the default finders of `ostree find-remotes`, and
-        /// `--finders` wins over it. The port does not carry `find-remotes`,
-        /// and no operation of the port reads the key. A read gives
+        /// `--finders` wins over it. Ostrya does not carry `find-remotes`,
+        /// and no operation of Ostrya reads the key. A read gives
         /// [`ConfigError::Core`](crate::config::ConfigError::Core) if the value
         /// holds a malformed escape sequence.
         DefaultRepoFinders: Vec<String> = "default-repo-finders",

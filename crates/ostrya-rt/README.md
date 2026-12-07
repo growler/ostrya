@@ -1,8 +1,9 @@
 # ostrya-rt
 
 Ostrya \[_n._ a botanical genus within the family Betulaceae, commonly
-known as _ironwood tree_\] is a pure-Rust, async implementation of the
-ostree repository system, written from scratch.
+known as _ironwood tree_\] is a complete system for ostree repositories,
+written in Rust: an async library, a command, an HTTP server, and a
+mount daemon.
 
 The async runtime layer of ostrya, over a `smol` or a `tokio` backend.
 

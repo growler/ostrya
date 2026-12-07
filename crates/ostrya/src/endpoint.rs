@@ -516,12 +516,12 @@ fn pull_address(
     };
     match address_kind(&url) {
         AddressKind::S3 => Err(Error::Pull(format!(
-            "remote '{remote}': url '{}' is an s3:// address; the port reads an s3:// \
+            "remote '{remote}': url '{}' is an s3:// address; Ostrya reads an s3:// \
              address from pull-url alone",
             remote::without_userinfo(&url)
         ))),
         AddressKind::Ssh => Err(Error::Pull(format!(
-            "remote '{remote}': url '{}' is an ssh address; the port reads an ssh \
+            "remote '{remote}': url '{}' is an ssh address; Ostrya reads an ssh \
              address from pull-url alone",
             remote::without_userinfo(&url)
         ))),
@@ -1518,7 +1518,7 @@ fn checked_push(
                 Some(url) if is_s3(&url) => {
                     return Err(push_invalid(format!(
                         "remote '{remote}' has no push-url, and its url '{}' is an s3:// \
-                         address; the port reads an s3:// address from push-url alone",
+                         address; Ostrya reads an s3:// address from push-url alone",
                         remote::without_userinfo(&url)
                     )));
                 }
@@ -2771,7 +2771,7 @@ mod tests {
             assert_eq!(
                 pull_error(pull_url(name, None)),
                 format!(
-                    "remote '{name}': url '{value}' is an ssh address; the port reads an ssh \
+                    "remote '{name}': url '{value}' is an ssh address; Ostrya reads an ssh \
                      address from pull-url alone"
                 )
             );
@@ -2851,7 +2851,7 @@ mod tests {
             assert_eq!(
                 msg,
                 format!(
-                    "remote '{name}': url '{shown}' is an ssh address; the port reads an ssh \
+                    "remote '{name}': url '{shown}' is an ssh address; Ostrya reads an ssh \
                      address from pull-url alone"
                 )
             );
@@ -4446,7 +4446,7 @@ mod tests {
                     refused(push(Some(&config), name, EndpointOverrides::default())),
                     format!(
                         "remote '{name}' has no push-url, and its url 's3://bkt/repo' is an \
-                         s3:// address; the port reads an s3:// address from push-url alone"
+                         s3:// address; Ostrya reads an s3:// address from push-url alone"
                     )
                 );
             }
@@ -4715,7 +4715,7 @@ mod tests {
             assert_eq!(
                 msg,
                 format!(
-                    "remote '{name}': url 's3://bkt/repo' is an s3:// address; the port reads \
+                    "remote '{name}': url 's3://bkt/repo' is an s3:// address; Ostrya reads \
                      an s3:// address from pull-url alone"
                 )
             );

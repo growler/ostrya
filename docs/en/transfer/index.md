@@ -1,9 +1,16 @@
 # Push and pull {#transfer}
 
 This part is for the operator who moves commits between repositories. This page
-describes what a transfer moves, the transports, how the command selects a
-transport, and where a transfer checks signatures. Each page of the part gives
-the procedures of one group of transports.
+describes these subjects:
+
+- what a transfer moves
+- the transports
+- how the command selects a transport
+- the summary and static deltas
+- where a transfer checks signatures
+- the protocol versions
+
+Each other page of the part gives the procedures for one subject.
 
 ## What a transfer moves {#transfer-moves}
 
@@ -26,14 +33,14 @@ list:
   [`--subpath`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-subpath) copies a part
   of the tree. Neither pull copies an attachment.
 - A push with [`--onto`](../man/ostrya-push.1.md#ostrya-push-1-opt-onto) sends
-  the tree and the attachments of a local commit, and not the commit object or
-  its detached metadata. The server makes a new commit.
+  the tree and the attachments of a local commit. It does not send the commit
+  object or its detached metadata. The server makes a new commit.
 - A pull of a commit by its checksum writes no ref.
 
 ## The transports {#transfer-transports}
 
-- HTTP and HTTPS pull: `ostrya pull` on the client reads an archive repository
-  from an HTTP server or from `ostrya serve`. See [Pull over
+- Pull over HTTP and HTTPS: `ostrya pull` on the client reads an archive
+  repository from an HTTP server or from `ostrya serve`. See [Pull over
   HTTP](pull.md#transfer-pull-http) and [Serve a repository](serve.md).
 - Pull over ssh: `ostrya pull` on the client runs `ostrya send` on the server
   through ssh. See [Pull over ssh](pull.md#transfer-pull-ssh).
@@ -58,10 +65,10 @@ list:
 
 In the first six transports, the client starts the transfer: the host that
 pulls, or the host that pushes. A pull over ssh, a push over ssh, and a push
-over HTTP need a program of Ostrya on the server. An HTTP pull, a pull from a
-local repository, and a bucket repository need no program of Ostrya on the other
-side. The one-way stream and the removable media have no client and no server:
-the sender writes, and the receiver reads at a later time.
+over HTTP need a program of Ostrya on the server. A pull over HTTP, a pull from
+a local repository, and a bucket repository need no program of Ostrya on the
+other side. The one-way stream and the removable media have no client and no
+server: the sender writes, and the receiver reads at a later time.
 
 ## How the command selects a transport {#transfer-address}
 
@@ -90,8 +97,8 @@ transport:
 
 The summary of a repository lists its refs with their commits, and its static
 deltas. A pull reads the summary to find the commit of each ref. If the summary
-does not list a ref, the pull reads the ref file, unless a check of the summary
-signature is on. A pull with no ref takes the refs of the key
+does not list a ref and no check of the summary signature is on, the pull reads
+the ref file. A pull with no ref takes the refs of the key
 [`branches`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-branches) and
 the refs of the summary that the key
 [`pull-branches`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-pull-branches)
@@ -103,29 +110,29 @@ number of files. If the summary names a delta from a commit that the client
 holds, the pull fetches the parts of the delta. It fetches each object that the
 delta does not carry as a loose object.
 
-Without the key
-[`auto-update-summary`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-auto-update-summary),
-the summary does not change when a ref changes. Write it again with `ostrya
-summary -u` or with `ostrya remote summary -u` for a bucket repository, or set
-the key. See [Maintain a
+If the key
+[`auto-update-summary`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-auto-update-summary)
+is false, the summary does not change when a ref changes. To write the summary
+again, run `ostrya summary -u`. For a bucket repository, run `ostrya remote
+summary -u`. As an alternative, set the key to true. See [Maintain a
 repository](../guide/maintain.md#guide-maintain-summary).
 
 ## Where a transfer checks signatures {#transfer-signatures}
 
-- A pull from a remote checks the signatures that the keys of the remote turn
-  on, on the commits that [What a pull
-  verifies](../guide/signing.md#guide-signing-pull) lists. A pull checks no
-  attachment, unless the attachment is also a commit of that list.
+- A pull from a remote checks the signatures of the commits that [What a pull
+  verifies](../guide/signing.md#guide-signing-pull) lists. The keys of the
+  remote turn on these checks. A pull checks no attachment, unless the
+  attachment is also a commit of that list.
 - `ostrya pull-local` checks the same commits with the keys of the remote that
   [`--remote`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-remote)
   names, with the keys of the trust group that
   [`--trust`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-trust)
   names, or with a switch that turns a check on, for example
   [`--sign-verify`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-sign-verify).
-- A push to a server: the client group of the push sets the check of each new
+- On a push to a server, the client group of the push sets the check of each new
   commit with its key
   [`verify`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-verify).
-- `ostrya receive --one-way`
+- `ostrya receive --one-way` with
   [`--trust`](../man/ostrya-receive.1.md#ostrya-receive-1-opt-trust) checks each
   new commit of the stream.
 - `ostrya media import` checks each commit with the keys of the remote of the
@@ -136,11 +143,11 @@ group.
 
 ## The protocol versions {#transfer-protocol}
 
-A pull over HTTP reads the files of the repository, and needs no Ostrya program
-on the server. A push to a server and a pull over ssh send messages of the
-protocol of Ostrya. A push to a server, over ssh or HTTP, and a pull over ssh
-use protocol version 1. Run one release of Ostrya on the client and on the
-server.
+A pull over HTTP reads the files of the repository. It needs no program of
+Ostrya on the server. A push to a server and a pull over ssh send messages of
+the protocol of Ostrya. A push to a server, over ssh or HTTP, and a pull over
+ssh use protocol version 1. Run the same release of Ostrya on the client and on
+the server.
 
 ## Reference {#transfer-reference}
 
@@ -149,8 +156,8 @@ server.
   [ostrya-remote(1)](../man/ostrya-remote.1.md): the commands of a transfer.
 - [Remote keys](../man/ostrya-config.1.md#ostrya-config-1-remote-keys): the keys
   of a remote.
-- [Port extensions](../format/port/index.md): the protocols of the push, the
-  pull over ssh, the one-way stream, the removable media, and the bucket
+- [Ostrya extensions](../format/extensions/index.md): the protocols of the push,
+  the pull over ssh, the one-way stream, the removable media, and the bucket
   repository.
 
 :::include

@@ -22,7 +22,7 @@ inputs.
 
 ## CLI compatibility is functional, not literal
 
-The CLI aims at functional compatibility. A command the port carries takes the
+The CLI aims at functional compatibility. A command Ostrya carries takes the
 tool's option names and values, does the same work, and writes the same bytes
 into the repository. The commit checksum is the oracle wherever one exists.
 
@@ -31,21 +31,21 @@ pursuing it. Outside the scope, and recorded as a divergence rather than
 removed:
 
 - the wording, the punctuation, and the character offsets of a diagnostic;
-- the exit path a refusal takes, so long as the port exits non-zero and writes
+- the exit path a refusal takes, so long as Ostrya exits non-zero and writes
   no object and no ref;
 - the dialect an option's value is read in, where the tool reads it through a C
-  library the port does not link, together with that library's limits;
+  library Ostrya does not link, together with that library's limits;
 - the order of lines the tool emits from a hash container.
 
 Byte-exact fidelity is required of the repository and never of the terminal.
 
-Two rules follow, and they decide the design of any option the port cannot
+Two rules follow, and they decide the design of any option Ostrya cannot
 reproduce exactly:
 
-1. Refuse rather than reinterpret. Where the port cannot carry a value, it
-   refuses it and exits non-zero. Accepting a value under a meaning of the
-   port's own writes different bytes, which is the failure this project exists
-   to avoid.
+1. Refuse rather than reinterpret. Where Ostrya cannot carry a value, it
+   refuses it and exits non-zero. Accepting a value under a meaning that
+   Ostrya defines writes different bytes, which is the failure this project
+   exists to avoid.
 2. Do not hand-roll a parser or an engine to imitate a C library. Take an
    authorized crate and record where its dialect parts from the tool's. A
    from-scratch implementation of somebody else's dialect carries the bugs of
@@ -103,14 +103,14 @@ reference, or reading material.
 4. Capable of an external conformance gate matching the scope of ostree's own
    test suite, authored from scratch from black-box observation, never by
    running or vendoring the upstream suite (scope is phased: library format
-   and format-primitive unit tests first, the port's own CLI-driven
-   conformance suite later, admin/sysroot optional).
+   and format-primitive unit tests first, the CLI-driven conformance suite
+   of Ostrya later, admin/sysroot optional).
 5. Extensions: GPG commit signing through the system GnuPG binaries (no
    gpgme linkage), GPG signature verification and key management in the
    process over the `pgp` crate (rPGP), which is permissively licensed and
    links no C library, composefs/EROFS export, tar import/export, AWS S3
    push/pull, and ssh git-style push/pull.
-6. Two repository modes of the port alone, as optional add-ons.
+6. Two repository modes of Ostrya alone, as optional add-ons.
    `bare-user-shared` is for development only: a group of users share one
    repository. `bare-user-private` is the host repository of a host that
    mounts its deployments with composefs: each content object has the inode
@@ -127,7 +127,7 @@ patched version in the 0.9 series and holds a written exception. The
 advisory covers RSA private-key operations, and lists `rsa` 0.10.0 as
 patched. The spki engine signs with `rsa` 0.10.0. `rsa` 0.9.10 stays in
 the graph through `pgp` 0.20.0, under the feature `gpg` of `ostrya-sign`.
-The port uses `pgp` to verify signatures and to read keyrings, with public
+Ostrya uses `pgp` to verify signatures and to read keyrings, with public
 keys alone, and the advisory does not apply to these operations. GPG
 private keys stay with GnuPG and its agent. The exception is removed when
 the tree takes a release of `pgp` that takes `rsa` 0.10 or later.
@@ -161,7 +161,7 @@ operating system:
   `getrandom_backend = "windows_legacy"`.
 
 These libraries are part of the operating system. The build compiles no C
-source for them, and the port ships no copy of them. No crate in the list
+source for them, and Ostrya ships no copy of them. No crate in the list
 declares a `links` key, so the CI no-C guard passes them. A Linux build links
 none of them.
 
@@ -176,19 +176,19 @@ code in the same change that alters behavior.
 
 - `docs/en/format/index.md` and the chapter files in `docs/en/format/` --
   the byte-exact on-disk format. The correctness gate for every phase. The
-  part "Port extensions" is `docs/en/format/port/index.md` and the chapter
-  files in `docs/en/format/port/`. It specifies the formats and the
-  protocols of the port alone. Examples are the push and pull protocols, the
-  endpoints of `ostrya serve`, and the credential files. Each config key is
-  in `ostrya-config(1)`.
+  part "Ostrya extensions" is `docs/en/format/extensions/index.md` and the
+  chapter files in `docs/en/format/extensions/`. It specifies the formats and
+  the protocols of Ostrya alone. Examples are the push and pull protocols,
+  the endpoints of `ostrya serve`, and the credential files. Each config key
+  is in `ostrya-config(1)`.
 - `docs/conformance/cli-behavior.md` -- the observed CLI behavior of the
   `ostree` command. It records the tree that a checkout writes, the tar
   options, the request order of a pull, and the `--fsync` vocabulary. It also
   records the output, the error text, and the exit status of each command in
   its section "CLI output formats".
 - `docs/conformance/cli-surface.md` -- the CLI surface that the conformance
-  matrix needs, and each difference between the `ostree` command and the
-  port.
+  matrix needs, and each difference between the `ostree` command and
+  Ostrya.
 - `docs/decisions.md` -- the design decisions and the alternatives that were
   rejected, with the reason for each.
 - `docs/roadmap.md` -- the work that is not done: planned features, gaps in
@@ -229,10 +229,10 @@ Two man pages of the `ostrya` command describe the repository itself:
 
 - `ostrya-repo(5)` describes the layout: the modes, the objects, each file
   and directory of a repository, the permissions, the served files, and the
-  files outside the repository that the port reads. Its body is
+  files outside the repository that Ostrya reads. Its body is
   `crates/ostrya-cli/man/extra/ostrya-repo.5.roff`.
 - `ostrya-config(1)` lists each key of the `config` file, ostree keys and
-  port extensions, and the receive policy groups. The list is in
+  Ostrya extensions, and the receive policy groups. The list is in
   `crates/ostrya-cli/man/extra/ostrya-config.1.roff`.
 
 A change to the layout or to the config keys changes these pages in the same
@@ -735,8 +735,8 @@ Each term below is measured on the resolved dependency graph.
   `ed25519/pkcs8`, and `ed25519` 3.0.0 states `Apache-2.0 OR MIT`.
 - The manifest keeps `default-features = false` with the features `alloc`
   and `zeroize`, and `spki` adds `pkcs8`. The crate has no feature `std`.
-  `alloc` keeps the source of a signature error, which the messages of the
-  port write after the error. The feature `pem` stays off: it turns on
+  `alloc` keeps the source of a signature error, which the messages of
+  Ostrya write after the error. The feature `pem` stays off: it turns on
   `ed25519/pem` and `pkcs8`, and the engine reads PEM with `pem-rfc7468`.
   The feature `legacy_compatibility` stays off: it accepts an `S` that is
   not reduced, which the `ostree` command refuses. The features `batch`,
@@ -1508,7 +1508,7 @@ by hand before it is accepted.
   `std` already links (as `liblzma` does under the `lzma-static` feature).
 - Byte-exact format fidelity is non-negotiable. Verify against golden fixtures
   produced by running the `ostree` tool as a black box, and cross-check both
-  directions: the tool reads what the port writes, and the port reads what the
+  directions: the tool reads what Ostrya writes, and Ostrya reads what the
   tool writes.
 - Work in phases. Each phase is small and is reviewed and approved before
   the next begins.

@@ -4,7 +4,7 @@ use super::Value;
 
 /// The seal of [`Group`].
 ///
-/// The module is public only so that the crates of the port can seal their
+/// The module is public only so that the crates of Ostrya can seal their
 /// own groups. It is hidden and is not part of the stable API. A library
 /// user implements [`UserGroup`], and the blanket impl gives the type
 /// [`Group`] with the const checks of its name.
@@ -17,7 +17,7 @@ pub mod sealed {
 /// A group of `config`: a single group, such as `[core]`, or a named group,
 /// such as `[remote "NAME"]`.
 ///
-/// The trait is sealed. The port implements it for its own groups, and a
+/// The trait is sealed. Ostrya implements it for its own groups, and a
 /// blanket impl implements it for each type that implements [`UserGroup`].
 /// `config_group!` writes one marker type for each group.
 ///
@@ -43,7 +43,7 @@ pub trait Group: sealed::Sealed + 'static {
     /// `true` if a key that [`KEYS`](Group::KEYS) does not list is not valid
     /// in the group.
     ///
-    /// The port enforces the flag for its own groups: `RepoConfig::check`
+    /// Ostrya enforces the flag for its own groups: `RepoConfig::check`
     /// and the reader of the group, such as `ClientAccess::from_config`,
     /// refuse a key that the group does not list. These calls do not check
     /// the key list of a group of a library user. A library user checks it with
@@ -83,7 +83,7 @@ pub trait Group: sealed::Sealed + 'static {
 ///
 /// - The group name starts with `ex-`.
 /// - The group name is not `ex-integrity` or `ex-ostrya`, and it does not
-///   start with `ex-ostrya` and a space. The port uses these names.
+///   start with `ex-ostrya` and a space. Ostrya uses these names.
 /// - The group name holds no `[`, `]`, `"`, or line break.
 /// - Each key name is a key that a key file can hold: it is not empty, it
 ///   does not start or end with a space or a tab, it holds no `=` and no
@@ -112,7 +112,7 @@ pub trait Group: sealed::Sealed + 'static {
 /// }
 /// ```
 ///
-/// The port reserves `ex-ostrya` and each name that starts with `ex-ostrya`
+/// Ostrya reserves `ex-ostrya` and each name that starts with `ex-ostrya`
 /// and a space:
 ///
 /// ```compile_fail,E0080
@@ -203,7 +203,7 @@ impl<T: UserGroup> Group for T {
 /// instantiates the call, so it fails `cargo build`, and `cargo check` does
 /// not run it.
 ///
-/// A key type of a library user can name a key that a group of the port
+/// A key type of a library user can name a key that a group of Ostrya
 /// lists, for example `fsync` of `repo::Group`. A read of that key type
 /// gives the value with the value type of the key type.
 /// [`Group::OVERRIDABLE`] and [`Group::SETTABLE`] decide which keys of a
@@ -427,7 +427,7 @@ pub const fn str_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && starts_with(a, b)
 }
 
-/// Returns `true` if the port uses the group name `name`: `ex-integrity`,
+/// Returns `true` if Ostrya uses the group name `name`: `ex-integrity`,
 /// `ex-ostrya`, or a name that starts with `ex-ostrya` and a space.
 pub(crate) const fn is_reserved(name: &str) -> bool {
     str_eq(name, "ex-integrity") || str_eq(name, "ex-ostrya") || starts_with(name, "ex-ostrya ")

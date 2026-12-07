@@ -25,13 +25,13 @@ Read the chapters in this order:
    [Extended attributes](xattrs.md), [fs-verity](fs-verity.md),
    [composefs](composefs.md), [tar](tar.md), and
    [bare-split-xattrs](bare-split-xattrs.md).
-7. [Port extensions](port/index.md): the formats and the protocols that only
-   Ostrya writes.
+7. [Ostrya extensions](extensions/index.md): the formats and the protocols that
+   only Ostrya writes.
 
 ## The chapter of each object {#format-tour-objects}
 
 - `.commit`: [Commit](metadata-objects.md "Commit -- `(a{sv}aya(say)sstayay)`")
-  and, for the attachments, [Related commits](port/related-commits.md).
+  and, for the attachments, [Related commits](extensions/related-commits.md).
 - `.dirtree`: [Dirtree](metadata-objects.md "Dirtree -- `(a(say)a(sayay))`").
 - `.dirmeta`: [Dirmeta](metadata-objects.md "Dirmeta -- `(uuua(ayay))`").
 - `.file` and `.filez`: [File content object
@@ -49,13 +49,13 @@ Read the chapters in this order:
 - The name and the path of each object: [Checksum computation](checksums.md) and
   [Object store layout](object-store-layout.md).
 - The composefs image of a commit: [composefs](composefs.md) and [The composefs
-  image commit](port/composefs-image-commit.md).
+  image commit](extensions/composefs-image-commit.md).
 
 ## The chapter of each file {#format-tour-files}
 
 - `config`: [Config
   file](object-store-layout.md "Config file (`<repo>/config`, GKeyFile / INI)")
-  and [Configuration keys of the port](port/config-keys.md).
+  and [Configuration keys of Ostrya](extensions/config-keys.md).
 - `refs/`: [Ref files](object-store-layout.md "Ref files") and [Ref name
   validation](object-store-layout.md "Ref name validation").
 - `.lock` and `tmp/`: [Repository lock and
@@ -69,20 +69,21 @@ Read the chapters in this order:
   index files](object-store-layout.md "Static delta index files"), and [Static
   delta wire format](static-deltas.md).
 - `extensions/ostrya/summary/`: [Summaries of auth
-  items](port/auth-summaries.md).
-- `extensions/ostrya/x509-crl/`: [X.509 chains](port/x509-chains.md).
+  items](extensions/auth-summaries.md).
+- `extensions/ostrya/x509-crl/`: [X.509 chains](extensions/x509-chains.md).
 - `<remote>.trustedkeys.gpg`: [GPG](signing.md "GPG").
 - `gpgkeys.gpg`: [GPG](signing.md "GPG") for the format of a keyring, and
   [`gpgkeys.gpg`](../man/ostrya-repo.5.md#ostrya-repo-5-layout-repo-gpgkeys-gpg)
   in `ostrya-repo(5)` for its use.
-- A repository in an S3 bucket: [The S3 bucket repository](port/s3-bucket.md).
+- A repository in an S3 bucket: [The S3 bucket
+  repository](extensions/s3-bucket.md).
 
 ## A worked example {#format-tour-example}
 
 The example reads the `archive` fixture of the golden fixtures in the source
-tree. The `ostree` command 2026.1 wrote the fixture. The fixture holds one
-commit on the branch `test/main`, with the subject `fixture commit` and the
-timestamp 1700000000. See [Golden
+tree. Version 2026.1 of the `ostree` command wrote the fixture. The fixture
+holds one commit on the branch `test/main`. The subject of the commit is
+`fixture commit`, and its timestamp is 1700000000. See [Golden
 fixtures](../../../CONTRIBUTING.md "Golden fixtures").
 
 The tree of the commit holds the files `empty.txt` and `hello.txt`, the symbolic
@@ -102,7 +103,7 @@ A metadata object is a GVariant in normal form, which GLib documents. The
 These rules of GVariant apply to the example:
 
 - A container writes its members in order. Each member starts at the alignment
-  of its type, and zero bytes fill the space before it.
+  of its type. Zero bytes fill the space before it.
 - A container that holds members of variable size records where each such member
   ends. These end offsets come after the last member, as framing.
 - A tuple writes the end offsets of its members in reverse order. It writes no
@@ -168,7 +169,8 @@ The other fields:
 - Field 2, `a(say)`, is the related objects. It has no bytes, because the commit
   has no attachment.
 - 28 to 36: field 3, `s`, the subject `fixture commit` and its NUL.
-- 37: field 4, `s`, the body. The body is empty, so it is its NUL alone.
+- 37: field 4, `s`, the body. The body is empty, so the field holds only its
+  NUL.
 - 38 to 3f: field 5, `t`, the timestamp, big-endian: `0x6553f100` is 1700000000,
   2023-11-14 22:13:20 UTC. Offset 38 is a multiple of 8, so no zero byte comes
   before it.
@@ -212,8 +214,8 @@ xxd -g 1 objects/10/75002e681eb1fe7ff54ae6b76b1f65285e514b54d96deaa0952330b10c79
 000000c0: 88 eb 0b 6c 54 88 27 07 49 7f                    ...lT.'.I.
 ```
 
-Field 0, `a(say)`, is the list of files, at 00 to 7e. Each entry is a name and
-the checksum of a file object, sorted by name:
+Field 0, `a(say)`, is the list of files, at 00 to 7e. Each entry holds a name
+and the checksum of a file object. The entries are sorted by name:
 
 - 00 to 09: the name `empty.txt` and its NUL.
 - 0a to 29: the 32 bytes of the checksum of the file object of `empty.txt`.
@@ -227,13 +229,13 @@ the checksum of a file object, sorted by name:
 - 7c to 7e: `2b 56 7c`, the end offsets of the three entries in the array (43,
   86, and 124).
 
-Field 1, `a(sayay)`, is the list of directories, at 7f to c8. Its one entry is a
-name, the checksum of a dirtree, and the checksum of a dirmeta:
+Field 1, `a(sayay)`, is the list of directories, at 7f to c8. Its one entry
+holds a name, the checksum of a dirtree, and the checksum of a dirmeta:
 
 - 7f to 85: the name `subdir` and its NUL.
 - 86 to a5: the checksum of the dirtree of `subdir`.
-- a6 to c5: the checksum of the dirmeta of `subdir`. It is the checksum of the
-  root dirmeta.
+- a6 to c5: the checksum of the dirmeta of `subdir`. It is the same as the
+  checksum of the root dirmeta.
 - c6: `27`, the end offset of the dirtree checksum in the entry (39).
 - c7: `07`, the end offset of the name in the entry (7).
 - c8: `49`, the end offset of the one entry in the array (73).
@@ -282,8 +284,8 @@ b3c8e8525e8a5c3409bf6e6db5f5d656da77ae76d08cbc4f8b75b71879757a89  objects/b3/c8e
 The SHA-256 of the bytes of a dirtree, a dirmeta, or a commit object is the name
 of the object. The checksum of a file object covers a header and the
 uncompressed content. The `.filez` file of an archive repository holds a
-different header and the compressed content. So `sha256sum` of a `.filez` file
-does not give its name. See [Checksum computation](checksums.md).
+different header and the compressed content. As a result, `sha256sum` of a
+`.filez` file does not give its name. See [Checksum computation](checksums.md).
 
 ## The labels of the format reference {#format-tour-labels}
 

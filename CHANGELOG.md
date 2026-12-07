@@ -1410,7 +1410,7 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `Repo::remotes_dir`. `CreateOptions` fields are private. Use
   `CreateOptions::new` and `CreateOptions::collection_id`.
 - Breaking: Remote GPG keyrings come from the repository, then from the remotes
-  directory of the handle. The port does not read `/etc/ostree/remotes.d` for each
+  directory of the handle. Ostrya does not read `/etc/ostree/remotes.d` for each
   repository. New `FromOstreeKeyrings::for_remote_in`. `for_remote` and
   `for_remote_keypath` are removed. `gpg_offered_keys` and `Repo::gpg_import_keys`
   take `&[&[u8]]` and decode each stream as binary or armored.
@@ -1998,7 +1998,7 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### Library
 
-- In `bare-user-shared`, the port forces mode 02770 on the directories it creates,
+- In `bare-user-shared`, Ostrya forces mode 02770 on the directories it creates,
   0660 on lock files, and 0644 on `.commitpartial`, whatever the umask.
 - Breaking: `CheckoutOptions` gains `require_hardlinks` and `bareuseronly_dirs`.
   `OverwriteMode::UnionIdentical` needs `require_hardlinks` and excludes

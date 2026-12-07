@@ -5,7 +5,7 @@
 //! groups `[core]` and `[ex-integrity]`, and the value types. The other items
 //! are [`Lookup`], [`ConfigView`], [`Section`], [`RemoteSource`],
 //! [`ConfigEdit`], [`SectionMut`], and [`ConfigError`]. The module adds
-//! [`RepoConfig`], the other groups of the port, their value types, and the
+//! [`RepoConfig`], the other groups of Ostrya, their value types, and the
 //! extension traits of a section. A program that links `ostrya-core` and not
 //! this crate takes the items from `ostrya_core::config`.
 //!
@@ -14,12 +14,12 @@
 //!   [`lookup`](RepoConfig::lookup) read one key through its key type.
 //!   [`section`](RepoConfig::section), [`sections`](RepoConfig::sections),
 //!   and [`resolve`](RepoConfig::resolve) give the sections of a named group.
-//!   [`check`](RepoConfig::check) checks the value of each key of the port
-//!   that the file sets, and refuses an unknown key of a closed group of the
-//!   port. [`refuse_unknown_keys`](RepoConfig::refuse_unknown_keys) refuses
+//!   [`check`](RepoConfig::check) checks the value of each key of Ostrya
+//!   that the file sets, and refuses an unknown key of a closed group of
+//!   Ostrya. [`refuse_unknown_keys`](RepoConfig::refuse_unknown_keys) refuses
 //!   an unknown key of one closed group.
 //! - The modules [`repo`], [`archive`], [`ex_integrity`], and [`ex_ostrya`]
-//!   hold one key type for each key that the port reads in `[core]`,
+//!   hold one key type for each key that Ostrya reads in `[core]`,
 //!   `[archive]`, `[ex-integrity]`, and `[ex-ostrya]`. The module [`remote`]
 //!   holds the key types of `[remote "NAME"]`, the module [`server`] holds
 //!   the key types of `[ex-ostrya server]`, and the module [`client`] holds
@@ -713,7 +713,7 @@ ostrya_core::__config_group! {
     /// remotes directory of the handle. [`RepoConfig::section`] and
     /// [`RepoConfig::sections`] give the sections of both sources, and
     /// [`Section::source`] names the file of a section. The group is open: a
-    /// key that the group does not list is valid, and the port does not read
+    /// key that the group does not list is valid, and Ostrya does not read
     /// it.
     ///
     /// A trust group, `[ex-ostrya trust "NAME"]`, takes the key names of a
@@ -1276,7 +1276,7 @@ ostrya_core::__config_group! {
 /// read returns an error, as the `ostree` command reports a value that it
 /// cannot read.
 ///
-/// [`check`](RepoConfig::check) parses the value of each key of the port
+/// [`check`](RepoConfig::check) parses the value of each key of Ostrya
 /// that the file sets, in one call. It also applies the rules of
 /// [`gc_weak_references`](RepoConfig::gc_weak_references) and of
 /// [`RemoteSectionExt::mirrored_collection_ids`], and refuses an unknown key
@@ -1588,7 +1588,7 @@ impl RepoConfig {
         refuse_no_positive(self.get::<ex_ostrya::GcWeakReferences>()?)
     }
 
-    /// Checks the keys of the groups of the port that the file sets.
+    /// Checks the keys of the groups of Ostrya that the file sets.
     ///
     /// The call parses the values of the file alone. The overrides of the
     /// handle and the defaults of the keys do not apply, so a forced value
@@ -1669,7 +1669,7 @@ impl RepoConfig {
     /// - The refusals of a type or an engine that the build does not have.
     ///
     /// The call does not check a key that an open group does not list, for
-    /// example `[core] parent`. It does not check a group that the port does
+    /// example `[core] parent`. It does not check a group that Ostrya does
     /// not define, such as `[ex-debles]`. It does not check a header of a
     /// remote, a client, a trust, or a key group that
     /// [`sections`](RepoConfig::sections) skips.
@@ -1715,7 +1715,7 @@ impl RepoConfig {
     ///     "keyfile: value 'maybe' for core.fsync is not a boolean"
     /// );
     ///
-    /// // The check does not read a key that the port does not define.
+    /// // The check does not read a key that Ostrya does not define.
     /// let cfg = RepoConfig::parse("[core]\nrepo_version=1\nmode=bare\nparent=/srv/p\n")?;
     /// cfg.check()?;
     /// # Ok::<(), ostrya::Error>(())

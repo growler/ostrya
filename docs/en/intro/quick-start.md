@@ -3,12 +3,14 @@
 This page is for the operator who uses `ostrya` for the first time. It gives two
 procedures. The first makes a repository, commits a directory, shows the log,
 and checks the commit out. The second serves the repository over HTTP, adds it
-as a remote of a second repository, and pulls the commit.
+as a remote of a second repository, and pulls the commit. The
+[Overview](index.md#intro-repository) defines the terms repository, commit, ref,
+and mode.
 
 ## Conditions {#intro-quick-start-conditions}
 
 - The command `ostrya` is installed. See [Install](install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - The file system of the working directory accepts user extended attributes. The
   second repository has the mode `bare-user`, which keeps the metadata of each
   file in an extended attribute.
@@ -54,13 +56,19 @@ as a remote of a second repository, and pulls the commit.
 
    ```
 
-   The checksums and the date in your output can be different. The commit
-   records the time, and the tree records the owner and the mode of each file.
+   The checksums and the date in your output can be different from the output on
+   this page. The commit records the time. The tree records the owner and the
+   mode of each file.
 
-5. Check the commit out into the directory `checkout`, and read the file:
+5. Check the commit out into the directory `checkout`:
 
    ```sh
    ostrya checkout --repo=repo exampleos/stable checkout
+   ```
+
+6. Read the file in the checkout:
+
+   ```sh
    cat checkout/etc/hostname
    ```
 
@@ -88,7 +96,8 @@ as a remote of a second repository, and pulls the commit.
    ```
 
 3. Add the server as the remote `origin` of the second repository. The commit
-   has no signature, so the remote does not verify GPG signatures:
+   has no signature. Thus the option `--no-gpg-verify` sets the remote to not
+   verify GPG signatures:
 
    ```sh
    ostrya remote add --repo=client --no-gpg-verify origin http://127.0.0.1:8000/

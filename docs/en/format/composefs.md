@@ -4,28 +4,29 @@
 the composefs format (EROFS, format version 0). The deployed image has the file
 name `.ostree.cfs`. The commit metadata stores the fs-verity digest of the image
 under `ostree.composefs.digest.v0` (type `ay`, 32 bytes), and the target machine
-verifies it at boot. Thus the port must write the image byte-for-byte.
+verifies it at boot. Thus Ostrya must write the image byte-for-byte.
 
 The EROFS and composefs projects define the EROFS and composefs formats. The
 golden images come from `ostree` built with composefs 1.0.8, and they are the
-byte contract ("Golden fixtures"). The subsections that follow describe what
-these images hold.
+byte contract ([Golden fixtures](composefs.md "Golden fixtures")). The
+subsections that follow describe what these images hold.
 
 ## Export path
 
 `ostree checkout --composefs COMMIT DESTINATION` writes the image at
 DESTINATION. `--composefs-noverity` writes the same structure without the
 fs-verity digests of the files. `ostree commit --generate-composefs-metadata`
-stores the digest of the image in the commit ("fs-verity digest").
+stores the digest of the image in the commit ([fs-verity
+digest](composefs.md "fs-verity digest")).
 
 The image depends on the commit tree alone. The `ostree.composefs.digest.v0` key
 and the repository mode change no byte of it. Each composefs switch exports from
-every repository mode. The file backing is the same in every mode ("File
-backing"). Observed behavior: one tree committed into `archive`, `bare`, and
-`bare-user` gives one commit checksum, one digest, and under each switch one
-image. `bare-user-only` canonicalizes the tree, so it gives another commit and
-another digest. A `bare-split-xattrs` repository exports the same image (see
-"bare-split-xattrs mode").
+every repository mode. The file backing is the same in every mode ([File
+backing](composefs.md "File backing")). Observed behavior: one tree committed
+into `archive`, `bare`, and `bare-user` gives one commit checksum, one digest,
+and under each switch one image. `bare-user-only` canonicalizes the tree, so it
+gives another commit and another digest. A `bare-split-xattrs` repository
+exports the same image (see [bare-split-xattrs mode](bare-split-xattrs.md)).
 
 The image file at the destination has mode 0644, whatever the process umask and
 whatever mode an earlier file at the destination held.
@@ -44,8 +45,8 @@ The digest is a Merkle tree over the data:
 - Each 4096-byte block is hashed with SHA-256. The final block is zero-padded to
   4096 bytes.
 - The block hashes are concatenated and grouped into 4096-byte parent blocks
-  (128 SHA-256 hashes per block, the tail parent zero-padded). The parent blocks
-  are hashed again, up to a single root hash.
+  (128 SHA-256 hashes per block). The final parent block is zero-padded. The
+  parent blocks are hashed again, until one root hash remains.
 - For data of one block or less, the root is the hash of that block. For empty
   data, the root is all zero.
 
@@ -87,7 +88,7 @@ The regions follow in this order:
 4. the shared-xattr area;
 5. the directory and file data blocks.
 
-A node id is the byte offset divided by 32.
+The node id of an inode is its byte offset divided by 32.
 
 ## EROFS superblock
 
@@ -102,8 +103,9 @@ The superblock is at byte offset 1024 and is 128 bytes. Its fields:
 - build_time and build-time nanoseconds, the minimum inode mtime. For an
   exported commit this is 0, because every inode mtime is 0;
 - blocks, the image size in 4096-byte blocks;
-- meta_blkaddr 0, xattr_blkaddr the block that holds the shared-xattr area (the
-  block that contains the end of the inode table);
+- meta_blkaddr 0;
+- xattr_blkaddr, the block that holds the shared-xattr area (the block that
+  contains the end of the inode table);
 - UUID all zero.
 
 The zero UUID and the zero build times make the image deterministic for a fixed
@@ -117,27 +119,31 @@ one directory come before those of the next. The `i_ino` field is the collection
 index (root 0). The inodes are written in that order, so the node id increases
 with `i_ino`.
 
-An inode is compact (32 bytes) when its mtime equals the superblock build_time,
-its nlink and ownership fit 16 bits, and its size fits 32 bits. Otherwise it is
-extended (64 bytes). An exported commit uses compact inodes throughout, unless
-an id is more than 16 bits or a file is more than 4 GiB. The low bit of the
-format field selects compact (0) or extended (1). Bits 1..3 hold the datalayout:
-0 flat-plain, 2 flat-inline, 4 chunk-based, which puts 0, 4, or 8 into the
-format field. The inode mode is the EROFS file-type bits combined with the
-logical permission bits.
+An inode is compact (32 bytes) when all of these conditions hold:
+
+- its mtime equals the superblock build_time;
+- its nlink and its ownership fit 16 bits;
+- its size fits 32 bits.
+
+Otherwise the inode is extended (64 bytes). An exported commit uses compact
+inodes throughout, unless an id is more than 16 bits or a file is more than 4
+GiB. The low bit of the format field selects compact (0) or extended (1). Bits
+1..3 hold the datalayout: 0 flat-plain, 2 flat-inline, 4 chunk-based. These
+values put 0, 4, or 8 into the format field. The inode mode is the EROFS
+file-type bits combined with the logical permission bits.
 
 A directory inode is flat-inline when its entries leave an inline tail
-("Directory blocks and dirents") after zero or more whole blocks. It is
-flat-plain when the entries are all in whole blocks and leave no inline tail. An
-empty regular file is flat-plain with size 0. A symlink is flat-inline with the
-target stored inline. A whiteout stub is a character device, flat-plain, with
-`i_u` 0.
+([Directory blocks and dirents](composefs.md "Directory blocks and dirents"))
+after zero or more whole blocks. It is flat-plain when the entries are all in
+whole blocks and leave no inline tail. An empty regular file is flat-plain with
+size 0. A symlink is flat-inline with the target stored inline. A whiteout stub
+is a character device, flat-plain, with `i_u` 0.
 
 The target of a symlink shares the block of its inode with the inode header and
-the extended attributes of the inode. The header, the attributes, and the target
-together stay less than 4096 bytes, so the target is at most 4095 bytes less
-those two. A header is 32 bytes, or 64 bytes for an inode that the compact form
-does not hold. Thus a target with no attributes holds at most 4063 bytes. At
+the xattrs of the inode. The header, the xattrs, and the target together stay
+less than 4096 bytes, so the target is at most 4095 bytes minus the size of the
+header and the xattrs. A header is 32 bytes for a compact inode and 64 bytes for
+an extended inode. Thus a target with no xattrs holds at most 4063 bytes. At
 4064 bytes the header and the target first fill a block. No image holds a
 symlink target outside the block of its inode.
 
@@ -159,7 +165,7 @@ root directory in the image, and the superblock `inos` counts them.
 ## Directory blocks and dirents
 
 The entries of a directory are `.` (the directory), `..` (the parent), and the
-children. They are sorted together by name as raw bytes. The port sorts a child
+children. They are sorted together by name as raw bytes. Ostrya sorts a child
 name that starts with a byte less than `0x2E` before `.`. Not observed: the
 order that the tool gives such a name.
 
@@ -182,11 +188,11 @@ The name offset of the first dirent divided by 12 gives the entry count.
 A child name is at most 255 bytes. The bound holds for a regular file, a
 directory, a symlink, and an entry in a subdirectory. Each composefs switch and
 `commit --generate-composefs-metadata` refuse a longer name and write no image,
-no commit, and no ref. At 255 bytes the port image is byte-identical to the tool
-image. The object store holds a longer name: `fsck`, `ls`, and a plain `commit`
-take such a tree. A Linux filesystem stores no name of more than 255 bytes, so a
-checkout produces no tree that reaches the bound. A tar import can produce one,
-from a pax `path` record.
+no commit, and no ref. At 255 bytes the image of Ostrya is byte-identical to the
+tool image. The object store holds a longer name: `fsck`, `ls`, and a plain
+`commit` accept such a tree. A Linux filesystem stores no name of more than 255
+bytes, so a checkout produces no tree that reaches the bound. A tar import can
+produce one, from a pax `path` record.
 
 `composefs-info ls` refuses an image that holds a name of 256 bytes or more with
 `File name too long`. `composefs-info ls` and `composefs-info dump` refuse an
@@ -210,50 +216,62 @@ padded to a 4-byte boundary. The value size is 2 bytes, so an entry holds at
 most 65535 bytes of value. The name length is 1 byte, so an entry holds at most
 255 bytes of name suffix.
 
-An xattr, name and value together, that more than one inode holds moves to the
-shared-xattr area after the inode table. The inode holds a reference in place of
-the inline entry. An inode holds at most 128 shared-xattr references. The writer
-takes the repeated attributes of the inode in ascending full-key order. It stops
-when the inode holds 128 of them, and the rest stay inline. The key decides the
-order, and the repeat count does not. The shared table holds every repeated
-entry, also an entry that no inode references.
+When more than one inode holds an xattr with the same name and value, the xattr
+moves to the shared-xattr area after the inode table. The inode holds a
+reference in place of the inline entry. An inode holds at most 128 shared-xattr
+references. The writer takes the repeated xattrs of the inode in ascending order
+of full name. It stops when the inode holds 128 of them, and the rest stay
+inline. The full name decides the order, and the repeat count does not. The
+shared-xattr area holds every repeated entry, including an entry that no inode
+references.
 
 In a `--composefs-noverity` export, the empty `trusted.overlay.metacopy` value
 repeats across the backed inodes. It sorts before `user.`, so it takes one of
-the 128 references. The `tree-rich` pair holds the case ("Golden fixtures").
+the 128 references. The `tree-rich` pair shows this case ([Golden
+fixtures](composefs.md "Golden fixtures")).
 
-Observed behavior: two files that carry the same 10, 100, 127, 128, 129, 200, or
-256 attributes, and three trees that set key order against repeat count, follow
-these rules in the tool image. The port writes the image bytes of the tool for
-`tree-rich.cfs` and `tree-rich-noverity.cfs` ("Golden fixtures").
+Observed behavior: the tool image follows these rules for two files that carry
+the same 10, 100, 127, 128, 129, 200, or 256 xattrs. It also follows them for
+three trees that set key order against repeat count. Ostrya writes the image
+bytes of the tool for `tree-rich.cfs` and `tree-rich-noverity.cfs` ([Golden
+fixtures](composefs.md "Golden fixtures")).
 
-The tool holds the attributes of an inode to a budget that is smaller than the
-limit of the value field. Each attribute spends its full name, its value, and 7
+The tool limits the xattrs of an inode to a budget that is smaller than the
+limit of the value field. Each xattr spends its full name, its value, and 7
 bytes from a budget of 32755 bytes for the inode. The budget counts the full
 name, prefix included: `system.posix_acl_access` spends 22 bytes of name. A
 regular file has the same budget as a directory. The `trusted.overlay.redirect`
-and `trusted.overlay.metacopy` attributes that the export adds to a backed inode
-are outside the budget. Past the budget, an export writes no image and a commit
-records no digest. At the budget, the tool and the port write the same image.
-Observed behavior: the tool holds to this budget in each of these cases:
+and `trusted.overlay.metacopy` xattrs that the export adds to a backed inode are
+outside the budget. If the xattrs exceed the budget, an export writes no image
+and a commit records no digest. At the budget, the tool and Ostrya write the
+same image. Observed behavior: the tool applies this budget in each of these
+cases:
 
-- one attribute with a name of 6, 8, 37, or 200 bytes;
-- 2, 3, 8, and 100 attributes;
+- one xattr with a name of 6, 8, 37, or 200 bytes;
+- 2, 3, 8, and 100 xattrs;
 - a directory and a regular file.
 
 The budget does not bind the name-length field: 255 bytes of name fit in 32755
-bytes. The port holds the full name, prefix included, to 255 bytes and refuses a
-longer name, so it writes no field behind a truncated length. Not observed: the
-tool with an attribute name of more than 255 bytes. The kernel caps an attribute
-name at 255 bytes. A Linux filesystem thus stores no attribute name of more than
-255 bytes.
+bytes. Ostrya limits the full name, prefix included, to 255 bytes and refuses a
+longer name. So the name-length field always holds the full length of the
+suffix. Not observed: the tool with an xattr name of more than 255 bytes. The
+kernel caps an xattr name at 255 bytes. A Linux filesystem thus stores no xattr
+name of more than 255 bytes.
 
-A name is stored as a prefix index and the remaining suffix. The prefixes are: 0
-empty (full name in the suffix), 1 `user.`, 2 `system.posix_acl_access`, 3
-`system.posix_acl_default`, 4 `trusted.`, 6 `security.`. The version-0 prefix
-table has no index 5 (`lustre.`), so a `lustre.` name uses prefix 0. The writer
-uses the longest matching prefix. A name that begins with `trusted.overlay.` is
-escaped to `trusted.overlay.overlay.` before indexing.
+A name is stored as a prefix index and the remaining suffix. The prefix indexes
+are:
+
+- 0, empty (the suffix holds the full name);
+- 1, `user.`;
+- 2, `system.posix_acl_access`;
+- 3, `system.posix_acl_default`;
+- 4, `trusted.`;
+- 6, `security.`.
+
+The version-0 prefix table has no index 5 (`lustre.`), so a `lustre.` name uses
+prefix 0. The writer uses the longest matching prefix. The writer escapes a name
+that begins with `trusted.overlay.` to `trusted.overlay.overlay.` before it
+selects the prefix.
 
 The name filter is a 32-bit Bloom filter over the xattr names of the inode. Each
 name sets the bit `xxh32(suffix, seed) % 32`, where `suffix` is the name after
@@ -278,18 +296,20 @@ file of up to 8 TiB has one chunk. The xattrs are:
   record holds version byte 0, length byte 36, flags byte 0, and
   digest-algorithm byte 1 (SHA-256). Then it holds the 32-byte fs-verity digest
   of the content payload of the backing object, in every repository mode,
-  `archive` included. The digest parameters are those of "fs-verity digest".
-  `composefs-info measure-file <object>.file` reports the same 32 bytes. In the
-  noverity image it is a zero-length value on every backed file.
+  `archive` included. The digest parameters are those of [fs-verity
+  digest](composefs.md "fs-verity digest"). `composefs-info measure-file
+  <object>.file` reports the same 32 bytes. In the noverity image it is a
+  zero-length value on every backed file.
 
-The sharing rule of "Inode extended attributes and the name filter" applies to
-the metacopy value. A verity record is common to the files with identical
-content and stays local otherwise. Thus the verity image of a tree of distinct
-file contents carries one record per backed inode. The one empty value is common
-to every backed file, so a tree with two or more backed files shares it. The
-sharing changes the offsets of the inodes and of the xattr areas.
-`composefs-info dump` prints the digest column as `-` for a file in the noverity
-image.
+The sharing rule of [Inode extended attributes and the name
+filter](composefs.md "Inode extended attributes and the name filter") applies to
+the metacopy value. Files with identical content share one verity record. The
+record of a file with unique content stays local. Thus the verity image of a
+tree of distinct file contents carries one record per backed inode. The one
+empty value is common to every backed file, so a tree with two or more backed
+files shares it. The sharing changes the offsets of the inodes and of the xattr
+areas. `composefs-info dump` prints the digest column as `-` for a file in the
+noverity image.
 
 An empty regular file carries no overlay xattrs and has no backing object. A
 symlink stores its target inline (mode 0120777) and has no redirect.
@@ -304,7 +324,8 @@ per distinct redirected content object.
 - `tree.cfs` and `tree.dump`: the verity image of the deterministic source tree.
   The MANIFEST records `composefs_commit` (the commit made with
   `--generate-composefs-metadata`) and `composefs_digest` (the digest of the
-  image that the commit records, "fs-verity digest").
+  image that the commit records, [fs-verity
+  digest](composefs.md "fs-verity digest")).
 - `tree-noverity.cfs` and `tree-noverity.dump`: the same commit exported with
   `checkout --composefs-noverity`. The MANIFEST records
   `composefs_noverity_digest`, the fs-verity digest of this image.
@@ -323,14 +344,15 @@ The rich tree holds:
   files under `manyshared/`);
 - a multi-block directory with an inline dirent tail;
 - xattr values of varied length;
-- a 4063-byte inline symlink, the longest target of an inode with no attributes.
+- a 4063-byte inline symlink, the longest target of an inode with no xattrs.
 
 The two pairs hold the two cases of the metacopy sharing rule:
 
 - The mixed case. `tree-rich.cfs` carries 314 backed inodes over eleven distinct
   verity records. Two records are shared, by 300 inodes and by 5, and nine are
   local to one inode each. All 314 inodes reference the one empty value in
-  `tree-rich-noverity.cfs`. Thus the nine local records move into the shared
-  area, and the shared area holds one metacopy entry in place of two.
+  `tree-rich-noverity.cfs`. Thus the nine local records move into the
+  shared-xattr area, and the shared-xattr area holds one metacopy entry in place
+  of two.
 - The plain case. `tree.cfs` has two local records and no shared metacopy entry.
   `tree-noverity.cfs` has one shared entry and no local one.

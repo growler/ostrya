@@ -24,8 +24,8 @@ the crates that it uses:
   reads and writes ostree repositories.
 - [`ostrya-server`](../../../crates/ostrya-server/README.md): the HTTP server of
   ostrya, for the pull and the push of one repository.
-- [`ostrya-mount`](../../../crates/ostrya-mount/README.md): mounts an ostrya
-  commit as a composefs tree on Linux.
+- [`ostrya-mount`](../../../crates/ostrya-mount/README.md): a crate that mounts
+  an ostrya commit as a composefs tree on Linux.
 
 :::include
 ## [ostrya-gvariant](../../../crates/ostrya-gvariant/README.md)

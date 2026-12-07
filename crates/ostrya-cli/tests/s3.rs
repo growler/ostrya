@@ -705,7 +705,7 @@ fn a_push_refuses_an_s3_address_in_url() {
     assert_eq!(
         message,
         "error: invalid input: remote 'r' has no push-url, and its url 's3://bkt/repo' is an \
-         s3:// address; the port reads an s3:// address from push-url alone\n"
+         s3:// address; Ostrya reads an s3:// address from push-url alone\n"
     );
 }
 
@@ -1559,7 +1559,7 @@ fn a_pull_refuses_an_s3_address_in_url() {
         let message = scratch.fails(&args);
         assert_eq!(
             message,
-            "error: pull: remote 'r': url 's3://bkt/repo' is an s3:// address; the port reads \
+            "error: pull: remote 'r': url 's3://bkt/repo' is an s3:// address; Ostrya reads \
              an s3:// address from pull-url alone\n",
             "{args:?}"
         );
@@ -1741,7 +1741,7 @@ fn a_pull_of_a_collection_gives_the_refusal_of_the_resolver_with_the_switch() {
     let message = scratch.fails(&[&repo, "pull", &collection, "main", CLEARTEXT]);
     assert_eq!(
         message,
-        "error: pull: remote 'b': url 's3://bkt/repo' is an s3:// address; the port reads an \
+        "error: pull: remote 'b': url 's3://bkt/repo' is an s3:// address; Ostrya reads an \
          s3:// address from pull-url alone\n"
     );
     assert!(server.state().requests.is_empty());

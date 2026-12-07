@@ -1260,10 +1260,10 @@ conflicts with `--skip-if-unchanged`, and `clap` refuses the pair at exit 1.
 `--add-detached-metadata-string=ostrya.related=VALUE` gives the detached
 metadata key `ostrya.related` a string value. The key is a port extension that
 holds the supplements of the commit, and its value must be an `a(say)`
-(`../en/format/port/related-commits.md`, "Related commits"). The port refuses
-the option at exit 1 with ``error: related commits in ostrya.related of commit
-<checksum>: type is `s`, not `a(say)` ``, and writes no object and no ref. The
-refusal comes at the end of the command, after the signatures.
+(`../en/format/extensions/related-commits.md`, "Related commits"). The port
+refuses the option at exit 1 with ``error: related commits in ostrya.related of
+commit <checksum>: type is `s`, not `a(say)` ``, and writes no object and no
+ref. The refusal comes at the end of the command, after the signatures.
 
 The five tree-source options carry seven divergences between them, and the walk
 of a filesystem source carries the divergences its own paragraph states below.
@@ -2017,9 +2017,9 @@ The port seals before it applies the logical mode and the owner, and writes the
 object: the bytes, the inode mode, the owner, and the xattrs that the tool
 writes where its write succeeds, as root. With `fsverity=maybe` the port seals
 these objects, and the tool ignores each enable failure under `maybe`.
-`../en/format/fs-verity.md`, "Write path: fs-verity (ex-integrity)", gives the
-write order of each. The port gives no value a meaning of its own here, so the
-refusal rule of "Scope of CLI compatibility" does not apply.
+`../en/format/fs-verity.md`, "Write path: fs-verity", gives the write order of
+each. The port gives no value a meaning of its own here, so the refusal rule of
+"Scope of CLI compatibility" does not apply.
 
 Two wordings the port reproduces are the tool's own and read as defects. The
 first is the editor-failure line, which carries no separator between the closing
@@ -2583,9 +2583,9 @@ hardlinks is refused at the link.
 
 Not observed: the `-H` table of the tool in `bare-split-xattrs`.
 `bare-user-shared` and `bare-user-private` are modes of the port alone
-(`../en/format/port/bare-user-shared.md`, "bare-user-shared mode", and
-`../en/format/port/bare-user-private.md`, "bare-user-private mode"). The port
-copies a regular file in `bare-user-shared`, `bare-user-private`, and
+(`../en/format/extensions/bare-user-shared.md`, "bare-user-shared mode", and
+`../en/format/extensions/bare-user-private.md`, "bare-user-private mode"). The
+port copies a regular file in `bare-user-shared`, `bare-user-private`, and
 `bare-split-xattrs` under both checkout modes. So under `-H` the port refuses a
 regular file of non-zero length in these three modes. `bare-user-shared` and
 `bare-user-private` store a symlink the way `bare-user` does, and
@@ -3152,19 +3152,19 @@ Nine divergences stand at `prune`:
   of a kept commit names (`cli-behavior.md`, "Related commits in a prune"). The
   port keeps each commit that field 2 or the detached metadata key
   `ostrya.related` of a reached commit names, and the related commits of that
-  commit in turn (`../en/format/port/related-commits.md`, "Related commits").
-  For each defective related value, the port writes one line `warning: related
-  commits in <field> of commit <checksum>: <reason>` to standard error, and
-  exits 0. The port also reads the `.commitmeta` of each commit that the walk
-  reaches. It parses the file only if its bytes hold the key `ostrya.related`
-  and its terminating NUL. So a file that does not hold the key and does not
-  parse gives no error. A `.commitmeta` that holds the key and does not parse as
-  an `a{sv}` dict fails the port's run at exit 1. A `.commitmeta` that is larger
-  than the size cap of a metadata object fails the run in the same way, with or
-  without the key. A failed run deletes nothing. No observation records how the
-  tool treats such a file. On a repository where no commit names a related
-  commit and each `.commitmeta` that holds the key parses, the two commands
-  delete the same objects.
+  commit in turn (`../en/format/extensions/related-commits.md`, "Related
+  commits"). For each defective related value, the port writes one line
+  `warning: related commits in <field> of commit <checksum>: <reason>` to
+  standard error, and exits 0. The port also reads the `.commitmeta` of each
+  commit that the walk reaches. It parses the file only if its bytes hold the
+  key `ostrya.related` and its terminating NUL. So a file that does not hold the
+  key and does not parse gives no error. A `.commitmeta` that holds the key and
+  does not parse as an `a{sv}` dict fails the port's run at exit 1. A
+  `.commitmeta` that is larger than the size cap of a metadata object fails the
+  run in the same way, with or without the key. A failed run deletes nothing. No
+  observation records how the tool treats such a file. On a repository where no
+  commit names a related commit and each `.commitmeta` that holds the key
+  parses, the two commands delete the same objects.
 
 Two corners at `prune` are not settled by an observation this host can make:
 
@@ -3196,7 +3196,7 @@ is the out-of-band ref name of "P1", and the pair is stated there.
 One repository config key in the `[ex-ostrya]` group is a port extension with no
 option and no counterpart in the tool. It parts `ostrya` from `ostree` on a
 repository that sets it, and the divergence is by intent
-(`../en/format/port/config-keys.md`, "Configuration keys of the port"):
+(`../en/format/extensions/config-keys.md`, "Configuration keys of Ostrya"):
 
 - `keep-detached-related=false` drops `ostrya.related` from each detached
   metadata dict that a transfer stores in the repository: `ostrya pull`, `ostrya
@@ -3205,7 +3205,8 @@ repository that sets it, and the divergence is by intent
   bucket. The tool's pull writes what the source holds. The commit checksum does
   not cover detached metadata, so the objects both write stay identical. A local
   write, for example `ostrya commit`, keeps the key
-  (`../en/format/port/related-commits.md`, "The switch of the destination").
+  (`../en/format/extensions/related-commits.md`, "The switch of the
+  destination").
 
 No harness repository sets the key (`harness.md`, "Constraints"), so every
 matrix cell reads the tool's own behavior.
@@ -3324,8 +3325,9 @@ Eleven divergences stand at `fsck`:
   absent or a partial attachment as partial unless `--no-mark-partial` or
   `--no-mark-attachments` is given, and exits 1 with `error: Repository
   corruption encountered`. A defective entry gets no marker.
-  `../en/format/port/related-commits.md`, "Attachments in the fsck", states the
-  rules. Over a repository whose attachments are complete, the two agree;
+  `../en/format/extensions/related-commits.md`, "Attachments in the fsck",
+  states the rules. Over a repository whose attachments are complete, the two
+  agree;
 - a ref under `refs/mirrors/<own id>/`, where `<own id>` is the `collection-id`
   of the repository. Such a ref comes from an out-of-band change alone, because
   no writer of the port writes it. The tool prints no line for it and exits 0.
@@ -3334,8 +3336,8 @@ Eleven divergences stand at `fsck`:
   The line is a divergence of the terminal output alone: the ref resolve, the
   ref listings, the summary, and the archive view of the port ignore such a ref,
   and the line names it. Both check the commit of the ref, so a missing commit
-  ends both runs at exit 1. `../en/format/port/collection-pull.md`, "The pull of
-  collection refs", states the rule;
+  ends both runs at exit 1. `../en/format/extensions/collection-pull.md`, "The
+  pull of collection refs", states the rule;
 - an object that the run cannot read, for example an object of mode 0000 under
   its owner. The tool reads it as a corrupt object (`cli-behavior.md`, "CLI
   output formats", `fsck`, "An object that the run cannot read"). With
@@ -3421,53 +3423,53 @@ port extensions `-s` (the short form of `--sign-type`), `--verify`,
 `--x509-eku=OID` ("X.509 chains" in "Port extensions"), and a positional
 `KEY_ID...`. Nothing is missing. `--auth-group=NAME` reads the summary of the
 auth item of the client group `NAME` with `-v`, `--raw`, `--list-metadata-keys`,
-and `--print-metadata-key` (`../en/format/port/auth-summaries.md`, "Summaries of
-auth items"). The port refuses it at exit 1 for a group that does not exist, a
-group with `summary=false`, a group whose `auth` list holds more than one item,
-and with `-u`, `--verify`, a signing key, or no read option. With no client
-group, `NAME` is `anonymous`, the implicit group. `-c/--client-groups` needs
-`-u`. With it, `-u` writes and signs the summary of each auth item, removes the
-files of each item with no summary, and leaves `summary` and `summary.sig` as
-they are. In a repository with a collection id it writes no anchor commit. The
-port refuses `-c` with no `-u` at exit 1. The tool refuses `--verify`,
-`--keys-file`, `--keys-dir`, `-s`, `-c`, and `--client-groups` with `error:
-Unknown option <arg>` at exit 1, and verifies a summary signature through a
-remote alone. A signing `--keys-file` of the spki engine holds PEM `PRIVATE KEY`
-blocks, the form of a `sign --keys-file`, and each block adds one signature
-(`../en/format/signing.md`, "Signing details"). A symlink under `refs/` that
-names a directory ends `summary -u` of the tool with exit 1. The port leaves the
-link out of the summary and exits 0. In a repository with a collection id, a
-link at `refs/heads/ostree-metadata` makes the tool report `Couldn't open ref
-'ostree-metadata': Is a directory`, and the port reports `error: ref not
-writable: ostree-metadata: names an alias`. Both exit 1 and write no summary
-("P1", `refs`). An alias of a ref at `refs/heads/ostree-metadata` makes the tool
-replace the link with the anchor ref and exit 0. The port refuses it with the
-same error at exit 1, and writes no ref and no summary. The port's `summary
---verify` reads the key sources of its `sign --verify` (`cli-behavior.md`, "CLI
-output formats", `sign`, "The key sources of `sign`"), with one verifier for
-each engine, and refuses `--sign` and `--gpg-sign`. With `--remote`, it reads
-the keys of the remote alone, for the engines that `gpg-verify-summary` and
-`sign-verify-summary` of the remote turn on. It refuses an armored
-`<remote>.trustedkeys.gpg`, as `sign --verify --remote` does. A `-s` with no key
-selects its engine, and the port then reads the keys of the selected engines
-alone. With no key, no `--remote`, and no `-s`, the port skips an engine that
-finds no signature, as its `sign --verify` does. The multi-engine report reads
-`summary` and `summary.sig` one time, so each engine checks the same bytes. The
-port refuses `--remote` in each mode other than `--verify`, `-u` and the read
-options included, with `error: signature: --remote applies to --verify alone`.
-It refuses `--keys-dir` in the same modes with `error: signature: --keys-dir
-applies to --verify alone`. In a `--verify` run with a KEY-ID or a
-`--keys-file`, it refuses `--keys-dir` with `error: signature: a KEY-ID or a
---keys-file gives the keys of the verify; it reads no --keys-dir`. A `--verify`
-run refuses `--gpg-homedir` with `error: signature: --gpg-homedir applies to
-signing alone`. On this command the tool binds `-v` to `--view`, and `--verbose`
-has no short form. The port carries the same shape: `summary` declares
-`-v/--view` and a long-only `--verbose`, and every other subcommand, together
-with the top level, keeps `-v/--verbose`. `-m`, `--sign`, and `--gpg-sign` are
-read with `-u` alone, and both implementations check every one of them before
-the regeneration, so a refusal leaves `summary` and `summary.sig` as they stood
-(`cli-behavior.md`, "CLI output formats", `summary`, "The `-u` checks").
-Eighteen differences stand.
+and `--print-metadata-key` (`../en/format/extensions/auth-summaries.md`,
+"Summaries of auth items"). The port refuses it at exit 1 for a group that does
+not exist, a group with `summary=false`, a group whose `auth` list holds more
+than one item, and with `-u`, `--verify`, a signing key, or no read option. With
+no client group, `NAME` is `anonymous`, the implicit group. `-c/--client-groups`
+needs `-u`. With it, `-u` writes and signs the summary of each auth item,
+removes the files of each item with no summary, and leaves `summary` and
+`summary.sig` as they are. In a repository with a collection id it writes no
+anchor commit. The port refuses `-c` with no `-u` at exit 1. The tool refuses
+`--verify`, `--keys-file`, `--keys-dir`, `-s`, `-c`, and `--client-groups` with
+`error: Unknown option <arg>` at exit 1, and verifies a summary signature
+through a remote alone. A signing `--keys-file` of the spki engine holds PEM
+`PRIVATE KEY` blocks, the form of a `sign --keys-file`, and each block adds one
+signature (`../en/format/signing.md`, "Signing details"). A symlink under
+`refs/` that names a directory ends `summary -u` of the tool with exit 1. The
+port leaves the link out of the summary and exits 0. In a repository with a
+collection id, a link at `refs/heads/ostree-metadata` makes the tool report
+`Couldn't open ref 'ostree-metadata': Is a directory`, and the port reports
+`error: ref not writable: ostree-metadata: names an alias`. Both exit 1 and
+write no summary ("P1", `refs`). An alias of a ref at
+`refs/heads/ostree-metadata` makes the tool replace the link with the anchor ref
+and exit 0. The port refuses it with the same error at exit 1, and writes no ref
+and no summary. The port's `summary --verify` reads the key sources of its `sign
+--verify` (`cli-behavior.md`, "CLI output formats", `sign`, "The key sources of
+`sign`"), with one verifier for each engine, and refuses `--sign` and
+`--gpg-sign`. With `--remote`, it reads the keys of the remote alone, for the
+engines that `gpg-verify-summary` and `sign-verify-summary` of the remote turn
+on. It refuses an armored `<remote>.trustedkeys.gpg`, as `sign --verify
+--remote` does. A `-s` with no key selects its engine, and the port then reads
+the keys of the selected engines alone. With no key, no `--remote`, and no `-s`,
+the port skips an engine that finds no signature, as its `sign --verify` does.
+The multi-engine report reads `summary` and `summary.sig` one time, so each
+engine checks the same bytes. The port refuses `--remote` in each mode other
+than `--verify`, `-u` and the read options included, with `error: signature:
+--remote applies to --verify alone`. It refuses `--keys-dir` in the same modes
+with `error: signature: --keys-dir applies to --verify alone`. In a `--verify`
+run with a KEY-ID or a `--keys-file`, it refuses `--keys-dir` with `error:
+signature: a KEY-ID or a --keys-file gives the keys of the verify; it reads no
+--keys-dir`. A `--verify` run refuses `--gpg-homedir` with `error: signature:
+--gpg-homedir applies to signing alone`. On this command the tool binds `-v` to
+`--view`, and `--verbose` has no short form. The port carries the same shape:
+`summary` declares `-v/--view` and a long-only `--verbose`, and every other
+subcommand, together with the top level, keeps `-v/--verbose`. `-m`, `--sign`,
+and `--gpg-sign` are read with `-u` alone, and both implementations check every
+one of them before the regeneration, so a refusal leaves `summary` and
+`summary.sig` as they stood (`cli-behavior.md`, "CLI output formats", `summary`,
+"The `-u` checks"). Eighteen differences stand.
 
 - `-v` does not turn on the debug stream. The tool binds `-v` to `--view` and
   `--verbose` together and writes `OT: using fuse: 0` for a read-only view; the
@@ -3582,13 +3584,13 @@ Eighteen differences stand.
   groups. It also writes one summary for each auth item that a group with
   `summary=true` carries, `anonymous` included, under
   `extensions/ostrya/summary/`, with an `.access` file for each item
-  (`../en/format/port/auth-summaries.md`, "Summaries of auth items"). `ostrya
-  serve` and `ostrya send` serve these summaries, and never the root `summary`.
-  `summary -u -c` writes these summaries alone. A malformed client group refuses
-  `summary -u` at exit 1 before any write, and the tool ignores the group. For
-  each directory under `refs/mirrors/` whose name is not a collection id, the
-  port writes one `warning:` line to standard error and leaves the directory out
-  of each summary;
+  (`../en/format/extensions/auth-summaries.md`, "Summaries of auth items").
+  `ostrya serve` and `ostrya send` serve these summaries, and never the root
+  `summary`. `summary -u -c` writes these summaries alone. A malformed client
+  group refuses `summary -u` at exit 1 before any write, and the tool ignores
+  the group. For each directory under `refs/mirrors/` whose name is not a
+  collection id, the port writes one `warning:` line to standard error and
+  leaves the directory out of each summary;
 - field 0 in a repository whose `refs/mirrors/<own id>/` holds a ref, where
   `<own id>` is the `collection-id` of the repository. Such a ref comes from an
   out-of-band change alone, because no writer of the port writes it. The tool
@@ -4274,7 +4276,7 @@ adds the valued forms `--gpg-verify[=BOOL]` and `--gpg-verify-summary[=BOOL]`,
 which the tool refuses with `error: Unknown option --gpg-verify` (or the option
 as written, value included) at exit 1. `pull --collection` takes a `file://`
 candidate, and reads the repository at its path as `pull-local` does
-(`../en/format/port/collection-pull.md`, "The pull of collection refs").
+(`../en/format/extensions/collection-pull.md`, "The pull of collection refs").
 
 `pull REMOTE` of a remote at a `file://` address reads the repository at the
 path as `pull-local` does, with the names, the refs, and the checks of a pull
@@ -4447,7 +4449,7 @@ tool. The two commands differ in these points:
 `pull` also fetches the full set of attachments of each pulled commit: the
 attachments that field 2 names, and the attachments of each attachment, level by
 level. It fetches each one at depth 0 and with no ref, unless the pull is
-commit-only or has a subpath (`../en/format/port/related-commits.md`,
+commit-only or has a subpath (`../en/format/extensions/related-commits.md`,
 "Attachments in a pull from a remote"). For an attachment that the destination
 holds complete, it reads field 2 from the commit object of the destination, and
 fetches the attachments below it that the destination does not hold complete. A
@@ -4460,23 +4462,23 @@ object and no ref. The pull looks for a static delta of each attachment of a
 level after the run of the level above. The `from` is the entry of the same name
 in the commit that the local ref names before the pull, or, for an attachment
 that an attachment of the level above names, in the `from` of the delta of that
-attachment (`../en/format/port/related-commits.md`, "Static deltas of
+attachment (`../en/format/extensions/related-commits.md`, "Static deltas of
 attachments"). The tool fetches no attachment (`cli-behavior.md`, "Related
 commits in a pull").
 
 The port adds `--collection=ID`, the pull of the refs of the collection ID from
 each remote whose `collection-id` is ID or whose `mirrored-collection-ids` holds
-ID (`../en/format/port/collection-pull.md`, "The pull of collection refs"). With
-it, each operand is a ref of the collection, `REF` or `@ID:REF`, and the command
-takes no REMOTE. An operand can also be a commit operand of the collection:
-`CHECKSUM`, `REF@CHECKSUM`, or `@ID:REF@CHECKSUM`. The pull asks the candidates
-in the order of the config for the commit object, and takes the first candidate
-that serves it. If each operand is a commit operand, the pull reads no ref
-listing and no summary of a candidate (`../decisions.md`, "Commit operands of a
-pull"). An operand `@C:REF` of another collection C fails the command at exit 1
-before the first request. `clap` refuses it together with `--url`, `--mirror`,
-or `--disable-verify-bindings`. A collection pull always checks the bindings of
-each commit. The command reads the `collection-id` key and the
+ID (`../en/format/extensions/collection-pull.md`, "The pull of collection
+refs"). With it, each operand is a ref of the collection, `REF` or `@ID:REF`,
+and the command takes no REMOTE. An operand can also be a commit operand of the
+collection: `CHECKSUM`, `REF@CHECKSUM`, or `@ID:REF@CHECKSUM`. The pull asks the
+candidates in the order of the config for the commit object, and takes the first
+candidate that serves it. If each operand is a commit operand, the pull reads no
+ref listing and no summary of a candidate (`../decisions.md`, "Commit operands
+of a pull"). An operand `@C:REF` of another collection C fails the command at
+exit 1 before the first request. `clap` refuses it together with `--url`,
+`--mirror`, or `--disable-verify-bindings`. A collection pull always checks the
+bindings of each commit. The command reads the `collection-id` key and the
 `mirrored-collection-ids` key of each remote. A `collection-id` value with a
 malformed escape sequence in any remote fails the command at exit 1, and a value
 that breaks the collection-id rule does not. A `mirrored-collection-ids` value
@@ -4517,17 +4519,17 @@ command refuses an empty value, an id that fails the collection-id rule, and the
 the same rules to a `mirrored-collection-ids` value of `--set`.
 
 The ref operands of `pull REMOTE` of the port also take `@ID:REF` as a port
-extension (`../en/format/port/collection-pull.md`, "Collection refs from a named
-remote"). One run takes plain operands and `@ID:REF` operands of more than one
-collection. The port reads `@ID:REF` from the summary of the remote: from field
-0 when the summary states the collection id ID, and else from its collection
-map. If the summary does not list the ref, the port reads, with no summary
-verification, `refs/heads/REF` of the remote when the `[core] collection-id` of
-the `config` file that the remote serves is ID, and else `refs/mirrors/ID/REF`.
-When the remote serves no `config` file, or the file has no `collection-id`, the
-port uses the collection id of the summary in its place. It writes the ref to
-`refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is the collection id of
-the repository. The tip commit of `@ID:REF` must hold the
+extension (`../en/format/extensions/collection-pull.md`, "Collection refs from a
+named remote"). One run takes plain operands and `@ID:REF` operands of more than
+one collection. The port reads `@ID:REF` from the summary of the remote: from
+field 0 when the summary states the collection id ID, and else from its
+collection map. If the summary does not list the ref, the port reads, with no
+summary verification, `refs/heads/REF` of the remote when the `[core]
+collection-id` of the `config` file that the remote serves is ID, and else
+`refs/mirrors/ID/REF`. When the remote serves no `config` file, or the file has
+no `collection-id`, the port uses the collection id of the summary in its place.
+It writes the ref to `refs/mirrors/ID/REF`, or to `refs/heads/REF` when `ID` is
+the collection id of the repository. The tip commit of `@ID:REF` must hold the
 `ostree.collection-binding` `ID`, and `--disable-verify-bindings` does not skip
 this check. An operand `REMOTE:REF`, an operand with a `^` suffix, and an
 operand that starts with `@` and is not an `@ID:REF` ref give `error: Invalid
@@ -4646,8 +4648,8 @@ remote "NAME"`, and `remote list` exits 0. Over ssh:
   `send-command`.
 - An ssh address in the `url` key is refused at exit 1, also one that is not a
   valid ssh address, for example `/srv/repo` or an empty value, and no ssh
-  client starts: `error: pull: remote 'NAME': url 'SHOWN' is an ssh address; the
-  port reads an ssh address from pull-url alone`. `SHOWN` is the value without
+  client starts: `error: pull: remote 'NAME': url 'SHOWN' is an ssh address;
+  Ostrya reads an ssh address from pull-url alone`. `SHOWN` is the value without
   the text up to its last `@`. The tool refuses the same `url` in `pull`,
   `remote refs`, and `remote summary` with `error: Invalid URI scheme in VALUE`,
   where `VALUE` is the value, and makes no `connect` call. A scp-form `url` such
@@ -4897,9 +4899,9 @@ The requirement also applies to each attachment that the port fetches and that
 the destination does not hold complete. An attachment with no delta fails the
 pull at exit 1 with `error: pull: Static deltas required, but none found for
 <name> of <ref> to <checksum>`, where `<name>` is the name of the field 2 entry,
-and the pull writes no ref (`../en/format/port/related-commits.md`, "Static
-deltas of attachments", which also gives the rule of `<name>` and `<ref>`). The
-tool fetches no attachment, so it has no such refusal.
+and the pull writes no ref (`../en/format/extensions/related-commits.md`,
+"Static deltas of attachments", which also gives the rule of `<name>` and
+`<ref>`). The tool fetches no attachment, so it has no such refusal.
 
 A pull that returns an error removes the `state/<commit>.commitpartial` marker
 of each commit it marked whose commit object the destination does not hold, a
@@ -5079,7 +5081,7 @@ With `--remote`, a `REF` operand writes a remote ref, and an `@ID:REF` operand
 writes a ref under `refs/mirrors/` or `refs/heads/`, which a summary lists.
 
 The ref operands of `pull-local` of the port also take `@ID:REF` as a port
-extension (`../en/format/port/collection-pull.md`, "The pull of collection
+extension (`../en/format/extensions/collection-pull.md`, "The pull of collection
 refs"). One run takes plain operands and `@ID:REF` operands of more than one
 collection. The port reads `@ID:REF` from the summary of the source first: from
 field 0 when the summary states the collection id ID, and else from its
@@ -5288,9 +5290,9 @@ stand:
   same repository is sealed. fs-verity is a property of the inode, so a seal of
   a hardlinked object also seals the copy in the source repository. The port
   links no object into a repository whose `fsverity` is not `no`. It copies each
-  object and seals the copy (`../en/format/fs-verity.md`, "Write path: fs-verity
-  (ex-integrity)"). A repository that is sealed in part keeps its integrity
-  guarantee only for the objects that it wrote itself. The object bytes agree;
+  object and seals the copy (`../en/format/fs-verity.md`, "Write path:
+  fs-verity"). A repository that is sealed in part keeps its integrity guarantee
+  only for the objects that it wrote itself. The object bytes agree;
 - an import from `bare-user` into `bare-user-only`. The tool hardlinks each
   content object, whatever its mode and owner. The destination then shares an
   inode whose mode and `user.ostreemeta` xattr `bare-user-only` does not
@@ -5304,20 +5306,21 @@ stand:
 - the attachments of a commit. The port imports the full set of attachments of
   each pulled commit: the attachments that field 2 names, and the attachments of
   each attachment, level by level. It imports each one at depth 0 and with no
-  ref, unless the pull is commit-only (`../en/format/port/related-commits.md`,
-  "Attachments in a local pull"). For an attachment that the destination holds
-  complete, it reads field 2 from the commit object of the destination, and
-  imports each attachment that field 2 names. It reads no tree of such an
-  attachment. A field 2 entry with an empty name or with a checksum that is not
-  32 bytes fails the pull at exit 1. At each level, an attachment that neither
-  the source, a localcache repository, nor the destination holds fails the pull
-  at exit 1, and so does an attachment that the first source that holds it marks
-  partial. The error names the commit that first names the attachment. The pull
-  then writes no object and no ref. Under `--require-static-deltas`, the port
-  also looks for a delta of each attachment, and an attachment with no delta
-  fails the pull at exit 1 before it writes an object
-  (`../en/format/port/related-commits.md`, "Static deltas of attachments"). The
-  tool imports no attachment (`cli-behavior.md`, "Related commits in a pull");
+  ref, unless the pull is commit-only
+  (`../en/format/extensions/related-commits.md`, "Attachments in a local pull").
+  For an attachment that the destination holds complete, it reads field 2 from
+  the commit object of the destination, and imports each attachment that field 2
+  names. It reads no tree of such an attachment. A field 2 entry with an empty
+  name or with a checksum that is not 32 bytes fails the pull at exit 1. At each
+  level, an attachment that neither the source, a localcache repository, nor the
+  destination holds fails the pull at exit 1, and so does an attachment that the
+  first source that holds it marks partial. The error names the commit that
+  first names the attachment. The pull then writes no object and no ref. Under
+  `--require-static-deltas`, the port also looks for a delta of each attachment,
+  and an attachment with no delta fails the pull at exit 1 before it writes an
+  object (`../en/format/extensions/related-commits.md`, "Static deltas of
+  attachments"). The tool imports no attachment (`cli-behavior.md`, "Related
+  commits in a pull");
 - a `--remote=REMOTE` that is not a valid remote name, such as `../x`. The port
   refuses it at exit 1 with `error: invalid input: invalid remote name: REMOTE`,
   before it reads a ref or an object of the source. It reads no keyring, and
@@ -6627,16 +6630,16 @@ ostrya static-delta generate ... [--x509-chain=FILE]... [--x509-crl=FILE]...
 ```
 
 The two options attach X.509 certificate chains and CRLs to the spki signatures
-of a run (`../en/format/port/x509-chains.md`, "X.509 chains"). The tool has no
-such option, so no matrix cell compares them with the tool.
+of a run (`../en/format/extensions/x509-chains.md`, "X.509 chains"). The tool
+has no such option, so no matrix cell compares them with the tool.
 
 - `--x509-chain=FILE` names a file of the PEM `CERTIFICATE` blocks of one chain,
   the leaf first. `--x509-crl=FILE` names a file of PEM `X509 CRL` blocks. Each
   option can occur more than once, and takes no engine from its position among
   the `--sign-type` options.
 - Each spki signature of the run carries the chain of its key and each CRL of
-  the run, by the append rule of `../en/format/port/x509-chains.md`. A signature
-  of another engine carries none.
+  the run, by the append rule of `../en/format/extensions/x509-chains.md`. A
+  signature of another engine carries none.
 - The key of the leaf certificate of each chain is the key of an spki secret key
   of the run. Otherwise the port refuses the run at exit 1 with `error:
   signature: --x509-chain FILE: the key of the first certificate is not the key
@@ -6695,7 +6698,7 @@ ostrya static-delta apply-offline ... [--x509-ca-file=FILE]... [--x509-identity=
 The three options check the chains of the spki signatures against X.509 anchors,
 with the meaning of the remote keys `verification-spki-ca-file`,
 `verification-spki-identity`, and `verification-spki-eku`
-(`../en/format/port/x509-chains.md`, "The path check"). `static-delta
+(`../en/format/extensions/x509-chains.md`, "The path check"). `static-delta
 apply-offline` takes the admission check, and the three other commands take the
 existing check. The tool has no such option, so no matrix cell compares them
 with the tool.
@@ -6749,11 +6752,11 @@ with the tool.
   `/usr/share/ostree`. A run with no key also reads `crl.x509` and `crl.x509.d/`
   in each `--keys-dir`. A run with the spki engine reads the cache, also with
   `--remote`, and a remote reads the system CRLs ("The trust of a remote" of
-  `../en/format/port/x509-chains.md`). A run reads only the cache directories of
-  the candidate CRL signers of its verifiers and of the chains of the signature
-  ("The CRL cache" of `../en/format/port/x509-chains.md`).
-  `../en/format/port/x509-chains.md`, "Revocation", states the selection of the
-  CRLs.
+  `../en/format/extensions/x509-chains.md`). A run reads only the cache
+  directories of the candidate CRL signers of its verifiers and of the chains of
+  the signature ("The CRL cache" of `../en/format/extensions/x509-chains.md`).
+  `../en/format/extensions/x509-chains.md`, "Revocation", states the selection
+  of the CRLs.
 - A CRL file of a key directory with a CRL that the port does not use is refused
   at exit 1 with `error: signature: the CRL file 'PATH': x509 CRL N: REASON`.
 - A revoked serial gives `signature N: BAD` in `sign --verify` and `summary
@@ -6803,13 +6806,13 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   that carries `ssh:NAME`, with the allow items and the deny items of the
   namespace of each ref. With no such group, the `Hello` gets `ref-denied`, and
   the command exits 1. The session uses no `anonymous` item and no `net:` item.
-  `../en/format/port/serve-endpoints.md`, "Authentication of the receive
+  `../en/format/extensions/serve-endpoints.md`, "Authentication of the receive
   endpoint", states the rules.
 - The session checks the bindings of each new commit against the namespace of
-  its ref (`../en/format/port/push-session.md`, "Commit and CommitReply", check
-  7). With `disable-verify-bindings=true` in the client group, the session skips
-  the check of `ostree.ref-binding` (`ostrya-config(1)`, "Client keys"). The
-  check of `ostree.collection-binding` stays on.
+  its ref (`../en/format/extensions/push-session.md`, "Commit and CommitReply",
+  check 7). With `disable-verify-bindings=true` in the client group, the session
+  skips the check of `ostree.ref-binding` (`ostrya-config(1)`, "Client keys").
+  The check of `ostree.collection-binding` stays on.
 - `--client` is safe only under a forced `command=` in `authorized_keys`,
   because a user with a shell can give any name.
 - The command takes no `--policy`, and the option parser refuses it at exit 1.
@@ -6818,17 +6821,17 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   session, and `error: MESSAGE` on failure. It writes nothing else, also under
   `-v`.
 - It exits 0 after a committed session, also with warnings, and 1 otherwise.
-- `--one-way` reads one one-way stream (`../en/format/port/one-way-stream.md`,
-  "The one-way stream") from standard input, or from the file of `--input`,
-  through `Repo::receive_stream`, or `Repo::receive_stream_to_commit` with
-  `--stop-at-commit`. `ostrya send --one-way` writes the stream. The command
-  runs no session and writes nothing to standard output. It reads no client
-  group, no server group, no key group, and no `LOGNAME`, so it runs with
-  neither `--client` nor `LOGNAME`. It reads the trust group of `--trust` alone.
-  `--one-way` conflicts with `--client`. `--allow-remote`, `--allow-collection`,
-  `--trust`, `--allow-privileged`, `--disable-verify-bindings`,
-  `--stop-at-commit`, and `--input` each need `--one-way`. The option parser
-  refuses each of these cases at exit 1.
+- `--one-way` reads one one-way stream
+  (`../en/format/extensions/one-way-stream.md`, "The one-way stream") from
+  standard input, or from the file of `--input`, through `Repo::receive_stream`,
+  or `Repo::receive_stream_to_commit` with `--stop-at-commit`. `ostrya send
+  --one-way` writes the stream. The command runs no session and writes nothing
+  to standard output. It reads no client group, no server group, no key group,
+  and no `LOGNAME`, so it runs with neither `--client` nor `LOGNAME`. It reads
+  the trust group of `--trust` alone. `--one-way` conflicts with `--client`.
+  `--allow-remote`, `--allow-collection`, `--trust`, `--allow-privileged`,
+  `--disable-verify-bindings`, `--stop-at-commit`, and `--input` each need
+  `--one-way`. The option parser refuses each of these cases at exit 1.
 - The repository must exist: `ostrya init` makes it. A `bare` repository refuses
   the stream with `mode-refused` unless the process runs as root, and a
   `bare-split-xattrs` repository refuses it with `mode-refused`. The command
@@ -7103,20 +7106,21 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
   the server reports its refs, and before the push sends an object. The client
   group of the push needs `t` or `w` on the tag in its namespace.
 
-- `--onto=BRANCH` makes a server commit (`../en/format/port/push-session.md`,
-  "Server commit"). The push sends the objects of the tree of the local commit
-  of `REF` that the server does not hold. The server then makes a new commit
-  over the tree, moves `BRANCH` to it, and creates each `--tag` at it, in one
-  transaction. The parent is the commit of `BRANCH` on the server, or none when
-  the server does not hold `BRANCH`. The new commit takes the subject, the body,
-  the metadata, the field 2 entries, and the timestamp of the local commit. The
-  push drops the local `ostree.ref-binding` and `ostree.collection-binding`, and
-  the server writes the bindings of the namespace of `BRANCH`. The push does not
-  check the bindings of the local commit. The push sends no parent, and no
-  commit object and no detached metadata of the local commit, so the server
-  signs the new commit with the keys of the client group. The push sends the
-  full set of attachments of the local commit, at depth 0 and with no ref. For
-  each attachment that the server does not hold, it sends the commit object, the
+- `--onto=BRANCH` makes a server commit
+  (`../en/format/extensions/push-session.md`, "Server commit"). The push sends
+  the objects of the tree of the local commit of `REF` that the server does not
+  hold. The server then makes a new commit over the tree, moves `BRANCH` to it,
+  and creates each `--tag` at it, in one transaction. The parent is the commit
+  of `BRANCH` on the server, or none when the server does not hold `BRANCH`. The
+  new commit takes the subject, the body, the metadata, the field 2 entries, and
+  the timestamp of the local commit. The push drops the local
+  `ostree.ref-binding` and `ostree.collection-binding`, and the server writes
+  the bindings of the namespace of `BRANCH`. The push does not check the
+  bindings of the local commit. The push sends no parent, and no commit object
+  and no detached metadata of the local commit, so the server signs the new
+  commit with the keys of the client group. The push sends the full set of
+  attachments of the local commit, at depth 0 and with no ref. For each
+  attachment that the server does not hold, it sends the commit object, the
   objects of its tree, and its detached metadata. It sends no supplement.
 
 - Under `--onto`:
@@ -7188,10 +7192,10 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
 - The push also sends the full set of attachments of each offered commit: each
   attachment that field 2 of the commit names, and each attachment that field 2
   of such an attachment names, at each depth. It sends each at depth 0 and with
-  no ref (`../en/format/port/related-commits.md`, "Attachments in a push"). It
-  sends no supplement. It refuses at exit 1 a field 2 entry with an empty name
-  or with a checksum that is not 32 bytes, in a source commit, in each
-  attachment of the full set, and in each parent that the push walks: `N`
+  no ref (`../en/format/extensions/related-commits.md`, "Attachments in a
+  push"). It sends no supplement. It refuses at exit 1 a field 2 entry with an
+  empty name or with a checksum that is not 32 bytes, in a source commit, in
+  each attachment of the full set, and in each parent that the push walks: `N`
   parents with `--depth=N`, and the whole local chain with `--depth=-1` or
   without `--depth`. It also refuses an attachment of the full set that the
   local repository does not hold or marks partial, also below an attachment that
@@ -7225,8 +7229,8 @@ ostrya push [--repo=PATH] REMOTE REF --onto=NAME|@ID:NAME
   two come together. The key must need no passphrase. Each of these options wins
   over the key of the remote with the same name. A relative path is relative to
   the current directory, and `~` is not expanded. `ostrya-config(1)`, "REMOTE
-  KEYS", states the keys. `../en/format/port/credential-files.md`, "The push
-  token file of a client", states the grammar of the token file.
+  KEYS", states the keys. `../en/format/extensions/credential-files.md`, "The
+  push token file of a client", states the grammar of the token file.
 
 - A token to an `http://` address is refused before any request. With
   `--allow-cleartext-credentials`, the push sends it. Use the switch for a
@@ -7335,11 +7339,11 @@ ostrya remote summary -u [--repo=PATH] NAME|s3://BUCKET[/PREFIX]
 ```
 
 A bucket repository is a repository in `archive` form in an S3 bucket, at the
-address `s3://BUCKET[/PREFIX]` (`../en/format/port/s3-bucket.md`, "The S3 bucket
-repository"). The tool has no such repository, so no matrix cell compares these
-commands with the tool. The `s3` feature of `ostrya-cli` builds the S3 options,
-`--break-lock`, `remote init`, `remote fsck`, `remote prune`, and `remote
-summary -u`. It is in the default set.
+address `s3://BUCKET[/PREFIX]` (`../en/format/extensions/s3-bucket.md`, "The S3
+bucket repository"). The tool has no such repository, so no matrix cell compares
+these commands with the tool. The `s3` feature of `ostrya-cli` builds the S3
+options, `--break-lock`, `remote init`, `remote fsck`, `remote prune`, and
+`remote summary -u`. It is in the default set.
 
 The S3 options are `--s3-region=REGION`, `--s3-endpoint=URL`,
 `--s3-addressing=path|virtual`, and `--s3-profile=PROFILE`. `push`, `push-tree`,
@@ -7367,29 +7371,30 @@ allow-cleartext-credentials`.
   It refuses an address that is not `s3://`, a collection id that fails the
   collection-id rule before any request, and a bucket repository that holds a
   `config`, which stays as it is. It writes nothing to standard output.
-- `remote fsck` checks a bucket repository (`../en/format/port/s3-bucket.md`,
-  "The fsck of a bucket repository"). It takes the address of its operand as
-  `remote init` does, with no repository for an address. Unless `-q` is given,
-  it first writes `Listed N objects`, `Checked C commits and O objects, B
-  bytes`, and `N objects not reached by a commit` to standard output, then `N
-  partial commits` when the count is not zero. It writes one line for each
-  finding to standard error, sorted by key and then by kind: `KIND KEY: DETAIL`,
-  then `; in commits C1, C2` when the finding names commits. A note starts with
-  `note: `. An attachment in field 2 of a commit that is absent, partial, or
-  defective gives an `attachment` error on the key of that commit, with the
-  reason of the finding of `fsck` as its detail
-  (`../en/format/port/related-commits.md`, "Attachments in the fsck"). A report
-  with an error ends with `error: Bucket repository corruption encountered` and
-  exit status 1. Else the command writes `fsck of the bucket repository ADDRESS:
-  no errors found` and exits 0. Notes alone give exit status 0. A ref key under
-  `refs/mirrors/ID/` of the collection id of the bucket gives a `ref` note, and
-  the command reads no such ref file. A failed write to standard output, for
-  example on a full device, gives `error: i/o error: ...` and exit status 1.
-  With a remote name, the command verifies the signature of the summary with the
-  summary keys of the remote, `gpg-verify-summary` and `sign-verify-summary`. A
-  remote with `trust=NAME` keeps this check. The command checks the trust group
-  and the keys beside `trust` as a pull does, and reads no key of the group.
-  With an address, it verifies no signature, and no option changes this.
+- `remote fsck` checks a bucket repository
+  (`../en/format/extensions/s3-bucket.md`, "The fsck of a bucket repository").
+  It takes the address of its operand as `remote init` does, with no repository
+  for an address. Unless `-q` is given, it first writes `Listed N objects`,
+  `Checked C commits and O objects, B bytes`, and `N objects not reached by a
+  commit` to standard output, then `N partial commits` when the count is not
+  zero. It writes one line for each finding to standard error, sorted by key and
+  then by kind: `KIND KEY: DETAIL`, then `; in commits C1, C2` when the finding
+  names commits. A note starts with `note: `. An attachment in field 2 of a
+  commit that is absent, partial, or defective gives an `attachment` error on
+  the key of that commit, with the reason of the finding of `fsck` as its detail
+  (`../en/format/extensions/related-commits.md`, "Attachments in the fsck"). A
+  report with an error ends with `error: Bucket repository corruption
+  encountered` and exit status 1. Else the command writes `fsck of the bucket
+  repository ADDRESS: no errors found` and exits 0. Notes alone give exit
+  status 0. A ref key under `refs/mirrors/ID/` of the collection id of the
+  bucket gives a `ref` note, and the command reads no such ref file. A failed
+  write to standard output, for example on a full device, gives `error: i/o
+  error: ...` and exit status 1. With a remote name, the command verifies the
+  signature of the summary with the summary keys of the remote,
+  `gpg-verify-summary` and `sign-verify-summary`. A remote with `trust=NAME`
+  keeps this check. The command checks the trust group and the keys beside
+  `trust` as a pull does, and reads no key of the group. With an address, it
+  verifies no signature, and no option changes this.
 - `remote fsck --delete` takes the writer lock, writes the marker
   `state/<checksum>.commitpartial` of each commit that reaches a missing or a
   bad object of a tree, deletes the marker of each commit whose tree is whole,
@@ -7409,61 +7414,61 @@ allow-cleartext-credentials`.
   repair of the bucket repository ADDRESS is incomplete: REASON; run the fsck
   with delete again before a push`, and exits 1.
 - `remote prune` deletes the objects of a bucket repository that no root reaches
-  (`../en/format/port/s3-bucket.md`, "The prune of a bucket repository"). It
-  takes the address of its operand as `remote init` does, with no repository for
-  an address. `--refs-only`, `--depth`, `--keep-younger-than`, and `--no-prune`
-  have the meaning and the values of `prune`, and the command refuses a
-  `--keep-younger-than` value that `prune` refuses, with the same message,
-  before any request. The option parser refuses the other options of `prune`.
-  The commit of each ref is a root, also of a ref under `refs/mirrors/ID/` of
-  the collection id of the bucket, and the command deletes no ref. The commits
-  that the summary names are roots with no parent. The attachments in field 2 of
-  each reached commit, also of a commit of the summary, are roots, as in
-  `prune`, and the command reads no supplement. For each defective field 2
-  entry, the command writes one `warning: related commits in field 2 of commit
-  CHECKSUM: REASON` line to standard error before the lines on standard output.
-  The command writes the lines of `prune` to standard output: `Total objects:
-  N`, then `Deleted N objects, SIZE freed`, `Would delete: N objects, freeing
-  SIZE` with `--no-prune`, or `No unreachable objects`. Then, for each count
-  that is not zero, it writes `Deleted N static deltas`, `Deleted N
-  partial-commit markers`, and `Aborted N incomplete multipart uploads`, or with
-  `--no-prune` `Would delete N static deltas`, `Would delete N partial-commit
-  markers`, and `Would abort N incomplete multipart uploads`. It exits 0. The
-  command takes the writer lock, also with `--no-prune`, writes no summary, and
-  refuses a bucket repository whose `config` sets `[core]
-  tombstone-commits=true`. The option parser refuses `--break-lock` with
-  `--no-prune`. A commit or a dirtree whose bytes do not match its name fails
-  the command before its first delete.
+  (`../en/format/extensions/s3-bucket.md`, "The prune of a bucket repository").
+  It takes the address of its operand as `remote init` does, with no repository
+  for an address. `--refs-only`, `--depth`, `--keep-younger-than`, and
+  `--no-prune` have the meaning and the values of `prune`, and the command
+  refuses a `--keep-younger-than` value that `prune` refuses, with the same
+  message, before any request. The option parser refuses the other options of
+  `prune`. The commit of each ref is a root, also of a ref under
+  `refs/mirrors/ID/` of the collection id of the bucket, and the command deletes
+  no ref. The commits that the summary names are roots with no parent. The
+  attachments in field 2 of each reached commit, also of a commit of the
+  summary, are roots, as in `prune`, and the command reads no supplement. For
+  each defective field 2 entry, the command writes one `warning: related commits
+  in field 2 of commit CHECKSUM: REASON` line to standard error before the lines
+  on standard output. The command writes the lines of `prune` to standard
+  output: `Total objects: N`, then `Deleted N objects, SIZE freed`, `Would
+  delete: N objects, freeing SIZE` with `--no-prune`, or `No unreachable
+  objects`. Then, for each count that is not zero, it writes `Deleted N static
+  deltas`, `Deleted N partial-commit markers`, and `Aborted N incomplete
+  multipart uploads`, or with `--no-prune` `Would delete N static deltas`,
+  `Would delete N partial-commit markers`, and `Would abort N incomplete
+  multipart uploads`. It exits 0. The command takes the writer lock, also with
+  `--no-prune`, writes no summary, and refuses a bucket repository whose
+  `config` sets `[core] tombstone-commits=true`. The option parser refuses
+  `--break-lock` with `--no-prune`. A commit or a dirtree whose bytes do not
+  match its name fails the command before its first delete.
 - `remote summary -u` writes the summary of a bucket repository
-  (`../en/format/port/s3-bucket.md`, "The summary of a bucket repository"). It
-  takes the address of its operand as `remote init` does, with no repository for
-  an address. The summary holds the refs of `refs/heads/` in field 0 and the
-  refs of each `refs/mirrors/ID/` in the collection map, and names each static
-  delta with a superblock. The command skips each key under `refs/mirrors/ID/`
-  of the collection id of the bucket, and reads no such ref file. With the same
-  `--last-modified`, its `summary` holds the bytes that `ostrya summary -u`
-  writes in a copy of the bucket repository with no collection id. With the same
-  ed25519 keys, `summary.sig` holds the same bytes too. The command takes the
-  writer lock, writes `summary` and then, with a key, `summary.sig`, writes
-  nothing to standard output, and exits 0. The signing options are those of
-  `ostrya summary -u`: each `--gpg-sign` key, each `--sign` key, and each
-  `--keys-file` key signs, in this order. Each `--sign` and `--keys-file` key
-  takes the engine of the nearest `-s`/`--sign-type` before it, and `ed25519` if
-  no `-s` comes before it. The command refuses a `-s` with no key of its own,
-  and gives the other refusals of `ostrya summary -u`. Two of these refusals
-  name the options of `remote summary -u`: `--keys-file` under the gpg engine
-  gives `error: signature: gpg signing takes --gpg-sign and --sign KEY-ID
-  arguments; --keys-file serves the other engines`, and an ed25519 key file with
-  no key gives `error: signature: no signing key given; pass --sign or
-  --keys-file`. An spki `--keys-file` holds PEM `PRIVATE KEY` blocks, the form
-  of a `sign --keys-file`, and each block adds one signature. The command takes
-  `--x509-chain` and `--x509-crl` ("X.509 chains"). It reads each key file, each
-  chain file, and each CRL file before the first request. The option parser
-  refuses each signing option and `--break-lock` without `-u`, and refuses `-u`
-  with `--raw`, `--list-metadata-keys`, and `--print-metadata-key`. A bucket
-  repository that holds a `summary.sig` refuses an update with no key: `error:
-  invalid input: the bucket repository ADDRESS holds a summary.sig, and an
-  update of its summary with no summary signer would leave a summary that no
+  (`../en/format/extensions/s3-bucket.md`, "The summary of a bucket
+  repository"). It takes the address of its operand as `remote init` does, with
+  no repository for an address. The summary holds the refs of `refs/heads/` in
+  field 0 and the refs of each `refs/mirrors/ID/` in the collection map, and
+  names each static delta with a superblock. The command skips each key under
+  `refs/mirrors/ID/` of the collection id of the bucket, and reads no such ref
+  file. With the same `--last-modified`, its `summary` holds the bytes that
+  `ostrya summary -u` writes in a copy of the bucket repository with no
+  collection id. With the same ed25519 keys, `summary.sig` holds the same bytes
+  too. The command takes the writer lock, writes `summary` and then, with a key,
+  `summary.sig`, writes nothing to standard output, and exits 0. The signing
+  options are those of `ostrya summary -u`: each `--gpg-sign` key, each `--sign`
+  key, and each `--keys-file` key signs, in this order. Each `--sign` and
+  `--keys-file` key takes the engine of the nearest `-s`/`--sign-type` before
+  it, and `ed25519` if no `-s` comes before it. The command refuses a `-s` with
+  no key of its own, and gives the other refusals of `ostrya summary -u`. Two of
+  these refusals name the options of `remote summary -u`: `--keys-file` under
+  the gpg engine gives `error: signature: gpg signing takes --gpg-sign and
+  --sign KEY-ID arguments; --keys-file serves the other engines`, and an ed25519
+  key file with no key gives `error: signature: no signing key given; pass
+  --sign or --keys-file`. An spki `--keys-file` holds PEM `PRIVATE KEY` blocks,
+  the form of a `sign --keys-file`, and each block adds one signature. The
+  command takes `--x509-chain` and `--x509-crl` ("X.509 chains"). It reads each
+  key file, each chain file, and each CRL file before the first request. The
+  option parser refuses each signing option and `--break-lock` without `-u`, and
+  refuses `-u` with `--raw`, `--list-metadata-keys`, and `--print-metadata-key`.
+  A bucket repository that holds a `summary.sig` refuses an update with no key:
+  `error: invalid input: the bucket repository ADDRESS holds a summary.sig, and
+  an update of its summary with no summary signer would leave a summary that no
   signature covers; give a summary signer`. The command refuses a ref whose
   commit the bucket does not hold, a key under `refs/` that is no ref key, and a
   ref name that is a directory of another ref name, before it changes the
@@ -7493,8 +7498,8 @@ allow-cleartext-credentials`.
   `@ID:NAME` of each other collection gives `refs/mirrors/ID/NAME`. One push can
   write refs of more than one namespace. `--collection=ID` adds `@ID:` to each
   plain `DST`, with the rules of a push over a session. The push checks the
-  bindings of each ref as a server does (`../en/format/port/s3-bucket.md`, "The
-  push to a bucket repository"). A bucket has no client group, so
+  bindings of each ref as a server does (`../en/format/extensions/s3-bucket.md`,
+  "The push to a bucket repository"). A bucket has no client group, so
   `--disable-verify-bindings` alone skips the check of `ostree.ref-binding`. The
   push refuses `--tag`, `--compress`, `--onto`, a delete refspec, `:@ID:NAME`
   included, `--push-token-file`, `--push-user`, the keys `push-token-file` and
@@ -7551,7 +7556,7 @@ allow-cleartext-credentials`.
 - `pull --collection` reads the refs of a candidate at an `s3://` address from
   the summary of its bucket repository alone, and sends it no ref listing
   request. A candidate with no summary is skipped with a warning
-  (`../en/format/port/collection-pull.md`, "The pull of collection refs").
+  (`../en/format/extensions/collection-pull.md`, "The pull of collection refs").
 - With no summary verification, a pull of a named ref reads the ref file of the
   bucket when the summary does not list the ref, so a bucket repository with no
   summary serves `pull REMOTE REF`. Under the summary verification, the pull
@@ -7607,10 +7612,10 @@ ostrya push-tree [--repo=PATH] REMOTE DIR --onto=NAME|@ID:NAME
 - The command walks the directory `DIR` and sends the objects of its tree that
   the server does not hold. The server then makes one commit over the tree,
   moves `BRANCH` to it, and creates each `--tag` at it, in one transaction
-  (`../en/format/port/push-tree-commit.md`, "The commit of `push-tree`"). The
-  parent is the commit of `BRANCH` on the server, or none when the server does
-  not hold `BRANCH`. The server writes the bindings and signs the commit with
-  the keys of the client group.
+  (`../en/format/extensions/push-tree-commit.md`, "The commit of `push-tree`").
+  The parent is the commit of `BRANCH` on the server, or none when the server
+  does not hold `BRANCH`. The server writes the bindings and signs the commit
+  with the keys of the client group.
 - The option names and value forms of the commit options are those of `commit`.
 - The command reads `--owner-uid` and `--owner-gid` first, as `commit` does. It
   refuses a bad value before every other check.
@@ -7735,9 +7740,9 @@ ostrya push-tree [--repo=PATH] REMOTE DIR --onto=NAME|@ID:NAME
   `crates/ostrya-cli/tests/s3.rs`).
 - To an `s3://` destination, the command writes the bucket repository that
   `remote init` created, through `BucketRepo::push_tree`
-  (`../en/format/port/s3-bucket.md`, "The tree push to a bucket repository").
-  The push makes the commit on the client, with the rules of the server commit
-  and the `config` of the bucket in the role of the server:
+  (`../en/format/extensions/s3-bucket.md`, "The tree push to a bucket
+  repository"). The push makes the commit on the client, with the rules of the
+  server commit and the `config` of the bucket in the role of the server:
   - The parent is the commit of `BRANCH` in the bucket. `--orphan` makes a
     commit with no parent, and on a `BRANCH` that exists it replaces the commit
     of `BRANCH` with no check.
@@ -7799,13 +7804,13 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   mode other than `archive` each `.filez` object is built on request at
   `[archive] zlib-level`, and `deltas/` and `delta-indexes/` are not served. A
   path the server refuses and a path it does not find both get 404.
-  `../en/format/port/serve-endpoints.md`, "The archive view", states the rules.
-  Each content object of a `bare-user-private` repository has the inode mode
-  0400, so the server must run as the owner of the content objects or as root.
-  An error of the view, for example an object that the server cannot open, gets
-  500 with an empty body. For each such request, the command writes one line to
-  standard error: `error: METHOD PATH: the read failed, and the server answers
-  500: ERROR`.
+  `../en/format/extensions/serve-endpoints.md`, "The archive view", states the
+  rules. Each content object of a `bare-user-private` repository has the inode
+  mode 0400, so the server must run as the owner of the content objects or as
+  root. An error of the view, for example an object that the server cannot open,
+  gets 500 with an empty body. For each such request, the command writes one
+  line to standard error: `error: METHOD PATH: the read failed, and the server
+  answers 500: ERROR`.
 - The command also answers `GET /_ostrya/refs/v1?pattern=P&collection=C`. The
   body is the ref listing, a summary GVariant built for each request, of the
   refs that the entries of the query select. Each entry is a ref pattern with an
@@ -7821,7 +7826,7 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   name is not a collection id, a listing writes one `warning:` line to standard
   error, one time in each run. A listing whose build fails gets 500, and the
   command writes one `error:` line for the request, as for an error of the view.
-  `../en/format/port/ref-listing.md`, "The ref listing", states the rules.
+  `../en/format/extensions/ref-listing.md`, "The ref listing", states the rules.
 - The command always runs the receive endpoint of a push. The client groups of
   the config give the push rights.
 - The command takes its settings from `[ex-ostrya server]` (`ostrya-config(1)`,
@@ -7829,9 +7834,9 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   option replaces the key. A `--listen` option replaces the whole `listen` list.
   The command has no option for `sign-summary`, because `ostrya receive` reads
   it too. A path in `tls-cert`, `tls-key`, or `tls-client-ca` follows "Paths in
-  keys" in `../en/format/port/config-keys.md`: a relative path is relative to
-  the repository root, and a relative path with a `..` component is refused. A
-  relative path in an option is relative to the current directory: the command
+  keys" in `../en/format/extensions/config-keys.md`: a relative path is relative
+  to the repository root, and a relative path with a `..` component is refused.
+  A relative path in an option is relative to the current directory: the command
   makes each `--tls-*` option absolute before the library reads it, a `..`
   component stays in the path, and the command does not refuse the option. A bad
   key value ends the command at exit 1, also when an option replaces the key.
@@ -7847,7 +7852,7 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   `trusted-proxy-client-cert` key. A start check that fails ends the command
   with `error: invalid format: MESSAGE` at exit 1, for example `trusted-proxy is
   set, and the server has no trusted-proxy-header`.
-  `../en/format/port/serve-endpoints.md`, "Authentication of the receive
+  `../en/format/extensions/serve-endpoints.md`, "Authentication of the receive
   endpoint", states the PROXY header, the walk of the hops, the scheme `https`
   of a trusted proxy, and the forms of a forwarded certificate.
 - The server identifies the client of each request by the auth items of the
@@ -7864,18 +7869,18 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   command writes one `error:` line that names the item, one time for each item
   in each run. A 200 and a 404 of the two paths carry `Cache-Control: private`.
   The command never serves the root `summary`, so it serves no `summary` that
-  the tool writes. `../en/format/port/serve-endpoints.md`, "Read access", and
-  `../en/format/port/auth-summaries.md`, "Summaries of auth items", state the
-  rules. The tool has no such rights. A `session` request takes the policy of
-  the client group that carries the item, with the items of the namespace of
-  each ref of its `Hello`. An item with no group gets 403 with `unauthorized`
-  and the message `no client group carries the item of the request`. A group
-  that opens no push session in any namespace gets 403 with `unauthorized` and
-  the message `client group 'NAME' opens no push session`. With no client group
-  in the config, the implicit group `anonymous` reads each ref and opens no push
-  session, so each push gets 403. `../en/format/port/serve-endpoints.md`,
-  "Authentication of the receive endpoint", states the order of the steps and
-  the owner key of a session.
+  the tool writes. `../en/format/extensions/serve-endpoints.md`, "Read access",
+  and `../en/format/extensions/auth-summaries.md`, "Summaries of auth items",
+  state the rules. The tool has no such rights. A `session` request takes the
+  policy of the client group that carries the item, with the items of the
+  namespace of each ref of its `Hello`. An item with no group gets 403 with
+  `unauthorized` and the message `no client group carries the item of the
+  request`. A group that opens no push session in any namespace gets 403 with
+  `unauthorized` and the message `client group 'NAME' opens no push session`.
+  With no client group in the config, the implicit group `anonymous` reads each
+  ref and opens no push session, so each push gets 403.
+  `../en/format/extensions/serve-endpoints.md`, "Authentication of the receive
+  endpoint", states the order of the steps and the owner key of a session.
 - With `tls-client-ca`, a client certificate that the CA signed can match a
   `tls:*`, `tls:NAME`, or `tls-sha256:HEX` item.
 - Without `allow-cleartext-credentials`, a request with a bearer or Basic
@@ -7918,8 +7923,9 @@ ostrya serve [--repo=PATH] [--listen=ADDR:PORT]...
   receive` does. `reply-not-delivered` states that the connection did not take
   the `CommitReply` response.
 - The paths, the methods, the status codes, and the order of the authentication
-  checks of the receive endpoint are in `../en/format/port/serve-endpoints.md`,
-  "The receive endpoint" and "Authentication of the receive endpoint".
+  checks of the receive endpoint are in
+  `../en/format/extensions/serve-endpoints.md`, "The receive endpoint" and
+  "Authentication of the receive endpoint".
 - `--listen` takes an IP address and a port. Give it once for each address. The
   default is `127.0.0.1:8080`, and port 0 lets the kernel choose a port. A host
   name is refused.
@@ -8003,16 +8009,16 @@ ostrya send [--repo=PATH] --one-way [--remote=REMOTE] [--compress[=LEVEL]]
   --client, or set LOGNAME` and exits 1 before it opens the repository. A name
   that an `ssh:` item cannot hold gets the error line of `receive` and exit 1.
   The session serves the refs that the client group of `ssh:NAME` reads, as
-  `serve` serves them to that item (`../en/format/port/serve-endpoints.md`,
-  "Read access"). In a repository with client groups, a name that no group
-  carries gets `error: no client group carries the item ssh:NAME` and exit 1
-  before the command reads its input. In a repository with no client group, the
-  session takes the item `anonymous`, so it serves each local ref, each mirror
-  ref, and the summary. At start, the command reads and checks the client groups
-  and the server group. It reads no key of a trust group or a key group, and a
-  bad group ends it with `error: MESSAGE` at exit 1. `--client` is safe only
-  under a forced `command=` in `authorized_keys`, because a user with a shell
-  can give any name.
+  `serve` serves them to that item
+  (`../en/format/extensions/serve-endpoints.md`, "Read access"). In a repository
+  with client groups, a name that no group carries gets `error: no client group
+  carries the item ssh:NAME` and exit 1 before the command reads its input. In a
+  repository with no client group, the session takes the item `anonymous`, so it
+  serves each local ref, each mirror ref, and the summary. At start, the command
+  reads and checks the client groups and the server group. It reads no key of a
+  trust group or a key group, and a bad group ends it with `error: MESSAGE` at
+  exit 1. `--client` is safe only under a forced `command=` in
+  `authorized_keys`, because a user with a shell can give any name.
 
 - The command serves one pull session over standard input and standard output,
   through `Repo::send_with`. An ssh pull runs it on the remote side. It answers
@@ -8070,11 +8076,11 @@ ostrya send [--repo=PATH] --one-way [--remote=REMOTE] [--compress[=LEVEL]]
   tests of the pull session.
 
 - `--one-way` writes the commits of the refspecs to standard output as one
-  one-way stream (`../en/format/port/one-way-stream.md`, "The one-way stream"),
-  through `Repo::export_updates` and `Repo::export_stream`. The command serves
-  no session and does not read standard input. It reads no client group and no
-  `LOGNAME`, so it runs with neither `--client` nor `LOGNAME`. `--one-way`
-  conflicts with `--client`. `--remote`, `--compress`,
+  one-way stream (`../en/format/extensions/one-way-stream.md`, "The one-way
+  stream"), through `Repo::export_updates` and `Repo::export_stream`. The
+  command serves no session and does not read standard input. It reads no client
+  group and no `LOGNAME`, so it runs with neither `--client` nor `LOGNAME`.
+  `--one-way` conflicts with `--client`. `--remote`, `--compress`,
   `--disable-verify-bindings`, and a refspec each need `--one-way`. The option
   parser refuses each of these cases at exit 1.
 
@@ -8156,13 +8162,14 @@ ostrya composefs-image [--repo=PATH] --add=REV
 - The command takes no feature. `--add` is required. Without it, the option
   parser writes the usage text and the error, and the command exits 1.
 - `--add` writes the image commit of the commit and names it as the supplement
-  `composefs` of the commit (`../en/format/port/composefs-image-commit.md`, "The
-  composefs image commit"). The command refuses a commit that names an image
-  commit as the attachment `composefs`, with `error: invalid input: commit
-  CHECKSUM names its composefs image commit IMAGE as an attachment; a supplement
-  is not written` at exit 1. It then refuses a commit that carries no
-  `ostree.composefs.digest.v0`, with `error: invalid input: commit CHECKSUM
-  carries no ostree.composefs.digest.v0; a supplement is not written (commit
+  `composefs` of the commit
+  (`../en/format/extensions/composefs-image-commit.md`, "The composefs image
+  commit"). The command refuses a commit that names an image commit as the
+  attachment `composefs`, with `error: invalid input: commit CHECKSUM names its
+  composefs image commit IMAGE as an attachment; a supplement is not written` at
+  exit 1. It then refuses a commit that carries no `ostree.composefs.digest.v0`,
+  with `error: invalid input: commit CHECKSUM carries no
+  ostree.composefs.digest.v0; a supplement is not written (commit
   --generate-composefs-metadata or --generate-composefs writes a commit that
   carries the key)` at exit 1: the lookup refuses a supplement of such a commit.
   If the supplement `composefs` names an image commit that passes the checks of
@@ -8227,7 +8234,7 @@ ostrya media export [--repo=PATH] [--commit=CHECKSUM] MOUNT [-c|--collection ID]
 
 - The command takes no feature. It writes the media repository
   `MOUNT/.ostree/repo` in the layout of `ostree create-usb`
-  (`../en/format/port/removable-media.md`, "Removable media"), and `ostree
+  (`../en/format/extensions/removable-media.md`, "Removable media"), and `ostree
   find-remotes --pull` reads it. "P3", `create-usb`, records the differences
   from the tool.
 - The operand forms:
@@ -8269,10 +8276,10 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
 ```
 
 - The command takes no feature. It pulls collection refs from a media repository
-  in the layout of `ostree create-usb` (`../en/format/port/removable-media.md`,
-  "Removable media"). It reads the media of `media export` and the media of
-  `ostree create-usb`. "P3", `find-remotes`, records the differences from the
-  tool.
+  in the layout of `ostree create-usb`
+  (`../en/format/extensions/removable-media.md`, "Removable media"). It reads
+  the media of `media export` and the media of `ostree create-usb`. "P3",
+  `find-remotes`, records the differences from the tool.
 - Without `--mount`, the command reads the mount table of the process.
   `--mount=PATH` probes the directory PATH alone, and PATH need not be a mount
   point. On each mount, the command probes each entry of `.ostree/repos.d/`,
@@ -9327,7 +9334,7 @@ output of the tool. This file records each difference in output at its command.
 
 ## Open work
 
-`../roadmap.md`, "Commands of the ostree command that the port does not carry",
+`../roadmap.md`, "Commands of the ostree command that Ostrya does not carry",
 lists the commands of "P3" that the port does not carry. An option that the port
 does not carry by decision is not in a `Missing:` list. The text of its command
 states it as a difference, as it states `remote add-cookie` and `remote refs

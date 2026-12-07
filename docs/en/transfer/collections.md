@@ -1,18 +1,18 @@
 # Collection refs and mirrors {#transfer-collections}
 
 This page is for the operator of a host that gets the refs of one collection
-from more than one server. It pulls a collection ref with `ostrya pull
---collection`, which selects the server with the newest commit. It then mirrors
-a repository with a collection id. [Refs and
+from more than one server. The procedure on this page pulls a collection ref
+with `ostrya pull --collection`, which selects the server with the newest
+commit. Then it mirrors a repository that has a collection id. [Refs and
 collections](../guide/refs.md#guide-refs-collections) explains the collection id
 and the collection refs.
 
 ## Conditions {#transfer-collections-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in it.
 - The file system of the working directory accepts user extended attributes,
-  because the client has the mode `bare-user`.
+  because the client repository has the mode `bare-user`.
 - No other program listens on the TCP ports 8000 and 8001 of the address
   `127.0.0.1`.
 
@@ -21,8 +21,8 @@ output on this page.
 
 ## Make two servers of one collection {#transfer-collections-servers}
 
-1. Make the repository `a` with the collection id `com.example.Os`, and commit a
-   directory. The commit records the collection id as its collection binding.
+1. Make the repository `a` with the collection id `com.example.Os`. Then commit
+   a directory. The commit records the collection id as its collection binding.
    The option
    [`--timestamp`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-timestamp)
    gives the commit a fixed time:
@@ -37,8 +37,8 @@ output on this page.
    b1fd49bb1d83558ef8b78043078d4135043153384518b6e47b8d54c14af903e3
    ```
 
-2. Make the repository `b` with the same collection id. Copy the commit into it,
-   and commit a second build with a later time:
+2. Make the repository `b` with the same collection id. Copy the commit into it.
+   Then commit a second build with a later time:
 
    ```sh
    ostrya init --repo=b --mode=archive --collection-id=com.example.Os
@@ -68,15 +68,20 @@ output on this page.
 
 A pull with
 [`--collection`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-collection) names no
-remote. Its candidates are the remotes whose key
-[`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-collection-id)
-is the collection id, and the remotes whose key
-[`mirrored-collection-ids`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-mirrored-collection-ids)
-holds it. For each ref, the pull asks each candidate for its commit and selects
-the candidate with the newest commit. If two commits have the same time, the
-pull selects the first of the two candidates in the config.
+remote. Its candidates are these remotes:
 
-1. Make a client repository, and add the two servers as remotes of the
+- each remote whose key
+  [`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-collection-id)
+  is the collection id
+- each remote whose key
+  [`mirrored-collection-ids`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-mirrored-collection-ids)
+  holds the collection id
+
+For each ref, the pull asks each candidate for the commit of the ref. Then the
+pull selects the candidate with the newest commit. If two commits have the same
+time, the pull selects the first of the two candidates in the config.
+
+1. Make a client repository. Then add the two servers as remotes of the
    collection:
 
    ```sh
@@ -122,10 +127,14 @@ pull selects the first of the two candidates in the config.
    << History beyond this commit not fetched >>
    ```
 
-Each commit of the pull must be bound to the collection. The pull skips a
-candidate that does not answer, and writes a warning. The keys of the selected
-candidate check the signatures. A candidate can also be a local repository with
-a `file://` address, or a bucket repository with an `s3://` address.
+These rules apply to the pull:
+
+- Each commit of the pull must be bound to the collection.
+- If a candidate does not answer, the pull skips it and writes a warning.
+- The pull checks the signatures with the keys of the selected candidate.
+
+A candidate can also be a local repository with a `file://` address, or a bucket
+repository with an `s3://` address.
 
 ## The refs under refs/mirrors {#transfer-collections-mirrors}
 
@@ -142,7 +151,7 @@ repository is that id, the mirror pull writes them in `refs/heads/`.
    ostrya summary --repo=a -u
    ```
 
-2. Make a mirror repository, and pull each ref of `a`:
+2. Make a mirror repository. Then pull each ref of `a`:
 
    ```sh
    ostrya init --repo=mirror --mode=archive
@@ -154,7 +163,8 @@ repository is that id, the mirror pull writes them in `refs/heads/`.
    9 metadata, 1 content objects fetched; 565 B transferred in 0 seconds; 8 bytes content written
    ```
 
-3. List the refs of the collection in the mirror, and the files of the refs:
+3. List the refs of the collection in the mirror. Then list the files of the
+   refs:
 
    ```sh
    ostrya refs --repo=mirror @com.example.Os:
@@ -173,9 +183,12 @@ repository is that id, the mirror pull writes them in `refs/heads/`.
    kill %1 %2
    ```
 
-`ostrya serve` serves the collection refs of a mirror to a client group that
-reads them. A remote whose key `mirrored-collection-ids` holds a collection id
-is a candidate for that collection.
+`ostrya serve` serves each collection ref of a mirror to a client whose client
+group can read that ref. If the server has no client group, each client reads
+each collection ref. A client pulls from the mirror through a remote whose key
+`mirrored-collection-ids` holds the collection id. That remote is a candidate
+for the collection, as [Pull a collection ref](#transfer-collections-pull)
+states.
 
 ## Result {#transfer-collections-result}
 
@@ -196,5 +209,5 @@ the collection `com.example.Os` below `refs/mirrors/`.
 - [Push and pull
   extensions](../man/ostrya-config.1.md#ostrya-config-1-push-and-pull-extensions):
   the key `mirrored-collection-ids`.
-- [The pull of collection refs](../format/port/collection-pull.md): the requests
-  of the pull and the rules of the selection.
+- [The pull of collection refs](../format/extensions/collection-pull.md): the
+  requests of the pull and the rules of the selection.

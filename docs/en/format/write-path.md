@@ -1,9 +1,9 @@
 # Write path: loose-object inode modes and durability {#format-write-path}
 
 The checksum of an object does not depend on the repository mode, except in
-`bare-user-only` ("Checksum computation"). The inode of a loose object does: its
-permission bits, its owner, and the syscalls that make it durable. This section
-gives these rules.
+`bare-user-only` ([Checksum computation](checksums.md)). The inode of a loose
+object does: its permission bits, its owner, and the syscalls that make it
+durable. This section gives these rules.
 
 Inode permission bits, by object class and repository mode:
 
@@ -14,7 +14,7 @@ Inode permission bits, by object class and repository mode:
   the logical uid, gid, mode, and xattrs.
 
 - `bare`: the inode of a content object carries the full logical uid, gid, mode,
-  and xattrs. A symlink is a real symlink that the logical uid/gid own. The port
+  and xattrs. A symlink is a real symlink that the logical uid/gid own. Ostrya
   applies the owner first, then the xattrs, then the mode:
 
   - A chown of a regular file removes `security.capability` and clears the
@@ -26,7 +26,7 @@ Inode permission bits, by object class and repository mode:
     that permission, so the mode goes on last.
 
   Observed behavior: the tool keeps the `security.capability` value of a file on
-  its `bare` object, with and without `--owner-uid` and `--owner-gid`. The port
+  its `bare` object, with and without `--owner-uid` and `--owner-gid`. Ostrya
   gives the same commit checksum.
 
 - `bare-user`: the inode mode of a regular-file content object is `(logical_perm
@@ -39,11 +39,12 @@ Inode permission bits, by object class and repository mode:
   against that permission, so `user.ostreemeta` goes on before the mode.
 
 - `bare-user-shared`: `bare-user` storage, with every content inode at a fixed
-  0644 ("bare-user-shared mode").
+  0644 ([bare-user-shared mode](extensions/bare-user-shared.md)).
 
 - `bare-user-private`: `bare-user` storage, with every content inode at a fixed
-  0400, a symlink object included. `user.ostreemeta` goes on before the seal,
-  and the mode goes on after the seal ("bare-user-private mode").
+  0400, a symlink object included. `user.ostreemeta` goes on before the
+  fs-verity seal, and the mode goes on after the seal ([bare-user-private
+  mode](extensions/bare-user-private.md)).
 
 - `bare-user-only`: the inode mode of a regular-file content object is the
   canonical `logical_perm & 0o755`. Group write and other write are removed, and
@@ -52,9 +53,9 @@ Inode permission bits, by object class and repository mode:
   real symlink, and its mode stays `S_IFLNK | 0o777`.
 
   This mode stores no header. The identity of an object covers the reduced
-  header that "Checksum computation" states, and the dirmeta of a directory
-  takes the same reduction. An entry already in that form keeps the identity it
-  has in the other modes. Any other entry gets a different identity.
+  header that [Checksum computation](checksums.md) states, and the dirmeta of a
+  directory takes the same reduction. An entry already in that form keeps the
+  identity it has in the other modes. Any other entry gets a different identity.
 
   Observed behavior: a tree holds a 0777 file with a `user.demo` xattr, a 04755
   file, a 0640 file, and a 0777 subdirectory. The tree is committed in
@@ -70,36 +71,43 @@ holds the target bytes followed by one NUL. The `user.ostreemeta` value is the
 `(uuua(ayay))` stat form with the uid/gid of the symlink, the mode `S_IFLNK |
 0o777` (`0o120777`), and its xattr set.
 
-Archive `.filez` layout (the framing is in "File content object header"):
+Archive `.filez` layout (the framing is in [File content object
+header](metadata-objects.md "File content object header")):
 
 - A regular file is the framed archive header `(tuuuusa(ayay))` followed by the
   raw-DEFLATE payload. An empty payload compresses to the two-byte empty DEFLATE
   stream `03 00`.
+
 - A symlink is the framed archive header alone: the target is in field 5 and the
   uncompressed size is 0. No payload byte follows, and there is no empty DEFLATE
   stream.
+
 - The object checksum covers the uncompressed bytes, so the stored compressed
   bytes can differ between writers. For the small fixture payloads, the
-  raw-DEFLATE bytes of the port (miniz_oxide) are the bytes of the tool's zlib
-  at each level 1-9.
-- Golden SHA-256 vectors pin the bytes of the port's encoder
-  (`crates/ostrya-core/src/deflate.rs`, `tests`). There is one vector per level
-  1-9, over a payload of one and a half output chunks. The nine vectors differ,
-  so a change to the map from `[archive] zlib-level` to the encoder parameters
-  fails the gate. A tenth vector holds a flush in the middle of a payload. The
-  flush ends the DEFLATE block, so the stored bytes change and the object
-  checksum does not. The vectors also hold for a sink that `reset` started on a
-  new stream. They hold for writes of one byte, of 4093 bytes, and of the whole
-  payload, so the write size does not change the stored bytes. The ingest path
-  streams through a 64 KiB copy buffer, and one larger buffer given to
-  `write_regfile_inline` stores the same bytes.
+  raw-DEFLATE bytes of Ostrya (miniz_oxide) are the same as the bytes of the
+  zlib of the tool at each level 1-9.
+
+- Golden SHA-256 vectors pin the bytes of the encoder of Ostrya (the unit tests
+  of the `ostrya-core` crate):
+
+  - There is one vector per level 1-9, over a payload of one and a half output
+    chunks. The nine vectors differ, so a change to the map from `[archive]
+    zlib-level` to the encoder parameters fails these tests.
+  - A tenth vector holds a flush in the middle of a payload. The flush ends the
+    DEFLATE block, so the stored bytes change and the object checksum does not.
+  - The vectors also hold for a sink that `reset` started on a new stream.
+  - The vectors hold for writes of one byte, of 4093 bytes, and of the whole
+    payload, so the write size does not change the stored bytes. The ingest path
+    streams through a 64 KiB copy buffer, and one larger buffer given to
+    `write_regfile_inline` stores the same bytes.
 
 The fanout directories `objects/<xx>/` are created with the request mode 0777,
 which the umask reduces. `objects/` itself is 0775. This is the same in every
-mode the tool writes. In `bare-user-shared` the port sets each directory it
+mode the tool writes. In `bare-user-shared` Ostrya sets each directory it
 creates to 02770 with an `fchmod` after the create, whatever the umask
-("bare-user-shared mode"). In `bare-user-private` the port forces no directory
-mode, and the umask applies as in `bare-user`.
+([bare-user-shared mode](extensions/bare-user-shared.md)). In
+`bare-user-private` Ostrya forces no directory mode, and the umask applies as in
+`bare-user`.
 
 ## Durability and staging
 
@@ -118,30 +126,41 @@ Observed behavior: the tool ingests each object into an unnamed temp file
   the directory `fsync`s still run at publication.
 - `fsync=false`: the tool issues no `syncfs`, `fsync`, or `fdatasync`.
 
-The port makes the temp file of each object of a transaction in the staging
-directory. The temp file is an `O_TMPFILE` file, which the port links at its
-staging name with `linkat("/proc/self/fd/N", ..., AT_SYMLINK_FOLLOW)`. Where the
-`O_TMPFILE` open gives `EOPNOTSUPP`, `EISDIR`, or `EINVAL`, the temp file is a
-named file `.ostrya-tmp-<pid>-XXXXXX`, where `XXXXXX` is six random characters
-from `[A-Za-z0-9]`, and the port moves it to its staging name with `renameat2`
-and `RENAME_NOREPLACE`. Each other error of the open fails the write. A symlink
-object of `bare` and `bare-user-only` is always a temp symlink
-`.ostrya-tmp-<pid>-XXXXXX`, which the port moves to its staging name in the same
-way. In `bare`, the temp symlink gets the owner and the xattrs before its move.
-An entry that the transaction staged under the name stays, and the new temp file
-is removed.
+Ostrya makes the temp file of each object of a transaction in the staging
+directory. The temp file is an `O_TMPFILE` file, which Ostrya links at its
+staging name with `linkat("/proc/self/fd/N", ..., AT_SYMLINK_FOLLOW)`. In this
+section, fsync is on when `[core] fsync` is true. A pull with `--disable-fsync`
+turns fsync off.
 
-The port always stages and then renames, and it applies these three rules to the
-syncs it issues. At ingest it does not sync an object that it hardlinks from
-another repository. It also does not sync a content object that it stores as a
-symlink inode (a symlink in `bare` and `bare-user-only`). The `syncfs` that
-starts publication makes every staged object durable, metadata included.
+Where the `O_TMPFILE` open gives `EOPNOTSUPP`, `EISDIR`, or `EINVAL`, the temp
+file is a named file `.ostrya-tmp-<pid>-XXXXXX`. `XXXXXX` is six random
+characters from `[A-Za-z0-9]`. Ostrya moves the named file to its staging name
+with `renameat2` and `RENAME_NOREPLACE`. Any other error of the open fails the
+write.
+
+A symlink object of `bare` and `bare-user-only` is always a temp symlink
+`.ostrya-tmp-<pid>-XXXXXX`, which Ostrya moves to its staging name in the same
+way. In `bare`, the temp symlink gets the owner and the xattrs before its move.
+
+When the transaction already staged an entry under the staging name, that entry
+stays, and Ostrya removes the new temp file.
+
+Ostrya always stages and then renames. It applies these three rules to the syncs
+that it issues:
+
+- At ingest, Ostrya does not sync an object that it hardlinks from another
+  repository.
+- At ingest, Ostrya also does not sync a content object that it stores as a
+  symlink inode (a symlink in `bare` and `bare-user-only`).
+- The `syncfs` that starts publication makes every staged object durable,
+  metadata included.
 
 A push session that receives objects runs that `syncfs` before it takes the
-update lock ("The update lock"). When fsync is on, it then syncs the file of
-each metadata object that it stages under the lock. Its publication runs no
-second `syncfs`. Every other transaction takes the update lock after publication
-("The update lock").
+update lock ([The update lock](object-store-layout.md "The update lock")). When
+fsync is on, it then syncs the file of each metadata object that it stages under
+the lock. Its publication runs no second `syncfs`. Every other transaction takes
+the update lock after publication ([The update
+lock](object-store-layout.md "The update lock")).
 
 A pull stages each `.commitmeta` that it copies as a file in the staging
 directory, with no sync of its own. At the step that writes detached metadata
@@ -149,26 +168,32 @@ and refs, it renames the file into `objects/<xx>/`. When fsync is on, the
 `syncfs` that starts publication makes the staged file durable. Where
 publication runs no `syncfs`, the step runs one before the rename. When the open
 of `objects/<xx>` for the rename gives `ENOENT`, the step makes the directory
-and renames the file one more time. After the renames, the step syncs each
-fanout directory that gained a `.commitmeta` once, and `objects/` once if the
-step created a fanout directory.
+and renames the file one more time. After the renames, the step syncs once each
+fanout directory that gained a `.commitmeta`. If the step created a fanout
+directory, the step also syncs `objects/` once.
 
 Every other `.commitmeta` write, and each `.tombstone-commit` write, creates a
-named temp file `.ostrya-tmp-<pid>-XXXXXX` in `tmp/` and moves it over the
-target in `objects/<xx>/` with one `renameat`. The write needs no `/proc`. When
-fsync is on, the port runs `fsync` on the temp file before the move, and on
-`objects/<xx>` after the move. When the write makes `objects/<xx>`, it also runs
-`fsync` on `objects/`. If `tmp/` is on a different filesystem from `objects/`,
-the move fails with `EXDEV` and the write fails. The write first moves the temp
-file. When the open of `objects/<xx>` for the move gives `ENOENT`, the write
-makes the directory, writes a new temp file, and moves it one more time. A write
-outside a transaction uses the `tmp/` that the repository handle keeps
-("Repository lock and staging"). A write at the commit of a transaction uses the
-`tmp/` that the transaction opened at its start. A symlink at `tmp`, at
-`tmp/cache`, or at `objects/<xx>`, and an entry there that is not a directory,
-fail the write. The port stages the `.commitmeta` of a pull in the same way: a
-named temp file in the staging directory, moved to its staging name with one
-`renameat`.
+named temp file `.ostrya-tmp-<pid>-XXXXXX` in `tmp/`. The write then moves the
+temp file over the target in `objects/<xx>/` with one `renameat`. The write
+needs no `/proc`. The write tries the move first. When the open of
+`objects/<xx>` for the move gives `ENOENT`, the write makes the directory,
+writes a new temp file, and moves it one more time. If `tmp/` is on a different
+filesystem from `objects/`, the move fails with `EXDEV` and the write fails.
 
-The layout of the staging directory is transient and is not part of the on-disk
-format ("Repository lock and staging" gives its place).
+When fsync is on, Ostrya runs `fsync` on the temp file before the move, and on
+`objects/<xx>` after the move. When the write makes `objects/<xx>`, it also runs
+`fsync` on `objects/`.
+
+A write outside a transaction uses the `tmp/` that the repository handle keeps
+([Repository lock and
+staging](object-store-layout.md "Repository lock and staging")). A write at the
+commit of a transaction uses the `tmp/` that the transaction opened at its
+start. The write fails when `tmp`, `tmp/cache`, or `objects/<xx>` is a symlink
+or is not a directory.
+
+Ostrya stages the `.commitmeta` of a pull in the same way: a named temp file in
+the staging directory, moved to its staging name with one `renameat`.
+
+The layout of the staging directory is transient, and the on-disk format does
+not include it ([Repository lock and
+staging](object-store-layout.md "Repository lock and staging") gives its place).

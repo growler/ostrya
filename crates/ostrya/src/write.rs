@@ -464,7 +464,7 @@ impl Transaction {
         let mode = self.repo().mode();
         if mode == RepoMode::BareSplitXattrs {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
         let header = canonical_header(mode, meta.regular_header());
@@ -694,7 +694,7 @@ impl Transaction {
         let mode = self.repo().mode();
         if mode == RepoMode::BareSplitXattrs {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
         let header = canonical_header(mode, meta.symlink_header(target));
@@ -834,7 +834,7 @@ impl Transaction {
     ) -> Result<Checksum> {
         if self.repo().mode() == RepoMode::BareSplitXattrs {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
         if !ty.is_meta() {
@@ -1285,7 +1285,7 @@ pub(crate) fn stage_symlink_blocking(
         }
         RepoMode::BareSplitXattrs => {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
     };
@@ -1456,7 +1456,7 @@ pub(crate) fn stage_import_blocking(
     // produces.
     if ctx.mode == RepoMode::BareSplitXattrs {
         return Err(Error::Unsupported(
-            "bare-split-xattrs is read-only; the port does not write it".into(),
+            "bare-split-xattrs is read-only; Ostrya does not write it".into(),
         ));
     }
     let dest = loose_path(checksum, ty, ctx.mode);
@@ -1607,7 +1607,7 @@ pub(crate) fn stage_clone_content_blocking(
     // opened and its payload cloned.
     if ctx.mode == RepoMode::BareSplitXattrs {
         return Err(Error::Unsupported(
-            "bare-split-xattrs is read-only; the port does not write it".into(),
+            "bare-split-xattrs is read-only; Ostrya does not write it".into(),
         ));
     }
     let src_path = loose_path(checksum, ObjectType::File, src_mode);
@@ -1829,7 +1829,7 @@ fn apply_content_pre_seal(
         }
         RepoMode::BareSplitXattrs => {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
     }
@@ -1875,7 +1875,7 @@ fn apply_content_post_seal(temp: &mut TempFile, mode: RepoMode, header: &FileHea
         RepoMode::BareUserShared | RepoMode::Archive => {}
         RepoMode::BareSplitXattrs => {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
     }

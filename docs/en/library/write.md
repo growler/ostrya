@@ -1,9 +1,9 @@
 # Write a repository {#library-write}
 
 This page is for the developer who writes commits into an ostree repository from
-Rust code. It creates a repository and commits a directory in a transaction. It
-then builds a tree by path, runs two transactions at the same time, and writes a
-ref with the update guard.
+Rust code. The examples create a repository and commit a directory in a
+transaction. Then they build a tree by path, run two transactions at the same
+time, and write a ref with the update guard.
 
 ## Conditions {#library-write-conditions}
 
@@ -18,19 +18,20 @@ ref with the update guard.
   [`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-collection-id).
   The program of [Create a repository](#library-write-create) sets it. The page
   [Make a repository with a collection
-  id](../guide/refs.md#guide-refs-repository) sets it with the `ostrya` command.
+  id](../guide/refs.md#guide-refs-repository) shows the same step with the
+  `ostrya` command.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 Two examples open the working directory with `std::fs::File::open`, because the
-API takes the descriptor of a directory. Such a short blocking call is accepted
-in an async program.
+API takes the descriptor of a directory. A short blocking call of this kind is
+acceptable in an async program.
 
 ## Create a repository {#library-write-create}
 
 `Repo::create` makes a new repository and gives its handle. `CreateOptions` sets
-the mode, the collection id, and the other keys that the create writes into the
-config file. `CreateOptions::set` sets one key. The create refuses a path that
-holds a repository.
+the mode, the collection id, and the other keys that `Repo::create` writes into
+the config file. `CreateOptions::set` sets one key. `Repo::create` refuses a
+path that holds a repository.
 
 ```rust no_run
 use std::path::Path;
@@ -67,7 +68,7 @@ The procedure:
 4. Write the commit object with `Transaction::write_commit`. The metadata of the
    commit binds it to its ref and to the collection of the repository.
 5. Queue the ref with `Transaction::set_ref`.
-6. Commit the transaction.
+6. Commit the transaction with `Transaction::commit`.
 
 ```rust no_run
 use std::os::fd::AsFd;
@@ -141,9 +142,12 @@ repository. A copy to removable media refuses a commit with no collection
 binding. A pull of collection refs refuses it too, unless its options allow it.
 
 With `timestamp: None`, the commit takes the time from the variable
-`SOURCE_DATE_EPOCH`, or else from the system clock. The page [Commit modifier:
-canonical permissions, consume, and devino](../format/commit-modifier.md) gives
-the rules of each modifier flag.
+`SOURCE_DATE_EPOCH`. If the variable is not set, the commit takes the time from
+the system clock. If the variable is not a count of seconds, the commit gives
+`Error::InvalidFormat` and does not read the clock.
+
+The page [Commit modifier: canonical permissions, consume, and
+devino](../format/commit-modifier.md) gives the rules of each modifier flag.
 
 ## Build a tree by path {#library-write-staging}
 
@@ -223,10 +227,12 @@ file into the tree. `StagedFileWriter::finish` of that writer adds the file.
 ## Run more than one transaction {#library-write-concurrent}
 
 One process can run many transactions at the same time on one repository. Each
-transaction has its own staging directory, and it holds the repository lock
-shared. So the transactions run together, and a prune, which takes the lock
-exclusive, waits for them. `&Transaction` is `Send + Sync`, so the tasks of one
-transaction can stage objects through one shared reference.
+transaction has its own staging directory. It holds the repository lock in
+shared mode, so the transactions run together. A prune takes the lock in
+exclusive mode, so it waits for the transactions.
+
+`&Transaction` is `Send + Sync`, so the tasks of one transaction can stage
+objects through one shared reference.
 
 This program commits two directories to two refs in two transactions at the same
 time:
@@ -265,24 +271,25 @@ fn main() -> ostrya::Result<()> {
 ```
 
 The commit of a transaction checks each queued ref before it writes the first
-ref. A ref path that names an alias or a directory fails the commit, and the
-commit then writes no ref. `Transaction::set_ref_expecting` writes a ref only if
-the ref is at an expected commit at the time of the commit. If another writer
-moved the ref, the commit fails with `Error::RefMismatch` and writes no ref.
+ref. If a ref path names an alias or a directory, the commit fails and writes no
+ref. `Transaction::set_ref_expecting` writes a ref only if the ref is at an
+expected commit at the time of the commit. If another writer moved the ref, the
+commit fails with `Error::RefMismatch` and writes no ref.
 
 ## Write refs with the update guard {#library-write-update}
 
 `Repo::begin_update` gives an `UpdateGuard`, an exclusive hold on the writes of
 refs and of the config file of one repository. The hold applies in the process
 and across processes. While a task holds the guard, the commit of a transaction
-that writes a ref waits for the guard. Transactions still stage and publish
-their objects.
+that writes a ref waits for the guard. In this time, transactions still stage
+and publish their objects.
 
-Write each ref and each config change through the guard while you hold it. If
-the task that holds the guard waits for a writer that waits for the guard, the
-two tasks wait for each other. The writer then fails with `Error::LockTimeout`
-after the time of the key
-[`lock-timeout-secs`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-lock-timeout-secs).
+While you hold the guard, write each ref and each config change through the
+guard. If the task that holds the guard waits for a writer that waits for the
+guard, the two tasks wait for each other. Then, after the time of the key
+[`lock-timeout-secs`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-lock-timeout-secs),
+the writer fails with `Error::LockTimeout`.
+
 `UpdateGuard::finish` syncs the changed directories and releases the guard.
 
 ```rust no_run

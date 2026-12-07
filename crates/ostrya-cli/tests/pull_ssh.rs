@@ -371,7 +371,7 @@ fn an_ssh_address_in_url_is_refused() {
         assert_failed(
             &out,
             &format!(
-                "pull: remote 'origin': url '{url}' is an ssh address; the port reads an ssh \
+                "pull: remote 'origin': url '{url}' is an ssh address; Ostrya reads an ssh \
                  address from pull-url alone"
             ),
         );

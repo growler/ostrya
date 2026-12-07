@@ -507,7 +507,7 @@ impl KeyFile {
     #[doc(hidden)]
     pub fn decode_integer(raw: &str) -> Option<i64> {
         // `str::parse` takes a leading `+`. The `ostree` command reads such a
-        // value as no value, so the port refuses it.
+        // value as no value, so Ostrya refuses it.
         if raw.starts_with('+') {
             return None;
         }

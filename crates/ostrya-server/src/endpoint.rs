@@ -173,9 +173,9 @@ impl Default for EndpointOptions {
 /// The endpoint reads the repository settings once, at start. A change of
 /// the settings applies at the next start.
 ///
-/// [The receive endpoint]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/serve-endpoints.md#the-receive-endpoint
-/// [Error codes]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/error-codes.md
-/// [Authentication of the receive endpoint]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/serve-endpoints.md#authentication-of-the-receive-endpoint
+/// [The receive endpoint]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/serve-endpoints.md#the-receive-endpoint
+/// [Error codes]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/error-codes.md
+/// [Authentication of the receive endpoint]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/serve-endpoints.md#authentication-of-the-receive-endpoint
 ///
 /// # Examples
 ///

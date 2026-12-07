@@ -28,7 +28,7 @@
 /// - `named`: the group is a named group, `[NAME "SECTION"]`. Without the
 ///   word, the group is a single group, `[NAME]`.
 /// - `closed`: [`Group::CLOSED`](crate::config::Group::CLOSED) is `true`.
-///   The port refuses an unknown key of a closed group of its own. A
+///   Ostrya refuses an unknown key of a closed group of its own. A
 ///   library user checks the key list of its own group with
 ///   [`Section::refuse_unknown_keys`](crate::config::Section::refuse_unknown_keys),
 ///   [`ConfigView::refuse_unknown_keys`](crate::config::ConfigView::refuse_unknown_keys),

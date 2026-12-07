@@ -1,9 +1,9 @@
 # Runtime, cancellation, and errors {#library-runtime}
 
-This page is for the developer who puts the library into an async program. It
-selects the runtime backend, shares a repository between tasks, and cancels an
-operation. It then matches the errors of the library, and gives the memory bound
-of a stream.
+This page is for the developer who puts the library into an async program. The
+page shows how to select the runtime backend, share a repository between tasks,
+and cancel an operation. It then shows how to match the errors of the library,
+and gives the memory bound of a stream.
 
 ## Conditions {#library-runtime-conditions}
 
@@ -21,10 +21,11 @@ The library runs its tasks, its blocking work, its file I/O, and its network I/O
 through one of two backends. A feature of `ostrya` selects the backend:
 
 - `smol`, the default. The library needs no runtime context. Each executor can
-  run the futures of the library, for example `smol::block_on`.
+  run the futures of the library. An example is `smol::block_on`.
 - `tokio`. Each call of the library must run in a tokio runtime context. The
-  runtime needs the IO driver and the time driver: build it with `enable_all`,
-  or with `enable_io` and `enable_time`. `#[tokio::main]` enables both.
+  runtime needs the IO driver and the time driver. To enable them, build the
+  runtime with `enable_all`, or with `enable_io` and `enable_time`.
+  `#[tokio::main]` enables both.
 
 To select `tokio`, turn off the default features:
 
@@ -85,7 +86,7 @@ file, open the repository again.
 ## Cancel an operation {#library-runtime-cancel}
 
 To cancel an operation, drop its future. The library has no cancel token. To
-cancel on a signal, race the future against a future of the signal: when the
+cancel on a signal, race the future against a future of the signal. If the
 signal comes first, the race drops the operation.
 
 The function `pull_or_stop` races a pull against a stop future that the caller
@@ -149,19 +150,22 @@ result.
 Each fallible operation of `Repo`, `Transaction`, and the other handles gives
 `ostrya::Error`. The signing engines, the HTTP client, and the typed reads of
 the config file have their own error types. `?` changes each of them into
-`ostrya::Error`. The enum is `#[non_exhaustive]`, so a release can add a
-variant. A `match` on it thus needs a wildcard arm or a binding arm, such as
-`Err(error)`.
+`ostrya::Error`. The enum `ostrya::Error` is `#[non_exhaustive]`, so a release
+can add a variant. As a result, a `match` on it needs a wildcard arm or a
+binding arm, such as `Err(error)`.
 
 The function `promote` moves the ref `exampleos/testing` to the commit of
-`exampleos/stable` under the update guard. The program gives a message for each
-error that the calls of `promote` list:
+`exampleos/stable` under the update guard that `Repo::begin_update` gives. The
+calls in `promote` can give the errors in this list. The program gives a message
+for each of them:
 
 - `Repo::open` gives `Error::Io` of the kind `NotFound` if the repository does
   not exist.
-- `Repo::resolve_rev` gives `Error::RefNotFound` if the ref does not exist.
-- `Repo::begin_update` gives `Error::LockTimeout` if the wait for the guard
-  passes the time of the key
+- `Repo::resolve_rev` gives `Error::RefNotFound` if the ref does not exist,
+  because its second argument is `false`. The result type is still an `Option`,
+  so `promote` takes the commit out of it with `ok_or_else`.
+- `Repo::begin_update` gives `Error::LockTimeout` if the wait for the guard is
+  longer than the time of the key
   [`lock-timeout-secs`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-lock-timeout-secs).
 
 ```rust no_run
@@ -204,9 +208,10 @@ lists the variants that it can give.
 The library never holds the full content of a file in memory. Each hash,
 compression, object write, checkout, and transfer reads and writes the content
 in chunks of a bounded size. So the memory of an operation does not grow with
-the size of a file. The library holds a full object only for a metadata object:
-a commit, a dirtree, a dirmeta, or detached metadata. The format sets a maximum
-size for these objects, and `ostrya::MAX_METADATA_SIZE` gives it.
+the size of a file. The library holds a full object in memory only for a
+metadata object: a commit, a dirtree, a dirmeta, or detached metadata. The
+format sets a maximum size for these objects, and `ostrya::MAX_METADATA_SIZE`
+gives it.
 
 ## Result {#library-runtime-result}
 

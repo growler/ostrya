@@ -523,7 +523,7 @@ impl Transaction {
     ) -> Result<(Checksum, [u8; 32])> {
         if self.repo().mode() == RepoMode::BareSplitXattrs {
             return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; the port does not write it".into(),
+                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
             ));
         }
         let walk = Walk {

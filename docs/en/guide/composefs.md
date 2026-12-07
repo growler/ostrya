@@ -1,16 +1,17 @@
 # composefs images and mounts {#guide-composefs}
 
 This page is for the operator of a host that mounts its commits with composefs.
-It makes a host repository, seals its objects with fs-verity, and writes the
-composefs image of a commit. It then describes the two ways to mount a commit.
+The procedure makes a host repository, seals its objects with fs-verity, and
+writes the composefs image of a commit. The page then describes the two ways to
+mount a commit.
 
 ## composefs {#guide-composefs-concept}
 
 A composefs mount of a commit has two layers. An EROFS image holds the
 directories, the metadata, and the symlinks of the tree. The image also names
 the object of each regular file with content. The objects of the repository hold
-the file content. overlayfs puts the two layers together, so the mount reads
-each object in place and copies no file.
+the file content. overlayfs combines the two layers, so the mount reads each
+object in place and copies no file.
 
 Ostrya keeps the image of a commit in a second commit, the image commit. The
 tree of the image commit holds one file, `/root.cfs`. A commit names its image
@@ -19,18 +20,19 @@ commit in one of two ways:
 - As the attachment `composefs`, in field 2 of the commit object. The attachment
   changes the checksum of the commit. A transfer that carries attachments
   carries the image commit. See [Related
-  commits](../format/port/related-commits.md) for the transfers that fetch no
-  attachment.
+  commits](../format/extensions/related-commits.md) for the transfers that fetch
+  no attachment.
 - As the supplement `composefs`, in the detached metadata of the commit. The
   supplement does not change the checksum of the commit, and no transfer copies
   the image commit.
 
-See [The composefs image commit](../format/port/composefs-image-commit.md).
+See [The composefs image
+commit](../format/extensions/composefs-image-commit.md).
 
 ## Conditions {#guide-composefs-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - The file system of the working directory accepts user extended attributes and
   fs-verity, for example btrfs. Without fs-verity, Ostrya writes the objects
   with no seal.
@@ -44,7 +46,7 @@ are different from the output on this page.
 The mode `bare-user-private` is for the host repository of a host that mounts
 with composefs. Each file object has the mode 0400, so only its owner and root
 can read it. The checksums are the same as in the mode `bare-user`. See
-[bare-user-private mode](../format/port/bare-user-private.md).
+[bare-user-private mode](../format/extensions/bare-user-private.md).
 
 1. Make a repository in the mode `bare-user-private`:
 
@@ -68,8 +70,8 @@ can read it. The checksums are the same as in the mode `bare-user`. See
    ```
 
 With `fsverity=maybe`, Ostrya seals each new object with fs-verity if the file
-system can. With `fsverity=yes`, a write fails if the file system cannot seal
-the object. See [Integrity
+system can seal it. With `fsverity=yes`, a write fails if the file system cannot
+seal the object. See [Integrity
 keys](../man/ostrya-config.1.md#ostrya-config-1-integrity-keys).
 
 ## Write a commit with its image commit {#guide-composefs-image-commit}
@@ -86,8 +88,8 @@ keys](../man/ostrya-config.1.md#ostrya-config-1-integrity-keys).
    be84df438e3a537d100be11598929e9ce0776a5e118d7704a6316d0b89d30da8
    ```
 
-2. Show the attachment of the commit. The line gives the name and the checksum
-   of the image commit:
+2. Show the attachment of the commit. The output line gives the name and the
+   checksum of the image commit:
 
    ```sh
    ostrya show --repo=repo --print-related os/stable
@@ -138,15 +140,16 @@ The commit also records the fs-verity digest of the image in its metadata key
    ```
 
 The image names the fs-verity digest of each regular file with content, so a
-mount can make the kernel check each object. See [Write path: fs-verity
-(ex-integrity)](../format/fs-verity.md).
+mount can make the kernel check each object. See [Write path:
+fs-verity](../format/fs-verity.md).
 
 ## Add an image commit to a commit {#guide-composefs-supplement}
 
 A commit that has no attachment can get its image commit later, as a supplement.
 The commit must carry the key `ostree.composefs.digest.v0`.
 
-1. Commit a second build with the digest of its image alone:
+1. Commit a second build. The commit records the digest of its image and has no
+   image commit:
 
    ```sh
    echo v2 > rootfs/etc/motd
@@ -222,7 +225,8 @@ in this order:
 The helper refuses an `archive` repository. With `fsverity=yes`, the mount makes
 the kernel check the fs-verity digest of each object. The kernel must have
 EROFS, overlayfs, and loop devices. See
-[ostrya-mount](../../../crates/ostrya-mount/README.md) for the kernel versions.
+[ostrya-mount](../../../crates/ostrya-mount/README.md "Requirements") for the
+kernel versions.
 
 The helper has two paths:
 
@@ -233,8 +237,8 @@ The helper has two paths:
   for example under `podman unshare`, or gives the option
   [`-N`](../man/mount.ostrya.8.md#mount-ostrya-8-opt-N) to the helper. The
   daemon runs as root. With the packaged socket unit, the daemon listens at
-  `/run/ostrya/mountd.sock`, and each member of the group `ostrya-mount` can use
-  the socket.
+  `/run/ostrya/mountd.sock`. Each member of the group `ostrya-mount` can then
+  use the socket.
 
 This page gives no mount procedure. See
 [Examples](../man/mount.ostrya.8.md#mount-ostrya-8-examples) in
@@ -263,6 +267,6 @@ mode 0400 and an fs-verity seal. The file `stable.cfs` holds the image of
 - [ostrya-mount](../../../crates/ostrya-mount/README.md): the library of the
   mount and its requirements.
 - [composefs](../format/composefs.md), [The composefs image
-  commit](../format/port/composefs-image-commit.md), and [bare-user-private
-  mode](../format/port/bare-user-private.md): the format of the image, of the
-  image commit, and of the host repository mode.
+  commit](../format/extensions/composefs-image-commit.md), and
+  [bare-user-private mode](../format/extensions/bare-user-private.md): the
+  format of the image, of the image commit, and of the host repository mode.

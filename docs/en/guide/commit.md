@@ -1,13 +1,14 @@
 # Commit and check out {#guide-commit}
 
-This page is for the operator who makes commits from a build tree. It commits a
-directory and a tar archive, and changes the metadata of the committed files. It
-then reads a commit, checks it out, and exports it as a tar stream.
+This page is for the operator who makes commits from a build tree. The
+procedures on this page commit a directory and a tar archive, and change the
+metadata of the committed files. Then they read a commit, check it out, and
+export it as a tar stream.
 
 ## Conditions {#guide-commit-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - The file system of the working directory accepts user extended attributes. The
   repository has the mode `bare-user`, which keeps the metadata of each file in
   an extended attribute.
@@ -84,14 +85,14 @@ example:
 - [`--canonical-permissions`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-canonical-permissions)
   records the owner 0:0, reduced modes, and no extended attributes.
 - [`--skip-list`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-list)
-  leaves out the paths of a file.
+  leaves out the paths that a file lists.
 - [`--statoverride`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-statoverride)
-  changes the modes of the paths of a file.
+  changes the modes of the paths that a file lists.
 
+With a fixed owner, the tree does not change with the user who runs the build.
 The option
 [`--timestamp`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-timestamp) sets
-the time of the commit. With a fixed owner, the tree does not change with the
-user who runs the build. See [Commit modifier: canonical permissions, consume,
+the time of the commit. See [Commit modifier: canonical permissions, consume,
 and devino](../format/commit-modifier.md).
 
 1. Write a skip list that leaves out the directory `/var/cache`:
@@ -216,8 +217,8 @@ it.
 
 1. Check the commit out into the directory `checkout`. The option
    [`-U`](../man/ostrya-checkout.1.md#ostrya-checkout-1-opt-user-mode) applies
-   no owner and no extended attributes. Thus a user who is not root can make the
-   checkout:
+   no owner and no extended attributes. As a result, a user who is not root can
+   make the checkout:
 
    ```sh
    ostrya checkout --repo=repo -U exampleos/stable checkout

@@ -22,8 +22,8 @@ file](../man/ostrya-config.1.md#ostrya-config-1-configuration-file) in
 
 The `ostree` command reads the same file. The groups whose names start with
 `ex-ostrya` are Ostrya extensions, and the `ostree` command ignores them. See
-[Configuration keys of the port](../format/port/config-keys.md) for the groups
-and keys that only Ostrya reads.
+[Configuration keys of Ostrya](../format/extensions/config-keys.md) for the
+groups and keys that only Ostrya reads.
 
 ## The groups {#config-groups}
 
@@ -50,15 +50,16 @@ The keys are in these groups:
 - `[ex-ostrya key "NAME"]`: a signing key of the server. See [Signing key
   keys](../man/ostrya-config.1.md#ostrya-config-1-signing-key-keys).
 
-Ostrya keeps the keys `disable-xattrs`, `parent`, `default-repo-finders`, and
-`commit-update-summary` of `[core]`, and does not use them. It also does not use
-the keys `contenturl`, `metalink`, and `custom-backend` of a remote. See [Keys
-without effect](../man/ostrya-config.1.md#ostrya-config-1-keys-without-effect).
+Ostrya accepts the keys `disable-xattrs`, `parent`, `default-repo-finders`, and
+`commit-update-summary` of `[core]`, and keeps them in the file. It does not use
+them. It also does not use the keys `contenturl`, `metalink`, and
+`custom-backend` of a remote. See [Keys without
+effect](../man/ostrya-config.1.md#ostrya-config-1-keys-without-effect).
 
 ## The remotes directory {#config-remotes-dir}
 
 A remote can also be in a `.conf` file of the remotes directory of the
-repository. The command selects the directory in this order:
+repository. The `ostrya` command selects the directory in this order:
 
 1. The global option
    [`--remotes-config-dir`](../man/ostrya.1.md#ostrya-1-opt-remotes-config-dir).
@@ -67,19 +68,29 @@ repository. The command selects the directory in this order:
    of `[ex-ostrya]`.
 3. `/etc/ostree/remotes.d`, for the system repository `/ostree/repo`.
 
-`ostrya remote add` can write a new remote into the remotes directory of the
-repository. It does so when the repository has a remotes directory and the key
-[`add-remotes-config-dir`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-add-remotes-config-dir)
-of `[core]` is true in effect. The key is true in effect when `config` sets it
-to true. If `config` does not set the key, it is true for the system repository
-with no `--remotes-config-dir`, and false for each other repository. In each
-other case, the add writes the remote into `config`. See [Remotes
+`ostrya remote add` writes a new remote into the remotes directory of the
+repository when these two conditions are true:
+
+- The repository has a remotes directory.
+- The key
+  [`add-remotes-config-dir`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-add-remotes-config-dir)
+  of `[core]` is true in effect.
+
+In each other case, `ostrya remote add` writes the remote into `config`.
+
+The key `add-remotes-config-dir` is true in effect in these cases:
+
+- `config` sets the key to true.
+- `config` does not set the key, and the repository is the system repository
+  with no `--remotes-config-dir`.
+
+In each other case, the key is false in effect. See [Remotes
 directory](../man/ostrya-config.1.md#ostrya-config-1-remotes-directory) for the
 rules of the read and the write.
 
 ## Paths in keys {#config-paths}
 
-The keys that name a file take an absolute or a relative path. Examples are
+The keys that name a file take an absolute or a relative path, for example
 `gpgkeypath`, `tls-ca-path`, and `secret-key-file`. A relative path in `config`
 is relative to the repository root. A relative path in a `.conf` file of the
 remotes directory is relative to that directory. Ostrya refuses a relative path
@@ -88,47 +99,55 @@ keys](../man/ostrya-config.1.md#ostrya-config-1-paths-in-keys).
 
 ## Read and write a value {#config-read-write}
 
-`ostrya config get` prints the text of a key in the file. `ostrya config get
---effective` prints the value that Ostrya uses. For a key that the file does not
-set, this is the default of the key. `ostrya config set` and `ostrya config
-unset` change one key and write the whole file again. The write removes the
-comments and the blank lines. See [ostrya-config(1)](../man/ostrya-config.1.md).
+The command `ostrya config` has these operations:
 
-A key is `GROUP.KEY`. For a group with a name in quotes, give the group with
-[`--group`](../man/ostrya-config.1.md#ostrya-config-1-opt-group) and the bare
-key name.
+- `ostrya config get` prints the text of a key in the file.
+- `ostrya config get --effective` prints the value that Ostrya uses. For a key
+  that the file does not set, this value is the default of the key.
+- `ostrya config set` and `ostrya config unset` change one key and write the
+  whole file again. The write removes the comments and the blank lines.
+
+See [ostrya-config(1)](../man/ostrya-config.1.md).
+
+Give a key as `GROUP.KEY`. If the name of the group is in quotes, give the group
+with [`--group`](../man/ostrya-config.1.md#ostrya-config-1-opt-group). Then give
+the bare key name.
 
 ## Refused values {#config-refused}
 
 `ostrya config set` and `ostrya config unset` check the edited file before the
 write. If the check fails, the command exits 1 and writes nothing. The check
-parses each key that Ostrya defines. It does not check a group or a key that
-Ostrya does not define, outside the server, client, trust, and key groups.
+parses each key that Ostrya defines. It refuses a key of a server, client,
+trust, or key group that Ostrya does not define. Outside these groups, the check
+ignores a group or a key that Ostrya does not define.
 
-The open of a repository checks
+When Ostrya opens a repository, it checks
 [`repo_version`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-repo-version),
 [`mode`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-mode), the escape
 sequences of
 [`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-collection-id),
 and
 [`remotes-config-dir`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-remotes-config-dir).
-A bad value of one of these keys stops each command. Each command reads the
-other keys when it needs them, and a bad value makes that command fail. `ostrya
-config` cannot repair a bad value of these keys:
+A bad value of one of these keys makes each command fail. Each command reads the
+other keys when it needs them. A bad value of such a key makes that command
+fail.
+
+`ostrya config` cannot correct a bad value of these keys:
 
 - `repo_version`, `mode`, `remotes-config-dir`, and the escape sequences of
-  `collection-id`, because the open of the repository refuses the bad value;
+  `collection-id`, because Ostrya refuses the bad value when it opens the
+  repository.
 - [`fsync`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-fsync),
   [`locking`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-locking), and
   [`lock-timeout-secs`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-lock-timeout-secs),
-  because the command reads them before it writes.
+  because `ostrya config` reads them before it writes.
 
 Correct such a value with an editor. See [Configuration
 file](../man/ostrya-config.1.md#ostrya-config-1-configuration-file).
 
-A value that starts with `-` needs `--` before it, for example `set
-core.lock-timeout-secs -- -1`. Without `--`, the command reads the value as an
-option and refuses it.
+If a value starts with `-`, put `--` before the value, for example `set
+core.lock-timeout-secs -- -1`. Without `--`, `ostrya config` reads the value as
+an option and refuses it.
 
 ## Example {#config-example}
 
@@ -251,5 +270,5 @@ These environment variables change the work of the commands:
 - [ostrya(1)](../man/ostrya.1.md): the global options and `OSTREE_REPO`.
 - [ostrya-repo(5)](../man/ostrya-repo.5.md): the place of `config` and of the
   remotes directory.
-- [Configuration keys of the port](../format/port/config-keys.md): the groups
-  and keys that only Ostrya reads.
+- [Configuration keys of Ostrya](../format/extensions/config-keys.md): the
+  groups and keys that only Ostrya reads.

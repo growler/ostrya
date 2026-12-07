@@ -1,4 +1,4 @@
-# Frames and the object stream {#format-port-frames}
+# Frames and the object stream {#format-extensions-frames}
 
 ## Frame layout
 
@@ -11,12 +11,13 @@ u8    message kind
 ```
 
 A frame holds at least the kind byte, so a frame length of 0 is `protocol`. A
-frame length greater than the current limit ("Frame limits") is
-`limit-exceeded`. The reader checks the length before it reads the body.
+frame length greater than the current limit ([Frame
+limits](frames.md "Frame limits")) is `limit-exceeded`. The reader checks the
+length before it reads the body.
 
 Each of these is `protocol`:
 
-- a kind that "Messages" does not list;
+- a kind that [Messages](messages.md) does not list;
 - a body that is not in normal form for the type of its kind;
 - a body with bytes after its value;
 - an `ObjectsEnd` body that is not empty;
@@ -38,8 +39,9 @@ The length of a chunk has these meanings:
 - 0 ends the body. Then frames follow again.
 - `0xFFFFFFFF` is the abandon marker. It ends a body that the sender cannot
   complete. After the marker, the next frame must be `Abort` in the push and
-  `Error` in the pull. Each other frame is `protocol`. "Abort, abandon, and end
-  of input" states the answer of the server to the marker in the push.
+  `Error` in the pull. Each other frame is `protocol`. [Abort, abandon, and end
+  of input](push-session.md "Abort, abandon, and end of input") states the
+  answer of the server to the marker in the push.
 - Each other length greater than the current limit is `limit-exceeded`. The
   chunk limit and the frame limit are the same number.
 
@@ -49,7 +51,8 @@ the next frame is one of these:
 
 - the `ObjectHeader` of the next object;
 - `ObjectsEnd`, which closes the object stream;
-- `Abort` ("Abort, abandon, and end of input").
+- `Abort` ([Abort, abandon, and end of
+  input](push-session.md "Abort, abandon, and end of input")).
 
 ## Frame limits
 
@@ -61,10 +64,10 @@ the next frame is one of these:
 - The value of `max-frame` is from 1 MiB to `0xFFFFFFFE`, both included. A value
   out of this range is `protocol`. `0xFFFFFFFE` is one less than the abandon
   marker, so a chunk length that a limit allows never equals the marker.
-- An ostrya server announces 1 MiB, and it sends frames of at most 1 MiB.
+- An ostrya server announces 1 MiB. It sends frames of at most 1 MiB.
 - A one-way stream and a pull session carry no announcement. The frame limit and
-  the chunk limit of a one-way stream are 1 MiB. In a pull session, they are 1
-  MiB in both directions.
+  the chunk limit of a one-way stream are 1 MiB. In a pull session, the two
+  limits are 1 MiB in both directions.
 
 An `ObjectHeader` frame is always 40 bytes: the length, the kind, and a body of
 35 bytes. A `GetReply` frame is 21 bytes with a `len` and 13 bytes with no

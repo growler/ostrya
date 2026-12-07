@@ -2,9 +2,9 @@
 
 This page is for the developer who uses Rust code to write the tree of a commit
 out of an ostree repository. It is also for the developer who reads a tree into
-a repository. The page checks a commit out into a directory, and exports and
-imports a tar stream. It then writes the composefs image of a commit and
-compares two trees.
+a repository. The examples check a commit out into a directory, and export and
+import a tar stream. Then they write the composefs image of a commit and compare
+two trees.
 
 ## Conditions {#library-checkout-conditions}
 
@@ -15,8 +15,8 @@ compares two trees.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 The checkout example opens the working directory with `std::fs::File::open`,
-because the API takes the descriptor of a directory. Such a short blocking call
-is accepted in an async program.
+because the API takes the descriptor of a directory. A short blocking call of
+this type is acceptable in an async program.
 
 ## Check a commit out {#library-checkout-checkout}
 
@@ -31,7 +31,7 @@ the checkout mode, the policy for entries that exist, and a subpath of the tree.
 
 Where the repository mode allows it, the checkout makes each file a hard link to
 its object. Do not change such a file in place, because the change also changes
-the object. Set `force_copy` to copy each file.
+the object. To copy each file, set `force_copy`.
 
 ```rust no_run
 use std::os::fd::AsFd;
@@ -58,7 +58,7 @@ fn main() -> ostrya::Result<()> {
 }
 ```
 
-The checkout refuses a commit that is partial. The page
+The checkout refuses a partial commit. The page
 [ostrya-checkout(1)](../man/ostrya-checkout.1.md) describes the same options as
 command-line options.
 
@@ -67,11 +67,12 @@ command-line options.
 `Repo::export_tar` writes the tree of a commit to a stream as a tar archive. The
 archive holds the files of the tree, with numeric owners and the time of the
 commit. `Repo::import_tar` reads a tar stream into a `MutableTree` in a
-transaction. The two calls take a stream that implements `AsyncWrite` or
-`AsyncRead` of `futures-io`.
+transaction. `Repo::export_tar` takes a stream that implements `AsyncWrite` of
+`futures-io`. `Repo::import_tar` takes a stream that implements `AsyncRead` of
+`futures-io`.
 
-This program exports the commit of `exampleos/stable` to `stable.tar`. It then
-imports the archive again and commits it to the ref `exampleos/from-tar`.
+This program exports the commit of `exampleos/stable` to `stable.tar`. Then it
+imports the archive and commits the result to the ref `exampleos/from-tar`.
 
 ```rust no_run
 use std::path::Path;
@@ -113,9 +114,9 @@ fn main() -> ostrya::Result<()> {
 ```
 
 The archive of an export holds a root member, so the import gives the root
-directory its metadata. For an archive with no root member, set
+directory its metadata. If an archive has no root member, set
 `autocreate_parents` in `TarImportOptions`. The chapter [tar](../format/tar.md)
-gives the rules of the two directions.
+gives the rules for the export and the import.
 
 ## Export a composefs image {#library-checkout-composefs}
 
@@ -157,8 +158,8 @@ mounts](../guide/composefs.md) describes the mount.
 ## Compare two trees {#library-checkout-diff}
 
 `Repo::diff` compares two trees. Each side is a commit or a local directory. The
-result lists each path that one side adds, removes, or changes. A commit side
-reads the checksums of its tree, and no content.
+result lists each path that one side adds, removes, or changes. For a commit
+side, `Repo::diff` reads only the checksums of the tree, and no content.
 
 ```rust no_run
 use std::path::Path;

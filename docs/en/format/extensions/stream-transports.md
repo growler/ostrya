@@ -1,4 +1,4 @@
-# Stream transports {#format-port-stream-transports}
+# Stream transports {#format-extensions-stream-transports}
 
 ## The remote command over ssh
 
@@ -9,8 +9,8 @@ SSH_COMMAND... [-p PORT] [USER@]HOST "REMOTE_COMMAND --repo=QUOTED_PATH"
 ```
 
 - The last argument is one string, and the remote shell parses it. `QUOTED_PATH`
-  is the path in POSIX single quotes, and each `'` in the path is written as
-  `'\''`. So the path gets no expansion.
+  is the path in POSIX single quotes. The client writes each `'` in the path as
+  `'\''`. As a result, the remote shell does not expand the path.
 - The standard input and the standard output of the ssh client are pipes of the
   session. Its standard error is the standard error of the client.
 - `REMOTE_COMMAND` is `ostrya receive` for a push and `ostrya send` for a pull
@@ -18,11 +18,11 @@ SSH_COMMAND... [-p PORT] [USER@]HOST "REMOTE_COMMAND --repo=QUOTED_PATH"
   KEYS" and "ENVIRONMENT", states the keys and the environment variable that
   replace them. The man page of each command states its options.
 
-A user holds only ASCII letters, digits, `.`, `-`, and `_`. A host holds the
-same characters, or it is a host in brackets. A host in brackets holds only hex
-digits, `:`, and `.`, then an optional `%ZONE` of ASCII letters and digits. The
-client does not check the IPv6 syntax. A user and a host do not start with `-`.
-The client gives a host in brackets to ssh without the brackets.
+The user of an address holds only ASCII letters, digits, `.`, `-`, and `_`. The
+host holds the same characters, or it is a host in brackets. A host in brackets
+holds only hex digits, `:`, and `.`, then an optional `%ZONE` of ASCII letters
+and digits. The client does not check the IPv6 syntax. A user and a host do not
+start with `-`. The client gives a host in brackets to ssh without the brackets.
 
 The address maps to the `--repo` value in this way:
 
@@ -49,28 +49,30 @@ empty path or a port out of the range 1 to 65535. The rustdoc of
 ## Standard streams and exit status
 
 On the remote side, the standard output of `ostrya receive` and of `ostrya send`
-holds the frames of the session alone. Standard error holds an `error: MESSAGE`
+holds only the frames of the session. Standard error holds an `error: MESSAGE`
 line for a failure. For each warning of a session that committed, `ostrya
 receive` writes one `warning: STEP: MESSAGE` line.
 
-- `ostrya receive` exits 0 after a session that committed, also with warnings.
-  It exits 1 in each other case.
+- `ostrya receive` exits 0 after a session that committed, also when the session
+  has warnings. It exits 1 in each other case.
 - `ostrya send` exits 0 when its input ends at a frame boundary. It exits 1 in
   each other case.
 
-`ostrya receive` and `ostrya send` need a client name ("Authentication of the
-receive endpoint"). With no name, each command writes one `error: MESSAGE` line
-and exits 1 before it opens the repository. Each command does the same with a
-name that an `ssh:` item cannot hold. The message shows the name in escaped
-form, so a control character in the name does not split the line. A refusal
-writes no frame.
+`ostrya receive` and `ostrya send` need a client name ([Authentication of the
+receive endpoint](serve-endpoints.md "Authentication of the receive endpoint")).
+With no name, each command writes one `error: MESSAGE` line and exits 1 before
+it opens the repository. Each command does the same with a name that an `ssh:`
+item cannot hold. The message shows the name in escaped form, so a control
+character in the name does not split the line. A refusal writes no frame.
 
 `ostrya receive` reads the client groups, the server group, the trust groups,
-and the key groups before it reads `Hello`. If a group does not load, it writes
-no frame and exits 1. The exit closes the standard output, so the client reads
-the end of the stream with no `Error` frame.
+and the key groups before it reads `Hello`. If a group does not load, `ostrya
+receive` writes no frame and exits 1. The exit closes the standard output, so
+the client reads the end of the stream with no `Error` frame.
 
 `ostrya send` reads the client groups and the server group before it reads
-`PullHello`. It reads no key of a trust group or of a key group. If a group does
-not load, or if the repository has client groups and no group carries
-`ssh:NAME`, it writes one `error: MESSAGE` line and no frame, and exits 1.
+`PullHello`. It reads no key of a trust group or of a key group. In these cases,
+`ostrya send` writes one `error: MESSAGE` line and no frame, and exits 1:
+
+- A group does not load.
+- The repository has client groups, and no group carries `ssh:NAME`.

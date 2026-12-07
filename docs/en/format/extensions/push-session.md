@@ -1,4 +1,4 @@
-# The push session {#format-port-push-session}
+# The push session {#format-extensions-push-session}
 
 A push session has this sequence:
 
@@ -33,42 +33,44 @@ The server enforces these rules, or depends on them, so a client must keep them:
   commit sends the objects of its tree, and the objects of the tree of each
   commit object that it sends.
 - A session with a server commit sends a commit object only for an attachment of
-  the server commit, and a detached metadata dict only for such an attachment
-  ("Server commit").
+  the server commit. It sends a detached metadata dict only for such an
+  attachment ([Server commit](push-session.md "Server commit")).
 - To cancel an object, a client sends the abandon marker and then `Abort`.
 - On a stream, a client sends one request and reads its reply before it sends
   the next one.
 
 A push of a repository (`ostrya push`, `Repo::push`, and
-`Repo::push_over_stream`) offers its commits in the first `Have`: each source
-commit, its history, and then the full set of attachments of the offered commits
-("Attachments in a push"). With no depth, the history ends before the current
-commit of the ref in `HelloReply`. If the server does not hold the ref, or the
-local chain does not hold the commit of the ref, the push offers no history
-commit. The client then offers the objects of the trees of the commits that the
-server lacks, and of each source commit.
+`Repo::push_over_stream`) offers its commits in the first `Have`. The first
+`Have` holds each source commit, its history, and then the full set of
+attachments of the offered commits ([Attachments in a
+push](related-commits.md "Attachments in a push")). With no depth, the history
+ends before the current commit of the ref in `HelloReply`. If the server does
+not hold the ref, or the local chain does not hold the commit of the ref, the
+push offers no history commit. The client then offers the objects of the trees
+of the commits that the server lacks, and of each source commit.
 
 ## Hello and HelloReply
 
 The server runs these checks of `Hello` in this order. The checks do no I/O:
 
-1. `one-way` true is `protocol`. A one-way stream starts with that `Hello` ("The
-   one-way stream").
+1. `one-way` true is `protocol`. A one-way stream starts with that `Hello` ([The
+   one-way stream](one-way-stream.md)).
 2. A version other than 1 is `version-unsupported`. The server offers no lower
    version.
 3. A repository in the mode `bare-split-xattrs` is `mode-refused`.
 4. A repository with `[core] locking=false` is `locking-disabled`. A malformed
    `[core] locking` value is `internal`.
 5. A ref name that is not `NAME`, `REMOTE:NAME`, or `@ID:NAME` is `invalid-ref`.
-   `NAME` and `REMOTE:NAME` follow the refspec rule ("Ref name validation"). In
-   `@ID:NAME`, `ID` follows the collection-id rule and is at most 255 bytes, and
-   `NAME` follows the ref-name rule. The id is one name under `refs/mirrors/`,
-   and a file system takes a name of 255 bytes at most.
+   `NAME` and `REMOTE:NAME` follow the refspec rule ([Ref name
+   validation](../object-store-layout.md "Ref name validation")). In `@ID:NAME`,
+   `ID` follows the collection-id rule and is at most 255 bytes, and `NAME`
+   follows the ref-name rule. The id is one name under `refs/mirrors/`, and a
+   file system takes a name of 255 bytes at most.
 6. Two names of one ref are `protocol`: one name two times, or `NAME` with
    `@OWN:NAME`, where `OWN` is the collection id of the repository. The server
    sends no `HelloReply`, so the client sends no object.
-7. A `HelloReply` with a commit for each ref that needs a frame over 1 MiB is
-   `limit-exceeded`.
+7. A `HelloReply` that holds a commit for each ref, and that needs a frame over
+   1 MiB, is `limit-exceeded`.
 
 Each ref of `Hello` has its own namespace. A plain `NAME` names the local ref,
 under `refs/heads/NAME`. `@ID:NAME` names the ref `NAME` of the collection `ID`,
@@ -92,7 +94,8 @@ I/O, and each failure is `ref-denied`:
     session.
 
 `ostrya receive` and `ostrya serve` give a session the client group that carries
-the auth item of the client ("Authentication of the receive endpoint"). The
+the auth item of the client ([Authentication of the receive
+endpoint](serve-endpoints.md "Authentication of the receive endpoint")). The
 session takes the allow items and the deny items of the group for the namespace
 of each ref. With no such group, `ostrya receive` answers `Hello` with
 `ref-denied` at check 8, and `ostrya serve` answers the `session` request
@@ -100,11 +103,12 @@ with 403.
 
 A `Hello` with no ref passes checks 1 to 7, 10, and 11, so a client group that
 opens a push session accepts it. A session whose `Hello` names no ref cannot
-commit, because `Commit` names refs of `Hello` alone (check 1 of "Commit and
-CommitReply").
+commit, because `Commit` names refs of `Hello` alone (check 1 of [Commit and
+CommitReply](push-session.md "Commit and CommitReply")).
 
 Then the server opens the transaction of the session, and the transaction takes
-the repository lock shared ("Locks and on-disk state of a receive"). A wait for
+the repository lock shared ([Locks and on-disk state of a
+receive](push-session.md "Locks and on-disk state of a receive")). A wait for
 the lock past its time limit is `internal`. These steps follow, in this order:
 
 1. The server reads `[core] lock-timeout-secs`, `[core] tmp-expiry-secs`,
@@ -114,8 +118,8 @@ the lock past its time limit is `internal`. These steps follow, in this order:
    fsverity`, `[ex-ostrya] keep-detached-related`, and, in an `archive`
    repository, `[archive] zlib-level`. A malformed value is `internal`.
 3. In a `bare` repository, a new file in the staging directory must get the
-   owner uid 0. Only root can store the owner of each file. Else the session is
-   `mode-refused`.
+   owner uid 0, else the session is `mode-refused`. Only root can store the
+   owner of each file.
 4. The server reads the ref of each name of `Hello` in its namespace. A failed
    read, and a ref file that does not parse, are `internal`.
 
@@ -128,24 +132,30 @@ An ostrya server announces these values in `HelloReply`:
 - `max-have`: 16384;
 - `encodings`: `raw` and `deflate`, in every mode;
 - `parallel-uploads`: 1 on a stream, and the `parallel-uploads` setting of the
-  endpoint over HTTP ("The receive endpoint");
+  endpoint over HTTP ([The receive
+  endpoint](serve-endpoints.md "The receive endpoint"));
 - the refs: the name of each ref of `Hello`, as `Hello` gives it, and the
   current commit of the ref in its namespace, in the order of `Hello`. A ref
   name that names a directory, or a path through a file, reads as absent. An
   alias gets the commit of its target.
 
-A client of the port checks the collection binding of the new commit of each ref
+A client of Ostrya checks the collection binding of the new commit of each ref
 of a push of commits. A plain `NAME` and `@OWN:NAME`, where `OWN` is the
 `collection-id` of `HelloReply`, take the collection id of the server.
-`@ID:NAME` with another id takes `ID`. The client refuses a new commit whose
-`ostree.collection-binding` is not that id, and a new commit with no
-`ostree.collection-binding` on a ref of a collection other than the collection
-id of the server. It refuses a commit bound to `Y` on a ref `@X:NAME`, with `Y`
-other than `X`, before it sends `Hello`. It runs the other checks after
-`HelloReply`, and before it sends an object. It also refuses a ref `@OWN:NAME`
-that takes a commit if `NAME` is 64 lowercase hex characters, which check 1 of
-"Commit and CommitReply" refuses. Check 7 of "Commit and CommitReply" states the
-same rules for the server. "Server commit" states the checks of a client of a
+`@ID:NAME` with another id takes `ID`. The client refuses these new commits:
+
+- a new commit whose `ostree.collection-binding` is not that id;
+- a new commit with no `ostree.collection-binding` on a ref of a collection
+  other than the collection id of the server.
+
+The client refuses a commit bound to `Y` on a ref `@X:NAME`, with `Y` other than
+`X`, before it sends `Hello`. It runs the other checks after `HelloReply`, and
+before it sends an object. It also refuses a ref `@OWN:NAME` that takes a commit
+if `NAME` is 64 lowercase hex characters. Check 1 of [Commit and
+CommitReply](push-session.md "Commit and CommitReply") refuses such a ref too.
+Check 7 of [Commit and CommitReply](push-session.md "Commit and CommitReply")
+states the same rules for the server. [Server
+commit](push-session.md "Server commit") states the checks of a client of a
 server commit.
 
 ## Have and HaveReply
@@ -172,10 +182,11 @@ object:
 - An object of the types 1 to 4 whose bytes do not hash to its checksum is
   `checksum-mismatch`.
 
-- The framed header of a file holds a length and 4 zero bytes ("File content
-  object header"). A non-zero pad byte is `protocol`, and a header larger than 1
-  MiB is `limit-exceeded`. A file object that ends inside its header, or whose
-  header does not parse, is `protocol`.
+- The framed header of a file holds a length and 4 zero bytes ([File content
+  object header](../metadata-objects.md "File content object header")). A
+  non-zero pad byte is `protocol`, and a header larger than 1 MiB is
+  `limit-exceeded`. A file object that ends inside its header, or whose header
+  does not parse, is `protocol`.
 
 - These are `protocol`:
 
@@ -196,13 +207,14 @@ object:
   (`ostrya-config(1)`, "Client keys").
 
 - In a `bare-user-only` repository, a file that the canonical rule of the mode
-  does not allow is `mode-refused` ("Repository modes and on-disk storage").
+  does not allow is `mode-refused` ([Repository modes and on-disk
+  storage](../modes.md)).
 
 - An I/O error of the operating system is `internal`. An object that the
   free-space reserve of the repository refuses (`[core] min-free-space-*`) is
   `internal` too.
 
-In an `archive` repository the server stores a `deflate` body as sent. In each
+In an `archive` repository, the server stores a `deflate` body as sent. In each
 other mode it inflates the body.
 
 A detached metadata object (type 6) follows these rules:
@@ -214,9 +226,9 @@ A detached metadata object (type 6) follows these rules:
 - The dict is an `a{sv}` in normal form that holds each key once. The value
   under `ostree.gpgsigs`, `ostree.sign.ed25519`, `ostree.sign.spki`, and
   `ostree.sign.dummy` is an `aay`. The value under `ostrya.x509.chains` is an
-  `aaay` of at most 16 different chains, and the value under `ostrya.x509.crls`
-  is an `aay` of at most 16 different CRLs ("X.509 chains"). Each other dict is
-  `protocol`.
+  `aaay` of at most 16 different chains. The value under `ostrya.x509.crls` is
+  an `aay` of at most 16 different CRLs ([X.509 chains](x509-chains.md)). Each
+  other dict is `protocol`.
 
 The server writes no object and no dict to `objects/` before `Commit`.
 
@@ -229,21 +241,28 @@ requests send at the same time can count in both replies.
 ## Commit and CommitReply
 
 The server runs these checks of a `Commit` with no server commit in this order.
-"Server commit" states the checks of a `Commit` with a server commit. Each
-failed check ends the session, and the session writes nothing:
+[Server commit](push-session.md "Server commit") states the checks of a `Commit`
+with a server commit. Each failed check ends the session, and the session writes
+nothing:
 
-1. Each ref name has a form of check 5 of "Hello and HelloReply". An update that
-   writes a commit to a local name of 64 lowercase hex characters, also as
-   `@OWN:NAME` for the collection id `OWN` of the server, fails this check too.
-   A delete of such a name passes. A failure is `invalid-ref`. Then a request
-   with no update, an update whose name is not the text of a name of `Hello`,
-   and two updates of one ref are `protocol`.
+1. Each ref name has a form of check 5 of [Hello and
+   HelloReply](push-session.md "Hello and HelloReply"). An update that writes a
+   commit to a local name of 64 lowercase hex characters, also as `@OWN:NAME`
+   for the collection id `OWN` of the server, fails this check too. A delete of
+   such a name passes. A failure is `invalid-ref`. Then these are `protocol`:
 
-2. A `CommitReply` with a commit in each `old`, and the `new` of each update,
-   that needs a frame over 1 MiB is `limit-exceeded`.
+   - a request with no update;
+   - an update whose name is not the text of a name of `Hello`;
+   - two updates of one ref.
 
-3. A detached metadata dict for a commit that the session did not stage, that no
-   update names as `new`, and that the repository does not hold is `protocol`.
+2. A `CommitReply` that holds a commit in each `old` and the `new` of each
+   update, and that needs a frame over 1 MiB, is `limit-exceeded`.
+
+3. A detached metadata dict is `protocol` if all of these apply to its commit:
+
+   - the session did not stage the commit;
+   - no update names the commit as `new`;
+   - the repository does not hold the commit.
 
 4. The server reads the effective rights of the ref of each update in the client
    group, in the namespace of the ref. These updates are `ref-denied`:
@@ -260,60 +279,78 @@ failed check ends the session, and the session writes nothing:
    that does not parse is `protocol`, and a stored one is `internal`. Such a
    commit fails the check at once. A `new` commit that the session did not stage
    and that the repository does not hold is `missing-objects`. The absent
-   commits fail together, after the read of the other commits. Then the server
-   takes each detached metadata dict for a commit that the repository holds,
-   that the session did not stage, and that no update names as `new`. If an
-   entry of field 2 of a commit of the session names that commit, the commit is
-   an attachment that the repository holds, and the server drops the dict with
-   no merge and no write. An entry with an empty name or with a checksum that is
-   not 32 bytes names no commit. If a dict stays unnamed, the server reads field
-   2 of the held attachments that the commits of the session name, then of the
-   commits that these name, one level at a time, until each dict is named or a
-   level is empty. It reads the commit objects alone, each one time, and a dict
-   that an entry of this walk names is dropped too. Each other such dict is
-   `protocol`.
+   commits fail together, after the read of the other commits.
+
+   Then the server takes each detached metadata dict whose commit meets all of
+   these conditions:
+
+   - the repository holds the commit;
+   - the session did not stage the commit;
+   - no update names the commit as `new`.
+
+   If an entry of field 2 of a commit of the session names that commit, the
+   commit is an attachment that the repository holds. The server then drops the
+   dict with no merge and no write. An entry with an empty name or with a
+   checksum that is not 32 bytes names no commit.
+
+   If a dict stays unnamed, the server reads field 2 of the held attachments
+   that the commits of the session name. Then it reads field 2 of the commits
+   that these attachments name. It continues one level at a time, until each
+   dict is named or a level is empty. It reads the commit objects alone, each
+   one time. The server also drops a dict that an entry of this walk names. Each
+   other such dict is `protocol`.
 
 6. Each object that the tree of a commit of the session reaches must be staged
    or present, else `missing-objects`. The parents of a commit are not required.
    The `missing` detail names at most 16384 objects. A staged dirtree that does
    not parse is `protocol`, and a stored one is `internal`.
 
-   Then the server checks the attachments of each staged commit: the field 2
-   entries of each commit that the session staged, the staged parents of a new
-   commit included ("Related commits"). A new commit that the repository holds
-   with a partial-commit marker gets the same check, because the walk above
-   completes its tree and the session removes its marker. The server takes the
-   new commits in the order of the updates, then the other staged commits in the
-   order of their checksums. An entry with an empty name or with a checksum that
-   is not 32 bytes is `protocol`. A new commit that the repository holds with no
-   partial-commit marker gets the same check, in the same order, but a defective
-   entry in its field 2 is `internal`, and the message names that commit. Then
-   the server reads each attachment that the session did not stage and that is
-   not a new commit. An attachment can have attachments of its own. For an
+   Then the server checks the attachments of each staged commit. These are the
+   field 2 entries of each commit that the session staged, the staged parents of
+   a new commit included ([Related commits](related-commits.md)). A new commit
+   that the repository holds with a partial-commit marker gets the same check.
+   The walk above completes its tree, and the session removes its marker. The
+   server takes the new commits in the order of the updates, then the other
+   staged commits in the order of their checksums. An entry with an empty name
+   or with a checksum that is not 32 bytes is `protocol`.
+
+   A new commit that the repository holds with no partial-commit marker gets the
+   same check, in the same order. For such a commit, a defective entry in its
+   field 2 is `internal`, and the message names that commit.
+
+   Then the server reads each attachment that the session did not stage and that
+   is not a new commit. An attachment can have attachments of its own. For an
    attachment that the repository holds with no partial-commit marker, the
-   server reads field 2 from its commit object and checks each attachment that
-   it names by the same rules, one level at a time, until a level is empty. It
-   reads the commit objects alone, each one time, and reads no tree. A
-   repository that the `ostree` command wrote can hold a commit complete with
-   its own attachments absent. If field 2 of such a held attachment does not
-   decode, the check is `internal`. If it holds an entry with an empty name or
-   with a checksum that is not 32 bytes, the check is `internal`, and the
-   message names the held attachment. An attachment that the session did not
-   stage and that the repository does not hold is `missing-objects`. The absent
-   attachments of all levels fail together, and the `missing` detail names each
-   one, in level order, and in the order of the commits that name them in a
-   level. The message is `<n> objects that the commits of the session and the
-   held attachments below them name as attachments are neither staged nor
-   present`, and past the cap of the detail it ends with `, the first <k>
-   listed`. Then, in the same order, an attachment that the repository holds
-   with a partial-commit marker is `missing-objects` with no `missing` detail.
-   The message names the commit that holds the entry, a held attachment for an
-   attachment below the first level, field 2, and the defect. An attachment that
-   the session staged is a staged commit, so its entries get this check. An
-   attachment that the session staged, and an attachment that is a new commit,
-   are complete through the walk above, also with a partial-commit marker. An
-   entry below a held attachment that names such a commit passes, and the walk
-   does not read that commit: the entries of its field 2 are in the first level.
+   server reads field 2 from its commit object. It checks each attachment that
+   this field 2 names by the same rules. It continues one level at a time, until
+   a level is empty. It reads the commit objects alone, each one time, and reads
+   no tree.
+
+   A repository that the `ostree` command wrote can hold a complete commit whose
+   attachments are absent. If field 2 of such a held attachment does not decode,
+   the check is `internal`. If field 2 holds an entry with an empty name or with
+   a checksum that is not 32 bytes, the check is `internal`. The message then
+   names the held attachment.
+
+   An attachment that the session did not stage and that the repository does not
+   hold is `missing-objects`. The absent attachments of all levels fail
+   together. The `missing` detail names each one in level order. In a level, it
+   names them in the order of the commits that name them. The message is `<n>
+   objects that the commits of the session and the held attachments below them
+   name as attachments are neither staged nor present`. Past the cap of the
+   detail, the message ends with `, the first <k> listed`.
+
+   Then, in the same order, an attachment that the repository holds with a
+   partial-commit marker is `missing-objects` with no `missing` detail. The
+   message names the commit that holds the entry, field 2, and the defect. Below
+   the first level, the commit that holds the entry is a held attachment.
+
+   An attachment that the session staged is a staged commit, so its entries get
+   this check. An attachment that the session staged, and an attachment that is
+   a new commit, are complete through the walk above, also with a partial-commit
+   marker. An entry below a held attachment that names such a commit passes. The
+   walk does not read that commit, because the entries of its field 2 are in the
+   first level.
 
 7. The bindings of each new commit must agree with the ref of each update that
    takes the commit as its new value, else `binding-mismatch`. The server checks
@@ -343,53 +380,66 @@ failed check ends the session, and the session writes nothing:
 8. A new commit that the client built must pass the signature verification of
    the client group, else `signature-required`. The verification reads the
    stored detached metadata of the commit and the incoming dict together, before
-   the switch of step 9. In a group with `verify`, a dict that holds more than
-   64 blobs under the key of an engine that the trust group reads is also
-   `signature-required`. A group with no `verify` checks no signature. A group
-   with `verify=trust:NAME` checks each axis of the trust group. With
-   `allow-unsigned=true`, a commit whose dict holds no blob under
-   `ostree.gpgsigs`, `ostree.sign.ed25519`, `ostree.sign.spki`, and
-   `ostree.sign.dummy` passes. A commit with a blob under one of these keys must
-   pass the check, so a signature of an engine that the trust group does not
-   read fails. A trust group with an X.509 trust checks each chain with the
-   admission check ("The trust of a remote"). The check writes the CRLs that it
-   keeps to the CRL cache ("The CRL cache"), also for a commit that it refuses.
+   the switch of step 9.
+
+   In a group with `verify`, a dict that holds more than 64 blobs under the key
+   of an engine that the trust group reads is also `signature-required`. A group
+   with no `verify` checks no signature. A group with `verify=trust:NAME` checks
+   each axis of the trust group. With `allow-unsigned=true`, a commit whose dict
+   holds no blob under `ostree.gpgsigs`, `ostree.sign.ed25519`,
+   `ostree.sign.spki`, and `ostree.sign.dummy` passes. A commit with a blob
+   under one of these keys must pass the check, so a signature of an engine that
+   the trust group does not read fails.
+
+   A trust group with an X.509 trust checks each chain with the admission check
+   ([The trust of a remote](x509-chains.md "The trust of a remote")). The check
+   writes the CRLs that it keeps to the CRL cache ([The CRL
+   cache](x509-chains.md "The CRL cache")), also for a commit that it refuses.
 
    A commit that no update names gets no verification, a staged parent and an
    attachment included. The checksum of an attachment is in field 2 of a commit
    of the session. A new commit is that commit, or binds it through the parent
-   checksums of its history, and the signatures of the new commit cover these
+   checksums of its history. The signatures of the new commit cover these
    checksums. The server checks that the bytes of each object hash to the
-   checksum that names it ("Object streams"), so a signature on an attachment
-   adds no trust. An attachment that only a staged commit outside each history
-   names is bound to no new commit. An attachment that is also a new commit gets
-   the verification of its own updates alone, and the message names it as a new
-   commit.
+   checksum that names it ([Object streams](push-session.md "Object streams")),
+   so a signature on an attachment adds no trust. An attachment that only a
+   staged commit outside each history names is bound to no new commit. An
+   attachment that is also a new commit gets the verification of its own updates
+   alone, and the message names it as a new commit.
 
 9. If `[ex-ostrya] keep-detached-related` is `false`, the server drops
-   `ostrya.related` from each incoming dict ("The switch of the destination").
-   The server then makes the staged objects durable, and signs each new commit
-   one time with each key of the key `sign` of the client group. The search for
-   the signature of a key reads the merged dict with no server signature of the
-   session, at most 64 blobs under the key of its engine, and a merged dict with
-   more is `signature-required`. The search checks the signatures of the keys
-   before it in the session on their own, and these do not count to the limit.
+   `ostrya.related` from each incoming dict ([The switch of the
+   destination](related-commits.md "The switch of the destination")). The server
+   then makes the staged objects durable. It signs each new commit one time with
+   each key of the key `sign` of the client group.
+
+   The search for the signature of a key reads the merged dict with no server
+   signature of the session. It reads at most 64 blobs under the key of its
+   engine, and a merged dict with more blobs is `signature-required`. The search
+   checks the signatures of the keys before it in the session on their own.
+   These signatures do not count to the limit.
+
    Each signature of a key carries the chain and the CRLs of its key group, by
-   the append rule ("X.509 chains", "The writers"). A key that makes no
-   signature appends no chain and no CRL. The server signs no other commit, a
-   staged parent and an attachment included. The incoming dict of each other
-   commit of the session, a staged attachment included, merges into its stored
-   dict with no signature. The server then walks the history of each update that
-   needs the fast-forward check. The walk starts at the new commit and follows
-   the parents until it reaches the commit of the ref, an absent commit, or a
-   root commit. An update of an absent ref needs no walk, so the parent chain of
-   a new branch can stop at any depth. With `force` in the request and `w` and
-   `d` on the ref, no walk runs. With `t` and no `w` on the ref, no walk runs:
-   check 11 refuses the update if the ref is present. A host application is a
-   program that embeds the receive path of the port. Its hook before the update
-   can refuse with `ref-denied` or `internal`. The hooks get the name of each
-   ref in canonical form: a ref of the collection id of the repository is a
-   local ref, so `main` and `@OWN:main` give a hook the same value.
+   the append rule ([X.509 chains](x509-chains.md), [The
+   writers](x509-chains.md "The writers")). A key that makes no signature
+   appends no chain and no CRL. The server signs no other commit, a staged
+   parent and an attachment included. The incoming dict of each other commit of
+   the session, a staged attachment included, merges into its stored dict with
+   no signature.
+
+   The server then walks the history of each update that needs the fast-forward
+   check. The walk starts at the new commit and follows the parents until it
+   reaches the commit of the ref, an absent commit, or a root commit. An update
+   of an absent ref needs no walk, so the parent chain of a new branch can stop
+   at any depth. With `force` in the request and `w` and `d` on the ref, no walk
+   runs. With `t` and no `w` on the ref, no walk runs. If the ref is present,
+   check 11 refuses the update.
+
+   A host application is a program that embeds the receive path of Ostrya. Its
+   hook before the update can refuse with `ref-denied` or `internal`. The hooks
+   get the name of each ref in canonical form. In this form, a ref of the
+   collection id of the repository is a local ref. So `main` and `@OWN:main`
+   give a hook the same value.
 
 10. The server takes the update lock and reads the refs again, each ref in its
     namespace. These are `ref-denied`:
@@ -413,59 +463,68 @@ failed check ends the session, and the session writes nothing:
       run.
 
 12. A merged detached metadata dict larger than 128 MiB is `limit-exceeded`. The
-    hooks of a host application can add entries to the dict. Their merge can
-    give this error before the update lock, at step 9. Then the server commits
-    the transaction.
+    hooks of a host application can add entries to the dict. The merge of these
+    entries can give this error before the update lock, at step 9. Then the
+    server commits the transaction.
 
 `CommitReply` has one entry for each update, in the order of `Commit`, with the
-name that the client sent. "Locks and on-disk state of a receive" states when
-the server sends it.
+name that the client sent. [Locks and on-disk state of a
+receive](push-session.md "Locks and on-disk state of a receive") states when the
+server sends it.
 
 ### Server commit
 
 A server commit is a commit that the server makes from a tree and the fields
-that the client sends in `server-commit` ("Messages"). Its parent is the tip of
-the branch on the server. The server runs these checks in this order. Each
-failed check ends the session, and the session writes nothing:
+that the client sends in `server-commit` ([Messages](messages.md)). Its parent
+is the tip of the branch on the server. The server runs these checks in this
+order. Each failed check ends the session, and the session writes nothing:
 
 1. The branch and each tag are `NAME` or `@ID:NAME` with the rules of check 5 of
-   "Hello and HelloReply", and none is a local name of 64 lowercase hex
-   characters, also as `@OWN:NAME` for the collection id `OWN` of the server.
-   Each bound name passes the refspec rule and holds no `:`. A failure is
-   `invalid-ref`. Then a `Commit` with an update, a `Commit` with `force`, a
-   branch or a tag that is not the text of a name of `Hello`, and a ref that
-   occurs two times among the branch and the tags are `protocol`. The branch and
-   the tags must be in one namespace, after the server maps the refs of its
-   collection id to the local refs, else `protocol`. So a branch `main` with a
-   tag `@OWN:t` passes, and a branch `main` with a tag `@X:t` fails. A metadata
-   value of the client that the commit cannot hold is also `protocol`. The port
-   reads and writes the metadata dict of a commit with at most 128 levels of
-   containers. In that dict, the `v` of each value is under two containers, the
-   dict and its entry, so the `v` can hold two levels fewer than in the message.
-   Two attachments with one name are `protocol`.
+   [Hello and HelloReply](push-session.md "Hello and HelloReply"). None of them
+   is a local name of 64 lowercase hex characters, also as `@OWN:NAME` for the
+   collection id `OWN` of the server. Each bound name passes the refspec rule
+   and holds no `:`. A failure is `invalid-ref`. Then these are `protocol`:
 
-2. A `CommitReply` with a commit in `old` of the branch that needs a frame over
-   1 MiB is `limit-exceeded`.
+   - a `Commit` with an update;
+   - a `Commit` with `force`;
+   - a branch or a tag that is not the text of a name of `Hello`;
+   - a ref that occurs two times among the branch and the tags.
 
-3. The server reads the full set of attachments of the server commit: the
-   attachments that field 2 of the server commit names, then the attachments
-   that field 2 of each of these names, one level at a time, until a level is
-   empty. It reads field 2 of a staged commit, and of a commit that the
-   repository holds with no partial-commit marker. It reads each commit object
-   one time, and reads no tree. A staged commit of the full set that does not
-   parse is `protocol`. An entry of its field 2 with an empty name or with a
-   checksum that is not 32 bytes is `protocol` too. Such an entry in field 2 of
-   a held commit is `internal`, and the message names that commit. Then a
-   detached metadata dict of the session is `protocol`, unless its commit is in
-   the full set and the session staged it or the repository holds it. A commit
-   object that the session staged is `protocol`, unless it is in the full set.
-   With an empty field 2, the server reads no commit object, and each dict and
-   each staged commit object is `protocol`. The server reads no field 2 of a
-   commit with a partial-commit marker, so a dict or a staged commit object can
-   be for a commit below it. If one of these two checks fails and the repository
-   holds a commit of the full set with a partial-commit marker, the failure is
-   the `missing-objects` failure of check 5 for that commit, with no `missing`
-   detail.
+   The branch and the tags must be in one namespace, after the server maps the
+   refs of its collection id to the local refs, else `protocol`. So a branch
+   `main` with a tag `@OWN:t` passes, and a branch `main` with a tag `@X:t`
+   fails.
+
+   A metadata value of the client that the commit cannot hold is also
+   `protocol`. Ostrya reads and writes the metadata dict of a commit with at
+   most 128 levels of containers. In that dict, the `v` of each value is under
+   two containers: the dict and its entry. So the `v` can hold two levels fewer
+   than in the message. Two attachments with one name are `protocol`.
+
+2. A `CommitReply` that holds a commit in `old` of the branch, and that needs a
+   frame over 1 MiB, is `limit-exceeded`.
+
+3. The server reads the full set of attachments of the server commit. The full
+   set is the attachments that field 2 of the server commit names, then the
+   attachments that field 2 of each of these names. The server reads one level
+   at a time, until a level is empty. It reads field 2 of a staged commit, and
+   of a commit that the repository holds with no partial-commit marker. It reads
+   each commit object one time, and reads no tree. A staged commit of the full
+   set that does not parse is `protocol`. An entry of its field 2 with an empty
+   name or with a checksum that is not 32 bytes is `protocol` too. Such an entry
+   in field 2 of a held commit is `internal`, and the message names that commit.
+
+   Then a detached metadata dict of the session is `protocol`, unless its commit
+   is in the full set and the session staged it or the repository holds it. A
+   commit object that the session staged is `protocol`, unless it is in the full
+   set. With an empty field 2, the server reads no commit object, and each dict
+   and each staged commit object is `protocol`.
+
+   The server reads no field 2 of a commit with a partial-commit marker, so a
+   dict or a staged commit object can be for a commit below it. One of these two
+   checks can fail while the repository holds a commit of the full set with a
+   partial-commit marker. In that case, the failure is the `missing-objects`
+   failure of check 5 for that commit, with no `missing` detail.
 
 4. These are `ref-denied`:
 
@@ -480,14 +539,14 @@ failed check ends the session, and the session writes nothing:
 5. Each commit of the full set must be staged or present, else
    `missing-objects`. Then a commit of the full set that the repository holds
    with a partial-commit marker is `missing-objects`, with no `missing` detail.
-   These are the rules of the second part of check 6 of "Commit and
-   CommitReply", with one change: an entry of field 2 of the server commit has
-   no commit that holds it, so its message names no commit. The message of the
-   absent commits is `<n> objects that the server commit and the attachments
-   below it name as attachments are neither staged nor present`. A staged commit
-   of the full set passes this check, also with a partial-commit marker, and
-   check 6 walks its tree. The server uses the states that check 3 read, and
-   reads no tree for this check.
+   These are the rules of the second part of check 6 of [Commit and
+   CommitReply](push-session.md "Commit and CommitReply"), with one change. An
+   entry of field 2 of the server commit has no commit that holds it, so its
+   message names no commit. The message of the absent commits is `<n> objects
+   that the server commit and the attachments below it name as attachments are
+   neither staged nor present`. A staged commit of the full set passes this
+   check, also with a partial-commit marker, and check 6 walks its tree. The
+   server uses the states that check 3 read, and reads no tree for this check.
 
 6. Each object that the tree of the commit reaches, or the tree of a staged
    commit of the full set, must be staged or present, else `missing-objects`.
@@ -498,8 +557,9 @@ full set.
 Checks 7 and 8 of a `Commit` with no server commit do not apply. The server
 writes the binding keys, and `verify` and `allow-unsigned` of the client group
 do not apply. The trust in a server commit comes from the authentication of the
-client and from `sign`. A client group that must verify the commits of its
-clients takes a mirror push.
+client and from `sign`. A client group with no `c` gets no server commit, so
+`verify` applies to each commit that its clients write (`ostrya-config(1)`,
+"Access modes and patterns").
 
 After the checks, the server makes the staged objects durable. At the same time,
 if `[ex-ostrya] keep-detached-related` is `false`, the server drops
@@ -508,10 +568,10 @@ finds the size of the merge of each such dict into its stored dict. A merged
 dict larger than 128 MiB is `limit-exceeded`. In a session with the hooks of a
 host application, the hook of the host gets the server commit next, with the
 branch and the tags in canonical form. The hook can refuse with `ref-denied` or
-`internal`, and no ref changes. A host whose hooks take no server commit refuses
-with `ref-denied` at this step.
+`internal`. Then no ref changes. A host whose hooks take no server commit
+refuses with `ref-denied` at this step.
 
-The server then takes the update lock. Under the lock it reads the branch and
+The server then takes the update lock. Under the lock, it reads the branch and
 the tags in their namespace, and check 10 applies, with a write to each of these
 refs. Then the server checks the branch, and then each tag, in order:
 
@@ -557,25 +617,32 @@ of that commit. Then the commit object stays as it is.
 The server signs the commit under the update lock with each key of `sign` of the
 client group, each key one time. A key that signed the commit in its stored
 detached metadata adds no signature. Each signature carries the chain and the
-CRLs of its key group, by the append rule ("X.509 chains", "The writers"). Check
-12 applies to the merged dict. The server signs no attachment. The dict of each
-staged commit of the full set merges into its stored dict with no signature, as
-in check 9 of "Commit and CommitReply". The server drops the dict of a held
-commit of the full set with no merge and no write. Under the update lock, the
-server reads each stored dict of a merge again. If a stored dict changed, check
-12 applies to its merged dict. The server then moves the branch to the commit
-and creates each tag at the commit, in one transaction commit. If the branch
-already names the commit, the branch does not change. A bound name gets no ref.
-The steps of "Locks and on-disk state of a receive" follow.
+CRLs of its key group, by the append rule ([X.509 chains](x509-chains.md), [The
+writers](x509-chains.md "The writers")). Check 12 applies to the merged dict.
+The server signs no attachment.
+
+The dict of each staged commit of the full set merges into its stored dict with
+no signature, as in check 9 of [Commit and
+CommitReply](push-session.md "Commit and CommitReply"). The server drops the
+dict of a held commit of the full set with no merge and no write. Under the
+update lock, the server reads each stored dict of a merge again. If a stored
+dict changed, check 12 applies to its merged dict.
+
+The server then moves the branch to the commit and creates each tag at the
+commit, in one transaction commit. If the branch already names the commit, the
+branch does not change. A bound name gets no ref. The steps of [Locks and
+on-disk state of a
+receive](push-session.md "Locks and on-disk state of a receive") follow.
 
 A failure of the build is `internal`, for example a system clock before the Unix
 epoch, or an I/O error.
 
 With equal inputs and an empty field 2, the checksum of a server commit is equal
 to the checksum of `ostree commit --no-xattrs -b BRANCH --bind-ref NAME ...`
-with the same parent, in a repository whose `collection-id` is the collection of
-the target. The tool writes no field 2. Each tag and each bound name is one
-`--bind-ref`, and `orphan` is `--parent=none`.
+with the same parent. For this comparison, the tool commits in a repository
+whose `collection-id` is the collection of the target. The tool writes no
+field 2. Each tag and each bound name is one `--bind-ref`, and `orphan` is
+`--parent=none`.
 
 Observed behavior: the tool version 2026.1 makes each commit in an `archive`
 repository with `SOURCE_DATE_EPOCH=1700000000`. The commit has a subject, a
@@ -591,24 +658,25 @@ metadata without the binding keys. The checksums are equal in these cases:
 - a second commit on the branch, with the tip as its parent;
 - `--parent=none` and `orphan` on a branch that exists.
 
-`ostree fsck` passes on the repository of the port after these commits. `ostree
-refs -c` lists the collection refs that the port writes, and `ostree show` reads
+`ostree fsck` passes on the repository of Ostrya after these commits. `ostree
+refs -c` lists the collection refs that Ostrya writes, and `ostree show` reads
 the commit.
 
 The clients of a server commit are `ostrya push --onto` and `ostrya push-tree`
-("The commit of `push-tree`"). Each client follows these rules:
+([The commit of `push-tree`](push-tree-commit.md)). Each client follows these
+rules:
 
 - `Hello` names the branch, then each tag, each as `NAME` or `@ID:NAME`.
   `--collection=ID` adds `@ID:` to a plain branch and to each plain tag. It
-  keeps an `@ID:` operand, and the client refuses an operand `@Y:NAME`, with `Y`
+  keeps an `@ID:` operand. The client refuses an operand `@Y:NAME`, with `Y`
   other than `ID`, before it sends `Hello`. `--collection` does not change a
   bound name.
 
 - After `HelloReply`, the client maps each ref of the `collection-id` of the
-  reply to the local refs. A branch and tags of more than one namespace are
-  refused on the client before it sends an object, as check 1 refuses them on
-  the server. So is a branch or a tag `@OWN:NAME` whose `NAME` is 64 lowercase
-  hex characters, with `invalid input`.
+  reply to the local refs. The client refuses a branch and tags of more than one
+  namespace before it sends an object, as check 1 refuses them on the server. It
+  also refuses a branch or a tag `@OWN:NAME` whose `NAME` is 64 lowercase hex
+  characters, with `invalid input`.
 
 - After `HelloReply`, a tag that the server reports at a commit is
   `ref-mismatch` on the client. Then the client runs the checks of the server at
@@ -661,11 +729,12 @@ the local commit. The client refuses a local commit that the repository marks
 partial before it writes a byte.
 
 The client sends the full set of attachments of the local commit, by the rules
-of "Attachments in a push":
+of [Attachments in a push](related-commits.md "Attachments in a push"):
 
 - Under the repository lock and before `Hello`, the client reads the full set
   from the local repository, one level at a time. It reads the commit objects
   alone, and each commit one time.
+
 - The first `Have` round offers the objects of the tree of the local commit and
   the commit of each attachment of the full set. If the server lacks an
   attachment, the client walks the tree of each lacking attachment. A second
@@ -673,15 +742,21 @@ of "Attachments in a push":
   offer, and it offers these objects alone. The client walks no tree of an
   attachment that the server holds. With an empty field 2, the client runs one
   round.
+
 - The client sends the objects that the server lacks: the objects of the tree,
   and the commit object and the tree objects of each lacking attachment. It
   sends the `.commitmeta` of each lacking attachment.
+
 - The client refuses these cases with `Error::InvalidRelations` before it writes
-  a byte: an attachment that the local repository does not hold or marks
-  partial, at each level; an entry with an empty name or with a checksum that is
-  not 32 bytes, in field 2 of the local commit or of an attachment; and two
-  entries of field 2 of the local commit with one name, or entries that are not
-  sorted by name in byte order.
+  a byte:
+
+  - an attachment that the local repository does not hold or marks partial, at
+    each level;
+  - an entry with an empty name or with a checksum that is not 32 bytes, in
+    field 2 of the local commit or of an attachment;
+  - two entries of field 2 of the local commit with one name, or entries that
+    are not sorted by name in byte order.
+
 - If the server holds an attachment and marks it partial, the client sends
   nothing for it. The server then refuses the server commit with
   `missing-objects` (check 5).
@@ -690,9 +765,10 @@ Observed behavior: a local commit of `ostrya commit --no-xattrs` in a repository
 with a collection id, with a `--bind-ref` of its own, goes to a server with no
 collection id. With `SOURCE_DATE_EPOCH=1700000000` on both sides, the checksum
 of the server commit is equal to the checksum of `ostree commit --no-xattrs -b
-BRANCH` over the same tree with the same subject, body, and metadata options. A
-second push with `--tag`, `--bind-ref`, and `--timestamp` gives the second
-commit of the tool with `--bind-ref` for each name and the same `--timestamp`.
+BRANCH` over the same tree. The tool commit has the same subject, body, and
+metadata options. A second push with `--tag`, `--bind-ref`, and `--timestamp`
+gives the second commit of the tool with `--bind-ref` for each name and the same
+`--timestamp`.
 
 ## Abort, abandon, and end of input
 
@@ -705,8 +781,8 @@ On a stream, these events end a session, and the server sends no `Error`:
 - a read error or a write error of the stream.
 
 Over HTTP, `DELETE` takes the place of `Abort`. An `Abort` frame and an early
-end in the body of an `objects` request get an `Error` with `protocol` ("The
-receive endpoint").
+end in the body of an `objects` request get an `Error` with `protocol` ([The
+receive endpoint](serve-endpoints.md "The receive endpoint")).
 
 Each other failure ends the session after one `Error` frame. The server then
 drops the transaction. The server reads no more input of the session after the
@@ -715,13 +791,19 @@ drops the transaction. The server reads no more input of the session after the
 A failure before the transaction commit does not change the repository. A
 failure in the transaction commit can leave objects, detached metadata, and some
 refs written. An error of the hook after the update comes after the server wrote
-the refs ("Locks and on-disk state of a receive").
+the refs ([Locks and on-disk state of a
+receive](push-session.md "Locks and on-disk state of a receive")).
 
 ## Locks and on-disk state of a receive
 
-"Repository lock and staging", "The update lock", "Commit-state markers", "Ref
-durability", and "The `ostree-metadata` anchor commit" state the files that a
-receive uses. A receive uses them in this order:
+[Repository lock and
+staging](../object-store-layout.md "Repository lock and staging"), [The update
+lock](../object-store-layout.md "The update lock"), [Commit-state
+markers](../object-store-layout.md "Commit-state markers"), [Ref
+durability](../object-store-layout.md "Ref durability"), and [The
+`ostree-metadata` anchor
+commit](../summary.md "The `ostree-metadata` anchor commit") state the files
+that a receive uses. A receive uses them in this order:
 
 1. The transaction of the session opens after the `Hello` checks. It takes the
    repository lock shared, and it holds the lock to the end of the transaction
@@ -729,24 +811,27 @@ receive uses. A receive uses them in this order:
    lock.
 2. At `Commit`, after check 9, the server takes the update lock. Under the lock
    it reads the refs again and runs checks 10 to 12. For a server commit, the
-   server takes the update lock after check 6 of "Server commit", after the hook
-   of the host application, and after the image build. The server also builds,
-   writes, and signs the commit under the lock, because the commit bytes exist
-   only after the read of the tip ("Server commit"). A GPG signature then holds
-   the lock for the time of the `gpg` run.
+   server takes the update lock after check 6 of [Server
+   commit](push-session.md "Server commit") and after the hook of the host
+   application. The server also builds, writes, and signs the commit under the
+   lock, because the commit bytes exist only after the read of the tip ([Server
+   commit](push-session.md "Server commit")). A GPG signature then holds the
+   lock for the time of the `gpg` run.
 3. The server queues the detached metadata and the ref writes in the
    transaction. The policy regenerates the summary when `[core]
-   auto-update-summary` is true ("Config file (`<repo>/config`, GKeyFile /
-   INI)"). The server can also stage the anchor commit of `ostree-metadata` in
-   the transaction. It does so if the policy regenerates the summary, a ref
-   changes, and the repository has a collection id. The server reads the tip of
+   auto-update-summary` is true ([Config file (`<repo>/config`, GKeyFile /
+   INI)](../object-store-layout.md "Config file (`<repo>/config`, GKeyFile / INI)")).
+   The server can also stage the anchor commit of `ostree-metadata` in the
+   transaction. It does so if the policy regenerates the summary, a ref changes,
+   and the repository has a collection id. The server reads the tip of
    `ostree-metadata` under the update lock. A failure of the anchor commit is
    `internal`, and the server publishes nothing.
 4. The server commits the transaction. The transaction releases the repository
    lock at the end of this step.
 5. The server removes `state/<commit>.commitpartial` of each commit of the
    session. With `[core] fsync`, it syncs `state/` one time after the last
-   unlink ("Commit-state markers").
+   unlink ([Commit-state
+   markers](../object-store-layout.md "Commit-state markers")).
 6. If the policy regenerates the summary and a ref changed, the server builds
    the summary. It signs the summary with each key of `sign-summary` of
    `[ex-ostrya server]`, GPG keys first. Then it removes `summary.sig`, writes

@@ -2,7 +2,7 @@
 //! text form of a value, and the error of the typed reads and edits. The
 //! module also holds the macro that defines a group, the groups `[core]` and
 //! `[ex-integrity]`, and the typed reads and edits of a key file. It holds
-//! the value types of the keys of the port that use no item of `ostrya`.
+//! the value types of the keys of Ostrya that use no item of `ostrya`.
 //!
 //! - [`Group`], [`Key`], [`SingleKey`], [`Overridable`], and [`Settable`]
 //!   are the traits of the keys and the groups. [`UserGroup`] is the trait
@@ -24,14 +24,14 @@
 //!   the same text.
 //! - [`config_group!`](crate::config_group) defines a group and its keys.
 //! - The modules [`repo`] and [`ex_integrity`] hold one key type for each key
-//!   that the port reads in `[core]` and `[ex-integrity]`.
+//!   that Ostrya reads in `[core]` and `[ex-integrity]`.
 //! - The value types [`Tristate`], [`SignVerify`], [`SizeSpec`],
 //!   [`SizeUnit`], [`LockTimeout`], [`FreeSpacePercent`],
 //!   [`CollectionIdValue`], [`RemotesConfigPath`], [`ConfigPath`],
 //!   [`KeyringPaths`], [`CollectionIdList`], [`ListenAddrs`], [`PemPath`],
 //!   [`PositiveInt`], [`UploadStreams`], [`KeyGroupNames`], [`DottedOid`],
 //!   [`X509Identities`], and [`SigningKeyType`] hold a checked value of a key
-//!   of the port.
+//!   of Ostrya.
 //!   [`GroupRef`] names a section of a named group.
 //!
 //! The overrides of a repository handle and the reads of one key with these

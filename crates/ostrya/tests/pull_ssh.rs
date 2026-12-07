@@ -1103,7 +1103,7 @@ fn an_ssh_address_in_url_is_refused() {
                 Error::Pull(msg) => assert_eq!(
                     msg,
                     format!(
-                        "remote 'origin': url '{url}' is an ssh address; the port reads an ssh \
+                        "remote 'origin': url '{url}' is an ssh address; Ostrya reads an ssh \
                          address from pull-url alone"
                     )
                 ),

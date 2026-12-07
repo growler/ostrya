@@ -129,8 +129,8 @@ pub(crate) trait SectionExt<'a, G: Group> {
         remote::GpgKeyPath: Key<G, Value = super::KeyringPaths, Output = super::KeyringPaths>;
 
     /// Returns the inline trusted key of the sign-api engine `engine`: the
-    /// key `verification-ENGINE-key`, or `None` if the key is absent or the
-    /// port has no key type for the engine.
+    /// key `verification-ENGINE-key`, or `None` if the key is absent or
+    /// Ostrya has no key type for the engine.
     ///
     /// # Errors
     ///
@@ -142,7 +142,7 @@ pub(crate) trait SectionExt<'a, G: Group> {
 
     /// Returns the path of the file of trusted keys of the sign-api engine
     /// `engine`: the key `verification-ENGINE-file`, with the source of the
-    /// section, or `None` if the key is absent or the port has no key type
+    /// section, or `None` if the key is absent or Ostrya has no key type
     /// for the engine.
     ///
     /// # Errors

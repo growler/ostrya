@@ -1,4 +1,4 @@
-//! The value types of the keys of the port and the reference to a section
+//! The value types of the keys of Ostrya and the reference to a section
 //! of a named group.
 
 use std::collections::HashSet;

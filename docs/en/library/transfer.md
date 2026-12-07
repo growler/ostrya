@@ -1,9 +1,9 @@
 # Pull, push, and serve {#library-transfer}
 
 This page is for the developer who moves commits between repositories from Rust
-code. It pulls from a remote and from a local repository, pushes to a server,
-and receives a push. It then serves a repository over HTTP with the crate
-`ostrya-server`, and copies commits to removable media.
+code. Its programs pull from a remote and from a local repository, push to a
+server, and receive a push. Other programs serve a repository over HTTP with the
+crate `ostrya-server`, and copy commits to removable media.
 
 ## Conditions {#library-transfer-conditions}
 
@@ -129,7 +129,7 @@ fn main() -> ostrya::Result<()> {
 A push sends commits to a server that runs `ostrya receive` over ssh, or the
 receive endpoint of `ostrya serve` over HTTP. `endpoint::resolve_push` gives the
 endpoint of a remote or of an address. `Repo::push` sends the commits of each
-refspec `SRC[:DST]` and the server writes the refs in one transaction.
+refspec `SRC[:DST]`. The server writes the refs in one transaction.
 
 ```rust no_run
 use std::path::Path;
@@ -162,9 +162,9 @@ fn main() -> ostrya::Result<()> {
 }
 ```
 
-The server refuses a push with a wire error, and `Repo::push` gives it as
-`Error::Remote`. The page [Push](../transfer/push.md) describes the refspecs and
-the refusals.
+When the server refuses a push, it sends a wire error. `Repo::push` gives this
+error as `Error::Remote`. The page [Push](../transfer/push.md) describes the
+refspecs and the refusals.
 
 ## Receive a push {#library-transfer-receive}
 
@@ -216,7 +216,9 @@ server also identifies each client and runs the receive endpoint of a push.
 
 The server serves the summaries that the repository holds. Write them with
 `Repo::regenerate_summary` before you start the server, and again after a change
-of a ref. The server keeps the policies of `ServeOptions::receive`, which
+of a ref.
+
+The server keeps the policies of `ServeOptions::receive`, which
 `ReceivePolicies::from_config` reads from the config of the handle. The server
 does not read the client groups again while it runs.
 
@@ -260,8 +262,9 @@ server serves pulls alone.
 `Repo::export_media` copies the commits of collection refs into the repository
 [`.ostree/repo`](../man/ostrya-repo.5.md#ostrya-repo-5-removable-media) of a
 mounted volume. `Repo::import_media` finds that repository on the mounted
-volumes of the client and pulls from it, under the trust of the remote of each
-collection.
+volumes of the client. It pulls from that repository. It checks the commits of
+each collection with the signature checks and the trusted keys of the remote of
+that collection.
 
 This program exports the local ref `exampleos/stable`. A local ref goes onto the
 media as a ref of the collection id of the source repository.
@@ -355,5 +358,5 @@ write a repository on removable media, and import the refs of the media.
   the keys of a remote and the client groups.
 - [ostrya-repo(5)](../man/ostrya-repo.5.md): the refs and the repository of
   removable media.
-- [The push session](../format/port/push-session.md) and [The endpoints of
-  `ostrya serve`](../format/port/serve-endpoints.md): the protocols.
+- [The push session](../format/extensions/push-session.md) and [The endpoints of
+  `ostrya serve`](../format/extensions/serve-endpoints.md): the protocols.

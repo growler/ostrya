@@ -34,7 +34,7 @@
 //! - [`config`]: the typed config. It holds the traits of the groups and the
 //!   keys, the text form of a value, and the typed reads and edits. It also
 //!   holds the groups `[core]` and `[ex-integrity]`, and the value types of
-//!   the keys of the port that use no item of `ostrya`.
+//!   the keys of Ostrya that use no item of `ostrya`.
 //! - [`filehdr`]: the content-object header, its framing, and its checksum.
 //! - [`sizes`]: the packed entries of the `ostree.sizes` commit metadata.
 //! - [`varint`]: the LEB128 varints of the format.
@@ -59,7 +59,7 @@
 //!
 //! The `ostrya` crate re-exports each documented item of [`config`] under
 //! `ostrya::config`, and the macro as `ostrya::config_group!`. It adds
-//! `RepoConfig` and the other groups of the port. `RepoConfig` applies the
+//! `RepoConfig` and the other groups of Ostrya. `RepoConfig` applies the
 //! overrides of a repository handle and reads the remotes of the remotes
 //! directory.
 //!

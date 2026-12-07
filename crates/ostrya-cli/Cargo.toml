@@ -45,7 +45,7 @@ ostrya-server = { workspace = true, optional = true }
 # `terminal_size`, which reads the width through `rustix`.
 clap = { version = "4", features = ["derive", "wrap_help"] }
 # `commit --tar-pathname-filter` compiles an expression. The tool compiles it as
-# a PCRE2 pattern through GLib's `GRegex`, so the port compiles it with PCRE2
+# a PCRE2 pattern through GLib's `GRegex`, so Ostrya compiles it with PCRE2
 # too (`docs/conformance/cli-surface.md`, "P2"). This is the one crate in the
 # workspace that may name `pcre2`: the C library it vendors is built statically
 # and this crate sets `publish = false`, so no published crate carries it. CI
@@ -62,6 +62,6 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 # `tests/conformance.rs` runs the conformance matrix against the binary this
 # crate builds (`docs/conformance/harness.md`, "Cargo and CI wiring"). The
-# harness links no library of the port; it drives the built binary.
+# harness links no library of Ostrya; it drives the built binary.
 [dev-dependencies]
 ostrya-conformance = { path = "../ostrya-conformance" }

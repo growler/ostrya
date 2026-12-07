@@ -1,181 +1,166 @@
 # Ostrya
 
-Ostrya (n. a botanical genus within the family Betulaceae, commonly known as
-ironwood tree) is a pure-Rust, async implementation of the ostree repository
-system, written from scratch. It has two parts:
+[![crates.io](https://img.shields.io/crates/v/ostrya.svg)](https://crates.io/crates/ostrya)
+[![docs.rs](https://docs.rs/ostrya/badge.svg)](https://docs.rs/ostrya)
+[![license](https://img.shields.io/crates/l/ostrya.svg)](LICENSE)
 
-- `ostrya`, a library that reads and writes ostree repositories;
-- `ostrya`, a command that does the work of the `ostree` command.
+> Ostrya, n. A genus of the birch family, commonly known as ironwood. 
 
-The library and the command are complete for the management of repositories
-and commits. Each one writes the same bytes on disk that the `ostree` command
-writes. The command carries each command of `ostree` except six commands and
-the three cookie commands of `ostree remote`, which
-[Relation to ostree](docs/en/intro/ostree.md) lists. The largest of these is
-`ostree admin`, the sysroot and deployment functions.
+Ostrya is a complete system for ostree repositories, written in Rust: an async
+library, a command, an HTTP server, and a mount daemon. It makes commits, signs
+them, pushes and pulls them, serves them, and mounts them. It links no part of
+libostree.
 
-## Capabilities
+Ostrya began as a clean-room implementation of ostree and did not know when to
+stop. The repository format is still the format of ostree, byte for byte, and
+each of the two reads what the other writes. On that format, Ostrya has these
+functions, which ostree does not have:
 
-Ostrya does these operations on an ostree repository:
+- Concurrent transactions. Many transactions write to one repository at the
+  same time, in one process. This is the reason the project exists.
+- Async and streaming. The library runs on `smol` or on `tokio`. File content
+  moves in chunks of bounded size, so a large file never becomes a large
+  buffer.
+- Push. A client sends commits over ssh or HTTP. The server can also make the
+  commit itself, from a tree that the client sends.
+- A server. `ostrya serve` serves a repository for pull and receives pushes
+  over HTTP. Client groups give each client its access to each ref.
+- Bucket repositories. A repository in an S3 bucket takes pushes and pulls
+  with no server program, which is the easiest kind of server to operate.
+- Transfer with no network. A one-way stream, and removable media, for the
+  hosts that a cable does not reach.
+- Attachments. ostree defines field 2 of the commit object and writes an empty
+  array into it. Ostrya found a use for it: a commit names other commits as
+  its attachments, the commit checksum and each signature cover them, and a
+  push or a pull carries them with the commit.
+- composefs mounts. `mount -t ostrya` mounts a commit as a read-only tree.
+  The kernel reads each file in place from the object store, and nothing is
+  copied. The daemon `ostrya-mountd` does the mount for a caller that is not
+  root.
+- Signatures. Ed25519, GPG, and X.509 certificate chains with ECDSA, RSA, and
+  the post-quantum ML-DSA and SLH-DSA keys.
+- Two repository modes of its own: `bare-user-shared`, for a group of users
+  that share one repository, and `bare-user-private`, for the host repository
+  of a host that mounts with composefs.
 
-- Repositories: create a repository in each mode, and read and write the
-  `config` file. The modes are `archive`, `bare`, `bare-user`, and
-  `bare-user-only`. Ostrya also reads the `bare-split-xattrs` mode.
-- Remotes: add, delete, and list remotes, and manage the trusted GPG keys of
-  each remote.
-- Commits: commit a directory or a tar stream, with metadata, a parent, and a
-  collection binding.
-- Reading: resolve revisions, list refs, show commits and objects, print the
-  log of a ref, list the files of a commit, and print file content.
-- Checkout and export: check out a commit into a directory, and write the tree
-  of a commit as a tar stream.
-- composefs: store the composefs digest of a tree in the commit metadata, and
-  write the composefs EROFS image of a commit.
-- Pull: pull from a remote over HTTP or HTTPS, and from a local repository.
-  A pull can use static deltas and a local cache, and it can make a mirror.
-  A pull verifies signatures. A collection pull takes each ref of a
-  collection from the configured remote that has the newest commit.
-- Signing: sign and verify commits and summaries with the ed25519, spki, and
-  GPG engines.
-- Maintenance: prune unreachable objects, verify the objects of each commit,
-  compare two revisions, generate and sign the summary, and generate, apply,
-  and index static deltas.
-- Integrity: seal objects with fs-verity.
+The usual work of ostree is there too: commit, checkout, pull with static
+deltas, mirrors, the summary, prune, and fsck. [Overview](docs/en/intro/index.md)
+describes each function.
 
-## Port extensions
+## In your code
 
-Ostrya adds these functions, which the `ostree` command does not have:
+The `ostrya` command is one caller of the library, and your code is the next.
 
-- concurrent transactions in one process;
-- push over ssh and HTTP, and a commit that the server makes;
-- pull over ssh, and the one-way stream;
-- S3 bucket repositories;
-- the HTTP server `ostrya serve`, and client groups;
-- related commits;
-- the modes `bare-user-shared` and `bare-user-private`;
-- the composefs image commit, and composefs mounts;
-- removable media;
-- X.509 chains.
+```sh
+cargo add ostrya smol
+```
 
-[Overview](docs/en/intro/index.md) describes each function, and
-[Port extensions](docs/en/format/port/index.md) specifies their formats and
-protocols.
+This program commits two directories to two refs, in two transactions that
+run at the same time. It needs a repository `repo` and the directories
+`rootfs` and `sdkfs` in the working directory:
 
-## Relation to ostree
+```rust
+use std::os::fd::AsFd;
+use std::path::Path;
 
-Ostrya and the `ostree` command use the same repository format. Each one reads
-the repositories that the other writes, except in the two modes that only
-Ostrya writes. The `ostrya` command is functionally compatible with the
-`ostree` command. A command takes the same options, does the same work, and
-writes the same bytes into the repository. Six `ostree` commands have no
-counterpart: `admin`, `reset`, `checksum`, `create-usb`, `find-remotes`, and
-`gpg-sign`. The three cookie commands of `ostree remote` have no counterpart
-too. [Relation to ostree](docs/en/intro/ostree.md) gives the details.
+use ostrya::{Checksum, CommitOptions, MutableTree, Ref, Repo};
 
-## The ostrya command
+async fn commit_dir(repo: &Repo, dir: &str, branch: &str) -> ostrya::Result<Checksum> {
+    let txn = repo.transaction().await?;
+    let cwd = std::fs::File::open(".")?;
+    let mut mtree = MutableTree::new();
+    txn.write_dfd_to_mtree(cwd.as_fd(), Path::new(dir), &mut mtree, None)
+        .await?;
+    let root = txn.write_mtree(&mut mtree).await?;
+    let commit = txn.write_commit(CommitOptions::default(), &root).await?;
+    txn.set_ref(&Ref::local(branch), Some(&commit));
+    txn.commit().await?;
+    Ok(commit)
+}
 
-The `ostrya` command has a subcommand for each operation on a repository, and
-each subcommand has a man page. [Quick start](docs/en/intro/quick-start.md)
-makes a commit, serves the repository, and pulls from it.
-[Manual pages](docs/en/man/index.md) lists the pages.
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let (runtime, sdk) = smol::future::try_zip(
+            commit_dir(&repo, "rootfs", "exampleos/runtime"),
+            commit_dir(&repo, "sdkfs", "exampleos/sdk"),
+        )
+        .await?;
+        println!("runtime {runtime}, sdk {sdk}");
+        Ok(())
+    })
+}
+```
 
-## The library
+`Repo`, `Transaction`, and the content readers and writers are `Send + Sync`.
+The library builds on Linux and needs Rust 1.97.1 or later. Each crate forbids
+`unsafe` code, except one small crate of audited system calls and one test
+harness. The library links one C library, liblzma, for the xz of static deltas.
 
-The crate `ostrya` reads and writes ostree repositories from async Rust code.
-The [Library guide](docs/en/library/index.md) and the
-[README of the crate](crates/ostrya/README.md) describe it, with its features
-and its design principles. The API documentation is on
-[docs.rs](https://docs.rs/ostrya).
+- [Library guide](docs/en/library/index.md): task pages with complete
+  programs, for read, write, checkout, transfer, and signatures.
+- [The crates](docs/en/library/crates.md): the eleven published crates.
+  Among them are the GVariant codec, the signing engines, the HTTP client,
+  the server, and the mount client, and each one works alone.
+- [docs.rs/ostrya](https://docs.rs/ostrya): the API reference.
 
-## Design
+## On the command line
 
-- Pure Rust. Two C libraries are the exceptions. The library links `liblzma`
-  for xz in static deltas. The `ostrya` command links PCRE2 for the
-  `commit --tar-pathname-filter` expression. The `lzma-static` feature builds
-  `liblzma` from source and links it statically. The `ostrya` command turns on
-  this feature by default, so it needs no `liblzma` at run time.
-- Async. The runtime is `smol` by default, or `tokio` with the `tokio`
-  feature. Only the internal `ostrya-rt` crate knows the runtime.
-- Concurrent transactions. A `Transaction` owns its staging directory and its
-  counters. A `Repo` holds only shared state, and a clone of it is cheap.
-  `Repo`, `Transaction`, `FileObject`, and the content readers and writers are
-  `Send + Sync`.
-- Byte-exact format. Field layouts, byte orders, sort orders, and checksum
-  algorithms are the same as those of ostree. Golden fixtures that the
-  `ostree` command writes verify this. The conformance harness verifies it in
-  both directions: each implementation operates a repository that the other
-  wrote.
-- Streaming. File content moves in chunks of bounded size. Hashing,
-  compression, storage, checkout, and transfer never hold a full file in
-  memory. Only a metadata object is held whole, because the format limits its
-  size.
-- No unsafe code. Each crate has `#![forbid(unsafe_code)]`, except two audited
-  sites: the `ostrya-sys` crate and the allocation-counting test harness.
+Make a commit, serve it, and pull it into a second repository:
 
-## Crates
+```sh
+ostrya init --repo=repo --mode=archive
+ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 1' rootfs
+ostrya serve --repo=repo --listen=127.0.0.1:8000 &
 
-The project is a Cargo workspace of these crates:
+ostrya init --repo=client --mode=bare-user
+ostrya remote add --repo=client --no-gpg-verify origin http://127.0.0.1:8000/
+ostrya pull --repo=client origin exampleos/stable
+```
 
-- `ostrya-gvariant`: the byte-exact GVariant codec for the types that ostree
-  uses.
-- `ostrya-core`: the object model, checksums, the serialization of the
-  format, and the typed config API.
-- `ostrya-rt`: the internal async runtime layer, for `smol` or `tokio`.
-- `ostrya-sys`: wrappers for the Linux fs-verity ioctls, a read-only memory
-  map, the loop device, a sealed memory file, namespace descriptors, ID-mapped
-  mounts, and socket credentials.
-- `ostrya-sign`: the signing engines: dummy, ed25519, spki, and GPG.
-- `ostrya-fetch`: the async HTTP/1.1 and HTTP/2 client, with TLS over
-  `rustls`.
-- `ostrya-remote`: the wire protocol and the client sessions of the push and
-  of the pull.
-- `ostrya-composefs`: the composefs EROFS image writer and the fs-verity
-  digest.
-- `ostrya-server`: the HTTP server of one repository, for pull and push.
-- `ostrya`: the library.
-- `ostrya-mount`: the composefs mount of a commit on Linux, the client of
-  the mount daemon, the protocol of the daemon, and the mount steps that the
-  daemon uses. It links no repository code and no async runtime.
-- `ostrya-mountd`: the mount daemon `ostrya-mountd`, with its connection
-  handler and its worker, and the mount helper `mount.ostrya`. It is not
-  published to crates.io.
-- `ostrya-cli`: the `ostrya` command. It is not published to crates.io.
-- `ostrya-conformance`: the conformance harness that compares Ostrya with the
-  `ostree` command. It is not published to crates.io.
-
-## Building and installing
-
-To build and install the `ostrya` command with Cargo, run this in the root of
-the source tree:
+To install the command from the source tree:
 
 ```sh
 cargo install --locked --path crates/ostrya-cli
 ```
 
-[Install](docs/en/intro/install.md) gives the conditions, the features of the
-command, the Nix packages and the NixOS modules, the Debian packages, and the
-man pages.
+[Install](docs/en/intro/install.md) gives the Nix packages, the NixOS modules,
+and the Debian packages. [Quick start](docs/en/intro/quick-start.md) is the
+procedure above with its output, and [Manual pages](docs/en/man/index.md) has a
+page for each subcommand.
 
-`CONTRIBUTING.md` gives the procedures for development: the tests, the golden
-fixtures, and the man pages.
+## Ostrya and ostree
 
-## Clean-room provenance and licensing
+- One format. Ostrya and the `ostree` command read the repositories of each
+  other. Golden fixtures and a conformance harness hold this in both
+  directions. The two modes of Ostrya are the exception: the `ostree` command
+  refuses to open them.
+- One command line. A subcommand that `ostrya` carries takes the option names
+  of `ostree`, does the same work, and writes the same bytes into the
+  repository. The text on the terminal can be different.
+- No deployments. Ostrya manages and moves repositories. It has no counterpart
+  of `ostree admin`, and of a small number of other commands.
+- No shared code. The design comes from the public ostree documentation and
+  from the observed behavior of the `ostree` command. The developers did not
+  read the source of libostree.
 
-Ostrya is a clean-room implementation. Its design comes only from the public
-ostree documentation and from the observed behavior of the `ostree` command.
-[Relation to ostree](docs/en/intro/ostree.md) states the provenance. Ostrya is
-under the MIT license, and the file [LICENSE](LICENSE) gives its text.
+[Relation to ostree](docs/en/intro/ostree.md) gives the details.
 
 ## Documentation
 
-The design documents in `docs/` are the source of truth:
+The documentation site is <https://growler.github.io/ostrya/>. Its sources are
+in this tree:
 
-- `docs/en/format/index.md`: the byte-exact on-disk format, and the formats
-  and protocols of the port extensions.
-- `docs/roadmap.md`: the work that is not done.
-
-`CONTRIBUTING.md` describes the golden fixtures and the test gates.
+- [User guide](docs/en/user-guide.md): the repository, the configuration, the
+  command, and push and pull.
+- [Library guide](docs/en/library/index.md): the library from Rust code.
+- [Manual pages](docs/en/man/index.md): each command, each config key, and the
+  layout of a repository.
+- [Format reference](docs/en/format/index.md): the byte format of ostree, and
+  the formats and protocols that Ostrya adds.
+- [Roadmap](docs/roadmap.md), [Changelog](CHANGELOG.md), and
+  [Contributing](CONTRIBUTING.md).
 
 ## License
 
-MIT. The `LICENSE` file gives the text of the license.
+MIT. See [LICENSE](LICENSE).

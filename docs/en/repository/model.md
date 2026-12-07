@@ -7,7 +7,7 @@ deltas, the modes, and the transactions that write into a repository.
 ## Objects {#repository-model-objects}
 
 A repository stores its data as objects. An object is a file below `objects/`.
-The name of an object is a checksum, and the suffix of the name gives the object
+The name of an object is a checksum. The suffix of the name gives the object
 type. These are the object types:
 
 - `.commit`: a commit. It records one tree of files, the parent commit, a
@@ -34,7 +34,7 @@ directory holds the name, and the content model holds no time for a file. See
 
 A commit can name other commits: the commit object holds its attachments, and
 the detached metadata holds its supplements (see [Related
-commits](../format/port/related-commits.md)).
+commits](../format/extensions/related-commits.md)).
 
 See [Objects](../man/ostrya-repo.5.md#ostrya-repo-5-objects) in `ostrya-repo(5)`
 and the chapter [Object types](../format/object-types.md).
@@ -48,7 +48,7 @@ attributes, and the content of the file. The checksum of a dirtree, a dirmeta,
 or a commit covers its serialized bytes.
 
 Two files with the same content and the same metadata thus give one object. The
-repository stores this object one time, also when many commits hold the file.
+repository stores this object one time, even when many commits hold the file.
 
 A dirtree holds the checksums of its files and of its subdirectories. A commit
 holds the checksums of its root dirtree and of its root dirmeta. The checksum of
@@ -68,14 +68,14 @@ computation](../format/checksums.md).
 
 The objects of a commit make a graph. The commit points to its root dirtree and
 to its root dirmeta. Each dirtree points to the object of each file, and to the
-dirtree and the dirmeta of each subdirectory. Each pointer is a checksum, so the
-checksum of a commit covers the content and the metadata of each file in its
-tree. See [Checksum computation](../format/checksums.md). A commit can also
-point to its parent commit.
+dirtree and the dirmeta of each subdirectory. A commit can also point to its
+parent commit. Each pointer is a checksum, so the checksum of a commit covers
+the content and the metadata of each file in its tree. See [Checksum
+computation](../format/checksums.md).
 
-The diagram shows the objects of one commit of the golden fixtures in the source
-tree: the commit of the `archive` fixture. Each node gives the first 8
-hexadecimal characters of a checksum. [A tour of the byte
+The diagram shows the objects of the commit of the `archive` fixture. This
+fixture is one of the golden fixtures in the source tree. Each node gives the
+first 8 hexadecimal characters of a checksum. [A tour of the byte
 formats](../format/tour.md) shows the bytes of this commit.
 
 ```mermaid
@@ -105,6 +105,11 @@ is a file below `refs/` that holds the checksum of the commit. A `/` in the name
 of a ref makes a subdirectory. The commit of a ref, its parent, and the parents
 before it make the history of the ref.
 
+A collection id names a set of refs that many repositories can hold. The key
+[`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-collection-id)
+sets the collection id of a repository. The refs of the collection id of a
+repository are its local refs in `refs/heads/`.
+
 The refs are in three namespaces:
 
 - `refs/heads/`: the local refs, for example the refs that `ostrya commit`
@@ -112,11 +117,6 @@ The refs are in three namespaces:
 - `refs/remotes/<remote>/`: the refs that a pull from the remote `<remote>`
   wrote. The refspec `<remote>:<ref>` names such a ref.
 - `refs/mirrors/<collection-id>/`: the collection refs of other collections.
-
-A collection id names a set of refs that many repositories can hold. The key
-[`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-collection-id)
-sets the collection id of a repository. The refs of the collection id of a
-repository are its local refs in `refs/heads/`.
 
 An alias is a ref that is a relative symbolic link to another ref. A read of the
 alias gives the commit of the other ref. See [Ref
@@ -142,7 +142,7 @@ some commands that change a local ref or a collection ref also write it.
 authentication item of a client group with `summary=true` has a summary of its
 own, which holds the refs that the item can read. Ostrya keeps these summaries
 below `extensions/ostrya/summary/`. See [Summaries of auth
-items](../format/port/auth-summaries.md).
+items](../format/extensions/auth-summaries.md).
 
 See [`summary`](../man/ostrya-repo.5.md#ostrya-repo-5-layout-repo-summary) in
 `ostrya-repo(5)` and the chapter [Summary and summary
@@ -151,11 +151,11 @@ signature](../format/summary.md).
 ## Static deltas {#repository-model-static-deltas}
 
 A static delta holds the objects that change between two commits, or all the
-objects of one commit. A pull can fetch a delta in place of each object alone,
-with fewer requests. `ostrya static-delta generate` writes a delta below
-`deltas/`. A delta has a superblock, which describes the delta, and parts, which
-hold the objects. The summary lists the static deltas. `ostrya prune` removes a
-delta when its target commit is not in the repository.
+objects of one commit. A pull can fetch a delta in place of the separate
+objects, and then makes fewer requests. `ostrya static-delta generate` writes a
+delta below `deltas/`. A delta has a superblock, which describes the delta, and
+parts, which hold the objects. The summary lists the static deltas. `ostrya
+prune` removes a delta when its target commit is not in the repository.
 
 See [Static deltas](../man/ostrya-repo.5.md#ostrya-repo-5-static-deltas) in
 `ostrya-repo(5)` and the chapter [Static delta wire
@@ -193,9 +193,9 @@ Each mode has one use:
   that mounts its deployments with composefs. Only the owner of a file object
   and root can read it.
 
-The `ostree` command refuses to open a repository in one of the two modes of
-Ostrya. See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in
-`ostrya-repo(5)` and the chapter [Repository modes and on-disk
+The `ostree` command refuses to open a repository in the mode `bare-user-shared`
+or `bare-user-private`. See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes)
+in `ostrya-repo(5)` and the chapter [Repository modes and on-disk
 storage](../format/modes.md).
 
 ## Transactions and locks {#repository-model-transactions}

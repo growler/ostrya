@@ -2,9 +2,9 @@
 
 This page is for the operator who publishes commits in an S3 bucket. A bucket
 repository is a repository in the archive layout below a prefix of a bucket.
-`ostrya` reads and writes it with signed S3 requests, and no program of Ostrya
-runs on the server. The page creates a bucket repository, pushes to it, pulls
-from it, and checks and prunes it.
+`ostrya` reads and writes it with signed S3 requests. No program of Ostrya runs
+on the server. On this page, you create a bucket repository, push to it, pull
+from it, and check and prune it.
 
 ## Conditions {#transfer-bucket-conditions}
 
@@ -12,23 +12,23 @@ from it, and checks and prunes it.
   feature `s3`. See [Install](../intro/install.md).
 - The command `rclone`, version 1.76.0 or later, is installed. Its command
   `rclone serve s3` is the S3 server of this page.
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - The file system of the working directory accepts user extended attributes,
-  because the client has the mode `bare-user`.
+  because the client repository has the mode `bare-user`.
 - No other program listens on the TCP port 8002 of the address `127.0.0.1`.
 
 The checksums, the dates, and the paths in your output are different from the
 output on this page.
 
-This page uses an S3 server on a loopback address over plain HTTP, so each
+This page uses an S3 server on a loopback address over plain HTTP. Thus, each
 command that sends a request to the S3 server gives
 [`--allow-cleartext-credentials`](../man/ostrya-push.1.md#ostrya-push-1-opt-allow-cleartext-credentials).
-A production bucket has an `https://` endpoint, or is on AWS with no endpoint,
-and needs no such option.
+A production bucket has an `https://` endpoint, or it is on AWS with no
+endpoint. It does not need this option.
 
 ## Start the S3 server {#transfer-bucket-server}
 
-1. Make a repository, and commit a directory:
+1. Make a repository. Then commit a directory:
 
    ```sh
    ostrya init --repo=repo --mode=archive
@@ -40,9 +40,9 @@ and needs no such option.
    1c813d2594c6679db591bd550a5537df87c665b78d5ed84c8ef99b17d02296cc
    ```
 
-2. Make the directory of the bucket `exampleos`, and start the S3 server in the
-   background. The server takes the key pair `EXAMPLEKEY` and `EXAMPLESECRET`,
-   and writes its log to `rclone.log`:
+2. Make the directory of the bucket `exampleos`. Then start the S3 server in the
+   background. The server takes the key pair `EXAMPLEKEY` and `EXAMPLESECRET`.
+   It writes its log to `rclone.log`:
 
    ```sh
    mkdir -p s3/exampleos
@@ -60,12 +60,12 @@ and needs no such option.
 `ostrya` signs each request with a key pair of the S3 server. It reads the key
 pair from the variables [`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
 `AWS_SESSION_TOKEN`](../man/ostrya-config.1.md#ostrya-config-1-environment-aws-access-key-id).
-Without them, it reads the shared AWS files `~/.aws/credentials` and
-`~/.aws/config`. A profile that the key `s3-profile` or the option
-[`--s3-profile`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-s3-profile) names
-turns off these variables, and the key pair comes from the shared AWS files. A
-remote key or an option gives the region, the endpoint, the addressing style,
-and the profile of the shared AWS files:
+If these variables are not set, it reads the shared AWS files
+`~/.aws/credentials` and `~/.aws/config`. If the key `s3-profile` or the option
+[`--s3-profile`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-s3-profile) names a
+profile, `ostrya` ignores these variables. It then reads the key pair from the
+shared AWS files. A remote key or an option gives the region, the endpoint, the
+addressing style, and the profile of the shared AWS files:
 
 - [`s3-region`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-s3-region)
 - [`s3-endpoint`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-s3-endpoint)
@@ -92,7 +92,8 @@ order of the sources.
    s3://exampleos/repo
    ```
 
-2. Create the bucket repository. The command writes its `config` file:
+2. Create the bucket repository. The command writes the `config` file of the
+   bucket repository:
 
    ```sh
    ostrya remote init --repo=repo --allow-cleartext-credentials bucket
@@ -116,7 +117,7 @@ order of the sources.
 
 A push to a bucket repository writes no summary. A pull of a ref that the
 summary lists takes the commit of the summary. After each push, write the
-summary again, or the pull takes the old commit.
+summary again. If you do not, a pull takes the old commit.
 
 ## Pull from a bucket repository {#transfer-bucket-pull}
 
@@ -127,7 +128,7 @@ summary again, or the pull takes the old commit.
    ostrya remote add --repo=client --no-gpg-verify --set=s3-endpoint=http://127.0.0.1:8002 bucket s3://exampleos/repo
    ```
 
-2. List the refs of the bucket repository, and pull the ref:
+2. List the refs of the bucket repository. Then pull the ref:
 
    ```sh
    ostrya remote refs --repo=client --allow-cleartext-credentials bucket
@@ -169,8 +170,8 @@ summary again, or the pull takes the old commit.
    fsck of the bucket repository s3://exampleos/repo: no errors found
    ```
 
-3. Delete each object that the commits of the refs and the commits of the
-   summary do not reach. With
+3. Prune the bucket repository. The command deletes each object that the commits
+   of the refs and the commits of the summary do not reach. With
    [`--depth=0`](../man/ostrya-remote.1.md#ostrya-remote-1-prune-opt-depth), the
    command keeps no parent commit:
 
@@ -201,33 +202,34 @@ summary again, or the pull takes the old commit.
 
 `ostrya remote fsck`
 [`--delete`](../man/ostrya-remote.1.md#ostrya-remote-1-fsck-opt-delete) repairs
-a bucket repository: it marks each commit that reaches a bad or a missing object
-as partial, and deletes the bad objects. A later push of the commit uploads the
-missing objects again.
+a bucket repository. It marks each commit that reaches a bad or a missing object
+as partial. It also deletes the bad objects. A later push of the commit uploads
+the missing objects again.
 
 ## The writer lock {#transfer-bucket-lock}
 
-A bucket repository has one writer at a time. An init, a push, a prune, an
-update of the summary, and a repair take the writer lock, the key
+A bucket repository has one writer at a time. The writer lock is the key
 [`extensions/ostrya/lock`](../man/ostrya-repo.5.md#ostrya-repo-5-bucket-repositories-extensions-ostrya-lock)
-of the bucket repository, and remove it at the end. A read takes no lock. A
-second writer fails while the lock is in the bucket.
+of the bucket repository. An init, a push, a prune, an update of the summary,
+and a repair take the writer lock. Each of them removes the lock at the end. A
+read takes no lock. A second writer fails while the lock is in the bucket.
 
 The lock needs an S3 server that honors the conditional headers `If-None-Match`
-and `If-Match`. Before each take of the lock, a writer tests the server with
+and `If-Match`. Before a writer takes the lock, it tests the server with
 `If-None-Match: *`. On a server that ignores this header, each writer fails
-before it takes the lock. The test does not cover `If-Match`. On a server that
-ignores only `If-Match`, the release or the break of a lock can remove a new
-lock that a second writer took between the two requests of the release or the
-break, and the second writer loses its lock. `rclone serve s3` honors the two
-headers from version 1.76.0.
+before it takes the lock. The test does not cover `If-Match`.
+
+A server can ignore only `If-Match`. On such a server, the release or the break
+of a lock can remove a new lock. A second writer can take this new lock between
+the two requests of the release or the break. The second writer then loses its
+lock. `rclone serve s3` honors the two headers from version 1.76.0.
 
 The lock has no expiry time. If a writer stops before it removes the lock, the
-lock stays. Make sure that no writer runs, then give
+lock stays. To remove this lock, make sure that no writer runs. Then give
 [`--break-lock`](../man/ostrya-push.1.md#ostrya-push-1-opt-break-lock) to the
 next write. The command removes the lock of the other writer. After a write that
-succeeds, it writes one `warning:` line that names the holder of the removed
-lock.
+succeeds, the command writes one `warning:` line that names the holder of the
+removed lock.
 
 ## Result {#transfer-bucket-result}
 
@@ -249,5 +251,5 @@ holds the two builds.
   extensions](../man/ostrya-config.1.md#ostrya-config-1-push-and-pull-extensions)
   and [Environment](../man/ostrya-config.1.md#ostrya-config-1-environment): the
   S3 keys of a remote and the AWS variables.
-- [The S3 bucket repository](../format/port/s3-bucket.md): the address, the
-  keys, the writer lock, and each operation on a bucket repository.
+- [The S3 bucket repository](../format/extensions/s3-bucket.md): the address,
+  the keys, the writer lock, and each operation on a bucket repository.

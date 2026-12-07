@@ -6,14 +6,14 @@ feature is documented in `en/format/index.md` and in the rustdoc of its crate.
 
 ## Planned features
 
-### Commands of the ostree command that the port does not carry
+### Commands of the ostree command that Ostrya does not carry
 
 The `ostrya` command does not carry these commands of the `ostree` command.
 
 - `reset`.
 - `checksum`, with `--ignore-xattrs`.
 - `gpg-sign`, the alias of `sign --sign-type=gpg` with its own option names.
-  `ostree gpg-sign --delete` removes a GPG signature, and no command of the port
+  `ostree gpg-sign --delete` removes a GPG signature, and no command of Ostrya
   removes a signature, so the alias needs a delete mode of its own.
 
 The cookie commands of `remote` (`add-cookie`, `delete-cookie` and
@@ -63,8 +63,8 @@ bootloaders. It is out of scope unless the maintainer asks for it.
   a verification refuses it. The answer of the `ostree` command to such a
   keyring in these two commands is not observed.
 - The keyrings of `show` with no `--gpg-verify-remote`. The `ostree` command
-  reads the global trusted directory there, and the port reads `gpgkeys.gpg` and
-  `--gpg-homedir` alone. The port reads each file of `--gpg-homedir` whose
+  reads the global trusted directory there, and Ostrya reads `gpgkeys.gpg` and
+  `--gpg-homedir` alone. Ostrya reads each file of `--gpg-homedir` whose
   extension is `gpg`, binary or armored, and the read of the `ostree` command is
   not compared.
 - `ostrya pull --trust=NAME`, also with `--collection`. The library field
@@ -75,7 +75,7 @@ bootloaders. It is out of scope unless the maintainer asks for it.
   output and exit 0, as the `ostree` command does. `ls`, `refs`, `log`,
   `rev-parse`, and `show` with no metadata key option end with a panic at exit
   101, and the `ostree` command exits 0 for them. `cat` and `export` exit 1 in
-  the `ostree` command and in the port.
+  the `ostree` command and in Ostrya.
 
 ## Gaps in the library
 
@@ -162,8 +162,8 @@ bootloaders. It is out of scope unless the maintainer asks for it.
 ## Gaps of bucket repositories
 
 A bucket repository is a repository at an `s3://` address
-(`en/format/port/s3-bucket.md`, "The S3 bucket repository"). These parts of the
-work on a local repository are not carried for it:
+(`en/format/extensions/s3-bucket.md`, "The S3 bucket repository"). These parts
+of the work on a local repository are not carried for it:
 
 - The deletion of a ref, and weak refs.
 - These options of `prune`: `--delete-commit`, `--only-branch`,
@@ -206,7 +206,7 @@ work on a local repository are not carried for it:
 - A `Cache-Control` header on the mutable keys: `summary`, `summary.sig`, and
   the ref files.
 - Server-side encryption headers, ACL headers, and storage classes.
-- An anonymous S3 pull of the port, with no signature. The port pulls a bucket
+- An anonymous S3 pull of Ostrya, with no signature. Ostrya pulls a bucket
   repository from its `s3://` address alone, with signed requests.
 - `Bucket::list_uploads` has no cap on a run of truncated pages with no upload.
   A server that gives such pages with a new upload id marker for one key holds
@@ -226,35 +226,35 @@ work on a local repository are not carried for it:
 
 ## Open decisions
 
-These decisions belong to the maintainer. The port keeps the stated behavior
-until each one is made.
+These decisions belong to the maintainer. Ostrya keeps the stated behavior until
+each one is made.
 
-- The fsync schedule of `checkout`. The port syncs each file and each directory
+- The fsync schedule of `checkout`. Ostrya syncs each file and each directory
   that it writes into the destination, one after the other. The `ostree` command
   syncs the uncompressed object cache, which persists, so a second checkout pays
   nothing. Measured on one host, with 5000 files in one directory from an
-  `archive` repository: the port makes 5002 calls in 14.3 s, against 0.39 s with
+  `archive` repository: Ostrya makes 5002 calls in 14.3 s, against 0.39 s with
   the policy off. The alternatives are one barrier for the whole destination, or
   no barrier for a reused directory. The schedule is in
   `crates/ostrya/src/checkout.rs`.
-- An xattr with a zero-length value at ingest. The port records it and the
+- An xattr with a zero-length value at ingest. Ostrya records it and the
   `ostree` command drops it, so the object checksums differ for a tree that has
   one. No conformance test checks such a tree in the modes `archive`, `bare`,
   `bare-user-shared`, and `bare-user-private`.
 - `.` and `..` in a subpath. `checkout` and `export` write the whole tree for
-  `--subpath=..` and `--subpath=.`, and the port drops `.` at any position. The
+  `--subpath=..` and `--subpath=.`, and Ostrya drops `.` at any position. The
   `ostree` command exits 1. The decision is whether `/` alone names the root.
-- `summary -m` in a repository with a collection id. The port refuses caller
-  keys there. The alternative carries the keys into the `ostree-metadata` anchor
-  commit in the order of the port, and the anchor checksum then differs from the
+- `summary -m` in a repository with a collection id. Ostrya refuses caller keys
+  there. The alternative carries the keys into the `ostree-metadata` anchor
+  commit in the order of Ostrya, and the anchor checksum then differs from the
   checksum that the `ostree` command writes.
 - Four open differences in the bytes of the repository:
   - `sign` with a repeated `--keys-file`;
   - `static-delta generate` with a repeated `--keys-file`;
   - the `usize` of the meta-entry of a delta part;
   - the part boundaries of `static-delta generate`.
-- The width of the progress line of `pull`. The port pads each line to 80 bytes.
-  A read of the terminal width needs `terminal_size` as a direct dependency of
+- The width of the progress line of `pull`. Ostrya pads each line to 80 bytes. A
+  read of the terminal width needs `terminal_size` as a direct dependency of
   `ostrya-cli`, which needs the confirmation of the maintainer.
 
 ## Gaps in the tests and in CI

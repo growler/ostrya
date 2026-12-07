@@ -52,7 +52,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
+spec: en/format/extensions/bare-user-shared.md#format-extensions-bare-user-shared
 note: The mode is a port extension. The tool rejects it when the repository is
  opened, so it can neither create nor populate one, and this column has no
  producer. The reverse direction is covered in D2 below.
@@ -72,7 +72,7 @@ severity: interop
 identity: n-a
 oracle: exit-status
 evidence: -
-spec: en/format/port/bare-user-private.md#format-port-bare-user-private
+spec: en/format/extensions/bare-user-private.md#format-extensions-bare-user-private
 note: The mode is a port extension. The tool refuses the mode string at init and
  when it opens the repository, so it cannot create or populate a repository of
  this mode, and this column has no producer. D2 below states the other
@@ -331,7 +331,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
+spec: en/format/extensions/bare-user-shared.md#format-extensions-bare-user-shared
 note: Observed with ostree 2026.1. Every subcommand fails when the repository is
  opened, before the operation runs, with "error: opening repo: Invalid mode
  'bare-user-shared' in repository configuration" and exit status 1. The
@@ -356,7 +356,7 @@ severity: interop
 identity: n-a
 oracle: exit-status stderr-text
 evidence: -
-spec: en/format/port/bare-user-private.md#format-port-bare-user-private
+spec: en/format/extensions/bare-user-private.md#format-extensions-bare-user-private
 note: Observed with ostree 2026.1 on a repository whose config states
  mode=bare-user-private. `ostree refs`, `fsck`, `ls`, `commit`, and `summary -u`
  each fail when the repository is opened, before the operation runs, with

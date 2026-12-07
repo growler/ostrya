@@ -77,7 +77,7 @@ identity: full
 oracle: checksum-agreement
 evidence: ostrya::commit (cross-mode commit identity across archive, bare-user,
  and bare-user-shared)
-spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
+spec: en/format/extensions/bare-user-shared.md#format-extensions-bare-user-shared
 note: The tool cannot read this mode, so the oracle is the cross-mode identity
  invariant rather than a direct comparison. Object bytes match the bare-user
  form; only the inode mode differs.
@@ -92,7 +92,7 @@ identity: full
 oracle: checksum-agreement
 evidence: ostrya::commit::commit_object_is_byte_identical_across_modes,
  ostrya::write::bare_user_private_shares_bare_user_identity_with_mode_0400
-spec: en/format/port/bare-user-private.md#format-port-bare-user-private
+spec: en/format/extensions/bare-user-private.md#format-extensions-bare-user-private
 note: The tool cannot open this mode, so the oracle is the cross-mode identity
  invariant. The first cited test commits the corpus in this mode and compares
  the commit checksum with the archive fixture of the tool. The second test
@@ -171,7 +171,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement
 evidence: ostrya_cli::cli::declared_ownership_is_one_commit_across_modes
-spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
+spec: en/format/extensions/bare-user-shared.md#format-extensions-bare-user-shared
 note: the tool cannot open this mode, so the oracle is the cross-mode identity
  invariant rather than a direct comparison, as it is for C0: the cited test
  commits the declared ownership into archive, bare-user, bare-user-shared, and
@@ -187,7 +187,7 @@ severity: interop
 identity: full
 oracle: checksum-agreement
 evidence: ostrya_cli::cli::declared_ownership_is_one_commit_across_modes
-spec: en/format/port/bare-user-private.md#format-port-bare-user-private
+spec: en/format/extensions/bare-user-private.md#format-extensions-bare-user-private
 note: the tool cannot open this mode, so the oracle is the cross-mode identity
  invariant, as it is for C0. The cited test commits the declared ownership into
  archive, bare-user, bare-user-shared, and bare-user-private, and holds the four
@@ -425,7 +425,7 @@ severity: interop
 identity: n-a
 oracle: exit-status refs-bytes inventory
 evidence: -
-spec: en/format/port/bare-user-shared.md#format-port-bare-user-shared
+spec: en/format/extensions/bare-user-shared.md#format-extensions-bare-user-shared
 note: the tool does not open this mode, so the port's refusal has no counterpart
  to compare with. The port refuses the fifo and the socket as it does in the four
  modes above, at exit 1, with no ref and no object.
@@ -439,7 +439,7 @@ severity: interop
 identity: n-a
 oracle: exit-status refs-bytes inventory
 evidence: -
-spec: en/format/port/bare-user-private.md#format-port-bare-user-private
+spec: en/format/extensions/bare-user-private.md#format-extensions-bare-user-private
 note: the tool does not open this mode, so the port's refusal has no counterpart
  to compare with. The port refuses the fifo and the socket as it does in the
  four tool modes above, at exit 1, with no ref and no object.

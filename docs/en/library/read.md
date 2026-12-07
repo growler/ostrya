@@ -1,8 +1,8 @@
 # Read a repository {#library-read}
 
-This page is for the developer who reads an ostree repository from Rust code. It
-opens a repository, resolves and lists refs, and reads a commit. It then walks
-the tree of the commit and reads the content of a file as a stream.
+This page is for the developer who reads an ostree repository from Rust code.
+The examples open a repository, resolve and list refs, and read a commit. Then
+they walk the tree of the commit and read the content of a file as a stream.
 
 ## Conditions {#library-read-conditions}
 
@@ -25,7 +25,8 @@ the options of an open:
   [`remotes-config-dir`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-remotes-config-dir)
   names it.
 - `force` sets a value of a config key on the handle, whatever the file holds.
-  `fallback` sets a value that applies when the file does not set the key.
+- `fallback` sets a value of a config key that applies when the file does not
+  set the key.
 
 An open reads the config file once. Each clone of the handle shares the
 descriptors and the config of the open.
@@ -175,7 +176,8 @@ A `TreeEntry::File` names a file object by its checksum. `Repo::load_file` reads
 the header of the object: the owner, the mode, the extended attributes, and the
 kind. `FileObject::reader` opens the content as a stream. The stream implements
 `AsyncRead` of `futures-io`, and it reads the content in chunks of a bounded
-size. So the size of the file does not change the memory that the read uses.
+size. As a result, the size of the file does not change the memory that the read
+uses.
 
 ```rust no_run
 use std::path::Path;

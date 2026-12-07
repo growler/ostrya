@@ -123,7 +123,7 @@ bucket with the `ostree` command over HTTP with no signature: from the
 stand-in, which answers 403 for the keys of a test, and from the S3 port of
 `weed mini`, which the harness starts with the identity `anonymous` and the
 action `Read`. They run `ostree fsck` on a dump of the bucket, which the S3
-client of the port writes to a scratch directory, because SeaweedFS keeps no
+client of Ostrya writes to a scratch directory, because SeaweedFS keeps no
 tree of files on disk. A test skips if `rclone`, `weed`, the `ostree`
 command, or the ed25519 engine of the `ostree` command is absent, and the
 four variables turn each skip into a failure:
@@ -401,13 +401,13 @@ has a low s, and the second has a high s. The script signs again until it
 gets this order, and it stops after 64 tries. The tests
 `p256_tool_commit_verifies_low_and_high_s` and
 `p384_tool_commit_verifies_low_and_high_s` assert the s class of each
-signature and that each signature verifies. Thus the test shows that the
-port accepts a high s that the tool writes. The s class of the delta and
+signature and that each signature verifies. Thus the test shows that
+Ostrya accepts a high s that the tool writes. The s class of the delta and
 summary signatures is random. `MANIFEST` records it.
 
 The `p384` fixture also shows the digest. The tool signs the SHA-256 of the
-data with a P-384 key, and the port verifies a P-384 signature over the
-SHA-256 of the data. A round trip of the port alone does not find a wrong
+data with a P-384 key, and Ostrya verifies a P-384 signature over the
+SHA-256 of the data. A round trip of Ostrya alone does not find a wrong
 digest. The key of the `p384` fixture is not the P-384 key of the unit
 tests. The `p384` tests use that key, the key of RFC 6979, appendix A.2.6,
 as a key that signed no fixture.
@@ -441,13 +441,13 @@ cargo test -p ostrya --no-default-features --features smol,sign-spki \
 ```
 
 Ed25519 and RSA PKCS#1 v1.5 are deterministic. Thus the `ed25519` and `rsa`
-tests also sign with the port and compare the bytes with the signatures of
+tests also sign with Ostrya and compare the bytes with the signatures of
 the tool:
 
-- The port signs the commit in a copy of the fixture repository, without
+- Ostrya signs the commit in a copy of the fixture repository, without
   the `.commitmeta` of the tool. The signature and the whole `.commitmeta`
   file must be the same bytes as the ones that the tool wrote.
-- The port signs the `summary` file and the signed superblock bytes. Each
+- Ostrya signs the `summary` file and the signed superblock bytes. Each
   signature must be the same bytes as the signature in `summary.sig` or in
   the superblock.
 
@@ -461,7 +461,7 @@ keys that signed no fixture. The SLH-DSA tests use the keys of the seeds
 SubjectPublicKeyInfo of each such key as a base64 constant, and make no key.
 
 The test `<type>_tool_verifies_port_signatures` of each module checks the
-other direction. The port signs a copy of `generated/archive/repo` with
+other direction. Ostrya signs a copy of `generated/archive/repo` with
 `secret.pem` of the fixture. It signs the commit, writes a signed static
 delta from scratch to the commit, and writes a signed summary. The tool then
 verifies each signature with `public.pem` of the fixture:
@@ -576,7 +576,7 @@ directory holds these files:
   the highest of the intermediate, so a test that also reads
   `intermediate-2.crl.pem` keeps the two CRLs in separate repositories.
 - `crl-no-number.pem` -- a CRL that the intermediate signs, with no entry
-  and no `cRLNumber`. The port does not use it, and refuses a file that
+  and no `cRLNumber`. Ostrya does not use it, and refuses a file that
   holds it.
 
 The ML-DSA files are a second certificate authority of two levels:
@@ -693,13 +693,13 @@ It applies to the published packages:
 ### Cross-compatibility
 
 A change that writes a repository format passes two checks: the `ostree`
-tool reads what the port writes, and the port reads what the tool writes.
+tool reads what Ostrya writes, and Ostrya reads what the tool writes.
 The commit checksum is the oracle where one exists. The golden fixtures
 cover the second check. A test that runs the tool covers the first check,
 and it needs the tool on `PATH`.
 
-A port extension that has no counterpart in the tool and does not change the
-format compares its result with the result of a port path that the tool
+An Ostrya extension that has no counterpart in the tool and does not change
+the format compares its result with the result of an Ostrya path that the tool
 checks. For example, an overlay changeset merged over a base tree gives the
 same root checksum as the ingest of the expected merged tree, which the test
 builds by hand (`crates/ostrya/tests/overlay.rs`).
@@ -723,7 +723,7 @@ test:
 - `OSTRYA_REQUIRE_OSTREE_SPKI` -- the spki engine of the `ostree` tool,
   which `ostree --version` shows as `openssl` and `sign-spki`. The spki
   cross-checks include the verify by the tool of a commit, a summary, and a
-  static delta that the port signs with the key of each fixture in
+  static delta that Ostrya signs with the key of each fixture in
   `tests/fixtures/spki/`: P-256, P-384, Ed25519, RSA, ML-DSA-44, ML-DSA-65,
   ML-DSA-87, SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f, SLH-DSA-SHAKE-128s, and
   SLH-DSA-SHAKE-128f. The ML-DSA and SLH-DSA cross-checks need a tool that

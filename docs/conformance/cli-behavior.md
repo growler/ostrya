@@ -127,13 +127,13 @@ copies. For a regular file, by repository mode and checkout mode:
   checkout, whatever checkout mode the command line asks for.
 - `bare-user-shared`: a mode of the port alone. The port copies under both
   checkout modes. The object inode does not carry the logical mode
-  (`../en/format/port/bare-user-shared.md`, "bare-user-shared mode"), so the
-  port never hardlinks it. The copy applies the logical mode from
+  (`../en/format/extensions/bare-user-shared.md`, "bare-user-shared mode"), so
+  the port never hardlinks it. The copy applies the logical mode from
   `user.ostreemeta`.
 - `bare-user-private`: a mode of the port alone. The port copies under both
   checkout modes. The object inode is 0400 and does not carry the logical mode
-  (`../en/format/port/bare-user-private.md`, "bare-user-private mode"), so the
-  port never hardlinks it. The copy applies the logical mode from
+  (`../en/format/extensions/bare-user-private.md`, "bare-user-private mode"), so
+  the port never hardlinks it. The copy applies the logical mode from
   `user.ostreemeta`.
 - `bare-split-xattrs`. Not observed: the result of the tool. The port copies
   under both checkout modes.
@@ -379,9 +379,9 @@ object inode: 0644 in `bare-user-shared` and 0400 in `bare-user-private`. Under
 so the comparison reaches only a zero-length file. A checkout writes that file
 with its logical mode, so the file is identical only if its logical permission
 bits equal the bits of the object inode.
-`../en/format/port/bare-user-shared.md`, "bare-user-shared mode", and
-`../en/format/port/bare-user-private.md`, "bare-user-private mode", state the
-rule.
+`../en/format/extensions/bare-user-shared.md`, "bare-user-shared mode", and
+`../en/format/extensions/bare-user-private.md`, "bare-user-private mode", state
+the rule.
 
 ### Type conflicts
 
@@ -4673,10 +4673,9 @@ this: as a string it is `'a"b'`, and as a bytestring it is `b'a\"b'`.
 
 The format stores its numeric fields in the variant as big-endian values, and
 the framing stays little-endian (`../en/format/gvariant.md`, "GVariant
-serialization rule (applies to every metadata object)"). On a little-endian
-host, a value parsed from those bytes holds each numeric field byte-reversed.
-One byte swap of the whole value tree gives the numbers that the fields state.
-The default report makes this swap.
+serialization rule"). On a little-endian host, a value parsed from those bytes
+holds each numeric field byte-reversed. One byte swap of the whole value tree
+gives the numbers that the fields state. The default report makes this swap.
 
 So the commit whose stored timestamp field is `1700000000` big-endian reports
 `uint64 1700000000`. `-B` reports the stored form, `uint64 67927162644070400`.
@@ -6624,9 +6623,9 @@ The regeneration then removes `summary.sig`. The port then writes all signatures
 in one write of `summary.sig`. The order of the signatures is the order that
 `../en/format/summary.md`, "Summary signature -- `a{sv}`", states. The port
 writes one summary for each auth item of the client groups, with the same
-signatures, as `../en/format/port/auth-summaries.md`, "Summaries of auth items",
-states. With the port extension `-c`, the port writes the summaries of the auth
-items alone, and leaves `summary` and `summary.sig` as they are
+signatures, as `../en/format/extensions/auth-summaries.md`, "Summaries of auth
+items", states. With the port extension `-c`, the port writes the summaries of
+the auth items alone, and leaves `summary` and `summary.sig` as they are
 (`cli-surface.md`, "P2", `summary`).
 
 #### The reading options
@@ -7554,12 +7553,13 @@ that it cannot parse (`cli-surface.md`, "P2", `sign`).
 
 An spki signature of the port can carry X.509 chains and CRLs in the
 detached-metadata keys `ostrya.x509.chains` and `ostrya.x509.crls`
-(`../en/format/port/x509-chains.md`, "X.509 chains"). The `ostree` 2026.1 build
-with OpenSSL on the NixOS development host treats them as follows. Observed on
-2026-12-01. The port signs the commit of a copy of the `archive` fixture with
-the P-256 leaf key of `tests/fixtures/x509/`, with the chain of that leaf and
-the CRL of the intermediate. It also writes a static delta from scratch to the
-commit and a summary, each signed with the same key, chain, and CRL.
+(`../en/format/extensions/x509-chains.md`, "X.509 chains"). The `ostree` 2026.1
+build with OpenSSL on the NixOS development host treats them as follows.
+Observed on 2026-12-01. The port signs the commit of a copy of the `archive`
+fixture with the P-256 leaf key of `tests/fixtures/x509/`, with the chain of
+that leaf and the CRL of the intermediate. It also writes a static delta from
+scratch to the commit and a summary, each signed with the same key, chain, and
+CRL.
 
 - `sign -s spki --keys-file=<path>` with the P-384 leaf key exits 0. It appends
   its signature to the `ostree.sign.spki` array, and keeps `ostrya.x509.chains`

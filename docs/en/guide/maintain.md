@@ -1,13 +1,13 @@
 # Maintain a repository {#guide-maintain}
 
-This page is for the operator of a repository. It checks the objects with
-`fsck`, generates static deltas, writes the summary, and removes old commits
-with `prune`. It also makes a repository that a group of users shares.
+This page is for the operator of a repository. On this page, you check the
+objects with `fsck`, generate static deltas, write the summary, and remove old
+commits with `prune`. You also make a repository that a group of users shares.
 
 ## Conditions {#guide-maintain-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - For the shared repository, a group of the users who share it, with your user
   as a member. The example uses the group `ostree`.
 
@@ -65,7 +65,7 @@ object and mark a commit as partial.
 ## Generate static deltas {#guide-maintain-deltas}
 
 A static delta holds the objects that change between two commits. A pull can
-fetch one delta in place of each object alone. See [Static
+fetch one delta in place of the separate objects. See [Static
 deltas](../repository/model.md#repository-model-static-deltas).
 
 1. Generate the delta from the parent of `exampleos/stable` to its commit:
@@ -156,14 +156,14 @@ summary](../repository/model.md#repository-model-summary).
    ostree.summary.indexed-deltas: true
    ```
 
-The summary does not change when a ref changes. Run `ostrya summary -u` again,
-or set the key
+The summary does not change when a ref changes. To update it, run `ostrya
+summary -u` again, or set the key
 [`auto-update-summary`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-auto-update-summary)
 to true. To sign the summary, see [Sign the
 summary](signing.md#guide-signing-summary).
 
-`ostrya summary -u` signs the summary only with the keys of its command line,
-and it replaces the old `summary.sig`. The key
+`ostrya summary -u` signs the summary only with the keys of its command line. It
+replaces the old `summary.sig`. The key
 [`sign-summary`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-sign-summary)
 has no effect on it. If the summary of the repository has signatures, give the
 keys to each run of `ostrya summary -u`. Without the keys, the new summary has
@@ -171,16 +171,22 @@ no signature.
 
 ## Remove objects with a prune {#guide-maintain-prune}
 
-`ostrya prune` deletes each object that no ref and no kept commit reaches. The
-option [`--refs-only`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-refs-only)
-keeps only the commits that the refs reach. The option
-[`--depth`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-depth) sets the number
-of parents of each ref that the prune keeps. The key
-[`gc-weak-references`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-gc-weak-references)
-marks refs as weak. A prune deletes a weak ref when no other ref keeps its
-commit. The prune applies the key only when its walk starts from the refs alone,
-for example with `--refs-only`. The value is a list of ref patterns. See [Ref
-patterns](refs.md#guide-refs-patterns).
+`ostrya prune` deletes each object that no ref and no kept commit reaches. These
+options and this key change the result of a prune:
+
+- The option
+  [`--refs-only`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-refs-only) keeps
+  only the commits that the refs reach.
+- The option [`--depth`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-depth) sets
+  the number of parents of each ref that the prune keeps.
+- The key
+  [`gc-weak-references`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-gc-weak-references)
+  marks refs as weak. Its value is a list of ref patterns. See [Ref
+  patterns](refs.md#guide-refs-patterns).
+
+A prune deletes a weak ref when no other ref keeps its commit. The prune applies
+the key `gc-weak-references` only when its walk starts from the refs alone, for
+example with `--refs-only`.
 
 1. Mark the ref `exampleos/testing` as weak:
 
@@ -252,9 +258,9 @@ A prune also deletes each static delta whose target commit it deleted. See
 ## Share a repository in a group {#guide-maintain-shared}
 
 The mode `bare-user-shared` is for a development host where a group of users
-writes to one repository. Ostrya sets the mode of each directory and lock file,
-so each member of the group can write. The umask has no effect on these modes.
-The `ostree` command cannot open a repository in this mode.
+writes to one repository. Ostrya sets the file mode of each directory and lock
+file, so each member of the group can write. The umask has no effect on these
+modes. The `ostree` command cannot open a repository in this mode.
 
 1. Make the repository directory, give it to the group, and set the setgid bit:
 
@@ -273,9 +279,9 @@ The `ostree` command cannot open a repository in this mode.
    17077469c540b9bc114fe770ffc45493dae36bd9f8189d9d843a07917cfb482b
    ```
 
-3. Show the modes of the repository root and of the directories `objects`,
-   `refs/heads`, and `tmp`. Each one has the mode 02770 and the group of the
-   repository:
+3. Show the file modes of the repository root and of the directories `objects`,
+   `refs/heads`, and `tmp`. Each one has the file mode 02770 and the group of
+   the repository:
 
    ```sh
    ls -ld shared shared/objects shared/refs/heads shared/tmp
@@ -288,7 +294,7 @@ The `ostree` command cannot open a repository in this mode.
    drwxrws--- 1 growler ostree  10 Dec  6 23:55 shared/tmp
    ```
 
-4. Show the modes of the lock files. Each member of the group can take the
+4. Show the file modes of the lock files. Each member of the group can take the
    locks:
 
    ```sh
@@ -301,26 +307,26 @@ The `ostree` command cannot open a repository in this mode.
    ```
 
 See [Permissions](../man/ostrya-repo.5.md#ostrya-repo-5-permissions) for the
-mode of each file and directory, and [bare-user-shared
-mode](../format/port/bare-user-shared.md).
+file mode of each file and directory. Also see [bare-user-shared
+mode](../format/extensions/bare-user-shared.md).
 
 ## Result {#guide-maintain-result}
 
 The repository `repo` holds one commit at `exampleos/stable` and no static
-delta, and the check finds no error. The repository `shared` has the modes that
-let each member of the group write to it.
+delta, and the check finds no error. The repository `shared` has the file modes
+that let each member of the group write to it.
 
 ## Reference {#guide-maintain-reference}
 
 - [ostrya-fsck(1)](../man/ostrya-fsck.1.md) and
-  [ostrya-prune(1)](../man/ostrya-prune.1.md): the check and the prune of a
-  repository.
+  [ostrya-prune(1)](../man/ostrya-prune.1.md): the commands that check and prune
+  a repository.
 - [ostrya-summary(1)](../man/ostrya-summary.1.md): the summary and its
   signatures.
-- [ostrya-static-delta(1)](../man/ostrya-static-delta.1.md): the generate, the
-  list, the show, and the delete of a static delta.
+- [ostrya-static-delta(1)](../man/ostrya-static-delta.1.md): the command that
+  generates, lists, shows, and deletes a static delta.
 - [Permissions](../man/ostrya-repo.5.md#ostrya-repo-5-permissions) and [Static
   deltas](../man/ostrya-repo.5.md#ostrya-repo-5-static-deltas) in
-  `ostrya-repo(5)`: the modes and the files of a repository.
+  `ostrya-repo(5)`: the file modes and the files of a repository.
 - [Extension keys](../man/ostrya-config.1.md#ostrya-config-1-extension-keys):
   the key `gc-weak-references`.

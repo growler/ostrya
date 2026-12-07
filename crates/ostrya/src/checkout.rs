@@ -378,7 +378,7 @@ impl Repo {
     ///
     /// The `ostree` command does not write `bare-user-shared`,
     /// `bare-user-private`, and `bare-split-xattrs`, and the tables do not
-    /// include these modes. For them, the port applies its own rules.
+    /// include these modes. For them, Ostrya applies its own rules.
     /// `bare-user-shared` and `bare-user-private` store a symlink as
     /// `bare-user` does, and the checkout creates it again.
     /// `bare-split-xattrs` stores a real symlink as `bare` does, and the
@@ -2057,7 +2057,7 @@ fn require_hardlinks_refuses_regular(policy: Policy) -> bool {
 ///
 /// The `ostree` command does not write `bare-user-shared`,
 /// `bare-user-private`, and `bare-split-xattrs`, and the observation does not
-/// include these modes. For them, the port applies its own rules.
+/// include these modes. For them, Ostrya applies its own rules.
 /// `bare-user-shared` and `bare-user-private` store a symlink as `bare-user`
 /// does, and refuse nothing, as `bare-user` does. `bare-split-xattrs` stores a
 /// real symlink as `bare` does. The checkout creates the link again and

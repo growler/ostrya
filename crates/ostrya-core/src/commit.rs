@@ -52,7 +52,7 @@ pub struct Commit {
     pub parent: Option<Checksum>,
     /// The related objects.
     ///
-    /// The `ostree` command writes an empty array. The port uses the field
+    /// The `ostree` command writes an empty array. Ostrya uses the field
     /// for the attachments of a commit: each entry is a name and the 32-byte
     /// checksum of a commit. A parse keeps the entries as read, so the commit
     /// serializes to the same bytes.

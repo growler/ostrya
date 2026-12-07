@@ -1,16 +1,16 @@
 # Refs and collections {#guide-refs}
 
-This page is for the operator who names commits with refs. It lists, creates,
-and deletes refs, makes an alias, and writes collection refs. It also gives the
-syntax of a ref and of a ref pattern. See
+This page is for the operator who names commits with refs. It shows how to list,
+create, and delete refs, make an alias, and write collection refs. It also gives
+the syntax of a ref and of a ref pattern. See
 [Refs](../repository/model.md#repository-model-refs) for the concepts.
 
 ## Conditions {#guide-refs-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 
-The checksums in your output are different from the output on this page.
+The checksums in your output are different from the checksums on this page.
 
 ## Make a repository with a collection id {#guide-refs-repository}
 
@@ -104,8 +104,8 @@ The checksums in your output are different from the output on this page.
    exampleos/stable
    ```
 
-A delete removes the ref alone. The commit stays in the repository until a prune
-removes it. See [Maintain a repository](maintain.md).
+The option `--delete` removes only the ref. The commit stays in the repository
+until `ostrya prune` removes it. See [Maintain a repository](maintain.md).
 
 ## Write collection refs {#guide-refs-collections}
 
@@ -201,14 +201,16 @@ A command reads a ref in one of three forms:
   collection id of the repository, the form names the local ref `NAME`.
 
 A revision is a ref or a commit checksum. Each `^` after a revision names the
-parent of its commit. The name of a ref is a series of parts with `/` between
-them. See [Ref name validation](../format/object-store-layout.md "Ref name
+parent of its commit.
+
+The name of a ref is a series of parts with `/` between them. See [Ref name
+validation](../format/object-store-layout.md "Ref name
 validation") for the valid names.
 
 ## Ref patterns {#guide-refs-patterns}
 
-The keys of `config` in the list below select refs with ref patterns. The `/`
-characters of a pattern split it into parts:
+Some keys of `config` select refs with ref patterns. The list after the examples
+gives these keys. The `/` characters of a pattern split it into parts:
 
 - A literal part matches a part of a name that is equal to it.
 - `*` matches exactly one part of a name.
@@ -235,16 +237,16 @@ These keys take ref patterns:
   patterns](../man/ostrya-config.1.md#ostrya-config-1-access-modes-and-patterns).
 
 In `gc-weak-references`, `push-branches`, and `pull-branches`, a pattern that
-starts with `!` is an exclusion. Such a key selects a ref when a pattern without
-`!` matches it and no exclusion matches it. The rules for a list with no pattern
-without `!` are different:
+starts with `!` is an exclusion. These keys select a ref when a pattern without
+`!` matches it and no exclusion matches it. Other rules apply to a list in which
+each pattern starts with `!`:
 
 - `push-branches` and `pull-branches` then select each ref that no exclusion
   matches. Thus an empty value selects each ref.
 - `gc-weak-references` refuses such a list and an empty value. The list must
   hold a pattern without `!`.
 
-See [Ref patterns](../format/port/ref-patterns.md) for the full grammar.
+See [Ref patterns](../format/extensions/ref-patterns.md) for the full grammar.
 
 ## Result {#guide-refs-result}
 
@@ -254,13 +256,13 @@ ref `exampleos/stable`, its alias `exampleos/latest`, and the collection ref
 
 ## Reference {#guide-refs-reference}
 
-- [ostrya-refs(1)](../man/ostrya-refs.1.md): the listing, the create, the
-  delete, the aliases, and the collection refs.
-- [ostrya-rev-parse(1)](../man/ostrya-rev-parse.1.md): the resolve of a
-  revision.
+- [ostrya-refs(1)](../man/ostrya-refs.1.md): the command that lists, creates,
+  and deletes refs, aliases, and collection refs.
+- [ostrya-rev-parse(1)](../man/ostrya-rev-parse.1.md): the command that prints
+  the commit checksum of a revision.
 - [`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-collection-id):
   the collection id of a repository.
-- [Ref patterns](../format/port/ref-patterns.md): the grammar of a pattern and
-  of a ref selector.
+- [Ref patterns](../format/extensions/ref-patterns.md): the grammar of a pattern
+  and of a ref selector.
 - [Ref files](../format/object-store-layout.md "Ref files"): the format of a ref
   file and of an alias.

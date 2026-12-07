@@ -1,14 +1,17 @@
 # Transfer with no network {#transfer-offline}
 
 This page is for the operator of a host that has no network connection to the
-server. It moves commits in three ways: as a one-way stream in a file or a pipe,
-as a repository on removable media, and as a static delta in a directory.
+server. The procedures on this page move commits in three ways:
+
+- as a one-way stream in a file or a pipe
+- as a repository on removable media
+- as a static delta in a directory
 
 ## Conditions {#transfer-offline-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
 - The commands `openssl` and `base64` are installed.
-- An empty working directory. Run each command in it.
+- You have an empty working directory. Run each command in this directory.
 - The file system of the working directory accepts user extended attributes,
   because the receiving repositories have the mode `bare-user`.
 
@@ -68,10 +71,11 @@ through a file, a pipe, or a channel such as a virtio-serial port.
    exampleos/stable
    ```
 
-The stream carries each commit, its tree, its detached metadata, and its
-attachments, and no parent commit. The receive takes a fast-forward update of a
-plain ref. It writes all the refs of the stream in one transaction, or changes
-nothing. These options of the receive change its rules:
+The stream carries each commit with its tree, its detached metadata, and its
+attachments. The stream does not carry a parent commit. `ostrya receive` accepts
+a fast-forward update of a plain ref. It writes all the refs of the stream in
+one transaction, or it changes nothing. These options of `ostrya receive` change
+its rules:
 
 - [`--trust`](../man/ostrya-receive.1.md#ostrya-receive-1-opt-trust) verifies
   each new commit with the keys of a trust group.
@@ -80,25 +84,29 @@ nothing. These options of the receive change its rules:
   [`--allow-collection`](../man/ostrya-receive.1.md#ostrya-receive-1-opt-allow-collection)
   accept remote refs and the refs of other collections.
 - [`--stop-at-commit`](../man/ostrya-receive.1.md#ostrya-receive-1-opt-stop-at-commit)
-  commits at the end of the stream, on a channel that gives no end of input.
+  commits at the `Commit` frame, which ends the stream. The receive does not
+  wait for the end of input. Use it on a channel that gives no end of input.
 
 ## Copy commits to removable media {#transfer-offline-media}
 
 `ostrya media export` writes a repository in the directory `.ostree/repo` of a
 volume. `ostrya media import` pulls the collection refs from that repository.
-The tip commit of each ref must be bound to the collection of the ref. The
-import checks the commits of a collection with the keys
-[`gpg-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-gpg-verify),
-[`sign-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-sign-verify),
-and their trusted keys, of the remote of the collection. If these keys check no
-commit signature, the import checks the GPG signature of each commit with the
-keyring of the remote.
+The tip commit of each ref must be bound to the collection of the ref.
+
+The import checks the commits of a collection with the remote of that
+collection. It uses the config keys
+[`gpg-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-gpg-verify)
+and
+[`sign-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-sign-verify)
+of the remote, and their trusted keys. If `gpg-verify` is false and
+`sign-verify` is false, the import still checks the GPG signature of each
+commit. It uses the trusted keys of `gpg-verify` for this check.
 
 In this procedure, the directory `usb` is the volume. On a host, give the mount
-point of the volume.
+point of the volume in place of `usb`.
 
-1. Make an Ed25519 key with `openssl`, and write it in the form of the `ed25519`
-   engine:
+1. Make an Ed25519 key with `openssl`. Write the key in the form of the
+   `ed25519` engine:
 
    ```sh
    openssl genpkey -algorithm ed25519 -out ed25519.pem
@@ -151,8 +159,10 @@ point of the volume.
 Without [`--mount`](../man/ostrya-media.1.md#ostrya-media-1-import-opt-mount),
 the import reads the mount table of the process, and probes each mount for a
 media repository. It skips a mount whose directory each user can write, such as
-`/tmp`. The `ostree` command also reads the media that `ostrya media export`
-writes. See [Removable media](../format/port/removable-media.md).
+`/tmp`.
+
+The `ostree` command also reads the media that `ostrya media export` writes. See
+[Removable media](../format/extensions/removable-media.md).
 
 ## Apply a static delta offline {#transfer-offline-delta}
 
@@ -186,8 +196,8 @@ repository that holds the first commit.
    ostrya static-delta --repo=guest apply-offline update
    ```
 
-3. Move the ref to the new commit, the `To:` commit of the delta, and show the
-   log:
+3. Move the ref to the new commit, which is the `To:` commit of the delta. Then
+   show the log:
 
    ```sh
    ostrya refs --repo=guest --force --create=exampleos/stable $(ostrya rev-parse --repo=repo exampleos/stable)
@@ -210,10 +220,10 @@ repository that holds the first commit.
 
    ```
 
-With a key,
+If you give
 [`apply-offline`](../man/ostrya-static-delta.1.md#ostrya-static-delta-1-apply-offline)
-verifies the signature of a signed delta before it writes an object. See [Sign a
-static delta](../guide/signing.md#guide-signing-delta).
+a key, it verifies the signature of a signed delta before it writes an object.
+See [Sign a static delta](../guide/signing.md#guide-signing-delta).
 
 ## Result {#transfer-offline-result}
 
@@ -230,6 +240,6 @@ repository `host` holds the collection ref from the media.
   removable media.
 - [ostrya-static-delta(1)](../man/ostrya-static-delta.1.md): `generate` and
   `apply-offline`.
-- [The one-way stream](../format/port/one-way-stream.md) and [Removable
-  media](../format/port/removable-media.md): the format of the stream and of the
-  media.
+- [The one-way stream](../format/extensions/one-way-stream.md) and [Removable
+  media](../format/extensions/removable-media.md): the format of the stream and
+  of the media.

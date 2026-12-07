@@ -1,9 +1,9 @@
 # Attachments and supplements {#transfer-related}
 
-This page is for the operator who keeps commits that belong together, for
-example a build and its manual, or a build and its composefs image. It explains
-the two kinds of related commits and how each transfer, the prune, and the fsck
-treat them. One short procedure attaches a commit and pulls it.
+This page is for an operator who keeps commits that belong together. Examples
+are a build and its manual, and a build and its composefs image. The page
+explains the two kinds of related commits and how each transfer, the prune, and
+the fsck treat them. A short procedure attaches a commit and pulls it.
 
 ## Related commits {#transfer-related-concept}
 
@@ -12,28 +12,28 @@ form `<class>/<name>` by convention, for example `docs/manual` or `boot/uki`.
 
 An attachment is a related commit in field 2 of the commit object. The checksum
 of the commit and each signature of the commit cover the attachments. Thus an
-attachment cannot change after the commit, and a signature of the commit also
-covers each attachment. `ostrya commit`
+attachment cannot change after the commit. The option
 [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
-writes an attachment.
-
-A supplement is a related commit in the key `ostrya.related` of the detached
-metadata. The checksum of the commit does not cover it, so a command can add a
-supplement after the commit. `ostrya composefs-image`
-[`--add`](../man/ostrya-composefs-image.1.md#ostrya-composefs-image-1-opt-add)
-writes the composefs image of a commit as its supplement `composefs`. See [Add
-an image commit to a commit](../guide/composefs.md#guide-composefs-supplement).
+of `ostrya commit` writes an attachment.
 
 An attachment can have attachments of its own. The full set of attachments of a
 commit holds its attachments and the attachments of each attachment, at each
 depth.
+
+A supplement is a related commit in the key `ostrya.related` of the detached
+metadata. The checksum of the commit does not cover it, so a command can add a
+supplement after the commit. The option
+[`--add`](../man/ostrya-composefs-image.1.md#ostrya-composefs-image-1-opt-add)
+of `ostrya composefs-image` writes the composefs image of a commit as its
+supplement `composefs`. See [Add an image commit to a
+commit](../guide/composefs.md#guide-composefs-supplement).
 
 ## Attach a commit and pull it {#transfer-related-procedure}
 
 The checksums, the dates, and the owners in your output are different from the
 output of this procedure.
 
-1. Make a repository, and commit the directory `docs` with no ref. The shell
+1. Make a repository. Then commit the directory `docs` with no ref. The shell
    variable `manual` keeps the checksum of the commit:
 
    ```sh
@@ -74,8 +74,8 @@ output of this procedure.
    6 metadata, 2 content objects imported; 15 bytes content written
    ```
 
-5. Prune the second repository from its refs, with no parent commit. The prune
-   keeps the attachment, which no ref names:
+5. Prune the second repository. The prune keeps only the objects that the refs
+   reach, and no parent commit. It keeps the attachment, which no ref names:
 
    ```sh
    ostrya prune --repo=host --refs-only --depth=0
@@ -86,7 +86,7 @@ output of this procedure.
    No unreachable objects
    ```
 
-6. List the tree of the attachment, and check the repository:
+6. List the tree of the attachment. Then check the repository:
 
    ```sh
    ostrya ls --repo=host $manual /
@@ -106,12 +106,13 @@ output of this procedure.
 ## How each operation treats them {#transfer-related-operations}
 
 - A pull from a remote and a pull from a local repository fetch the full set of
-  attachments of each pulled commit, each with no parent and no ref. A pull with
+  attachments of each pulled commit. The pull fetches each attachment with no
+  parent and no ref. A pull with
   [`--commit-metadata-only`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-commit-metadata-only)
-  fetches no attachment, and a pull from a remote with
-  [`--subpath`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-subpath) fetches none.
-  A pull checks no signature of an attachment, unless the attachment is also a
-  commit that the pull checks.
+  fetches no attachment. A pull from a remote with
+  [`--subpath`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-subpath) also fetches
+  no attachment. A pull checks no signature of an attachment, unless the
+  attachment is also a commit that the pull checks.
 - A push and the one-way stream send the full set of attachments of each commit.
   A receive gives an attachment no signature check of its own, because the
   signature of the commit covers it. A push with
@@ -120,9 +121,9 @@ output of this procedure.
 - `ostrya media export` copies the full set of attachments of each ref.
 - No transfer copies a supplement. A pull copies the detached metadata of a
   commit, with the key `ostrya.related`. It copies no commit that the key names.
-  With
+  If
   [`keep-detached-related`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-keep-detached-related)
-  set to false in the receiving repository, a pull and a receive remove the key.
+  is false in the receiving repository, a pull and a receive remove the key.
 - `ostrya prune` keeps the attachments and the supplements of each commit that
   it keeps, under the bound of
   [`--depth`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-depth) or
@@ -144,5 +145,5 @@ output of this procedure.
   in a check.
 - [Extension keys](../man/ostrya-config.1.md#ostrya-config-1-extension-keys):
   the key `keep-detached-related`.
-- [Related commits](../format/port/related-commits.md): the two fields, and the
-  rules of each operation.
+- [Related commits](../format/extensions/related-commits.md): the two fields,
+  and the rules of each operation.

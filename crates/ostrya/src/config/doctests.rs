@@ -28,7 +28,7 @@ struct GroupExamples;
 /// }
 /// ```
 ///
-/// The port reserves `ex-ostrya` and each name that starts with `ex-ostrya`
+/// Ostrya reserves `ex-ostrya` and each name that starts with `ex-ostrya`
 /// and a space:
 ///
 /// ```compile_fail,E0080

@@ -237,7 +237,7 @@ pub struct PruneOptions {
     /// A value selects the ref that the run reads as an equal [`Ref`].
     /// [`weak_ref_filter`](PruneOptions::weak_ref_filter) states which refs
     /// the run reads as a [`Ref`]. A ref that the ref listing does not give,
-    /// for example through a symlink that the port does not write, selects no
+    /// for example through a symlink that Ostrya does not write, selects no
     /// branch. If no value selects a branch, the run keeps every branch in
     /// full. No value
     /// selects a ref under `refs/mirrors/ID/` of the `[core] collection-id`
@@ -1042,7 +1042,7 @@ impl Repo {
         // The run reads each listed ref as a canonical `Ref`, so a value of a
         // branch list selects a ref by an equal value only in its canonical
         // form. A ref that the listing does not give, for example through a
-        // symlink that the port does not write, selects nothing.
+        // symlink that Ostrya does not write, selects nothing.
         let own = self.config().collection_id();
         let opts = &opts.with_canonical_branches(own);
         // Classify the ref space in one pass, so the strong roots and the weak

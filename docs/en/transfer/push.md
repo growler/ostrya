@@ -1,28 +1,28 @@
 # Push {#transfer-push}
 
 This page is for the operator of a build host that sends commits to a server
-repository. It pushes over ssh and over HTTP, copies and deletes refs with
-refspecs, and lets the server make a commit. It also shows what the client gets
-when the server refuses a push.
+repository. The steps push over ssh and over HTTP, copy and delete refs with
+refspecs, and let the server make a commit. The page also shows what the client
+gets when the server refuses a push.
 
 ## Conditions {#transfer-push-conditions}
 
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command in this directory.
 - No other program listens on the TCP port 8000 of the address `127.0.0.1`.
 - For the push over ssh: the ssh client logs in to `localhost` with a key and
-  with no prompt, and the host key of `localhost` is known. The command `ostrya`
-  is in the `PATH` of the ssh session.
+  with no prompt. The host key of `localhost` is known. The command `ostrya` is
+  in the `PATH` of the ssh session.
 
 The checksums, the dates, and the paths in your output are different from the
 output on this page.
 
 ## Make the repositories {#transfer-push-repositories}
 
-1. Make the repository of the build host, and commit a directory. The option
-   [`--bind-ref`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-bind-ref) also
-   binds the commit to `exampleos/testing`, so that a refspec can send it to
-   that ref:
+1. Make the repository of the build host. Then commit a directory to it. The
+   option [`--bind-ref`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-bind-ref)
+   also binds the commit to `exampleos/testing`, so that a refspec can send it
+   to that ref:
 
    ```sh
    ostrya init --repo=repo --mode=archive
@@ -71,7 +71,7 @@ is the user name of the ssh login.
 Each output line gives the ref of the server, its old state, and its new state.
 The remote key
 [`receive-command`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-receive-command)
-gives the command that the server runs, and the key
+gives the command that the server runs. The remote key
 [`ssh-command`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-ssh-command)
 gives the ssh command.
 
@@ -118,11 +118,12 @@ names a ref of the collection `ID` on the server. See
 ## A refused push {#transfer-push-refused}
 
 The server checks each ref of a push against the client group. If it refuses one
-ref, it changes no ref. Over ssh, the client gets two equal lines: the first
+ref, it changes no ref. Over ssh, the client gets two equal lines. The first
 line comes from `ostrya receive` on the server, and the second line comes from
 `ostrya push`.
 
-1. Delete `exampleos/stable`. The client group has no `d` on this ref:
+1. Try to delete `exampleos/stable`. The client group has no mode `d` on this
+   ref:
 
    ```sh
    ostrya push --repo=repo ssh://localhost$PWD/server :exampleos/stable
@@ -133,8 +134,8 @@ line comes from `ostrya receive` on the server, and the second line comes from
    error: delete-denied: the policy does not allow a delete of ref 'exampleos/stable'
    ```
 
-2. Commit a new build with no parent, and send it to `exampleos/stable`. The new
-   commit does not descend from the commit of the server:
+2. Commit a new build with no parent. Then try to send it to `exampleos/stable`.
+   The new commit does not descend from the commit of the server:
 
    ```sh
    ostrya commit --repo=repo --branch=exampleos/rebuild --bind-ref=exampleos/stable --subject='Rebuild 1' rootfs
@@ -149,8 +150,8 @@ line comes from `ostrya receive` on the server, and the second line comes from
 
 [`--force`](../man/ostrya-push.1.md#ostrya-push-1-opt-force) asks for an update
 that is not a fast-forward. The server accepts it only if the client group has
-`w` and `d` on the ref. [Error codes](../format/port/error-codes.md) lists each
-code of a refusal.
+the modes `w` and `d` on the ref. [Error
+codes](../format/extensions/error-codes.md) lists each code of a refusal.
 
 ## Push over HTTP with a token {#transfer-push-http}
 
@@ -158,8 +159,8 @@ code of a refusal.
 token, and the server finds the client group with the SHA-256 digest of the
 token.
 
-1. Make a random token, and write the client group `ci` with its digest. The
-   group writes each ref below `exampleos/`, and makes commits on
+1. Make a random token. Then write the client group `ci` with the digest of the
+   token. The group writes each ref below `exampleos/` and makes commits on
    `exampleos/server`:
 
    ```sh
@@ -201,24 +202,26 @@ token.
    exampleos/stable 514292158aad8d1ffdbdf74bd09c606938ebde6554bdf73a5d52e9b997a3684e a32745a3d0357b343758c4849a67cd1e9dfd0e4efd0069c81ae30bbd30470a81
    ```
 
-The push reads the first line of the file of the remote key
-[`push-token-file`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-push-token-file),
-and sends it as a bearer token. With the key
+The push reads the first line of the file that the remote key
+[`push-token-file`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-push-token-file)
+names, and sends this line as a bearer token. If the remote has the key
 [`push-user`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-push-user),
-it sends the token as the password of a Basic credential. A push to an
+the push sends the token as the password of a Basic credential. A push to an
 `https://` address needs no
 [`--allow-cleartext-credentials`](../man/ostrya-push.1.md#ostrya-push-1-opt-allow-cleartext-credentials).
-See [Credential files](../format/port/credential-files.md) for the token file.
+See [Credential files](../format/extensions/credential-files.md) for the token
+file.
 
 ## Let the server make the commit {#transfer-push-onto}
 
 With [`--onto`](../man/ostrya-push.1.md#ostrya-push-1-opt-onto), the push sends
-the tree of a local commit, and the server makes a new commit over it on a
+the tree of a local commit. The server makes a new commit of this tree on a
 branch. The server selects the parent and writes the bindings. If the client
 group has the key
 [`sign`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-sign),
-the server signs the commit with the key groups of that key, and else it does
-not sign the commit. The client group needs the mode `c` on the branch.
+the server signs the commit with the key groups that this key names. If the
+client group has no key `sign`, the server does not sign the commit. The client
+group needs the mode `c` on the branch.
 
 1. Send the tree of `exampleos/stable` to the branch `exampleos/server`. The
    command prints the checksum of the new commit:
@@ -271,13 +274,13 @@ not sign the commit. The client group needs the mode `c` on the branch.
    kill %1
    ```
 
-See [The commit of `push-tree`](../format/port/push-tree-commit.md) for the
-metadata of a server commit.
+See [The commit of `push-tree`](../format/extensions/push-tree-commit.md) for
+the metadata of a server commit.
 
 ## Result {#transfer-push-result}
 
 The server repository holds `exampleos/stable` at the second build, and the two
-server commits on `exampleos/server`. It refused the delete of
+server commits on `exampleos/server`. The server refused the delete of
 `exampleos/stable` and the update that was not a fast-forward.
 
 ## Reference {#transfer-push-reference}
@@ -292,7 +295,7 @@ server commits on `exampleos/server`. It refused the delete of
   [Access modes and
   patterns](../man/ostrya-config.1.md#ostrya-config-1-access-modes-and-patterns):
   the rights of a client group.
-- [The push session](../format/port/push-session.md), [The commit of
-  `push-tree`](../format/port/push-tree-commit.md), and [Credential
-  files](../format/port/credential-files.md): the protocol of a push and the
-  token file.
+- [The push session](../format/extensions/push-session.md), [The commit of
+  `push-tree`](../format/extensions/push-tree-commit.md), and [Credential
+  files](../format/extensions/credential-files.md): the protocol of a push and
+  the token file.

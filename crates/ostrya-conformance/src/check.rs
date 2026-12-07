@@ -1232,7 +1232,7 @@ mod tests {
     ///
     /// The layout is that of the design documents and the record files. The
     /// parent holds `en/format/index.md`, `en/format/object-store-layout.md`,
-    /// and `en/format/port/config-keys.md`, and the child holds one `doc.md`.
+    /// and `en/format/extensions/config-keys.md`, and the child holds one `doc.md`.
     fn scratch_docs(tag: u32) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "ostrya-conformance-spec-{}-{tag}",
@@ -1242,7 +1242,8 @@ mod tests {
         let dir = root.join("conformance");
         std::fs::create_dir_all(&dir).expect("the scratch directories are created");
         let format = root.join("en/format");
-        std::fs::create_dir_all(format.join("port")).expect("the format directories are created");
+        std::fs::create_dir_all(format.join("extensions"))
+            .expect("the format directories are created");
         std::fs::write(format.join("index.md"), "# Format {#format}\n")
             .expect("the index of the format reference is written");
         std::fs::write(
@@ -1252,8 +1253,8 @@ mod tests {
         )
         .expect("the chapter file is written");
         std::fs::write(
-            format.join("port/config-keys.md"),
-            "# Configuration keys of the port {#format-port-config-keys}\n",
+            format.join("extensions/config-keys.md"),
+            "# Configuration keys of the port {#format-extensions-config-keys}\n",
         )
         .expect("the chapter file of the port extensions is written");
         std::fs::write(dir.join("doc.md"), "## P2 -- options that exist\n")
@@ -1289,9 +1290,9 @@ mod tests {
                 record(&[("spec", "en/format/object-store-layout.md#nope")]),
                 record(&[(
                     "spec",
-                    "en/format/port/config-keys.md#format-port-config-keys",
+                    "en/format/extensions/config-keys.md#format-extensions-config-keys",
                 )]),
-                record(&[("spec", "en/format/port/config-keys.md#nope")]),
+                record(&[("spec", "en/format/extensions/config-keys.md#nope")]),
                 record(&[("spec", "absent.md#anything")]),
                 record(&[("spec", "doc.md")]),
             ],
@@ -1315,8 +1316,8 @@ mod tests {
                 "t:1: `spec: en/format/object-store-layout.md#nope` names no heading of \
                  `en/format/object-store-layout.md`"
                     .to_owned(),
-                "t:1: `spec: en/format/port/config-keys.md#nope` names no heading of \
-                 `en/format/port/config-keys.md`"
+                "t:1: `spec: en/format/extensions/config-keys.md#nope` names no heading of \
+                 `en/format/extensions/config-keys.md`"
                     .to_owned(),
                 "t:1: `spec: absent.md#anything` names no document `absent.md`".to_owned(),
                 "t:1: `spec: doc.md` names no heading".to_owned(),

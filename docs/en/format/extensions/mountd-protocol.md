@@ -1,4 +1,4 @@
-# The mount daemon protocol {#format-port-mountd-protocol}
+# The mount daemon protocol {#format-extensions-mountd-protocol}
 
 `ostrya-mountd` mounts a commit as a composefs tree for a client in its own user
 namespace. The client is the `Helper` mounter of `ostrya-mount`. The tool has no
@@ -28,15 +28,17 @@ The messages:
   bytes][repo_len: u16][source_len: u16][target_len: u16][repo][source]
   [target]`. One `SCM_RIGHTS` control message goes with the bytes. It holds two
   descriptors in this order: a user namespace and a mount namespace.
-  - `op` is 1 for the image of the image commit that the commit names as the
-    attachment or the supplement `composefs` ("The composefs image commit"), and
-    2 for an image that the daemon builds.
+  - `op` selects the image:
+    - 1 is the image of the image commit that the commit names as the attachment
+      or the supplement `composefs` ([The composefs image
+      commit](composefs-image-commit.md)).
+    - 2 is an image that the daemon builds.
   - `access` is 0 for read-only and 1 for read-write.
   - `commit` is the binary checksum of the commit.
   - `repo` and `target` are absolute paths, as the client sees them. `source` is
     the source label of the mount in UTF-8. An empty `source` is the checksum of
     the commit in hex.
-  - `repo` and `target` are at most 4096 bytes each, and `source` is at most 255
+  - `repo` and `target` are at most 4096 bytes each. `source` is at most 255
     bytes, the longest string option that the kernel takes. No field holds a NUL
     byte.
 - `Mounted`, from the daemon: `[0x04]`. One `SCM_RIGHTS` control message holds a
@@ -53,14 +55,17 @@ The codes of `Error`:
 - 1, `protocol`: a message that breaks the protocol.
 - 2, `version`: the client speaks another version.
 - 3, `namespace`: the namespaces of the request fail a check.
-- 4, `access`: the caller cannot open the repository, its `objects` directory,
+- 4, `access`: the client cannot open the repository, its `objects` directory,
   or the target, or the daemon refuses one of them. Examples are a target on
   FUSE and an `objects` directory that is the root of a mount.
-- 5, `repository`: the repository refuses the mount. Examples are a repository
-  on FUSE, an `archive` repository, a commit that names no image commit for op
-  1, an image commit with a defect, an image commit or a built image whose
-  digest is not the key, an image whose size is not a positive multiple of 4096
-  bytes, and a built image larger than the limit of the daemon.
+- 5, `repository`: the repository refuses the mount. Examples:
+  - a repository on FUSE
+  - an `archive` repository
+  - a commit that names no image commit for op 1
+  - an image commit with a defect
+  - an image commit or a built image whose digest is not the key
+  - an image whose size is not a positive multiple of 4096 bytes
+  - a built image larger than the limit of the daemon
 - 6, `mount`: a system call of the mount failed.
 - 7, `internal`: the daemon failed for another reason.
 - 8, `timeout`: no message of the client in time, or a request that does not
@@ -70,18 +75,23 @@ The exchange:
 
 1. The client sends `Hello` with its version.
 2. If the daemon does not speak that version, it sends `Error` with `version`.
-   Else it sends `HelloReply` with its version.
+   If it speaks that version, it sends `HelloReply` with its version.
 3. If the version of `HelloReply` is not the version of the client, the client
    closes the connection.
 4. The client sends `Request`.
 5. The daemon sends `Mounted` or `Error`.
 
-Each side refuses a message that the kernel truncated (`MSG_TRUNC` or
-`MSG_CTRUNC`), a message longer than the longest message of its kind, a message
-with a wrong count of descriptors, a message of an unknown kind, and a field
-that breaks a rule above. The daemon answers such a message with `Error` and
-`protocol`. A first message that is not `Hello` is `protocol`. Each side
-receives descriptors with the close-on-exec flag.
+Each side refuses these messages:
+
+- a message that the kernel truncated (`MSG_TRUNC` or `MSG_CTRUNC`)
+- a message longer than the longest message of its kind
+- a message with a wrong count of descriptors
+- a message of an unknown kind
+- a message with a field that breaks a rule above
+
+The daemon answers such a message with `Error` and `protocol`. A first message
+that is not `Hello` is `protocol`. Each side receives descriptors with the
+close-on-exec flag.
 
 The checks of the daemon, in order:
 
@@ -112,25 +122,32 @@ The checks of the daemon, in order:
 6. The daemon reads the repository through an `open_tree(OPEN_TREE_CLONE)` copy
    of the mount of `repo`, which holds no mount below `repo`. The `objects`
    directory that the repository opens must have the device and the inode of the
-   directory that the client opened. Else the request is `access`. The open of
-   the repository opens `objects` and reads `config` with `openat2`,
+   directory that the client opened. If not, the request is `access`.
+
+   The open of the repository opens `objects` and reads `config` with `openat2`,
    `RESOLVE_BENEATH`, and `RESOLVE_NO_SYMLINKS`, as each open does. Each read of
    an object and the read of the image open the file with `openat2`,
-   `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, and refuse a file
-   that is not a regular file, as "Object store layout" states. So a symlink at
-   a directory component of the path, or at a file that the repository mode
-   stores as a regular file, stops the read, and the request is `repository`.
-   For op 1, the daemon reads the commit object and the `.commitmeta` of the
-   commit, and the commit object, the root dirtree, and the file object of
-   `root.cfs` of the image commit, under `objects`. It checks the partial marker
-   of the image commit under `state`. An error of `openat2`, `ENOSYS` included,
-   fails the read: the daemon has no fallback to `openat`.
+   `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`. These reads
+   refuse a file that is not a regular file, as [Object store
+   layout](../object-store-layout.md) states. As a result, a symlink at a
+   directory component of the path stops the read. A symlink at a file that the
+   repository mode stores as a regular file also stops the read. Then the
+   request is `repository`. An error of `openat2`, `ENOSYS` included, fails the
+   read: the daemon has no fallback to `openat`.
 
-7. For op 1, the daemon runs the lookup of "The composefs image commit". The
-   daemon checks no signature of the commit. The checks guard against damage and
-   against a writer of the repository other than the client. They do not guard
-   against the client, who can write both the commit and the image commit. Each
-   failure is `repository`:
+   For op 1, the daemon reads these objects under `objects`:
+
+   - the commit object and the `.commitmeta` of the commit
+   - the commit object, the root dirtree, and the file object of `root.cfs` of
+     the image commit
+
+   It also checks the partial marker of the image commit under `state`.
+
+7. For op 1, the daemon runs the lookup of [The composefs image
+   commit](composefs-image-commit.md). The daemon checks no signature of the
+   commit. The checks guard against damage and against a writer of the
+   repository other than the client. They do not guard against the client, who
+   can write both the commit and the image commit. Each failure is `repository`:
 
    - If the commit names no image commit, the text is `commit <commit> has no
      attachment or supplement composefs`. The daemon does not build an image in
@@ -147,22 +164,23 @@ The checks of the daemon, in order:
    The daemon gives the loose object of `root.cfs` to the loop device and copies
    no byte of it. With `[ex-integrity] fsverity=yes`, the lookup requires a
    sealed object. With another value, if the object is not sealed with
-   fs-verity, a process that can write it can change the image while it is
-   mounted. The limit of the size of a built image does not apply to op 1.
+   fs-verity, a process that can write the object can change the image while the
+   image is mounted. The limit of the size of a built image does not apply to
+   op 1.
 
 8. For op 2, the daemon builds the image of the commit. A built image larger
-   than the limit of the daemon is `repository`. The daemon computes the size
-   before it writes the image. The default limit is 104857600 bytes.
+   than the limit of the daemon is `repository`. The default limit is 104857600
+   bytes. The daemon computes the size before it writes the image.
 
    - With `[ex-integrity] fsverity=yes`, the image takes the fs-verity digest of
-     each backing object from the kernel, and an object with no seal is
+     each backing object from the kernel. An object with no seal is
      `repository`. If the commit carries the key, the daemon computes the
-     fs-verity digest of the image as it writes the image, and compares the
+     fs-verity digest of the image as it writes the image. Then it compares the
      digest with the key. If the two are different, the failure is `repository`
      with the text `composefs image of commit <commit>: the built image does not
      match the key of the commit`. The text holds neither digest. A key that is
      not a variant of type `ay` with 32 bytes fails the request before the
-     build, and the text is the text of the library.
+     build. The text is then the text of the library.
    - With another value, the daemon does not compare the built image with the
      key.
    - For a commit with no key, the daemon builds and mounts the image with no
@@ -174,18 +192,19 @@ The mount:
   blocks.
 - The EROFS mount has the flags `ro`, `nosuid`, `nodev`, and `noatime`, and the
   ID mapping of the user namespace of the request.
-- The composefs overlay has the flags `ro`, `nosuid`, `nodev`, and `noatime`,
-  and the options `metacopy=on`, `redirect_dir=on`, the `verity` value that the
+- The composefs overlay has the flags `ro`, `nosuid`, `nodev`, and `noatime`.
+  Its options are `metacopy=on`, `redirect_dir=on`, the `verity` value that the
   repository selects, `lowerdir+` with the EROFS mount, and `datadir+` with the
   `objects` directory. Its source is the label.
 - User 0 and group 0 of the user namespace of the request mount the top overlay
-  in that namespace. It has the flags `nosuid`, `nodev`, and `noatime`, and the
-  options `userxattr`, `metacopy=off`, `redirect_dir=nofollow`, and `lowerdir+`
-  with a copy of the composefs overlay. Its source is the label. Each layer goes
-  to the kernel as a descriptor (`FSCONFIG_SET_FD`).
+  in that namespace. The top overlay has the flags `nosuid`, `nodev`, and
+  `noatime`. Its options are `userxattr`, `metacopy=off`,
+  `redirect_dir=nofollow`, and `lowerdir+` with a copy of the composefs overlay.
+  Its source is the label. Each layer goes to the kernel as a descriptor
+  (`FSCONFIG_SET_FD`).
   - A read-only request adds the flag `ro` and a second `lowerdir+` with an
-    empty, read-only tmpfs. overlayfs refuses one lower layer with no upper
-    directory.
+    empty, read-only tmpfs. overlayfs refuses a mount with one lower layer and
+    no upper directory.
   - A read-write request adds the upper directory `<target>/overlay` and the
     work directory `<target>/work`.
 - The daemon moves the top overlay onto `target` in the mount namespace of the
@@ -193,13 +212,16 @@ The mount:
 
 The superblock of the top overlay belongs to the user namespace of the request.
 The client can clear `nosuid` and `nodev` on the mount. The kernel then still
-refuses to open a device node in the tree, and a setuid file changes no id
-outside that user namespace.
+refuses to open a device node in the tree. A setuid file changes no id outside
+that user namespace.
 
-If `target` is the root of an overlay mount whose line in
-`/proc/self/mountinfo`, found by the mount id that `statx` gives, has the label
-as its source and `ro` (read-only) or `rw` (read-write) in its superblock
-options, the daemon mounts nothing and sends `Mounted` with the root of that
-mount.
+If all of these conditions are true, the daemon mounts nothing and sends
+`Mounted` with the root of that mount:
+
+- `target` is the root of an overlay mount.
+- The line of that mount in `/proc/self/mountinfo` has the label as its source.
+  The daemon finds the line by the mount id that `statx` gives.
+- The superblock options of the line hold the access of the request: `ro` for a
+  read-only request, or `rw` for a read-write request.
 
 The client unmounts in its own process. The protocol has no unmount message.

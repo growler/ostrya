@@ -72,7 +72,7 @@
             gnupg
 
             # The cross-check in `crates/ostrya/tests/sign_spki.rs` signs with
-            # `openssl` and verifies with the port, and the other way round.
+            # `openssl` and verifies with Ostrya, and the other way round.
             openssl
 
             # `setfattr` and `getfattr` for the xattr tests.

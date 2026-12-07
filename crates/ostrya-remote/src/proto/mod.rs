@@ -4,7 +4,7 @@
 //! [`Error::Protocol`] for the code `protocol`. [`ErrorCode`] names the
 //! codes.
 //!
-//! `docs/en/format/port/index.md` of the repository specifies the wire format,
+//! `docs/en/format/extensions/index.md` of the repository specifies the wire format,
 //! and this module implements it. The sections below link to each part of the
 //! specification.
 //!
@@ -61,16 +61,16 @@
 //! as an `AsyncRead`.
 //!
 //! [`ErrorCode`]: crate::ErrorCode
-//! [Wire conventions]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/wire-conventions.md
-//! [Frame layout]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/frames.md#frame-layout
-//! [Frame limits]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/frames.md#frame-limits
-//! [Messages]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/messages.md
-//! [Error codes]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/error-codes.md
-//! [Chunks and the abandon marker]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/frames.md#chunks-and-the-abandon-marker
-//! [Object streams]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/push-session.md#object-streams
-//! [The one-way stream]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/one-way-stream.md
-//! [The pull session over a stream]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/pull-session.md
-//! [The ref listing]: https://github.com/growler/ostrya/blob/main/docs/en/format/port/ref-listing.md
+//! [Wire conventions]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/wire-conventions.md
+//! [Frame layout]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/frames.md#frame-layout
+//! [Frame limits]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/frames.md#frame-limits
+//! [Messages]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/messages.md
+//! [Error codes]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/error-codes.md
+//! [Chunks and the abandon marker]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/frames.md#chunks-and-the-abandon-marker
+//! [Object streams]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/push-session.md#object-streams
+//! [The one-way stream]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/one-way-stream.md
+//! [The pull session over a stream]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/pull-session.md
+//! [The ref listing]: https://github.com/growler/ostrya/blob/main/docs/en/format/extensions/ref-listing.md
 
 mod frame;
 mod message;

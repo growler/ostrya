@@ -1,10 +1,10 @@
 # Sign and verify {#guide-signing}
 
 This page is for the operator who signs the commits of a repository and for the
-operator of a host that verifies them. It signs a commit with each engine, and
-signs a summary and a static delta with the `ed25519` engine. It then sets the
-keys that a pull trusts: the keys of a remote and a trust group. It also signs
-with an X.509 certificate chain.
+operator of a host that verifies them. The procedures sign a commit with each
+engine. They also sign a summary and a static delta with the `ed25519` engine.
+Then they set the keys that a pull trusts: the public keys of a remote and a
+trust group. The last procedure signs with an X.509 certificate chain.
 
 ## The engines {#guide-signing-engines}
 
@@ -20,9 +20,10 @@ change the checksum of the commit. Ostrya has three signature engines:
   GnuPG program.
 
 The option [`--sign-type`](../man/ostrya-sign.1.md#ostrya-sign-1-opt-sign-type)
-selects the engine of the keys after it. With no `--sign-type`, a key takes
-`ed25519`. See [Signing details](../format/signing.md) for the signed data and
-the format of each engine.
+selects the engine of the keys after it. If the command line has no
+`--sign-type`, each key uses the `ed25519` engine. See [Signing
+details](../format/signing.md) for the signed data and the format of each
+engine.
 
 ## Conditions {#guide-signing-conditions}
 
@@ -30,7 +31,7 @@ the format of each engine.
   `spki` and `gpg` engines. See [Features of the
   command](../intro/install.md#intro-install-features).
 - The commands `openssl`, `base64`, and `gpg` are installed.
-- An empty working directory. Run each command in it.
+- The working directory is empty. Run each command of this page in it.
 
 The checksums, the dates, the key fingerprints, and the paths in your output are
 different from the output on this page. The page shows no output of `openssl`
@@ -56,8 +57,9 @@ and `gpg`.
    openssl genpkey -algorithm ed25519 -out ed25519.pem
    ```
 
-3. Write the key in the form of the `ed25519` engine. The last 32 bytes of each
-   DER form are the seed and the public key:
+3. Write the key in the form of the `ed25519` engine. The last 32 bytes of the
+   DER form of the secret key are the seed. The last 32 bytes of the DER form of
+   the public key are the public key:
 
    ```sh
    openssl pkey -in ed25519.pem -outform DER | tail -c 32 > seed.bin
@@ -77,8 +79,8 @@ Keep each secret key file away from the hosts that only verify.
 
 ## Sign and verify a commit {#guide-signing-commit}
 
-1. Sign the commit with the Ed25519 key and with the P-256 key. The command
-   prints nothing:
+1. Sign the commit with the Ed25519 key and with the P-256 key. The commands
+   print nothing:
 
    ```sh
    ostrya sign --repo=repo exampleos/stable --keys-file=ed25519.secret
@@ -111,8 +113,8 @@ Keep each secret key file away from the hosts that only verify.
    verification OK
    ```
 
-A verify with no key reads the key directories `/etc/ostree` and
-`/usr/share/ostree`. See
+With `--verify` and no key, `ostrya sign` reads the key directories
+`/etc/ostree` and `/usr/share/ostree`. See
 [`--keys-dir`](../man/ostrya-sign.1.md#ostrya-sign-1-opt-keys-dir). `ostrya
 commit` can also sign the new commit. See
 [`--sign`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-sign).
@@ -204,7 +206,7 @@ See [ostrya-summary(1)](../man/ostrya-summary.1.md).
      To:   d4b7f3e48a6bd3d3f5a38bf944e2b5cc22090524b016999aa2e72cb3baad3bda
    ```
 
-3. Verify the signature of the delta:
+3. List the static deltas, and verify the signature of the delta:
 
    ```sh
    ostrya static-delta --repo=repo list
@@ -222,19 +224,19 @@ See [ostrya-static-delta(1)](../man/ostrya-static-delta.1.md).
 
 A key group [`[ex-ostrya key
 "NAME"]`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-ex-ostrya-key-name)
-of `config` names one signing key. The key
+of `config` names one signing key. The config key
 [`sign-summary`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-sign-summary)
 of `[ex-ostrya server]` names the key groups that sign these summaries:
 
 - each summary that a push writes again;
-- each summary that a command writes again under the key
+- each summary that a command writes again under the config key
   [`auto-update-summary`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-auto-update-summary).
 
 `ostrya summary -u` does not read `sign-summary`. It signs only with the keys of
-its command line. The key
+its command line. The config key
 [`sign`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-sign)
-of a client group names more key groups. They sign the new commits of a push and
-the commits that the server makes.
+of a client group names more key groups. These key groups sign the new commits
+of a push and the commits that the server makes.
 
 1. Make the key group `release` with the Ed25519 key. A relative path is
    relative to the repository root, so give an absolute path:
@@ -244,8 +246,8 @@ the commits that the server makes.
    ostrya config --repo=repo --group='ex-ostrya key "release"' set secret-key-file "$PWD/ed25519.secret"
    ```
 
-2. Sign each summary with the group, and write the summary after each change of
-   a ref:
+2. Sign each summary with the group. Also write the summary again after each
+   change of a ref:
 
    ```sh
    ostrya config --repo=repo --group='ex-ostrya server' set sign-summary release
@@ -277,12 +279,12 @@ See [Signing key
 keys](../man/ostrya-config.1.md#ostrya-config-1-signing-key-keys) for the keys
 of each key type.
 
-## Trust the keys of a remote {#guide-signing-remote}
+## Trust public keys for a remote {#guide-signing-remote}
 
-The keys of a remote set the signatures that a pull from the remote requires.
-The key
+The config keys of a remote set the signatures that a pull from the remote
+requires. The config key
 [`sign-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-sign-verify)
-selects the engines, and the keys
+selects the engines. The config keys
 [`verification-ENGINE-key`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-verification-engine-key)
 and
 [`verification-ENGINE-file`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-verification-engine-file)
@@ -324,7 +326,7 @@ hold the trusted public keys.
    ```
 
 See [Verification](../man/ostrya-config.1.md#ostrya-config-1-verification) for
-each key of the check, and
+each config key of the check, and
 [`--sign-verify`](../man/ostrya-remote.1.md#ostrya-remote-1-add-opt-sign-verify)
 for the forms of a key.
 
@@ -332,11 +334,11 @@ for the forms of a key.
 
 A trust group [`[ex-ostrya trust
 "NAME"]`](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups-ex-ostrya-trust-name)
-is a set of trusted keys with a name. Only the keys of the group check the
-commits, and Ostrya reads no system key store for them. These transfers use a
-trust group:
+is a named set of trusted keys. In a transfer with a trust group, only the keys
+of the group check the commits. Ostrya then reads no system key store. These
+transfers use a trust group:
 
-- a pull from a remote with the key
+- a pull from a remote with the config key
   [`trust`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-trust);
 - `ostrya pull-local` with the option
   [`--trust`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-trust);
@@ -354,7 +356,7 @@ trust group:
    ostrya config --repo=host --group='ex-ostrya trust "release"' set verification-ed25519-key $(cat ed25519.pub)
    ```
 
-2. Pull the signed ref from the local repository with the trust group:
+2. Pull the signed ref from the repository `repo` with the trust group:
 
    ```sh
    ostrya pull-local --repo=host --trust=release repo exampleos/stable
@@ -379,9 +381,10 @@ keys of a trust group.
 
 ## Sign with an X.509 certificate chain {#guide-signing-x509}
 
-An spki signature can carry the certificate chain of its key. A verifier then
-trusts a certificate authority, and not each key. The path check refuses a
-certificate signature with SHA-1, so give `-sha256` to `openssl`.
+An spki signature can carry the certificate chain of its key. Then a verifier
+can trust a certificate authority in place of each key. The [path
+check](../format/extensions/x509-chains.md#the-path-check) refuses a certificate
+signature with SHA-1, so give `-sha256` to `openssl`.
 
 1. Write the file `x509.cnf` with the extensions of the two certificates:
 
@@ -444,23 +447,26 @@ certificate signature with SHA-1, so give `-sha256` to `openssl`.
    verification FAILED
    ```
 
-A remote and a trust group trust a certificate authority with the key
+A remote and a trust group trust a certificate authority with the config key
 [`verification-spki-ca-file`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-verification-spki-ca-file).
 
 A certificate revocation list (CRL) names the revoked certificates of an issuer.
 The option [`--x509-crl`](../man/ostrya-sign.1.md#ostrya-sign-1-opt-x509-crl) of
 `ostrya sign` attaches the CRLs of a file to the spki signatures. A verifier
-refuses a chain with a certificate that a CRL of the check revokes. The key
+refuses a chain with a certificate that a CRL of the check revokes.
+
+The config key
 [`verification-spki-crl-file`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-verification-spki-crl-file)
-gives more CRLs to a remote or a trust group. The key
+gives more CRLs to a remote or a trust group. The config key
 [`verification-spki-revocation`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-verification-spki-revocation)
 sets whether each certificate must have a current CRL. See [X.509
-chains](../format/port/x509-chains.md) for the path check and the revocation
-lists.
+chains](../format/extensions/x509-chains.md) for the path check and the
+revocation lists.
 
 ## What a pull verifies {#guide-signing-pull}
 
-A pull from a remote checks the signatures that the keys of the remote turn on:
+A pull from a remote checks the signatures that the config keys of the remote
+turn on:
 
 - The commit of each ref that the pull fetches.
 - Each parent commit that the depth of the pull takes.
@@ -473,8 +479,10 @@ A pull from a remote checks the signatures that the keys of the remote turn on:
   commit by its checksum reads no summary.
 
 A commit that fails the check stops the pull, and the pull writes no ref for it.
-A pull checks no signature of an attachment, unless the attachment is also a
-commit of this list. `ostrya pull-local` checks signatures only with
+A pull checks no signature of an
+[attachment](../format/extensions/related-commits.md#attachments), unless the
+attachment is also a commit of this list. `ostrya pull-local` checks signatures
+only with
 [`--remote`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-remote), with
 `--trust`, or with a switch that turns a check on. See
 [Verification](../man/ostrya-config.1.md#ostrya-config-1-verification).
@@ -483,13 +491,13 @@ commit of this list. `ostrya pull-local` checks signatures only with
 
 The repository `repo` holds two signed commits at `exampleos/stable`, a signed
 summary, and a signed static delta. The commit of `exampleos/testing` has an
-X.509 signature. The repositories `client` and `host` hold the signed commit and
-refused the commit with no signature.
+X.509 signature. The repositories `client` and `host` each hold the signed
+commit. Their pulls refused the commit with no signature.
 
 ## Reference {#guide-signing-reference}
 
-- [ostrya-sign(1)](../man/ostrya-sign.1.md): the signature and the verify of a
-  commit, the key directories, and the X.509 options.
+- [ostrya-sign(1)](../man/ostrya-sign.1.md): the signature and the verification
+  of a commit, the key directories, and the X.509 options.
 - [ostrya-summary(1)](../man/ostrya-summary.1.md) and
   [ostrya-static-delta(1)](../man/ostrya-static-delta.1.md): the signature of
   the summary and of a static delta.
@@ -499,5 +507,5 @@ refused the commit with no signature.
   a remote, of a trust group, and of a key group.
 - [Signing details](../format/signing.md): the signed data and the format of
   each engine.
-- [X.509 chains](../format/port/x509-chains.md): the chains, the path check, and
-  the revocation of a key.
+- [X.509 chains](../format/extensions/x509-chains.md): the chains, the path
+  check, and the revocation of a key.

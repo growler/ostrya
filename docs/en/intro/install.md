@@ -90,8 +90,8 @@ To build the command, run this in the root of the source tree:
 nix build .#ostrya
 ```
 
-The result is `./result/bin/ostrya`. `nix build .#ostrya-mountd` builds the
-second package.
+The result is `./result/bin/ostrya`. The command `nix build .#ostrya-mountd`
+builds the second package.
 
 The overlay `overlays.default` of the flake adds the two packages to `pkgs`, so
 another flake can use `pkgs.ostrya` and `pkgs.ostrya-mountd`.
@@ -105,11 +105,11 @@ also available alone.
 ### The HTTP server {#intro-install-nixos-serve}
 
 Each item of `services.ostrya-serve.instances` runs one `ostrya serve` process
-as the systemd unit `ostrya-serve-<name>.service`. An option of an instance with
-no value adds no flag, so the key of `[ex-ostrya server]` in the repository
-config applies. The option `listen` gives `127.0.0.1:8080` by default, and an
-empty list gives no `--listen` flag. The client groups, the trust groups, and
-the key groups are in the repository config.
+as the systemd unit `ostrya-serve-<name>.service`. If an option of an instance
+has no value, the unit adds no flag for it. Then the key of `[ex-ostrya server]`
+in the repository config applies. The option `listen` gives `127.0.0.1:8080` by
+default. An empty list gives no `--listen` flag. The client groups, the trust
+groups, and the key groups are in the repository config.
 
 Two instances can serve one repository. The example below serves plain HTTP on
 port 80 and HTTPS on port 443. The keys of `[ex-ostrya server]` apply to the two
@@ -164,6 +164,7 @@ The source tree has two Debian source packages, in `crates/ostrya-cli/debian`
 and `crates/ostrya-mountd/debian`. Build each package in the directory that
 holds its `debian` directory: `crates/ostrya-cli` or `crates/ostrya-mountd`. The
 build uses the default features, so it needs a C compiler and a Rust toolchain.
+
 The unit of `ostrya serve` is in `crates/ostrya-cli/systemd`, and the units of
 the mount daemon are in `crates/ostrya-mountd/systemd`.
 
@@ -200,15 +201,15 @@ The package does not enable the socket unit.
 
 The Nix packages and the Debian packages install the man pages. A build with
 Cargo does not install them. The source tree holds them as roff files in
-`crates/ostrya-cli/man/` and `crates/ostrya-mountd/man/`. Copy them into a
-directory of the man path, for example `/usr/local/share/man/man1` for the pages
-of section 1.
+`crates/ostrya-cli/man/` and `crates/ostrya-mountd/man/`. After a build with
+Cargo, copy them into a directory of the man path, for example
+`/usr/local/share/man/man1` for the pages of section 1.
 
 ## Result {#intro-install-result}
 
-The command `ostrya` is on the host and gives its version. The man pages are
-installed with a package. To make a first repository, see [Quick
-start](quick-start.md).
+The command `ostrya` is on the host and gives its version. A Nix package or a
+Debian package also installs the man pages. To make a first repository, see
+[Quick start](quick-start.md).
 
 ## Reference {#intro-install-reference}
 

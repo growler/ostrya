@@ -2138,6 +2138,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostrya-guide"
+version = "0.20.0"
+dependencies = [
+ "ostrya",
+ "ostrya-server",
+ "smol",
+]
+
+[[package]]
 name = "ostrya-gvariant"
 version = "0.20.0"
 

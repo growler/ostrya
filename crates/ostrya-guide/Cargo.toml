@@ -1,0 +1,20 @@
+[package]
+name = "ostrya-guide"
+description = "The Rust examples of the library guide of the Ostrya documentation site, compiled as doctests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The examples of the library guide use these crates of the workspace. The
+# features of `ostrya` are the features that the examples need.
+[dependencies]
+ostrya = { workspace = true, features = ["smol", "push", "receive", "sign-spki", "sign-gpg"] }
+ostrya-server = { workspace = true, features = ["smol"] }
+
+# A complete program of the guide runs its futures with `smol`, the default
+# backend of `ostrya`.
+[dev-dependencies]
+smol = "2"

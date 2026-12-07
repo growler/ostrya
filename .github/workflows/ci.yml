@@ -441,9 +441,14 @@ jobs:
       # turns their skip into a failure. The CLI test of the X.509 anchors of
       # the system key store needs a user namespace, a mount namespace, and an
       # overlay mount in them, and OSTRYA_REQUIRE_USERNS turns its skip into a
-      # failure.
+      # failure. The first command compiles the Rust blocks of the library
+      # guide with all features, so on the tokio backend. The second command
+      # compiles them with the features that `ostrya-guide` names, on the smol
+      # backend.
       - name: Test
-        run: cargo test --workspace --all-features
+        run: |
+          cargo test --workspace --all-features
+          cargo test --doc -p ostrya-guide
         env:
           OSTRYA_REQUIRE_MULTIGROUP: "1"
           OSTRYA_REQUIRE_GNUPG: "1"

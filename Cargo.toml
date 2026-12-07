@@ -15,6 +15,7 @@ members = [
     "crates/ostrya-server",
     "crates/ostrya-cli",
     "crates/ostrya-conformance",
+    "crates/ostrya-guide",
 ]
 
 [workspace.package]

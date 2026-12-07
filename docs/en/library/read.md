@@ -1,0 +1,261 @@
+# Read a repository {#library-read}
+
+This page is for the developer who reads an ostree repository from Rust code. It
+opens a repository, resolves and lists refs, and reads a commit. It then walks
+the tree of the commit and reads the content of a file as a stream.
+
+## Conditions {#library-read-conditions}
+
+- The package depends on `ostrya` with the default features, and on `smol`. See
+  [Library guide](index.md).
+- The working directory holds the repository `repo`, with a commit at the ref
+  `exampleos/stable`. The page [Commit and check out](../guide/commit.md) makes
+  such a repository with the `ostrya` command.
+
+Each example is a complete program. It runs its future with `smol::block_on`.
+
+## Open a repository {#library-read-open}
+
+`Repo::open` opens a repository with the default options. `OpenOptions` gives
+the options of an open:
+
+- `remotes_dir` sets the directory of the remote config files, for example
+  `/etc/ostree/remotes.d`. The library reads such a directory only when the
+  caller or the key
+  [`remotes-config-dir`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-remotes-config-dir)
+  names it.
+- `force` sets a value of a config key on the handle, whatever the file holds.
+  `fallback` sets a value that applies when the file does not set the key.
+
+An open reads the config file once. Each clone of the handle shares the
+descriptors and the config of the open.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::config::repo;
+use ostrya::{OpenOptions, RemotesDir, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let plain = Repo::open(Path::new("repo")).await?;
+        println!("mode: {}", plain.mode().as_mode_str());
+
+        // The second handle reads the remotes of a directory, and does not
+        // sync the files that it writes.
+        let tuned = OpenOptions::new()
+            .remotes_dir(RemotesDir::path("/etc/ostree/remotes.d"))
+            .force::<repo::Fsync>(false)
+            .open(Path::new("repo"))
+            .await?;
+        println!("fsync: {}", tuned.config().get::<repo::Fsync>()?);
+        Ok(())
+    })
+}
+```
+
+A key of the config file is a type, so `config().get` gives a value of the type
+of the key. The page [ostrya-config(1)](../man/ostrya-config.1.md) lists each
+key.
+
+## Resolve and list refs {#library-read-refs}
+
+`Repo::resolve_rev` gives the commit of a revision. A revision is a ref, a
+collection ref, a full checksum, or the start of a checksum. A `^` after a
+revision steps back to the parent commit. `Repo::list_refs` lists the local
+refs, and `Repo::list_collection_refs` lists the collection refs.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::Repo;
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+
+        for (name, commit) in repo.list_refs(None).await? {
+            println!("{name} {commit}");
+        }
+        for entry in repo.list_collection_refs().await? {
+            println!("({}, {}) {}", entry.collection, entry.name, entry.commit);
+        }
+
+        // The parent of the commit at the ref, or `None` if the ref is absent.
+        if let Some(parent) = repo.resolve_rev("exampleos/stable^", true).await? {
+            println!("parent: {parent}");
+        }
+        Ok(())
+    })
+}
+```
+
+A revision that steps back from a commit with no parent gives the error
+`Error::NoParentCommit`. The page [Refs and collections](../guide/refs.md)
+explains the ref syntax.
+
+## Read a commit {#library-read-commit}
+
+`Repo::load_commit` reads a commit object. The result holds the parsed commit
+and its state. A pull marks a commit as partial until it holds all objects of
+the commit. Objects of a partial commit can be missing.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::read::CommitState;
+use ostrya::{Error, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let checksum = repo
+            .resolve_rev("exampleos/stable", false)
+            .await?
+            .ok_or_else(|| Error::RefNotFound("exampleos/stable".into()))?;
+
+        let (commit, state) = repo.load_commit(&checksum).await?;
+        println!("subject: {}", commit.subject);
+        println!("seconds since the epoch: {}", commit.timestamp);
+        if let Some(parent) = commit.parent {
+            println!("parent: {parent}");
+        }
+        if state == CommitState::Partial {
+            println!("the repository does not hold the full tree");
+        }
+        Ok(())
+    })
+}
+```
+
+With `false` as the second argument, `resolve_rev` gives an error for a ref that
+does not exist, and it never gives `None`. The `ok_or_else` call changes the
+`Option` to a value for the type checker.
+
+## Walk the tree of a commit {#library-read-tree}
+
+`Repo::read_commit` resolves a revision and gives the root of its tree as a
+`RepoTree`. `RepoTree::read_dir` lists one directory: the files first, then the
+subdirectories, each group in name order. `RepoTree::lookup` finds the entry at
+a path. The tree loads each directory only when a call reads it.
+
+```rust no_run
+use std::path::{Path, PathBuf};
+
+use ostrya::{Repo, TreeEntry};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let (root, commit) = repo.read_commit("exampleos/stable").await?;
+        println!("commit {commit}");
+
+        // A walk with a stack of directories to visit.
+        let mut pending = vec![(PathBuf::from("/"), root)];
+        while let Some((path, tree)) = pending.pop() {
+            for entry in tree.read_dir().await? {
+                match entry {
+                    TreeEntry::File { name, checksum } => {
+                        println!("{} {checksum}", path.join(name).display());
+                    }
+                    TreeEntry::Dir { name, tree } => {
+                        pending.push((path.join(name), tree));
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+```
+
+## Read the content of a file {#library-read-content}
+
+A `TreeEntry::File` names a file object by its checksum. `Repo::load_file` reads
+the header of the object: the owner, the mode, the extended attributes, and the
+kind. `FileObject::reader` opens the content as a stream. The stream implements
+`AsyncRead` of `futures-io`, and it reads the content in chunks of a bounded
+size. So the size of the file does not change the memory that the read uses.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{FileKind, Repo, TreeEntry};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let (root, _) = repo.read_commit("exampleos/stable").await?;
+
+        let Some(TreeEntry::File { checksum, .. }) =
+            root.lookup(Path::new("/etc/hostname")).await?
+        else {
+            println!("/etc/hostname is not a file of the commit");
+            return Ok(());
+        };
+        let file = repo.load_file(&checksum).await?;
+        println!("owner {}:{}, mode {:o}", file.uid, file.gid, file.mode);
+
+        if let FileKind::Regular { size } = file.kind {
+            println!("{size} bytes:");
+            let reader = file.reader().await?;
+            let mut stdout = smol::Unblock::new(std::io::stdout());
+            smol::io::copy(reader, &mut stdout).await?;
+            smol::io::AsyncWriteExt::flush(&mut stdout).await?;
+        }
+        Ok(())
+    })
+}
+```
+
+`FileObject::write_to` is a short form of the same copy. A symlink has no
+content: its `FileKind::Symlink` holds the target.
+
+## List the objects of a commit {#library-read-traverse}
+
+`Repo::traverse_commit` gives the name of each object that a commit reaches: the
+commit, and each dirtree, dirmeta, and file object of its tree. The second
+argument is the number of parent commits that the walk follows. `0` is the
+commit alone, and `-1` is the full history.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{Error, ObjectType, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let commit = repo
+            .resolve_rev("exampleos/stable", false)
+            .await?
+            .ok_or_else(|| Error::RefNotFound("exampleos/stable".into()))?;
+
+        let objects = repo.traverse_commit(&commit, 0).await?;
+        let files = objects.iter().filter(|o| o.ty == ObjectType::File).count();
+        println!("{} objects, {files} file objects", objects.len());
+        Ok(())
+    })
+}
+```
+
+## Result {#library-read-result}
+
+The programs print the refs of the repository, the fields of a commit, the files
+of its tree, and the content of one file. They do not change the repository.
+
+## Reference {#library-read-reference}
+
+- The modules [`repo`](https://docs.rs/ostrya/latest/ostrya/repo/index.html),
+  [`refs`](https://docs.rs/ostrya/latest/ostrya/refs/index.html),
+  [`read`](https://docs.rs/ostrya/latest/ostrya/read/index.html),
+  [`commit`](https://docs.rs/ostrya/latest/ostrya/commit/index.html),
+  [`tree`](https://docs.rs/ostrya/latest/ostrya/tree/index.html),
+  [`file`](https://docs.rs/ostrya/latest/ostrya/file/index.html), and
+  [`traverse`](https://docs.rs/ostrya/latest/ostrya/traverse/index.html) of
+  `ostrya` on docs.rs.
+- [The repository model](../repository/model.md): objects, commits, refs, and
+  modes.
+- [Object types](../format/object-types.md) and [Metadata object
+  formats](../format/metadata-objects.md): the content of each object.
+- [ostrya-config(1)](../man/ostrya-config.1.md): the keys of the config file.

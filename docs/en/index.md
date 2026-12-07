@@ -19,7 +19,8 @@ each key of the configuration file, and the layout of a repository. See [Manual
 pages](man/index.md).
 
 The library guide is for the developer who calls the library from Rust code. It
-gives a page for each published crate. See [Library guide](library/index.md).
+gives task pages with examples, and a page for each published crate. See
+[Library guide](library/index.md).
 
 The format reference is for the implementer who writes or checks a different
 implementation. It specifies the byte layout of each object, each checksum rule,

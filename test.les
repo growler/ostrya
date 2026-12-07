@@ -358,6 +358,7 @@ _GATES_STEPS = r"""
     STEP
     step "Test" OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1 <<'STEP'
     cargo test --workspace --all-features
+    cargo test --doc -p ostrya-guide
     STEP
     step "Conformance evidence check" <<'STEP'
     cargo run -p ostrya-conformance -- check --verify-evidence

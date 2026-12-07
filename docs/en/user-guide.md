@@ -11,10 +11,13 @@ pulls updates onto hosts with the `ostrya` command.
   directory, and the command `ostrya config`.
 - [Use of the command](guide/index.md): commits, refs, signatures, the
   maintenance of a repository, and composefs.
+- [Push and pull](transfer/index.md): the transports, the remotes, the server,
+  bucket repositories, transfers with no network, and related commits.
 
 :::include
 ## [Overview](intro/index.md)
 ## [The repository](repository/index.md)
 ## [Configuration](config/index.md)
 ## [Use of the command](guide/index.md)
+## [Push and pull](transfer/index.md)
 :::

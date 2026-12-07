@@ -58,7 +58,8 @@ manual page. The subcommands are in these groups:
   [pull](../man/ostrya-pull.1.md), [pull-local](../man/ostrya-pull-local.1.md),
   [push](../man/ostrya-push.1.md), [push-tree](../man/ostrya-push-tree.1.md),
   [send](../man/ostrya-send.1.md), [receive](../man/ostrya-receive.1.md),
-  [serve](../man/ostrya-serve.1.md), and [media](../man/ostrya-media.1.md).
+  [serve](../man/ostrya-serve.1.md), and [media](../man/ostrya-media.1.md). See
+  [Push and pull](../transfer/index.md).
 - Signatures: [sign](../man/ostrya-sign.1.md). See [Sign and
   verify](../guide/signing.md).
 - Maintenance: [summary](../man/ostrya-summary.1.md),
@@ -85,31 +86,28 @@ Ostrya adds these functions, which the `ostree` command does not have:
 - Concurrent transactions: many transactions write to one repository at the same
   time, in one process. See the crate
   [ostrya](../../../crates/ostrya/README.md).
-- Push: `ostrya push` sends commits to a remote over ssh or HTTP, and `ostrya
-  receive` is the server side over ssh. See
-  [ostrya-push(1)](../man/ostrya-push.1.md) and
-  [ostrya-receive(1)](../man/ostrya-receive.1.md).
+- Push: `ostrya push` sends commits to a remote over ssh or HTTP, or to a bucket
+  repository, and `ostrya receive` is the server side over ssh. See
+  [Push](../transfer/push.md).
 - A commit on the server: `ostrya push --onto` and `ostrya push-tree` send a
-  tree, and the server makes the commit. See
-  [ostrya-push-tree(1)](../man/ostrya-push-tree.1.md).
+  tree, and the server makes the commit. See [Let the server make the
+  commit](../transfer/push.md#transfer-push-onto).
 - Pull over ssh: `ostrya pull` reads from an ssh address, and `ostrya send` is
-  the server side. See [ostrya-send(1)](../man/ostrya-send.1.md).
+  the server side. See [Pull over ssh](../transfer/pull.md#transfer-pull-ssh).
 - One-way stream: `ostrya send --one-way` writes commits as one stream, and
-  `ostrya receive --one-way` reads it with no reply. See
-  [`--one-way`](../man/ostrya-send.1.md#ostrya-send-1-opt-one-way).
+  `ostrya receive --one-way` reads it with no reply. See [Send a one-way
+  stream](../transfer/offline.md#transfer-offline-stream).
 - Bucket repositories: a repository in an S3 bucket, with no server program. See
-  [Bucket
-  repositories](../man/ostrya-repo.5.md#ostrya-repo-5-bucket-repositories) in
-  `ostrya-repo(5)`.
+  [Bucket repositories](../transfer/bucket.md).
 - HTTP server: `ostrya serve` serves a repository for pull and receives pushes.
-  See [ostrya-serve(1)](../man/ostrya-serve.1.md).
+  See [Serve a repository](../transfer/serve.md).
 - Client access: client groups in the `config` file give each client its access
-  to each ref. See [Client and server
-  groups](../man/ostrya-config.1.md#ostrya-config-1-client-and-server-groups) in
-  `ostrya-config(1)`.
-- Related commits: a commit names its attachments and supplements, and each
-  transfer of the commit carries its attachments. See the chapter [Related
-  commits](../format/port/related-commits.md).
+  to each ref. See [Give each client its
+  refs](../transfer/serve.md#transfer-serve-groups).
+- Related commits: a commit names its attachments and supplements. A transfer of
+  a commit carries its attachments, unless a pull takes `--commit-metadata-only`
+  or `--subpath`. No transfer carries a supplement. See [Attachments and
+  supplements](../transfer/related.md).
 - The modes `bare-user-shared` and `bare-user-private`: a repository that one
   group shares, and the host repository of a host that mounts with composefs.
   See [Share a repository in a
@@ -122,8 +120,8 @@ Ostrya adds these functions, which the `ostree` command does not have:
   as a read-only tree. See [Mount a
   commit](../guide/composefs.md#guide-composefs-mount).
 - Removable media: `ostrya media export` copies commits onto a volume for a host
-  with no network, and `ostrya media import` pulls them from it. See
-  [ostrya-media(1)](../man/ostrya-media.1.md).
+  with no network, and `ostrya media import` pulls them from it. See [Copy
+  commits to removable media](../transfer/offline.md#transfer-offline-media).
 - X.509 chains: an spki signature carries the certificate chain of its key and
   CRLs. See [Sign with an X.509 certificate
   chain](../guide/signing.md#guide-signing-x509).
@@ -151,6 +149,8 @@ counterpart](ostree.md#intro-ostree-no-counterpart).
 - [Configuration](../config/index.md): the file `config`, its groups, and the
   command `ostrya config`.
 - [Use of the command](../guide/index.md): the task pages of the command.
+- [Push and pull](../transfer/index.md): the transports and the task pages of a
+  transfer.
 - [ostrya-config(1)](../man/ostrya-config.1.md): the keys of the `config` file.
 - [Format reference](../format/index.md): the byte format of each object.
 - [Port extensions](../format/port/index.md): the formats and the protocols that

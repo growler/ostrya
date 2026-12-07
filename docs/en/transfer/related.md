@@ -1,0 +1,148 @@
+# Attachments and supplements {#transfer-related}
+
+This page is for the operator who keeps commits that belong together, for
+example a build and its manual, or a build and its composefs image. It explains
+the two kinds of related commits and how each transfer, the prune, and the fsck
+treat them. One short procedure attaches a commit and pulls it.
+
+## Related commits {#transfer-related-concept}
+
+A commit names its related commits by a name and a checksum. The name has the
+form `<class>/<name>` by convention, for example `docs/manual` or `boot/uki`.
+
+An attachment is a related commit in field 2 of the commit object. The checksum
+of the commit and each signature of the commit cover the attachments. Thus an
+attachment cannot change after the commit, and a signature of the commit also
+covers each attachment. `ostrya commit`
+[`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
+writes an attachment.
+
+A supplement is a related commit in the key `ostrya.related` of the detached
+metadata. The checksum of the commit does not cover it, so a command can add a
+supplement after the commit. `ostrya composefs-image`
+[`--add`](../man/ostrya-composefs-image.1.md#ostrya-composefs-image-1-opt-add)
+writes the composefs image of a commit as its supplement `composefs`. See [Add
+an image commit to a commit](../guide/composefs.md#guide-composefs-supplement).
+
+An attachment can have attachments of its own. The full set of attachments of a
+commit holds its attachments and the attachments of each attachment, at each
+depth.
+
+## Attach a commit and pull it {#transfer-related-procedure}
+
+The checksums, the dates, and the owners in your output are different from the
+output of this procedure.
+
+1. Make a repository, and commit the directory `docs` with no ref. The shell
+   variable `manual` keeps the checksum of the commit:
+
+   ```sh
+   ostrya init --repo=repo --mode=archive
+   mkdir -p docs rootfs/etc && echo manual > docs/manual.txt && echo example > rootfs/etc/hostname
+   manual=$(ostrya commit --repo=repo --orphan --subject='Manual 1' docs)
+   ```
+
+2. Commit the directory `rootfs`, with the manual as its attachment
+   `docs/manual`:
+
+   ```sh
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 1' --related=docs/manual=$manual rootfs
+   ```
+
+   ```text
+   cb42272dd61bb556f766b3123775e94849eeb9d89fc364c426b3bc9a0a24e5d9
+   ```
+
+3. Show the attachments of the commit:
+
+   ```sh
+   ostrya show --repo=repo --print-related exampleos/stable
+   ```
+
+   ```text
+   docs/manual c103581d27a1a21aafaa2c8e578f5d1f62f73a82e02e2442416651249545cdd1
+   ```
+
+4. Pull the ref into a second repository. The pull imports the two commits:
+
+   ```sh
+   ostrya init --repo=host --mode=bare-user
+   ostrya pull-local --repo=host repo exampleos/stable
+   ```
+
+   ```text
+   6 metadata, 2 content objects imported; 15 bytes content written
+   ```
+
+5. Prune the second repository from its refs, with no parent commit. The prune
+   keeps the attachment, which no ref names:
+
+   ```sh
+   ostrya prune --repo=host --refs-only --depth=0
+   ```
+
+   ```text
+   Total objects: 8
+   No unreachable objects
+   ```
+
+6. List the tree of the attachment, and check the repository:
+
+   ```sh
+   ostrya ls --repo=host $manual /
+   ostrya fsck --repo=host
+   ```
+
+   ```text
+   d00755 1000 100      0 /
+   -00644 1000 100      7 /manual.txt
+   Validating refs...
+   Validating refs in collections...
+   Enumerating commits...
+   Verifying content integrity of 2 commit objects...
+   object fsck of 2 commits completed successfully - no errors found.
+   ```
+
+## How each operation treats them {#transfer-related-operations}
+
+- A pull from a remote and a pull from a local repository fetch the full set of
+  attachments of each pulled commit, each with no parent and no ref. A pull with
+  [`--commit-metadata-only`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-commit-metadata-only)
+  fetches no attachment, and a pull from a remote with
+  [`--subpath`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-subpath) fetches none.
+  A pull checks no signature of an attachment, unless the attachment is also a
+  commit that the pull checks.
+- A push and the one-way stream send the full set of attachments of each commit.
+  A receive gives an attachment no signature check of its own, because the
+  signature of the commit covers it. A push with
+  [`--onto`](../man/ostrya-push.1.md#ostrya-push-1-opt-onto) gives the new
+  commit the attachments of the local commit.
+- `ostrya media export` copies the full set of attachments of each ref.
+- No transfer copies a supplement. A pull copies the detached metadata of a
+  commit, with the key `ostrya.related`. It copies no commit that the key names.
+  With
+  [`keep-detached-related`](../man/ostrya-config.1.md#ostrya-config-1-extension-keys-keep-detached-related)
+  set to false in the receiving repository, a pull and a receive remove the key.
+- `ostrya prune` keeps the attachments and the supplements of each commit that
+  it keeps, under the bound of
+  [`--depth`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-depth) or
+  [`--keep-younger-than`](../man/ostrya-prune.1.md#ostrya-prune-1-opt-keep-younger-than).
+  `ostrya remote prune` reads no detached metadata, so it deletes a supplement
+  that no root reaches.
+- `ostrya fsck` and `ostrya remote fsck` check the attachments of each commit.
+  An attachment that is absent, partial, or defective is an error. `ostrya fsck`
+  marks a commit with an absent or a partial attachment as partial.
+
+## Reference {#transfer-related-reference}
+
+- [`--related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related) in
+  `ostrya-commit(1)`: the write of an attachment.
+- [`--print-related`](../man/ostrya-show.1.md#ostrya-show-1-opt-print-related)
+  in `ostrya-show(1)`: the list of the attachments of a commit.
+- [ostrya-prune(1)](../man/ostrya-prune.1.md) and
+  [ostrya-fsck(1)](../man/ostrya-fsck.1.md): the related commits in a prune and
+  in a check.
+- [Extension keys](../man/ostrya-config.1.md#ostrya-config-1-extension-keys):
+  the key `keep-detached-related`.
+- [Related commits](../format/port/related-commits.md): the two fields, and the
+  rules of each operation.

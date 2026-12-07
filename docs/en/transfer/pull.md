@@ -1,0 +1,390 @@
+# Pull {#transfer-pull}
+
+This page is for the operator of a host that gets commits from a remote
+repository. It adds a remote and pulls over HTTP, over ssh, and from a local
+repository. It also pulls a commit by its checksum, mirrors a repository, and
+pulls through a static delta.
+
+## Conditions {#transfer-pull-conditions}
+
+- The command `ostrya` is installed. See [Install](../intro/install.md).
+- An empty working directory. Run each command in it.
+- The file system of the working directory accepts user extended attributes,
+  because the clients have the mode `bare-user`.
+- No other program listens on the TCP port 8000 of the address `127.0.0.1`.
+- For the pull over ssh: the ssh client logs in to `localhost` with a key and
+  with no prompt, and the host key of `localhost` is known. The command `ostrya`
+  is in the `PATH` of the ssh session.
+
+The checksums, the dates, and the paths in your output are different from the
+output on this page.
+
+## Make the source repository {#transfer-pull-source}
+
+1. Make a repository in the mode `archive`, and commit a directory:
+
+   ```sh
+   ostrya init --repo=repo --mode=archive
+   mkdir -p rootfs/etc && echo example > rootfs/etc/hostname
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 1' rootfs
+   ```
+
+   ```text
+   6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   ```
+
+2. Start the HTTP server of the repository in the background:
+
+   ```sh
+   ostrya serve --repo=repo --listen=127.0.0.1:8000 &
+   ```
+
+   ```text
+   http://127.0.0.1:8000/
+   ```
+
+An HTTP server that serves the files of an archive repository also works for a
+pull over HTTP. See [Serve a repository](serve.md).
+
+## Pull over HTTP {#transfer-pull-http}
+
+1. Make a client repository, and add the server as the remote `origin`. The
+   commit has no signature, so the remote does not verify GPG signatures:
+
+   ```sh
+   ostrya init --repo=client --mode=bare-user
+   ostrya remote add --repo=client --no-gpg-verify origin http://127.0.0.1:8000/
+   ```
+
+2. Pull the ref:
+
+   ```sh
+   ostrya pull --repo=client origin exampleos/stable
+   ```
+
+   ```text
+   5 metadata, 1 content objects fetched; 306 B transferred in 0 seconds; 8 bytes content written
+   ```
+
+3. List the refs of the client:
+
+   ```sh
+   ostrya refs --repo=client
+   ```
+
+   ```text
+   origin:exampleos/stable
+   ```
+
+The pull writes the remote ref `origin:exampleos/stable`, below
+`refs/remotes/origin/`. A pull with no ref takes the refs of the key
+[`branches`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-branches) and
+of the key
+[`pull-branches`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-pull-branches)
+of the remote.
+
+## Pull over ssh {#transfer-pull-ssh}
+
+A pull over ssh runs the ssh client. On the server, the ssh session runs `ostrya
+send`, which answers the requests of the pull. The server needs no HTTP server.
+
+1. Make a client repository, and add the source repository as a remote with an
+   ssh address:
+
+   ```sh
+   ostrya init --repo=client-ssh --mode=bare-user
+   ostrya remote add --repo=client-ssh --no-gpg-verify origin ssh://localhost$PWD/repo
+   ```
+
+2. Pull the ref:
+
+   ```sh
+   ostrya pull --repo=client-ssh origin exampleos/stable
+   ```
+
+   ```text
+   5 metadata, 1 content objects fetched; 306 B transferred in 0 seconds; 8 bytes content written
+   ```
+
+`ostrya remote add` writes an ssh address to the keys
+[`pull-url`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-pull-url) and
+[`push-url`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-push-url),
+and writes no key `url`. The key
+[`ssh-command`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-ssh-command)
+or the variable
+[`OSTRYA_SSH_COMMAND`](../man/ostrya-config.1.md#ostrya-config-1-environment-ostrya-ssh-command)
+gives the ssh command and its options. The key
+[`send-command`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-send-command)
+gives the command that the server runs. A server can limit an ssh key to a pull
+from one repository. See [Give ssh access](serve.md#transfer-serve-ssh).
+
+## Pull from a local repository {#transfer-pull-file}
+
+A remote with a `file://` address is a local repository. The pull reads it
+through the file system, and the file permissions are the access.
+
+1. Make a client repository, and add the source repository with its absolute
+   path:
+
+   ```sh
+   ostrya init --repo=client-file --mode=bare-user
+   ostrya remote add --repo=client-file --no-gpg-verify origin file://$PWD/repo
+   ```
+
+2. Pull the ref:
+
+   ```sh
+   ostrya pull --repo=client-file origin exampleos/stable
+   ```
+
+   ```text
+   4 metadata, 1 content objects imported; 8 bytes content written
+   ```
+
+`ostrya pull-local` reads a local repository with no remote. It writes local
+refs:
+
+1. Pull the ref into a new repository:
+
+   ```sh
+   ostrya init --repo=host --mode=bare-user
+   ostrya pull-local --repo=host repo exampleos/stable
+   ```
+
+   ```text
+   4 metadata, 1 content objects imported; 8 bytes content written
+   ```
+
+2. List the refs:
+
+   ```sh
+   ostrya refs --repo=host
+   ```
+
+   ```text
+   exampleos/stable
+   ```
+
+See [ostrya-pull-local(1)](../man/ostrya-pull-local.1.md).
+
+## Pull a commit by its checksum {#transfer-pull-checksum}
+
+An operand of 64 lowercase hex characters names a commit. The pull fetches the
+commit and its tree, and writes no ref. It reads no summary for such an operand.
+
+1. Get the checksum of the commit:
+
+   ```sh
+   ostrya rev-parse --repo=repo exampleos/stable
+   ```
+
+   ```text
+   6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   ```
+
+2. Make a client repository, and pull the commit:
+
+   ```sh
+   ostrya init --repo=pinned --mode=bare-user
+   ostrya remote add --repo=pinned --no-gpg-verify origin http://127.0.0.1:8000/
+   ostrya pull --repo=pinned origin $(ostrya rev-parse --repo=repo exampleos/stable)
+   ```
+
+   ```text
+   4 metadata, 1 content objects fetched; 306 B transferred in 0 seconds; 8 bytes content written
+   ```
+
+3. Show the log of the commit. The command `ostrya refs --repo=pinned` prints
+   nothing, because the pull wrote no ref:
+
+   ```sh
+   ostrya log --repo=pinned $(ostrya rev-parse --repo=repo exampleos/stable)
+   ```
+
+   ```text
+   commit 6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   ContentChecksum:  fb2b61c80410355ba0a94b2c96b97cb7bace3415e5db0ba11fb549d5d87d388f
+   Date:  2026-12-07 08:07:58 +0000
+
+       Build 1
+
+   ```
+
+The operand `REF@CHECKSUM` pulls the commit and writes the ref that `REF`
+writes, here `origin:REF`. See
+[`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs).
+
+## Mirror a repository {#transfer-pull-mirror}
+
+A mirror pull writes each ref with its name on the remote, in `refs/heads/`,
+with no remote prefix. With no ref, it takes each ref that the summary of the
+remote lists, and it also copies the summary.
+
+1. Write the summary of the source repository:
+
+   ```sh
+   ostrya summary --repo=repo -u
+   ```
+
+2. Make a mirror repository, and pull each ref of the remote:
+
+   ```sh
+   ostrya init --repo=mirror --mode=archive
+   ostrya remote add --repo=mirror --no-gpg-verify origin http://127.0.0.1:8000/
+   ostrya pull --repo=mirror --mirror origin
+   ```
+
+   ```text
+   5 metadata, 1 content objects fetched; 306 B transferred in 0 seconds; 8 bytes content written
+   ```
+
+3. List the refs of the mirror:
+
+   ```sh
+   ostrya refs --repo=mirror
+   ```
+
+   ```text
+   exampleos/stable
+   ```
+
+If the summary of the remote states a collection id, the mirror pull writes the
+refs of the collection below `refs/mirrors/`. If the collection id of the mirror
+repository is that id, the mirror pull writes them in `refs/heads/`. See
+[`--mirror`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-mirror) and [Collection
+refs and mirrors](collections.md).
+
+## Pull through a static delta {#transfer-pull-deltas}
+
+A static delta holds the changes from one commit to another commit in a small
+number of files. If the summary of the remote names a delta from the commit that
+the client holds, the pull fetches the parts of the delta. It fetches each
+object that the delta does not carry as a loose object.
+
+1. Commit a second build, and generate a static delta from the parent commit:
+
+   ```sh
+   echo v2 > rootfs/etc/motd
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 2' rootfs
+   ostrya static-delta --repo=repo generate exampleos/stable
+   ```
+
+   ```text
+   c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d
+   Generating static delta:
+     From: 6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+     To:   c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d
+   ```
+
+2. Write the summary again, so that it names the delta:
+
+   ```sh
+   ostrya summary --repo=repo -u
+   ```
+
+3. Pull the ref into the first client, which holds the parent commit:
+
+   ```sh
+   ostrya pull --repo=client origin exampleos/stable
+   ```
+
+   ```text
+   1 delta parts, 2 loose fetched; 693 B transferred in 0 seconds; 0 bytes content written
+   ```
+
+[`--disable-static-deltas`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-disable-static-deltas)
+fetches each object loose, and
+[`--require-static-deltas`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-require-static-deltas)
+refuses a pull with no delta. See [Maintain a
+repository](../guide/maintain.md#guide-maintain-deltas) for the static deltas of
+a repository.
+
+## The signature check of a pull {#transfer-pull-verify}
+
+The keys of a remote set the signatures that a pull from the remote requires.
+The key
+[`gpg-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-gpg-verify)
+has the default `true`, so a remote with no other key requires a GPG signature
+on each commit that [What a pull
+verifies](../guide/signing.md#guide-signing-pull) lists.
+
+1. Add the server again as the remote `checked`, with the default keys:
+
+   ```sh
+   ostrya remote add --repo=client checked http://127.0.0.1:8000/
+   ```
+
+2. Pull the ref. The commit has no signature, so the pull refuses it and writes
+   no ref:
+
+   ```sh
+   ostrya pull --repo=client checked exampleos/stable
+   ```
+
+   ```text
+   error: signature: commit c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d: GPG verification is enabled, but it carries no signature
+   ```
+
+3. Stop the server:
+
+   ```sh
+   kill %1
+   ```
+
+The options
+[`--gpg-verify`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-gpg-verify) and
+[`--sign-verify`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-sign-verify) of
+`ostrya pull` replace the keys `gpg-verify` and
+[`sign-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-sign-verify)
+of the remote for one pull, and the trusted keys of the remote stay. If the
+remote has the key
+[`trust`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-trust), the
+command refuses `--gpg-verify` and `--sign-verify`, and takes their forms with
+`=false`. The option
+[`--trust`](../man/ostrya-pull-local.1.md#ostrya-pull-local-1-opt-trust) of
+`ostrya pull-local` checks one pull with the keys of a trust group. [Sign and
+verify](../guide/signing.md) sets the trusted keys of a remote and of a trust
+group.
+
+## TLS and proxy keys {#transfer-pull-tls}
+
+These keys of a remote apply to a pull over HTTPS:
+
+- [`tls-ca-path`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-tls-ca-path):
+  the CA certificates that verify the server, in place of the trust store of the
+  host.
+- [`tls-client-cert-path` and
+  `tls-client-key-path`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-tls-client-cert-path):
+  the client certificate and its key, for a server that identifies a client by
+  its certificate.
+- [`tls-permissive`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-tls-permissive):
+  accept each certificate chain.
+
+The key [`proxy`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-proxy)
+sends each request to the remote through an HTTP or a SOCKS5 proxy. [Serve over
+HTTPS](serve.md#transfer-serve-tls) pulls with a client certificate.
+
+## Result {#transfer-pull-result}
+
+The repositories `client`, `client-ssh`, `client-file`, and `host` hold the
+commit of `exampleos/stable`. The repository `client` also holds the second
+commit, from the static delta. The repository `pinned` holds the commit with no
+ref, and the repository `mirror` holds the ref `exampleos/stable` and the
+summary of the source.
+
+## Reference {#transfer-pull-reference}
+
+- [ostrya-pull(1)](../man/ostrya-pull.1.md): the operands, the address of a
+  pull, and the options of a pull.
+- [ostrya-pull-local(1)](../man/ostrya-pull-local.1.md): the pull from a local
+  repository with no remote.
+- [ostrya-remote(1)](../man/ostrya-remote.1.md): the add, the list, and the
+  delete of a remote.
+- [ostrya-send(1)](../man/ostrya-send.1.md): the server side of a pull over ssh.
+- [Address](../man/ostrya-config.1.md#ostrya-config-1-address),
+  [Verification](../man/ostrya-config.1.md#ostrya-config-1-verification), and
+  [TLS and proxy](../man/ostrya-config.1.md#ostrya-config-1-tls-and-proxy): the
+  keys of a remote.
+- [The pull session over a stream](../format/port/pull-session.md) and [The ref
+  listing](../format/port/ref-listing.md): the protocol of a pull over ssh and
+  the ref listing of `ostrya serve`.

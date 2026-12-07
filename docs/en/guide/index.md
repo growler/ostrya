@@ -1,8 +1,9 @@
 # Use of the command {#guide}
 
-This part is for the operator who makes commits and keeps a repository with the
-`ostrya` command. Each page gives one task with its procedure. Each procedure
-starts in an empty working directory, so you can run each page alone.
+This part is for the operator who makes commits, keeps a repository, and
+transfers commits with the `ostrya` command. Each page gives one task with its
+procedure. Each procedure starts in an empty working directory, so you can run
+each page alone.
 
 - [Commit and check out](commit.md): commit a directory or a tar archive, read a
   commit, check it out, and export it as a tar stream.
@@ -14,6 +15,23 @@ starts in an empty working directory, so you can run each page alone.
   write the summary, keep static deltas, and share a repository in a group.
 - [composefs images and mounts](composefs.md): write the composefs image of a
   commit, seal objects with fs-verity, and mount a commit.
+
+The part [Push and pull](../transfer/index.md) has these pages:
+
+- [Pull](../transfer/pull.md): add a remote, and pull over HTTP, over ssh, and
+  from a local repository.
+- [Serve a repository](../transfer/serve.md): serve a repository, give each
+  client its refs, and serve HTTPS with client certificates.
+- [Collection refs and mirrors](../transfer/collections.md): pull a collection
+  ref from more than one server, and mirror a repository.
+- [Push](../transfer/push.md): push over ssh and over HTTP, and let the server
+  make the commit.
+- [Bucket repositories](../transfer/bucket.md): push to and pull from a
+  repository in an S3 bucket.
+- [Transfer with no network](../transfer/offline.md): move commits as a one-way
+  stream, on removable media, and as a static delta.
+- [Attachments and supplements](../transfer/related.md): attach a commit to a
+  commit, and the treatment of related commits in each transfer.
 
 :::include
 ## [Commit and check out](commit.md)

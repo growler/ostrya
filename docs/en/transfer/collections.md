@@ -1,0 +1,200 @@
+# Collection refs and mirrors {#transfer-collections}
+
+This page is for the operator of a host that gets the refs of one collection
+from more than one server. It pulls a collection ref with `ostrya pull
+--collection`, which selects the server with the newest commit. It then mirrors
+a repository with a collection id. [Refs and
+collections](../guide/refs.md#guide-refs-collections) explains the collection id
+and the collection refs.
+
+## Conditions {#transfer-collections-conditions}
+
+- The command `ostrya` is installed. See [Install](../intro/install.md).
+- An empty working directory. Run each command in it.
+- The file system of the working directory accepts user extended attributes,
+  because the client has the mode `bare-user`.
+- No other program listens on the TCP ports 8000 and 8001 of the address
+  `127.0.0.1`.
+
+The checksums, the dates, and the paths in your output are different from the
+output on this page.
+
+## Make two servers of one collection {#transfer-collections-servers}
+
+1. Make the repository `a` with the collection id `com.example.Os`, and commit a
+   directory. The commit records the collection id as its collection binding.
+   The option
+   [`--timestamp`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-timestamp)
+   gives the commit a fixed time:
+
+   ```sh
+   ostrya init --repo=a --mode=archive --collection-id=com.example.Os
+   mkdir -p rootfs/etc && echo example > rootfs/etc/hostname
+   ostrya commit --repo=a --branch=exampleos/stable --subject='Build 1' --timestamp=2026-12-01T10:00:00Z rootfs
+   ```
+
+   ```text
+   b1fd49bb1d83558ef8b78043078d4135043153384518b6e47b8d54c14af903e3
+   ```
+
+2. Make the repository `b` with the same collection id. Copy the commit into it,
+   and commit a second build with a later time:
+
+   ```sh
+   ostrya init --repo=b --mode=archive --collection-id=com.example.Os
+   ostrya pull-local --repo=b a exampleos/stable
+   echo v2 > rootfs/etc/motd
+   ostrya commit --repo=b --branch=exampleos/stable --subject='Build 2' --timestamp=2026-12-02T10:00:00Z rootfs
+   ```
+
+   ```text
+   4 metadata, 1 content objects imported; 0 bytes content written
+   1bcff31949b2d7ca3bb9184096c760b3764f84c5b7930b1f00ee198525d10c67
+   ```
+
+3. Serve each repository in the background:
+
+   ```sh
+   ostrya serve --repo=a --listen=127.0.0.1:8000 &
+   ostrya serve --repo=b --listen=127.0.0.1:8001 &
+   ```
+
+   ```text
+   http://127.0.0.1:8000/
+   http://127.0.0.1:8001/
+   ```
+
+## Pull a collection ref {#transfer-collections-pull}
+
+A pull with
+[`--collection`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-collection) names no
+remote. Its candidates are the remotes whose key
+[`collection-id`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-collection-id)
+is the collection id, and the remotes whose key
+[`mirrored-collection-ids`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-mirrored-collection-ids)
+holds it. For each ref, the pull asks each candidate for its commit and selects
+the candidate with the newest commit. If two commits have the same time, the
+pull selects the first of the two candidates in the config.
+
+1. Make a client repository, and add the two servers as remotes of the
+   collection:
+
+   ```sh
+   ostrya init --repo=client --mode=bare-user
+   ostrya remote add --repo=client --no-gpg-verify --collection-id=com.example.Os a http://127.0.0.1:8000/
+   ostrya remote add --repo=client --no-gpg-verify --collection-id=com.example.Os b http://127.0.0.1:8001/
+   ```
+
+2. Pull the ref of the collection:
+
+   ```sh
+   ostrya pull --repo=client --collection=com.example.Os exampleos/stable
+   ```
+
+   ```text
+   5 metadata, 2 content objects fetched; 472 B transferred in 0 seconds; 11 bytes content written
+   ```
+
+3. List the collection refs of the client:
+
+   ```sh
+   ostrya refs --repo=client --collections
+   ```
+
+   ```text
+   (com.example.Os, exampleos/stable)
+   ```
+
+4. Show the log of the ref. The pull took the commit of `b`, which is newer:
+
+   ```sh
+   ostrya log --repo=client @com.example.Os:exampleos/stable
+   ```
+
+   ```text
+   commit 1bcff31949b2d7ca3bb9184096c760b3764f84c5b7930b1f00ee198525d10c67
+   Parent:  b1fd49bb1d83558ef8b78043078d4135043153384518b6e47b8d54c14af903e3
+   ContentChecksum:  8cf8674da22b4431860d5d0f8259bb681a5065c0e28d601c57d507632162bd23
+   Date:  2026-12-02 10:00:00 +0000
+
+       Build 2
+
+   << History beyond this commit not fetched >>
+   ```
+
+Each commit of the pull must be bound to the collection. The pull skips a
+candidate that does not answer, and writes a warning. The keys of the selected
+candidate check the signatures. A candidate can also be a local repository with
+a `file://` address, or a bucket repository with an `s3://` address.
+
+## The refs under refs/mirrors {#transfer-collections-mirrors}
+
+A collection ref `@ID:NAME` is in `refs/mirrors/ID/NAME`. If the collection id
+of the repository is `ID`, the ref is the local ref `NAME` in `refs/heads/`. A
+mirror pull from a remote whose summary states a collection id writes the refs
+of that collection below `refs/mirrors/`. If the collection id of the mirror
+repository is that id, the mirror pull writes them in `refs/heads/`.
+
+1. Write the summary of the repository `a`. In a repository with a collection
+   id, the command also writes the commit of the ref `ostree-metadata`:
+
+   ```sh
+   ostrya summary --repo=a -u
+   ```
+
+2. Make a mirror repository, and pull each ref of `a`:
+
+   ```sh
+   ostrya init --repo=mirror --mode=archive
+   ostrya remote add --repo=mirror --no-gpg-verify origin http://127.0.0.1:8000/
+   ostrya pull --repo=mirror --mirror origin
+   ```
+
+   ```text
+   9 metadata, 1 content objects fetched; 565 B transferred in 0 seconds; 8 bytes content written
+   ```
+
+3. List the refs of the collection in the mirror, and the files of the refs:
+
+   ```sh
+   ostrya refs --repo=mirror @com.example.Os:
+   ls mirror/refs/mirrors/com.example.Os/exampleos
+   ```
+
+   ```text
+   @com.example.Os:exampleos/stable
+   @com.example.Os:ostree-metadata
+   stable
+   ```
+
+4. Stop the two servers:
+
+   ```sh
+   kill %1 %2
+   ```
+
+`ostrya serve` serves the collection refs of a mirror to a client group that
+reads them. A remote whose key `mirrored-collection-ids` holds a collection id
+is a candidate for that collection.
+
+## Result {#transfer-collections-result}
+
+The repository `client` holds the commit of `b` at the collection ref
+`@com.example.Os:exampleos/stable`. The repository `mirror` holds the refs of
+the collection `com.example.Os` below `refs/mirrors/`.
+
+## Reference {#transfer-collections-reference}
+
+- [`--collection`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-collection) and
+  [`--mirror`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-mirror) in
+  `ostrya-pull(1)`: the candidates, the selection of a candidate, and the refs
+  that a pull writes.
+- [`--collection-id`](../man/ostrya-remote.1.md#ostrya-remote-1-add-opt-collection-id)
+  and
+  [`--mirrored-collection-id`](../man/ostrya-remote.1.md#ostrya-remote-1-add-opt-mirrored-collection-id)
+  in `ostrya-remote(1)`: the keys of a candidate remote.
+- [Push and pull
+  extensions](../man/ostrya-config.1.md#ostrya-config-1-push-and-pull-extensions):
+  the key `mirrored-collection-ids`.
+- [The pull of collection refs](../format/port/collection-pull.md): the requests
+  of the pull and the rules of the selection.

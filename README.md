@@ -136,8 +136,9 @@ page for each subcommand.
 
 - One format. Ostrya and the `ostree` command read the repositories of each
   other. Golden fixtures and a conformance harness hold this in both
-  directions. The two modes of Ostrya are the exception: the `ostree` command
-  refuses to open them.
+  directions. The exceptions are the two modes of Ostrya, which the `ostree`
+  command refuses to open, and the mode `bare-split-xattrs`, which Ostrya
+  refuses.
 - One command line. A subcommand that `ostrya` carries takes the option names
   of `ostree`, does the same work, and writes the same bytes into the
   repository. The text on the terminal can be different.

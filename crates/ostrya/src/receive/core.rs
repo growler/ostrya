@@ -461,14 +461,13 @@ impl<P: Deref<Target: SessionPolicy + Sized>> SessionCore<P> {
 /// Each session runs these checks, in this order:
 ///
 /// 1. The protocol version.
-/// 2. The repository mode `bare-split-xattrs`.
-/// 3. `[core] locking=false`, for a two-way `Hello`.
-/// 4. Each ref name: `NAME`, `REMOTE:NAME`, or `@ID:NAME`, as
+/// 2. `[core] locking=false`, for a two-way `Hello`.
+/// 3. Each ref name: `NAME`, `REMOTE:NAME`, or `@ID:NAME`, as
 ///    [`Ref`] reads it (`invalid-ref`).
-/// 5. No two names of `hello` name one ref (`protocol`). A name sent two
+/// 4. No two names of `hello` name one ref (`protocol`). A name sent two
 ///    times names one ref, and so do `NAME` and `@ID:NAME` with `ID` the
 ///    collection id of the repository.
-/// 6. The size of the longest `HelloReply`, for a two-way `Hello`.
+/// 5. The size of the longest `HelloReply`, for a two-way `Hello`.
 ///
 /// The canonical form of `@ID:NAME` with `ID` the collection id of the
 /// repository is the local ref `NAME`. Each other ref is its own canonical
@@ -479,11 +478,6 @@ pub(super) fn check_hello(repo: &Repo, hello: &Hello) -> std::result::Result<Vec
             "the server speaks protocol version {PROTOCOL_VERSION}, not {}",
             hello.version
         ))));
-    }
-    if repo.mode() == RepoMode::BareSplitXattrs {
-        return Err(Failure::Wire(remote::Error::ModeRefused(
-            "the repository mode bare-split-xattrs is read-only".into(),
-        )));
     }
     if !hello.one_way
         && !repo

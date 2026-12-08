@@ -25,8 +25,7 @@ every repository mode. The file backing is the same in every mode ([File
 backing](composefs.md "File backing")). Observed behavior: one tree committed
 into `archive`, `bare`, and `bare-user` gives one commit checksum, one digest,
 and under each switch one image. `bare-user-only` canonicalizes the tree, so it
-gives another commit and another digest. A `bare-split-xattrs` repository
-exports the same image (see [bare-split-xattrs mode](bare-split-xattrs.md)).
+gives another commit and another digest.
 
 The image file at the destination has mode 0644, whatever the process umask and
 whatever mode an earlier file at the destination held.

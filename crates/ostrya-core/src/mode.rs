@@ -20,9 +20,6 @@ pub enum RepoMode {
     ///
     /// This mode drops the uid and the gid. The inode holds the canonical mode.
     BareUserOnly,
-    /// Storage as in [`Bare`](Self::Bare), with the xattrs in separate
-    /// `.file-xattrs` objects and none on the inode.
-    BareSplitXattrs,
     /// File content in `.filez` objects, compressed with raw DEFLATE.
     ///
     /// An HTTP server can serve a repository of this mode.
@@ -58,7 +55,6 @@ impl RepoMode {
             "bare" => RepoMode::Bare,
             "bare-user" => RepoMode::BareUser,
             "bare-user-only" => RepoMode::BareUserOnly,
-            "bare-split-xattrs" => RepoMode::BareSplitXattrs,
             "archive-z2" | "archive" => RepoMode::Archive,
             "bare-user-shared" => RepoMode::BareUserShared,
             "bare-user-private" => RepoMode::BareUserPrivate,
@@ -74,7 +70,6 @@ impl RepoMode {
             RepoMode::Bare => "bare",
             RepoMode::BareUser => "bare-user",
             RepoMode::BareUserOnly => "bare-user-only",
-            RepoMode::BareSplitXattrs => "bare-split-xattrs",
             RepoMode::Archive => "archive-z2",
             RepoMode::BareUserShared => "bare-user-shared",
             RepoMode::BareUserPrivate => "bare-user-private",
@@ -114,7 +109,6 @@ mod tests {
             RepoMode::Bare,
             RepoMode::BareUser,
             RepoMode::BareUserOnly,
-            RepoMode::BareSplitXattrs,
             RepoMode::Archive,
             RepoMode::BareUserShared,
             RepoMode::BareUserPrivate,

@@ -142,7 +142,7 @@ The keys of the group `[core]`.
     ostrya refuses to open a repository without it, or with another value.
 
 [`mode` (string)]{#ostrya-config-1-core-keys-mode}
-:   The mode of the repository: `bare`, `bare-user`, `bare-user-only`, `bare-split-xattrs`, `archive-z2`, `archive`, `bare-user-shared`, or `bare-user-private`.
+:   The mode of the repository: `bare`, `bare-user`, `bare-user-only`, `archive-z2`, `archive`, `bare-user-shared`, or `bare-user-private`.
     `archive` is a second name of `archive-z2`.
     [ostrya-repo(5)](ostrya-repo.5.md) describes each mode.
     ostrya refuses to open a repository without this key, or with another value.

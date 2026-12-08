@@ -82,74 +82,6 @@ family: M1
 created-by: t
 populated-by: t
 operated-by: p
-op: read-metadata read-content fsck diff config-read checkout-copy tar-export
-modes: bare-split-xattrs
-tier: T0
-outcome: unobserved
-severity: interop
-identity: n-a
-oracle: manifest checksum-agreement
-evidence: ostrya::read_split_xattrs
-spec: en/format/bare-split-xattrs.md#format-bare-split-xattrs
-question: Establish first whether the tool can populate a repository in this mode
- at all. The tool refuses a commit into it ("Not allowed due to repo mode"). The
- port's read support is currently proven against hand-built objects rather than
- tool output, so the oracle for these cells does not yet involve the tool.
-
-family: M1
-created-by: t
-populated-by: t
-operated-by: p
-op: commit-into prune summary-regenerate sign-verify static-delta-generate
- static-delta-apply
-modes: bare-split-xattrs
-tier: T0
-outcome: refused-both
-severity: interop
-identity: n-a
-oracle: exit-status stderr-text
-evidence: -
-spec: en/format/modes.md#format-modes
-question: Record both refusal texts. The tool answers "Not allowed due to repo
- mode" for writes into this mode. Confirm the port refuses the same set of
- operations.
-
-family: M1
-created-by: t
-populated-by: t
-operated-by: p
-op: refs-update lock-exclusion
-modes: bare-split-xattrs
-tier: T0
-outcome: unobserved
-severity: interop
-identity: n-a
-oracle: exit-status
-evidence: -
-question: A ref update and a lock acquisition write no objects. Observe whether
- the tool's mode gate covers them or admits them.
-
-family: M1
-created-by: t
-populated-by: t
-operated-by: p
-op: checkout-hardlink composefs-export
-modes: bare-split-xattrs
-tier: T0
-outcome: impossible
-severity: interop
-identity: n-a
-oracle: exit-status
-evidence: -
-note: Hardlink checkout applies to bare mode only. The tool writes no content
- object in this mode, so no repository the tool populated holds a tree to
- export. Over a repository built by hand the two export the same composefs
- image (`ostrya::read_split_xattrs::composefs_export_matches_the_tool`).
-
-family: M1
-created-by: t
-populated-by: t
-operated-by: p
 op: read-metadata read-content checkout-copy tar-export static-delta-apply
 modes: archive bare-user
 tier: T0
@@ -367,24 +299,6 @@ note: Observed with ostree 2026.1 on a repository whose config states
  so the pull keeps each checksum.
 question: Add a test that pins this message and the exit status, so a future tool
  release that changes the refusal is caught.
-
-family: M1
-created-by: p
-populated-by: p
-operated-by: t
-op: read-metadata read-content fsck diff config-read checkout-copy
- checkout-hardlink commit-into refs-update prune summary-regenerate sign-verify
- static-delta-generate static-delta-apply tar-export composefs-export
- lock-exclusion
-modes: bare-split-xattrs
-tier: T0
-outcome: impossible
-severity: interop
-identity: n-a
-oracle: exit-status
-evidence: -
-spec: en/format/bare-split-xattrs.md#format-bare-split-xattrs
-note: The port does not write this mode, so this column has no producer.
 
 family: M1
 created-by: p

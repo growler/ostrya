@@ -3,17 +3,16 @@
 
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, MutableTree,
     ObjectType, Ref, Repo, RepoMode, loose_path,
 };
-use ostrya_core::{ContentHasher, FileHeader, Xattrs};
 
-/// The modes that ostrya writes.
-pub const WRITABLE: [RepoMode; 6] = [
+/// Each repository mode.
+pub const ALL_MODES: [RepoMode; 6] = [
     RepoMode::Archive,
     RepoMode::Bare,
     RepoMode::BareUser,
@@ -95,59 +94,4 @@ pub async fn file_objects(repo: &Repo, commit: &Checksum) -> Vec<Checksum> {
 
 pub fn object_path(ty: ObjectType, checksum: &Checksum) -> String {
     format!("objects/{}", loose_path(checksum, ty, RepoMode::Archive))
-}
-
-/// Returns the uid and the gid that own `dir`.
-///
-/// The tests create `dir`, so these are the uid and the gid of the user that
-/// runs the tests.
-pub fn current_owner(dir: &Path) -> (u32, u32) {
-    let md = fs::metadata(dir).unwrap();
-    (md.uid(), md.gid())
-}
-
-/// Writes one `bare-split-xattrs` file object by hand and returns its
-/// checksum.
-///
-/// The inode carries the owner and the mode. A `.file-xattrs-link` hardlink
-/// to the shared `.file-xattrs` object carries the extended attributes.
-pub fn write_split_object(
-    root: &Path,
-    mode: u32,
-    target: &str,
-    xattrs: &Xattrs,
-    payload: &[u8],
-) -> Checksum {
-    let (uid, gid) = current_owner(root);
-    let header = FileHeader {
-        uid,
-        gid,
-        mode,
-        symlink_target: target.to_owned(),
-        xattrs: xattrs.clone(),
-    };
-    let mut hasher = ContentHasher::new(&header).unwrap();
-    hasher.update(payload);
-    let id = hasher.finish();
-    let at = |checksum: &Checksum, ty| {
-        let full = root
-            .join("objects")
-            .join(loose_path(checksum, ty, RepoMode::BareSplitXattrs));
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
-        full
-    };
-    let file = at(&id, ObjectType::File);
-    if mode & 0o170000 == 0o120000 {
-        symlink(target, &file).unwrap();
-    } else {
-        fs::write(&file, payload).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(mode & 0o7777)).unwrap();
-    }
-    let xbytes = xattrs.to_gvariant().unwrap();
-    let xattrs_path = at(&Checksum::sha256(&xbytes), ObjectType::FileXattrs);
-    if !xattrs_path.exists() {
-        fs::write(&xattrs_path, &xbytes).unwrap();
-    }
-    fs::hard_link(&xattrs_path, at(&id, ObjectType::FileXattrsLink)).unwrap();
-    id
 }

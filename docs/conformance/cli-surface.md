@@ -61,13 +61,9 @@ half of every transfer family -- is reachable through the CLI.
 The accepted `--mode` values are `archive`, `archive-z2`, `bare`, `bare-user`,
 `bare-user-only`, and the port extensions `bare-user-shared` and
 `bare-user-private`; `archive` and `archive-z2` name the same mode, and the
-config always serializes as `archive-z2`. `bare-split-xattrs` is deliberately
-excluded even though the tool's own `init --mode` accepts it (see "Global
-conventions" below): the port reads that mode and does not write it
-(`../en/format/bare-split-xattrs.md`, "bare-split-xattrs mode"), so exposing it
-here would create a repository nothing in the port could subsequently commit
-into. An unrecognized mode, and `bare-split-xattrs`, are both rejected the way
-"Global conventions" describes.
+config always serializes as `archive-z2`. The port refuses each other value the
+way "Global conventions" describes. One of these values is `bare-split-xattrs`,
+which the tool accepts; "Global conventions" records this divergence.
 
 ## P1 -- reading and resolution
 
@@ -2581,16 +2577,13 @@ a symlink reaches no directory walk and takes no such check: the two agree that
 a zero-length regular file is written at exit 0 and that a shape the mode pair
 hardlinks is refused at the link.
 
-Not observed: the `-H` table of the tool in `bare-split-xattrs`.
 `bare-user-shared` and `bare-user-private` are modes of the port alone
 (`../en/format/extensions/bare-user-shared.md`, "bare-user-shared mode", and
 `../en/format/extensions/bare-user-private.md`, "bare-user-private mode"). The
-port copies a regular file in `bare-user-shared`, `bare-user-private`, and
-`bare-split-xattrs` under both checkout modes. So under `-H` the port refuses a
-regular file of non-zero length in these three modes. `bare-user-shared` and
-`bare-user-private` store a symlink the way `bare-user` does, and
-`bare-split-xattrs` stores a real symlink the way `bare-user-only` does. So the
-port refuses a symlink in none of the three modes.
+port copies a regular file in these two modes under both checkout modes. So
+under `-H` the port refuses a regular file of non-zero length in these two
+modes. The two modes store a symlink the way `bare-user` does. So the port
+refuses a symlink in neither mode.
 
 `-M/--bareuseronly-dirs` reduces every directory the checkout creates to `mode &
 0775`, at the destination root and at every depth below it. A directory the
@@ -3351,8 +3344,7 @@ Eleven divergences stand at `fsck`:
   of a ref or on a dirtree, for example `EIO`, ends the run in the same way,
   with the path of the object. Another read error on a dirmeta, on a content
   object, or on a commit that no ref names is a corrupt object in the port too,
-  and `--delete` deletes it. In a `bare-split-xattrs` repository, the file that
-  failed can be the xattrs object of the content object that the line names.
+  and `--delete` deletes it.
 
 `fsck --add-tombstones` deletes a commit object and leaves a branch ref standing
 over it, so repeated runs walk a broken branch backwards one commit per run
@@ -5072,9 +5064,6 @@ example an object of mode 0000 under its owner, parts the two
   pull imports the commit, writes the ref, and exits 0. The object in the
   destination is the same inode, with the mode 0000. A later `fsck` of the
   destination stops at the object.
-
-In a `bare-split-xattrs` source, the file that the port cannot read can be the
-xattrs object of the content object that the line names.
 
 `pull-local` reads `[core] auto-update-summary` by the rule of `pull` above.
 With `--remote`, a `REF` operand writes a remote ref, and an `@ID:REF` operand
@@ -6833,8 +6822,7 @@ ostrya receive [--repo=PATH] --one-way [--allow-remote=REMOTE]...
   `--disable-verify-bindings`, `--stop-at-commit`, and `--input` each need
   `--one-way`. The option parser refuses each of these cases at exit 1.
 - The repository must exist: `ostrya init` makes it. A `bare` repository refuses
-  the stream with `mode-refused` unless the process runs as root, and a
-  `bare-split-xattrs` repository refuses it with `mode-refused`. The command
+  the stream with `mode-refused` unless the process runs as root. The command
   accepts a repository whose config sets `[core] locking=false`. Unless the
   config sets `locking=false`, the command holds the repository lock as shared
   from `Hello` to the end. With `locking=false`, it holds no repository lock.
@@ -8034,9 +8022,9 @@ ostrya send [--repo=PATH] --one-way [--remote=REMOTE] [--compress[=LEVEL]]
   mode of its object, so a file with the logical mode 0600 has an object with
   the inode mode 0600. Each content object of a `bare-user-private` repository
   has the inode mode 0400, so the account must be the owner of each content
-  object or have privilege. A `bare` or `bare-split-xattrs` repository needs an
-  account that can read every object and its extended attributes. A file that
-  the account cannot read ends the session with `internal`.
+  object or have privilege. A `bare` repository needs an account that can read
+  every object and its extended attributes. A file that the account cannot read
+  ends the session with `internal`.
 
 - Standard output carries the frames of the session alone. The command writes
   `error: MESSAGE` to standard error on failure. For each directory under
@@ -8667,12 +8655,12 @@ Observed by running the tool (2026.1).
   at a `.filez` object of an `archive` repository, or at a `.file` object of a
   `bare-user` repository fails each read of the object in the port, in each open
   mode, with `invalid format: objects/<xx>/<name> passes through a symlink;
-  ostrya refuses a symlink in the repository`. In the `bare`, `bare-user-only`,
-  and `bare-split-xattrs` modes, the port reads a symlink at the path of a
-  `.file` object as a symlink content object: it reads the target with
-  `readlinkat` and does not follow it. A check of the checksum of that object,
-  as `fsck` makes it, finds a mismatch. A FIFO at the path of an object fails
-  each read in the port with `invalid format: objects/<xx>/<name> is not a
+  ostrya refuses a symlink in the repository`. In the `bare` and
+  `bare-user-only` modes, the port reads a symlink at the path of a `.file`
+  object as a symlink content object: it reads the target with `readlinkat` and
+  does not follow it. A check of the checksum of that object, as `fsck` makes
+  it, finds a mismatch. A FIFO at the path of an object fails each read in the
+  port with `invalid format: objects/<xx>/<name> is not a
   regular file`, and the read does not wait for a writer. With libostree 2026.4
   on 2026-11-14, against repositories in the modes `archive`, `bare-user`, and
   `bare`, with an absolute symlink or a FIFO at the path of an object, the tool
@@ -9260,6 +9248,19 @@ Observed by running the tool (2026.1).
   the tool does not accept as an `--mode` value at all (`--help` documents
   `bare`, `bare-user`, `bare-user-only`, `archive`; `archive-z2` and
   `bare-split-xattrs` are also accepted though undocumented in `--help`).
+
+- The port refuses the mode `bare-split-xattrs`, and the tool accepts it. This
+  is a divergence. `init --mode=bare-split-xattrs` refuses the value with
+  `error: Invalid mode 'bare-split-xattrs' in repository configuration`, exits
+  1, and writes nothing. A command on a repository whose `config` sets `[core]
+  mode=bare-split-xattrs` refuses the repository when it opens it, with `error:
+  opening repo: invalid format: unknown repository mode 'bare-split-xattrs'`,
+  and exits 1. A local pull from such a source (`pull-local`, or `pull` of a
+  `file://` remote) refuses it with `error: invalid format: unknown repository
+  mode 'bare-split-xattrs'` and exits 1. Each open of the library refuses the
+  same `config` (`ostrya_cli::cli::init_refuses_the_mode_bare_split_xattrs`,
+  `ostrya_cli::cli::a_command_refuses_a_repository_of_the_mode_bare_split_xattrs`,
+  `ostrya::repo::each_open_refuses_the_mode_bare_split_xattrs`).
 
 - A subcommand that takes a nested subcommand (`static-delta`) reports a missing
   one with its own usage text and `error: No command specified`, exit 1, the

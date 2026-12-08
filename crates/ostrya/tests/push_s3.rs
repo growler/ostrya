@@ -480,7 +480,7 @@ fn a_push_of_each_mode_pulls_back_with_the_same_objects() {
     let scratch = TmpDir::new("push-s3-modes");
     let src = build_tree(scratch.path());
     block_on(async {
-        for mode in common::modes::WRITABLE {
+        for mode in common::modes::ALL_MODES {
             let server = StandIn::start();
             init(&server.endpoint(), None).await;
             let (_, repo, tip) = repo_of(scratch.path(), mode, &src).await;

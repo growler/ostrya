@@ -23,8 +23,6 @@ type. These are the object types:
   its content compressed.
 - `.commitmeta`: the detached metadata of a commit, for example its signatures.
 - `.tombstone-commit`: a marker of a commit that a prune deleted.
-- `.file-xattrs` and `.file-xattrs-link`: the extended attributes of a file
-  object in a `bare-split-xattrs` repository.
 - `.payload-link`: a symbolic link to a `.file` object, named by the checksum of
   the content alone. Ostrya does not write it.
 
@@ -183,10 +181,6 @@ Each mode has one use:
 - `archive`: for a repository that an HTTP server serves as static files. The
   content of each regular file is compressed, and a checkout never makes a hard
   link to a file object.
-- `bare-split-xattrs`: for transport through lossy environments, for example tar
-  streams and containers. The mode keeps the extended attributes, for example
-  SELinux labels, in separate objects. Ostrya reads this mode and does not write
-  it. See [bare-split-xattrs mode](../format/bare-split-xattrs.md).
 - `bare-user-shared`: an Ostrya extension for a development host where a group
   of users share one repository.
 - `bare-user-private`: an Ostrya extension for the host repository of a host

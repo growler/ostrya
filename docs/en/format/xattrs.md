@@ -10,8 +10,7 @@ follows the name bytes `user.demo`.
 Canonicalization sorts the names by byte-wise comparison. It runs before each
 serialization and each hash. It refuses a duplicate name and a name that is not
 in the stored form. [Write path: loose-object inode modes and
-durability](write-path.md) and [bare-split-xattrs mode](bare-split-xattrs.md)
-state where each repository mode stores the xattrs.
+durability](write-path.md) states where each repository mode stores the xattrs.
 
 When a commit modifier carries a label callback, the commit removes an existing
 `security.selinux` xattr. Then it applies the label that the callback returns.

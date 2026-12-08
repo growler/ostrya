@@ -263,11 +263,10 @@ fn hello_refusals_keep_their_codes() {
 /// `check_hello` runs its checks in this order:
 ///
 /// 1. the version
-/// 2. the mode
-/// 3. `[core] locking=false`, for a two-way `Hello` only
-/// 4. the ref names
-/// 5. two names of one ref
-/// 6. the size of the reply, for a two-way `Hello` only
+/// 2. `[core] locking=false`, for a two-way `Hello` only
+/// 3. the ref names
+/// 4. two names of one ref
+/// 5. the size of the reply, for a two-way `Hello` only
 ///
 /// It opens no transaction, and it leaves the refusal of a `bare` repository
 /// to `hello`. `hello` refuses a reply that is too large before it takes the
@@ -295,13 +294,6 @@ fn check_hello_runs_its_checks_in_order() {
     check(&repo, &one_way).unwrap();
     one_way.refs.push("bad//name".into());
     assert_eq!(code(&check(&repo, &one_way)), Some(ErrorCode::InvalidRef));
-
-    let tmp = TmpDir::new("svc-check-bsx");
-    let repo = new_repo(&tmp, RepoMode::BareSplitXattrs, "locking=false\n");
-    assert_eq!(
-        code(&check(&repo, &hello(&["bad//name"]))),
-        Some(ErrorCode::ModeRefused)
-    );
 
     let tmp = TmpDir::new("svc-check-reply");
     let repo = new_repo(&tmp, RepoMode::Archive, "lock-timeout-secs=1\n");

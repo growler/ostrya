@@ -121,7 +121,6 @@ fn check_mode(mode: RepoMode) -> Result<(), Error> {
         RepoMode::Bare
         | RepoMode::BareUser
         | RepoMode::BareUserOnly
-        | RepoMode::BareSplitXattrs
         | RepoMode::BareUserShared
         | RepoMode::BareUserPrivate => Ok(()),
     }
@@ -221,7 +220,6 @@ mod tests {
             RepoMode::Bare,
             RepoMode::BareUser,
             RepoMode::BareUserOnly,
-            RepoMode::BareSplitXattrs,
             RepoMode::BareUserShared,
             RepoMode::BareUserPrivate,
         ] {

@@ -16,10 +16,10 @@ use rustix::fs::FileType;
 
 use crate::error::{Error, Result};
 use crate::inflate::{ArchiveDecoder, archive_decoder};
-use crate::object::{MAX_FILE_HEADER_SIZE, MAX_METADATA_SIZE};
+use crate::object::MAX_FILE_HEADER_SIZE;
 use crate::read::object_path_error;
 use crate::repo::Repo;
-use crate::repo_fs::{self, FsError, FsResultExt, ObjectEntry, Opened, Reason, RepoDir, Stat};
+use crate::repo_fs::{self, FsError, ObjectEntry, Opened, Reason, RepoDir, Stat};
 use crate::write::FileMeta;
 
 /// The largest symlink target that a load reads from a `bare-user` object.
@@ -330,10 +330,6 @@ impl Repo {
     /// - `bare-user-private`: the load is the same as in `bare-user`. Each
     ///   content object has the inode mode 0400, so the load must run as the
     ///   owner of the object or with privilege.
-    /// - `bare-split-xattrs`: the storage is bare (the real uid, gid, and
-    ///   mode, real symlinks, and no `user.ostreemeta`). A separate
-    ///   `.file-xattrs` object holds the logical xattrs. The load reaches it
-    ///   through the `.file-xattrs-link` entry that the file checksum names.
     ///
     /// # Errors
     ///
@@ -343,26 +339,23 @@ impl Repo {
     ///   - the framing padding of an `archive` object is not zero
     ///   - the header of an `archive` object is larger than 1 MiB
     ///   - a `bare-user` object has no `user.ostreemeta` xattr
-    ///   - a `bare-split-xattrs` object has no `.file-xattrs-link`
-    ///   - a `bare`, `bare-user-only`, or `bare-split-xattrs` object is not a
-    ///     regular file or a symlink, with the message `<path> is not a
-    ///     regular file`
+    ///   - a `bare` or `bare-user-only` object is not a regular file or a
+    ///     symlink, with the message `<path> is not a regular file`
     ///   - an `archive`, `bare-user`, `bare-user-shared`, or
-    ///     `bare-user-private` object, or a `.file-xattrs-link`, is not a
-    ///     regular file, with the same message
+    ///     `bare-user-private` object is not a regular file, with the same
+    ///     message
     ///   - a symlink target is not valid UTF-8, or has an interior NUL
     ///   - the content of a `bare-user` symlink object is larger than 65536
     ///     bytes, with the message `<path> is larger than its cap of 65536
     ///     bytes`
-    ///   - a `.file-xattrs-link` is larger than [`MAX_METADATA_SIZE`]
-    /// - [`Error::InvalidFormat`] if a symlink is at `objects/<xx>`, at a
-    ///   `.file-xattrs-link`, or at the object path in the `archive`,
-    ///   `bare-user`, `bare-user-shared`, and `bare-user-private` modes. The
-    ///   message is `<path> passes through a symlink; ostrya refuses a
-    ///   symlink in the repository`. In the other modes, a symlink at the
-    ///   object path is a symlink object, and the load reads its target.
-    /// - [`Error::Core`] if the file header, the `user.ostreemeta` value, or
-    ///   the xattr set of a `.file-xattrs-link` does not parse.
+    /// - [`Error::InvalidFormat`] if a symlink is at `objects/<xx>`, or at the
+    ///   object path in the `archive`, `bare-user`, `bare-user-shared`, and
+    ///   `bare-user-private` modes. The message is `<path> passes through a
+    ///   symlink; ostrya refuses a symlink in the repository`. In the other
+    ///   modes, a symlink at the object path is a symlink object, and the load
+    ///   reads its target.
+    /// - [`Error::Core`] if the file header or the `user.ostreemeta` value
+    ///   does not parse.
     /// - [`Error::Io`] of kind [`InvalidData`](std::io::ErrorKind::InvalidData)
     ///   if the xattrs of a `bare` object do not make a valid set. An xattr
     ///   name need not be UTF-8.
@@ -519,7 +512,7 @@ impl Repo {
                 RepoMode::BareUser | RepoMode::BareUserShared | RepoMode::BareUserPrivate => {
                     bare_user_payload_size(dir, &path)?
                 }
-                RepoMode::Bare | RepoMode::BareUserOnly | RepoMode::BareSplitXattrs => {
+                RepoMode::Bare | RepoMode::BareUserOnly => {
                     let stat = dir.lstat(&path)?;
                     match stat.file_type {
                         FileType::Symlink => 0,
@@ -580,11 +573,8 @@ impl Repo {
     /// process cannot read fails as the load fails.
     ///
     /// In a mode that stores a symlink as a symlink, a symlink object passes.
-    /// In the other modes, it gives [`Contained::Refused`]. In
-    /// `bare-split-xattrs`, an open of the `.file-xattrs-link` beside the
-    /// object follows the open of the object. An absent object gives
-    /// [`Contained::NotFound`], as the load does. A symlink at the link gives
-    /// [`Contained::Refused`], and a missing link fails as the load fails.
+    /// In the other modes, it gives [`Contained::Refused`]. An absent object
+    /// gives [`Contained::NotFound`], as the load does.
     pub(crate) fn probe_contained_blocking(&self, checksum: &Checksum) -> Result<Contained<()>> {
         let mode = self.mode();
         let path = loose_path(checksum, ObjectType::File, mode);
@@ -593,10 +583,6 @@ impl Repo {
             match mode {
                 RepoMode::Bare | RepoMode::BareUserOnly => {
                     objects.open_object(&path)?;
-                }
-                RepoMode::BareSplitXattrs => {
-                    objects.open_object(&path)?;
-                    probe_split_xattrs_link(objects, &path)?;
                 }
                 RepoMode::Archive
                 | RepoMode::BareUser
@@ -791,7 +777,7 @@ pub(crate) type Payload = (File, u64);
 /// raw-payload loader for the fs-verity digest of the kernel. An `archive`
 /// object never has one. `keep` asks the loader of a regular file to keep its
 /// object file open at the payload. With neither flag, the `bare-user-only`
-/// and `bare-split-xattrs` loaders do not open a regular file.
+/// loader does not open a regular file.
 ///
 /// Each operation is a primitive of [`RepoDir`], so the loaders follow no
 /// symlink at any component of the path, and refuse an entry of a type that
@@ -810,7 +796,6 @@ fn load_by_mode(
         }
         RepoMode::Bare => load_bare(dir, object_path, measure, keep),
         RepoMode::BareUserOnly => load_bare_user_only(dir, object_path, measure, keep),
-        RepoMode::BareSplitXattrs => load_bare_split_xattrs(dir, object_path, measure, keep),
     }
 }
 
@@ -1115,71 +1100,6 @@ fn load_bare_user_only(
             regular_loaded(&stat, file, 0, 0, Xattrs::empty(), measure, keep)
         }
     })
-}
-
-fn load_bare_split_xattrs(
-    dir: &RepoDir,
-    path: &str,
-    measure: bool,
-    keep: bool,
-) -> std::result::Result<Loaded, LoadError> {
-    // The storage is bare: the inode carries the logical uid, gid, and mode.
-    // A regular file holds the raw payload, and a symlink is a real symlink.
-    // The inode holds no xattrs. A separate object holds the logical set, and
-    // the `.file-xattrs-link` entry that the file checksum names leads to it.
-    //
-    // A bare-split-xattrs repository is read-only, and nothing is staged in
-    // it. The link is beside the object. Its name is the object name with the
-    // suffix `-xattrs-link`, so it resolves below `dir` as the object does.
-    let entry = bare_entry(dir, path, keep, measure, false)?;
-    let xattrs = load_split_xattrs(dir, path)?;
-    Ok(match entry {
-        BareEntry::Symlink(stat, target, _) => {
-            symlink_loaded(&stat, stat.uid, stat.gid, xattrs, target)?
-        }
-        BareEntry::Regular(stat, file) => {
-            regular_loaded(&stat, file, stat.uid, stat.gid, xattrs, measure, keep)
-        }
-    })
-}
-
-/// Returns the error of a `bare-split-xattrs` object with no
-/// `.file-xattrs-link`.
-fn missing_xattrs_link() -> LoadError {
-    Error::InvalidFormat("bare-split-xattrs .file is missing its .file-xattrs-link".into()).into()
-}
-
-/// Reads the logical xattrs of a file object from its `.file-xattrs-link`
-/// object.
-///
-/// The bytes are the GVariant `a(ayay)` xattr set. The link is a hardlink to
-/// the shared `.file-xattrs` object. So a read of the bytes at the link name
-/// needs no knowledge of the hardlink layout. Every file object has a link (a
-/// file with no xattrs links to the shared empty-set object), so a missing
-/// link means a malformed repository.
-///
-/// `file_path` is the path of the `.file` object below `dir`. The read is
-/// [`RepoDir::read_capped`] with the metadata cap. The link is a hardlink, so
-/// a symlink at its path fails the read, and a FIFO there does not block it.
-fn load_split_xattrs(dir: &RepoDir, file_path: &str) -> std::result::Result<Xattrs, LoadError> {
-    let path = format!("{file_path}-xattrs-link");
-    let bytes = dir
-        .read_capped(&path, MAX_METADATA_SIZE)
-        .optional()?
-        .ok_or_else(missing_xattrs_link)?;
-    Ok(Xattrs::from_gvariant(&bytes)?)
-}
-
-/// Checks the `.file-xattrs-link` of the `.file` object at `file_path` below
-/// `dir`, and reads none of its bytes. The check is one open with
-/// [`RepoDir::open_regular`]. The results are the results that
-/// [`load_split_xattrs`] gives.
-fn probe_split_xattrs_link(dir: &RepoDir, file_path: &str) -> std::result::Result<(), LoadError> {
-    let path = format!("{file_path}-xattrs-link");
-    dir.open_regular(&path)
-        .optional()?
-        .map(drop)
-        .ok_or_else(missing_xattrs_link)
 }
 
 /// An async reader over the payload of a file object.

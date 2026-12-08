@@ -504,8 +504,6 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`.
-    ///   The call refuses this mode before it reads the tree.
     /// - The errors of [`composefs_digest`](Transaction::composefs_digest).
     /// - [`Error::Unsupported`] if the xattrs of an inode after `filter` do
     ///   not fit a limit of the image, or if they hold an empty name, a name
@@ -521,11 +519,6 @@ impl Transaction {
         filter: Option<ComposefsEntryFn<'_>>,
         meta: &FileMeta,
     ) -> Result<(Checksum, [u8; 32])> {
-        if self.repo().mode() == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let walk = Walk {
             source: ObjectSource::Staged(self),
             digests: opts.verity.into(),
@@ -899,9 +892,8 @@ impl Repo {
     ///   the repository mode. [`Repo::load_file`] lists the cases.
     /// - [`Error::Unsupported`] if the tree does not fit a limit of the image.
     ///   [`export_composefs`](Repo::export_composefs) lists the limits.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of
-    ///   the new commit object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of the new commit object fails.
     /// - [`Error::InsufficientFreeSpace`] if the new commit object needs more
     ///   space than the free-space budget of the transaction holds.
     /// - [`Error::Core`] if `[core] fsync` or `[core] per-object-fsync` in the

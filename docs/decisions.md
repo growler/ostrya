@@ -160,8 +160,7 @@ through the path `/proc/self/fd/<dir>/<name>` with no path rule.
 A symlink in a repository can be at these locations alone:
 
 - a ref alias in `refs/`;
-- a symlink object in `objects/<xx>/` of the modes `bare`, `bare-user-only`, and
-  `bare-split-xattrs`;
+- a symlink object in `objects/<xx>/` of the modes `bare` and `bare-user-only`;
 - the staged copies of these entries in `tmp/`.
 
 The port reads such a symlink with `readlinkat`, and the kernel never follows

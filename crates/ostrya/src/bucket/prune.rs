@@ -894,8 +894,6 @@ mod tests {
             ObjectType::DirTree,
             ObjectType::DirMeta,
             ObjectType::PayloadLink,
-            ObjectType::FileXattrs,
-            ObjectType::FileXattrsLink,
         ];
         let mut names = Vec::new();
         for byte in [0x00, 0x0f, 0x10, 0x9a, 0xa0, 0xff] {

@@ -10,13 +10,11 @@ Ostrya and the `ostree` command use the same repository format. The `ostree`
 command reads each repository that Ostrya writes, and Ostrya reads each
 repository that the `ostree` command writes.
 
-The modes `bare-user-shared` and `bare-user-private` are the exceptions. Only
-Ostrya writes them, and the `ostree` command refuses to open a repository in one
-of these modes. See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in
-`ostrya-repo(5)`.
-
-Ostrya reads the mode `bare-split-xattrs`. It does not commit into that mode, so
-`ostrya init` does not make a `bare-split-xattrs` repository.
+The modes `bare-user-shared` and `bare-user-private` are exceptions. Only Ostrya
+writes them, and the `ostree` command refuses to open a repository in one of
+these modes. The mode `bare-split-xattrs` of the `ostree` command is also an
+exception: Ostrya refuses to make or to open a repository in this mode. See
+[Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes) in `ostrya-repo(5)`.
 
 The [Format reference](../format/index.md) gives the source of each fact of the
 format.

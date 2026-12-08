@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn an_extension_of_a_bare_repository_is_a_stray() {
         let digits = "cd".repeat(31);
-        for ext in ["file", "payload-link", "file-xattrs", "file-xattrs-link"] {
+        for ext in ["file", "payload-link"] {
             assert!(ObjectType::from_extension(ext).is_some(), "{ext}");
             let key = format!("objects/ab/{digits}.{ext}");
             assert_eq!(object_name(&key), None, "{key}");

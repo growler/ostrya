@@ -20,10 +20,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const REQUIRE_OSTREE: &str = "OSTRYA_REQUIRE_OSTREE";
 
-/// The digest of the empty `a(ayay)`, the shared `.file-xattrs` object of a
-/// file with no extended attributes.
-const EMPTY_XATTRS: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/tls")
@@ -365,36 +361,6 @@ fn server_repo(path: &Path, mode: &str, src: &Path, extra: &[&str]) -> String {
     ok(ostrya(), &commit).trim().to_owned()
 }
 
-/// Turn a `bare` repository whose objects carry no extended attributes into
-/// a `bare-split-xattrs` repository:
-///
-/// - the inodes stay,
-/// - the `config` file names the mode `bare-split-xattrs`,
-/// - each file object gets a `.file-xattrs-link` to the shared empty
-///   `.file-xattrs` object.
-fn split_xattrs(path: &Path) {
-    let objects = path.join("objects");
-    let empty = objects.join(&EMPTY_XATTRS[..2]);
-    std::fs::create_dir_all(&empty).unwrap();
-    let empty = empty.join(format!("{}.file-xattrs", &EMPTY_XATTRS[2..]));
-    std::fs::write(&empty, b"").unwrap();
-    for fanout in std::fs::read_dir(&objects).unwrap() {
-        for entry in std::fs::read_dir(fanout.unwrap().path()).unwrap() {
-            let file = entry.unwrap().path();
-            let name = file.to_str().unwrap();
-            if name.ends_with(".file") {
-                std::fs::hard_link(&empty, format!("{name}-xattrs-link")).unwrap();
-            }
-        }
-    }
-    let config = std::fs::read_to_string(path.join("config")).unwrap();
-    std::fs::write(
-        path.join("config"),
-        config.replace("mode=bare\n", "mode=bare-split-xattrs\n"),
-    )
-    .unwrap();
-}
-
 /// A client repository of `mode` with the remote `origin` at `url`. If `pki`
 /// is set, the remote trusts the CA of `pki` for HTTPS.
 fn client(path: &Path, mode: &str, url: &str, pki: Option<&Pki>) -> String {
@@ -442,23 +408,13 @@ fn the_tool_pulls_from_every_mode() {
         "bare-user-only",
         "bare-user-shared",
         "bare-user-private",
-        "bare-split-xattrs",
     ] {
         let path = tmp.path().join(mode);
-        let initial = if mode == "bare-split-xattrs" {
-            "bare"
-        } else {
-            mode
-        };
-        let commit = server_repo(&path, initial, &src, &[]);
+        let commit = server_repo(&path, mode, &src, &[]);
         ok(
             ostrya(),
             &[&format!("--repo={}", path.display()), "summary", "-u"],
         );
-        if mode == "bare-split-xattrs" {
-            split_xattrs(&path);
-            ok("ostree", &[&format!("--repo={}", path.display()), "fsck"]);
-        }
         let plain = Serving::start(&path, &[]);
         assert!(plain.url.starts_with("http://"));
         let dest = tmp.path().join(format!("{mode}-http"));

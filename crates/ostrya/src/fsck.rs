@@ -781,9 +781,7 @@ impl Repo {
     ///   kind of the error of the operating system, for example
     ///   [`PermissionDenied`](std::io::ErrorKind::PermissionDenied). The text
     ///   of the error is `objects/<xx>/<rest>: <reason>`, with the path of
-    ///   the object in the repository. For a content object in a
-    ///   `bare-split-xattrs` repository, the file that failed can be the
-    ///   xattrs object of that content object.
+    ///   the object in the repository.
     /// - [`Error::InvalidFormat`] if a commit that a ref names, or a dirtree,
     ///   is larger than [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is
     ///   not a regular file, or if a symlink is on its path. The listing of
@@ -1243,10 +1241,6 @@ impl Repo {
     /// Returns the [`Error::Io`] of a read of the loose object `name` that
     /// failed with `err`. The text names the path of the object in the
     /// repository: `objects/<xx>/<rest>: <reason>`.
-    ///
-    /// For a content object in a `bare-split-xattrs` repository, the file
-    /// that failed can be the xattrs object of that content object. The path
-    /// names the content object.
     fn object_io_error(&self, name: ObjectName, err: std::io::Error) -> Error {
         io_error(
             &std::path::Path::new("objects").join(name.loose_path(self.mode())),

@@ -270,8 +270,8 @@ impl Repo {
     /// an object with the inode mode 0600. Each content object of a
     /// `bare-user-private` repository has the inode mode 0400, so the account
     /// must be the owner of each content object or have privilege. For a
-    /// `bare` or `bare-split-xattrs` repository, the account must be able to
-    /// read every object and its extended attributes.
+    /// `bare` repository, the account must be able to read every object and
+    /// its extended attributes.
     ///
     /// # Framing and memory
     ///

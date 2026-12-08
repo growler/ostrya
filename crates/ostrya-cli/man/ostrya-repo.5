@@ -15,6 +15,7 @@ In this page, \fB\%<repo>\fR is the repository directory.
 .SH MODES
 The key \fB\%core.mode\fR of \fB\%config\fR sets the mode of the repository.
 \fB\%ostrya init \-\-mode\fR writes the key, and the default mode is \fB\%bare\fR.
+ostrya refuses to make or to open a repository in the mode \fB\%bare\-split\-xattrs\fR of the \fB\%ostree\fR tool.
 The mode controls how a file object is stored.
 An object has the same checksum in each mode other than \fB\%bare\-user\-only\fR.
 In \fB\%bare\-user\-only\fR an object records no owner, no group, and no extended attributes, and the permission bits of a regular file or a directory are masked with 0755.
@@ -36,12 +37,6 @@ A file object is a regular file or a symbolic link with no extended attributes.
 The owner and the group read back as 0.
 The inode mode of a regular file is the committed permission bits masked with 0755.
 A commit records the owner, the group, and the mode in this reduced form, so its checksums follow from that form.
-.TP
-\fB\%bare\-split\-xattrs\fR
-A file object is stored as in \fB\%bare\fR, with no extended attributes on the inode.
-The extended attributes are in separate \fB\%.file\-xattrs\fR objects.
-\fB\%ostrya\fR reads this mode and does not write it.
-\fB\%ostrya init\fR refuses it.
 .TP
 \fB\%archive\fR and \fB\%archive\-z2\fR
 A file object is a \fB\%.filez\fR file.
@@ -121,10 +116,6 @@ The keys \fB\%ostrya.x509.chains\fR and \fB\%ostrya.x509.crls\fR, extensions of 
 \fB\%.tombstone\-commit\fR
 A marker that records a commit that a prune deleted.
 \fB\%ostrya prune\fR writes it when the key \fB\%core.tombstone\-commits\fR is true.
-.TP
-\fB\%.file\-xattrs\fR and \fB\%.file\-xattrs\-link\fR
-The extended attributes of a file object in a \fB\%bare\-split\-xattrs\fR repository.
-\fB\%ostrya\fR reads these objects and does not write them.
 .PP
 The byte layout of each object type is in \fB\%docs/en/format/index.md\fR of the ostrya source tree.
 .SH LAYOUT
@@ -168,7 +159,7 @@ The section OBJECTS gives its layout.
 Each read of an object refuses a symbolic link at \fB\%objects/<xx>\fR, with the error \fB\%invalid format: objects/<xx>/<name> passes through a symlink; ostrya refuses a symlink in the repository\fR.
 It refuses a symbolic link at an object that the repository mode stores as a regular file, with the same error.
 It refuses each other object that is not a regular file, with the error \fB\%invalid format: objects/<xx>/<name> is not a regular file\fR.
-In a \fB\%bare\fR, \fB\%bare\-user\-only\fR, or \fB\%bare\-split\-xattrs\fR repository, a symbolic link at a \fB\%.file\fR object is a symbolic link object.
+In a \fB\%bare\fR or \fB\%bare\-user\-only\fR repository, a symbolic link at a \fB\%.file\fR object is a symbolic link object.
 The read of a FIFO does not wait for a writer.
 A listing of the objects, the device and inode cache of \fB\%ostrya commit \-\-link\-checkout\-speedup\fR, and the resolve of an abbreviated checksum refuse a symbolic link and an entry that is not a directory at \fB\%objects/<xx>\fR.
 Each write of an object, of a \fB\%.commitmeta\fR, and of a \fB\%.tombstone\-commit\fR refuses a symbolic link and an entry that is not a directory at \fB\%objects/<xx>\fR.
@@ -259,7 +250,7 @@ The removal of a directory does not go into a mount: a mount point in the tree s
 Reserved.
 \fB\%ostrya init\fR makes it empty, and \fB\%ostrya serve\fR serves its content as stored, except \fB\%extensions/ostrya/\fR.
 The repository holds no symbolic link.
-A ref alias and a symbolic link object of a \fB\%bare\fR, \fB\%bare\-user\-only\fR, or \fB\%bare\-split\-xattrs\fR repository are entries of the format, and the rule does not apply to them.
+A ref alias and a symbolic link object of a \fB\%bare\fR or \fB\%bare\-user\-only\fR repository are entries of the format, and the rule does not apply to them.
 The rule also does not apply to these entries: \fB\%<repo>/<remote>.trustedkeys.gpg\fR and \fB\%<repo>/gpgkeys.gpg\fR, which can be symbolic links, and a remotes directory in the repository, each component of its path, and each entry in it.
 The read of a symbolic link object reads its target and does not follow it.
 Each read of the files under \fB\%extensions/ostrya/summary/\fR refuses a symbolic link at \fB\%extensions/\fR, \fB\%extensions/ostrya/\fR, \fB\%extensions/ostrya/summary/\fR, and each path below it.

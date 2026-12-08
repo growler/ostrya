@@ -35,8 +35,7 @@ The mode of a repository sets how the repository stores a file object. The mode
 `archive` compresses the content of each regular file. An HTTP server can serve
 an `archive` repository as static files. The modes `bare`, `bare-user`, and
 `bare-user-only` store each file object uncompressed. A checkout from such a
-repository can make a hard link to a file object. Ostrya reads the mode
-`bare-split-xattrs` and does not write it. Ostrya adds the modes
+repository can make a hard link to a file object. Ostrya adds the modes
 `bare-user-shared` and `bare-user-private`. See
 [Modes](../repository/model.md#repository-model-modes).
 

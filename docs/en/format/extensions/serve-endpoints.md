@@ -160,13 +160,11 @@ writes each control character as an escape sequence, for example `\n`. A body
 that fails after the status 200 gives no line.
 
 A `HEAD` gets the status and the `Content-Length` of a `GET`, with no body. For
-a `.filez` built on request, a `HEAD` reads no byte of the object, no xattr, and
-no `config`. In a `bare-split-xattrs` repository, both methods check the object
-before its `.file-xattrs-link` entry. A missing object gets 404, and a present
-object with no `.file-xattrs-link` entry gets 500, for both methods. These cases
-get 200 for `HEAD` and 500 for `GET`:
+a `.filez` built on request, a `HEAD` reads no byte of a regular file object, no
+xattr, and no `config`. In the modes `bare` and `bare-user-only`, the object of
+a symlink is a symlink, and a `HEAD` reads its target. These cases get 200 for
+`HEAD` and 500 for `GET`:
 
-- xattrs of a `bare-split-xattrs` object that do not parse;
 - an object whose metadata does not parse, or whose archive header the view
   cannot write;
 - a `config` that the server cannot read as a repository config;
@@ -342,7 +340,7 @@ the random source fails, `POST session` gets 500 with `internal`.
 1. It reads the `Hello` frame. If the whole body does not arrive within the idle
    time of the endpoint, the request gets 422 with `protocol`.
 2. A `Hello` with `one-way` true gets 422 with `protocol`.
-3. It runs checks 2 to 7 of [Hello and
+3. It runs checks 2 to 6 of [Hello and
    HelloReply](push-session.md "Hello and HelloReply"). Step 2 is check 1. These
    checks do not read the client group.
 4. It takes a place in the session table. The open sessions, the sessions that
@@ -354,7 +352,7 @@ the random source fails, `POST session` gets 500 with `internal`.
    refusal gets 401 or 403 with `unauthorized`, and the place in the table
    becomes free. Under `ostrya serve`, an item that no client group carries, and
    a client group that opens no push session, give a refusal with 403.
-7. It runs checks 8 to 11 of [Hello and
+7. It runs checks 7 to 10 of [Hello and
    HelloReply](push-session.md "Hello and HelloReply") with the client group of
    the setup. Then it opens the session transaction, as [Hello and
    HelloReply](push-session.md "Hello and HelloReply") states. If the endpoint

@@ -54,7 +54,7 @@ pub fn pack_entry(entry: &SizeEntry, out: &mut Vec<u8>) {
 ///   checksum` if `buf` is shorter than 32 bytes.
 /// - [`Error::InvalidVarint`] if a size is not a valid varint.
 ///   [`varint::decode`] lists the reasons.
-/// - [`Error::InvalidObjectType`] if the type byte is not in the range 1 to 9.
+/// - [`Error::InvalidObjectType`] if the type byte is not in the range 1 to 7.
 /// - [`Error::InvalidSizeEntry`] with the reason `entry has trailing bytes` if
 ///   more than one byte follows the two sizes.
 pub fn unpack_entry(buf: &[u8]) -> Result<SizeEntry> {

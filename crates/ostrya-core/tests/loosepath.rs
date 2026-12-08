@@ -42,14 +42,11 @@ fn reconstructs_every_fixture_loose_path() {
 
 /// The `z` suffix appears only on a `File` object in archive mode.
 ///
-/// ostrya stores the auxiliary non-meta types (payload-link, file-xattrs,
-/// file-xattrs-link) uncompressed. Their loose-path extension is the same in
-/// every mode and never ends in `z`.
+/// ostrya stores the auxiliary non-meta type payload-link uncompressed. Its
+/// loose-path extension is the same in every mode and never ends in `z`.
 ///
 /// Black-box observation supports this rule. A commit or a `pull-local` into
-/// an archive repository writes only `.filez` content objects. The `ostree`
-/// command refuses every write to `bare-split-xattrs`, so it never writes the
-/// auxiliary types in archive mode.
+/// an archive repository writes only `.filez` content objects.
 #[test]
 fn z_suffix_is_file_and_archive_only() {
     let c = Checksum::from_hex("b3c8e8525e8a5c3409bf6e6db5f5d656da77ae76d08cbc4f8b75b71879757a89")
@@ -59,26 +56,19 @@ fn z_suffix_is_file_and_archive_only() {
         RepoMode::Bare,
         RepoMode::BareUser,
         RepoMode::BareUserOnly,
-        RepoMode::BareSplitXattrs,
         RepoMode::Archive,
         RepoMode::BareUserShared,
         RepoMode::BareUserPrivate,
     ];
 
-    // The auxiliary non-meta types have the same extension in every mode.
-    let aux = [
-        (ObjectType::PayloadLink, "payload-link"),
-        (ObjectType::FileXattrs, "file-xattrs"),
-        (ObjectType::FileXattrsLink, "file-xattrs-link"),
-    ];
-    for (ty, ext) in aux {
-        for mode in modes {
-            assert_eq!(ty.extension(mode), ext, "{ty:?} in {mode:?}");
-            assert!(
-                loose_path(&c, ty, mode).ends_with(&format!(".{ext}")),
-                "{ty:?} loose path in {mode:?} must end .{ext}"
-            );
-        }
+    // The auxiliary non-meta type has the same extension in every mode.
+    let (ty, ext) = (ObjectType::PayloadLink, "payload-link");
+    for mode in modes {
+        assert_eq!(ty.extension(mode), ext, "{ty:?} in {mode:?}");
+        assert!(
+            loose_path(&c, ty, mode).ends_with(&format!(".{ext}")),
+            "{ty:?} loose path in {mode:?} must end .{ext}"
+        );
     }
 
     // Only the `File` type gets the `z` suffix, and only in archive mode.

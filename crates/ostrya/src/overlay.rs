@@ -104,9 +104,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if an upper entry is not a directory, a regular file, a symlink,
-    ///   or a whiteout.
+    /// - [`Error::Unsupported`] if an upper entry is not a directory, a
+    ///   regular file, a symlink, or a whiteout.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
     /// - [`Error::UnsupportedOverlayFeature`] if an upper entry has an
@@ -141,11 +140,6 @@ impl Transaction {
         modifier: Option<&mut CommitModifier>,
     ) -> Result<()> {
         let mode = self.repo().mode();
-        if mode == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let mut modifier = modifier;
         let flags = modifier
             .as_deref()

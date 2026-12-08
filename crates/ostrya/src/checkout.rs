@@ -376,14 +376,11 @@ impl Repo {
     ///   [`None`](CheckoutMode::None) creates the symlink again and does not
     ///   refuse it.
     ///
-    /// The `ostree` command does not write `bare-user-shared`,
-    /// `bare-user-private`, and `bare-split-xattrs`, and the tables do not
-    /// include these modes. For them, Ostrya applies its own rules.
-    /// `bare-user-shared` and `bare-user-private` store a symlink as
-    /// `bare-user` does, and the checkout creates it again.
-    /// `bare-split-xattrs` stores a real symlink as `bare` does, and the
-    /// checkout creates it again under both checkout modes. Each of these
-    /// modes refuses no symlink.
+    /// The `ostree` command does not write `bare-user-shared` and
+    /// `bare-user-private`, and the tables do not include these modes. For
+    /// them, Ostrya applies its own rules. `bare-user-shared` and
+    /// `bare-user-private` store a symlink as `bare-user` does, and the
+    /// checkout creates it again. These modes refuse no symlink.
     ///
     /// The checkout also compares the device of each directory that the walk
     /// enters with the device of the object store. This includes the
@@ -2055,13 +2052,11 @@ fn require_hardlinks_refuses_regular(policy: Policy) -> bool {
 /// that [`hardlink_symlink`] follows. `bare-user` under
 /// [`None`](CheckoutMode::None) creates the link again and does not refuse it.
 ///
-/// The `ostree` command does not write `bare-user-shared`,
-/// `bare-user-private`, and `bare-split-xattrs`, and the observation does not
-/// include these modes. For them, Ostrya applies its own rules.
-/// `bare-user-shared` and `bare-user-private` store a symlink as `bare-user`
-/// does, and refuse nothing, as `bare-user` does. `bare-split-xattrs` stores a
-/// real symlink as `bare` does. The checkout creates the link again and
-/// refuses nothing under both checkout modes.
+/// The `ostree` command does not write `bare-user-shared` and
+/// `bare-user-private`, and the observation does not include these modes. For
+/// them, Ostrya applies its own rules. `bare-user-shared` and
+/// `bare-user-private` store a symlink as `bare-user` does, and refuse
+/// nothing, as `bare-user` does.
 ///
 /// [`require_hardlinks_refuses`], the one caller, reads the switch itself.
 fn require_hardlinks_refuses_symlink(policy: Policy) -> bool {
@@ -2203,9 +2198,7 @@ mod tests {
     #[test]
     fn require_hardlinks_regular_matrix() {
         use CheckoutMode::{None, User};
-        use RepoMode::{
-            Archive, Bare, BareSplitXattrs, BareUser, BareUserOnly, BareUserPrivate, BareUserShared,
-        };
+        use RepoMode::{Archive, Bare, BareUser, BareUserOnly, BareUserPrivate, BareUserShared};
 
         assert!(!require_hardlinks_refuses_regular(require_policy(
             Bare, None
@@ -2248,14 +2241,6 @@ mod tests {
         )));
         assert!(require_hardlinks_refuses_regular(require_policy(
             Archive, User
-        )));
-        assert!(require_hardlinks_refuses_regular(require_policy(
-            BareSplitXattrs,
-            None
-        )));
-        assert!(require_hardlinks_refuses_regular(require_policy(
-            BareSplitXattrs,
-            User
         )));
     }
 
@@ -2267,9 +2252,7 @@ mod tests {
     #[test]
     fn require_hardlinks_symlink_matrix() {
         use CheckoutMode::{None, User};
-        use RepoMode::{
-            Archive, Bare, BareSplitXattrs, BareUser, BareUserOnly, BareUserPrivate, BareUserShared,
-        };
+        use RepoMode::{Archive, Bare, BareUser, BareUserOnly, BareUserPrivate, BareUserShared};
 
         assert!(require_hardlinks_refuses_symlink(require_policy(
             Archive, None
@@ -2311,14 +2294,6 @@ mod tests {
         )));
         assert!(!require_hardlinks_refuses_symlink(require_policy(
             BareUserPrivate,
-            User
-        )));
-        assert!(!require_hardlinks_refuses_symlink(require_policy(
-            BareSplitXattrs,
-            None
-        )));
-        assert!(!require_hardlinks_refuses_symlink(require_policy(
-            BareSplitXattrs,
             User
         )));
     }

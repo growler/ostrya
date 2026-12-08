@@ -227,7 +227,6 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`.
     /// - [`Error::InvalidRelations`] if an entry of `opts.attachments` has an empty
     ///   name, if two entries have the same name, or if an attachment is
     ///   absent or partial.
@@ -290,12 +289,11 @@ impl Transaction {
     /// # Errors
     ///
     /// The call checks the origin of `attachments`, then `opts.attachments`, then the
-    /// repository mode, then the timestamp. On these refusals, it writes
-    /// nothing and the transaction stays open.
+    /// timestamp. On these refusals, it writes nothing and the transaction
+    /// stays open.
     ///
     /// - [`Error::InvalidInput`] if `attachments` comes from another transaction.
     /// - [`Error::InvalidInput`] if `opts.attachments` is not empty.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal fails.
     /// - [`Error::InvalidFormat`] if `opts.timestamp` is `None` and
@@ -346,18 +344,12 @@ impl Transaction {
         self.write_commit_unchecked(opts, root).await
     }
 
-    /// Refuses a `bare-split-xattrs` repository and sets `opts.timestamp` to
-    /// the commit time.
+    /// Sets `opts.timestamp` to the commit time.
     ///
     /// [`write_commit`](Transaction::write_commit) and
-    /// [`write_commit_checked`](Transaction::write_commit_checked) make these
-    /// steps before they write.
+    /// [`write_commit_checked`](Transaction::write_commit_checked) make this
+    /// step before they write.
     fn resolve_commit_options(&self, opts: &mut CommitOptions) -> Result<()> {
-        if self.repo().mode() == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let timestamp = ostrya_core::commit_timestamp(opts.timestamp)
             .map_err(|e| Error::InvalidFormat(e.to_string()))?;
         opts.timestamp = Some(timestamp);
@@ -421,9 +413,7 @@ impl Transaction {
     /// [`write_commit`](Transaction::write_commit) and
     /// [`write_commit_checked`](Transaction::write_commit_checked) call it
     /// with the sorted entries after the check. The anchor commit of a
-    /// summary uses this path, because it has no attachment. A
-    /// `bare-split-xattrs` repository refuses the write in
-    /// [`write_metadata`](Transaction::write_metadata).
+    /// summary uses this path, because it has no attachment.
     pub(crate) async fn write_commit_unchecked(
         &self,
         opts: CommitOptions,

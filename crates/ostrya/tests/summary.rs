@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use common::modes::{WRITABLE, build_tree, repo_of};
+use common::modes::{ALL_MODES, build_tree, repo_of};
 use common::{
     ThreadRecorder, TmpDir, anyone, fixture_root, ostree_available, ostree_supports_ed25519,
     read_access,
@@ -2636,7 +2636,7 @@ fn the_summary_of_an_item_states_archive_z2_in_each_mode() {
     let tmp = TmpDir::new("items-modes");
     let src = build_tree(tmp.path());
     block_on(async {
-        for mode in WRITABLE {
+        for mode in ALL_MODES {
             let (_, repo, _) = repo_of(tmp.path(), mode, &src).await;
             repo.regenerate_summary(&fixed()).await.unwrap();
             let root = Summary::parse(&repo.read_summary().await.unwrap().unwrap()).unwrap();

@@ -509,8 +509,7 @@ impl Repo {
     ///   [`ERROR_ON_UNLABELED`](crate::CommitModifierFlags::ERROR_ON_UNLABELED)
     ///   and its label callback gives no label for a member.
     /// - An error from the staging write of an object, as
-    ///   [`Transaction::write_content`] lists. For example,
-    ///   [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`.
+    ///   [`Transaction::write_content`] lists.
     /// - An error from the load of a committed subdirectory of `mtree`. For
     ///   example, [`Error::ObjectNotFound`] if its dirtree is not in the
     ///   object store.

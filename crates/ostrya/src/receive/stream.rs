@@ -34,10 +34,9 @@ impl Repo {
     /// # Hello
     ///
     /// The frame limit and the chunk limit are 1 MiB
-    /// ([`MAX_FRAME`](crate::remote::proto::MAX_FRAME)). A `bare-split-xattrs`
-    /// repository is `mode-refused`. A `bare` repository is `mode-refused`
-    /// unless the process runs as root. The call accepts a repository with
-    /// `[core] locking=false`.
+    /// ([`MAX_FRAME`](crate::remote::proto::MAX_FRAME)). A `bare` repository
+    /// is `mode-refused` unless the process runs as root. The call accepts a
+    /// repository with `[core] locking=false`.
     ///
     /// The size of a `HelloReply` does not bound the ref names of `Hello`,
     /// because the stream gets no reply.
@@ -102,9 +101,8 @@ impl Repo {
     ///   an `Abort` frame between two objects are out of order.
     /// - [`remote::Error::VersionUnsupported`] if `Hello` states another
     ///   protocol version.
-    /// - [`remote::Error::ModeRefused`] if the repository mode is
-    ///   `bare-split-xattrs`, or if it is `bare` and the process does not run
-    ///   as root.
+    /// - [`remote::Error::ModeRefused`] if the repository mode is `bare` and
+    ///   the process does not run as root.
     /// - [`remote::Error::InvalidRef`] if `Hello` names a ref that is not valid.
     /// - [`remote::Error::Protocol`] if two names of `Hello` name one ref.
     /// - The errors of [`Repo::transaction`] if the session transaction cannot

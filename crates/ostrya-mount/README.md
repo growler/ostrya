@@ -175,10 +175,10 @@ and the overlay mounts with `verity=off`.
 ## Repository modes
 
 The repository modes `bare`, `bare-user`, `bare-user-only`,
-`bare-split-xattrs`, `bare-user-shared`, and `bare-user-private` can be
-mounted: each of them stores the raw content of a file at the loose path
-that the image names. An `archive` repository can hold images, but it
-cannot be mounted, because it stores compressed `.filez` objects.
+`bare-user-shared`, and `bare-user-private` can be mounted: each of them
+stores the raw content of a file at the loose path that the image names. An
+`archive` repository can hold images, but it cannot be mounted, because it
+stores compressed `.filez` objects.
 
 In `bare-user-private`, each content object has the inode mode 0400. The
 overlay reads the objects with the credentials of the process that mounts

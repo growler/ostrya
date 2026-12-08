@@ -16,7 +16,29 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### Library
 
+- Breaking: `RepoMode::BareSplitXattrs` of `ostrya-core`, which `ostrya`
+  re-exports, is removed. `RepoMode::from_mode_str` gives `None` for
+  `bare-split-xattrs`. `Repo::open` and each other open of `ostrya` refuse a
+  repository whose `[core] mode` is `bare-split-xattrs` as an unknown mode:
+  `Error::InvalidFormat("unknown repository mode 'bare-split-xattrs'")`.
+  0.19.1 read such a repository and refused each object write into it.
+- Breaking: `ObjectType::FileXattrs` (8) and `ObjectType::FileXattrsLink` (9)
+  of `ostrya-core`, which `ostrya` re-exports, are removed.
+  `ObjectType::from_u32` accepts 1 to 7, so a static delta or an
+  `ostree.sizes` entry with the type 8 or 9 fails with
+  `Error::InvalidObjectType` of `ostrya-core`.
+
 ### CLI
+
+- Breaking: each command of `ostrya`, and `ostrya-mountd`, refuses a
+  repository whose `[core] mode` is `bare-split-xattrs`, with the error of an
+  unknown mode, for example `error: opening repo: invalid format: unknown
+  repository mode 'bare-split-xattrs'`. 0.19.1 opened such a repository with
+  each command, and read its file objects with `fsck`, `ls`, `cat`,
+  `checkout` (also `--composefs`), `export`, `serve`, `send`, and a local pull
+  from it. `ostrya init --mode bare-split-xattrs` still exits 1.
+  `ostrya-repo(5)`, `ostrya-config(1)`, and `ostrya-receive(1)` no longer
+  describe the mode.
 
 ## [0.19.1] - 2026-12-05
 

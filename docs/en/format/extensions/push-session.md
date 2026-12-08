@@ -57,19 +57,18 @@ The server runs these checks of `Hello` in this order. The checks do no I/O:
    one-way stream](one-way-stream.md)).
 2. A version other than 1 is `version-unsupported`. The server offers no lower
    version.
-3. A repository in the mode `bare-split-xattrs` is `mode-refused`.
-4. A repository with `[core] locking=false` is `locking-disabled`. A malformed
+3. A repository with `[core] locking=false` is `locking-disabled`. A malformed
    `[core] locking` value is `internal`.
-5. A ref name that is not `NAME`, `REMOTE:NAME`, or `@ID:NAME` is `invalid-ref`.
+4. A ref name that is not `NAME`, `REMOTE:NAME`, or `@ID:NAME` is `invalid-ref`.
    `NAME` and `REMOTE:NAME` follow the refspec rule ([Ref name
    validation](../object-store-layout.md "Ref name validation")). In `@ID:NAME`,
    `ID` follows the collection-id rule and is at most 255 bytes, and `NAME`
    follows the ref-name rule. The id is one name under `refs/mirrors/`, and a
    file system takes a name of 255 bytes at most.
-6. Two names of one ref are `protocol`: one name two times, or `NAME` with
+5. Two names of one ref are `protocol`: one name two times, or `NAME` with
    `@OWN:NAME`, where `OWN` is the collection id of the repository. The server
    sends no `HelloReply`, so the client sends no object.
-7. A `HelloReply` that holds a commit for each ref, and that needs a frame over
+6. A `HelloReply` that holds a commit for each ref, and that needs a frame over
    1 MiB, is `limit-exceeded`.
 
 Each ref of `Hello` has its own namespace. A plain `NAME` names the local ref,
@@ -82,12 +81,12 @@ collection.
 Then the server runs the checks of the client group of the session. They do no
 I/O, and each failure is `ref-denied`:
 
-8. The session needs a client group that carries the auth item of the client.
-9. A client group with no allow item that has `w`, `c`, `t`, or `d`, in any
+7. The session needs a client group that carries the auth item of the client.
+8. A client group with no allow item that has `w`, `c`, `t`, or `d`, in any
    namespace, opens no push session.
-10. A remote ref `REMOTE:NAME` in `Hello` is refused, because a push writes no
-    remote ref.
-11. A ref of `Hello` needs `r` in the effective rights of the group in the
+9. A remote ref `REMOTE:NAME` in `Hello` is refused, because a push writes no
+   remote ref.
+10. A ref of `Hello` needs `r` in the effective rights of the group in the
     namespace of the ref (`ostrya-config(1)`, "Access modes and patterns"). `d`
     does not add `r`. `HelloReply` gives the current commit of each ref of
     `Hello`, so this check keeps a client from reading a ref through a push
@@ -98,10 +97,10 @@ the auth item of the client ([Authentication of the receive
 endpoint](serve-endpoints.md "Authentication of the receive endpoint")). The
 session takes the allow items and the deny items of the group for the namespace
 of each ref. With no such group, `ostrya receive` answers `Hello` with
-`ref-denied` at check 8, and `ostrya serve` answers the `session` request
+`ref-denied` at check 7, and `ostrya serve` answers the `session` request
 with 403.
 
-A `Hello` with no ref passes checks 1 to 7, 10, and 11, so a client group that
+A `Hello` with no ref passes checks 1 to 6, 9, and 10, so a client group that
 opens a push session accepts it. A session whose `Hello` names no ref cannot
 commit, because `Commit` names refs of `Hello` alone (check 1 of [Commit and
 CommitReply](push-session.md "Commit and CommitReply")).
@@ -245,7 +244,7 @@ The server runs these checks of a `Commit` with no server commit in this order.
 with a server commit. Each failed check ends the session, and the session writes
 nothing:
 
-1. Each ref name has a form of check 5 of [Hello and
+1. Each ref name has a form of check 4 of [Hello and
    HelloReply](push-session.md "Hello and HelloReply"). An update that writes a
    commit to a local name of 64 lowercase hex characters, also as `@OWN:NAME`
    for the collection id `OWN` of the server, fails this check too. A delete of
@@ -479,7 +478,7 @@ that the client sends in `server-commit` ([Messages](messages.md)). Its parent
 is the tip of the branch on the server. The server runs these checks in this
 order. Each failed check ends the session, and the session writes nothing:
 
-1. The branch and each tag are `NAME` or `@ID:NAME` with the rules of check 5 of
+1. The branch and each tag are `NAME` or `@ID:NAME` with the rules of check 4 of
    [Hello and HelloReply](push-session.md "Hello and HelloReply"). None of them
    is a local name of 64 lowercase hex characters, also as `@OWN:NAME` for the
    collection id `OWN` of the server. Each bound name passes the refspec rule

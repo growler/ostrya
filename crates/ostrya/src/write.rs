@@ -449,8 +449,6 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   which ostrya does not write.
     /// - [`Error::Core`] if the file-type bits of `meta.mode` name neither a
     ///   regular file nor a symlink.
     /// - [`Error::Core`] if the repository is in archive mode and
@@ -462,11 +460,6 @@ impl Transaction {
         meta: &FileMeta,
     ) -> Result<ContentWriter<'_>> {
         let mode = self.repo().mode();
-        if mode == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let header = canonical_header(mode, meta.regular_header());
         // Check the regular-file mode first, and seed the identity with the
         // framed uncompressed header.
@@ -511,8 +504,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `[ex-integrity] fsverity` is `yes` and the fs-verity seal fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -549,8 +542,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `[ex-integrity] fsverity` is `yes` and the fs-verity seal fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -666,8 +659,6 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   which ostrya does not write.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes`, the
     ///   object is stored as a regular file, and the fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
@@ -692,11 +683,6 @@ impl Transaction {
         expected: Option<&Checksum>,
     ) -> Result<Checksum> {
         let mode = self.repo().mode();
-        if mode == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let header = canonical_header(mode, meta.symlink_header(target));
         let checksum = Checksum::from_bytes(Sha256::digest(frame(&header.serialize()?)?).into());
         if let Some(expected) = expected
@@ -733,8 +719,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `[ex-integrity] fsverity` is `yes` and the fs-verity seal fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal fails.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::Core`] if the file-type bits of `meta.mode` are not the
@@ -783,8 +769,7 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `ty` is not a metadata object type.
+    /// - [`Error::Unsupported`] if `ty` is not a metadata object type.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
@@ -832,11 +817,6 @@ impl Transaction {
         expected: Option<&Checksum>,
         bytes: &[u8],
     ) -> Result<Checksum> {
-        if self.repo().mode() == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         if !ty.is_meta() {
             return Err(Error::Unsupported(format!(
                 "write_metadata does not handle {ty:?} objects"
@@ -1283,11 +1263,6 @@ pub(crate) fn stage_symlink_blocking(
                 ctx.verity,
             )?
         }
-        RepoMode::BareSplitXattrs => {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
     };
     Ok(StageOutcome {
         deduped: false,
@@ -1451,14 +1426,6 @@ pub(crate) fn stage_import_blocking(
     src_mode: RepoMode,
     link_owner: Option<(u32, u32)>,
 ) -> Result<Option<StageOutcome>> {
-    // An import is a write like any other: a bare-split-xattrs destination needs
-    // the `.file-xattrs` and `.file-xattrs-link` sidecars, which no import path
-    // produces.
-    if ctx.mode == RepoMode::BareSplitXattrs {
-        return Err(Error::Unsupported(
-            "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-        ));
-    }
     let dest = loose_path(checksum, ty, ctx.mode);
     if ctx.objects.exists(&dest)? {
         return Ok(Some(dedup(dest)));
@@ -1547,20 +1514,16 @@ fn link_refused(e: io::Error, checksum: &Checksum, ty: ObjectType) -> Result<boo
 /// mode stores for it.
 ///
 /// A loose object is a regular file. A symlink content object is a symlink
-/// in the modes `bare`, `bare-user-only`, and `bare-split-xattrs`. Each other
-/// symlink gives [`Error::InvalidFormat`] with the reason
-/// [`Reason::Symlink`]. Each other file type gives [`Error::InvalidFormat`]
-/// with the reason [`Reason::NotRegular`]. The path of the error is
-/// `objects/<path>`.
+/// in the modes `bare` and `bare-user-only`. Each other symlink gives
+/// [`Error::InvalidFormat`] with the reason [`Reason::Symlink`]. Each
+/// other file type gives [`Error::InvalidFormat`] with the reason
+/// [`Reason::NotRegular`]. The path of the error is `objects/<path>`.
 fn check_leaf_type(stat: &Stat, ty: ObjectType, src_mode: RepoMode, path: &str) -> Result<()> {
     let reason = match stat.file_type {
         FileType::RegularFile => return Ok(()),
         FileType::Symlink
             if ty == ObjectType::File
-                && matches!(
-                    src_mode,
-                    RepoMode::Bare | RepoMode::BareUserOnly | RepoMode::BareSplitXattrs
-                ) =>
+                && matches!(src_mode, RepoMode::Bare | RepoMode::BareUserOnly) =>
         {
             return Ok(());
         }
@@ -1600,16 +1563,6 @@ pub(crate) fn stage_clone_content_blocking(
     header: &FileHeader,
     unpacked: u64,
 ) -> Result<StageOutcome> {
-    // An import is a write like any other. A content object that crosses modes
-    // comes to this path without `stage_import_blocking`. A bare-split-xattrs
-    // destination needs the `.file-xattrs` and `.file-xattrs-link` sidecars,
-    // which no import path produces. The refusal comes before the source is
-    // opened and its payload cloned.
-    if ctx.mode == RepoMode::BareSplitXattrs {
-        return Err(Error::Unsupported(
-            "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-        ));
-    }
     let src_path = loose_path(checksum, ObjectType::File, src_mode);
     // If the source object disappeared between the plan and the import,
     // report it as a missing object, as the link path does.
@@ -1827,11 +1780,6 @@ fn apply_content_pre_seal(
         RepoMode::Archive => {
             temp.set_mode(FIXED_MODE)?;
         }
-        RepoMode::BareSplitXattrs => {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
     }
     Ok(())
 }
@@ -1873,11 +1821,6 @@ fn apply_content_post_seal(temp: &mut TempFile, mode: RepoMode, header: &FileHea
         }
         RepoMode::BareUserPrivate => temp.set_mode(PRIVATE_MODE)?,
         RepoMode::BareUserShared | RepoMode::Archive => {}
-        RepoMode::BareSplitXattrs => {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
     }
     Ok(())
 }

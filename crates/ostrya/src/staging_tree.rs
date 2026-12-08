@@ -433,9 +433,8 @@ impl<'txn> StagingTree<'txn> {
     ///   a component that is not UTF-8.
     /// - [`Error::Core`] if the mode in `meta` is not a regular-file mode or a
     ///   symlink mode.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`, or
-    ///   if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of a staged
-    ///   dirmeta object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of a staged dirmeta object fails.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::InsufficientFreeSpace`] if a staged dirmeta object needs more
@@ -485,9 +484,8 @@ impl<'txn> StagingTree<'txn> {
     ///   a component that is not UTF-8.
     /// - [`Error::Core`] if the mode in `meta` is not a regular-file mode or a
     ///   symlink mode.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`, or
-    ///   if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of the
-    ///   object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of the object fails.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -523,9 +521,8 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::Staging`] if `path` has no final component, ends in `..`, or has
     ///   a component that is not UTF-8.
     /// - [`Error::Core`] if `meta` does not hold a directory mode.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`, or
-    ///   if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of a staged
-    ///   object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of a staged object fails.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -591,9 +588,8 @@ impl<'txn> StagingTree<'txn> {
     ///   path does not resolve.
     /// - [`Error::Staging`] if a component of `path` is not UTF-8.
     /// - [`Error::Core`] if `meta` does not hold a directory mode.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`, or
-    ///   if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of a staged
-    ///   object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of a staged object fails.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -746,9 +742,8 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::Staging`] if `path` ends in `..` or has a component that is not
     ///   UTF-8.
     /// - [`Error::Core`] if `meta` does not hold a directory mode.
-    /// - [`Error::Unsupported`] if the call stages a dirmeta object in a
-    ///   `bare-split-xattrs` repository, or if its fs-verity seal fails under
-    ///   `[ex-integrity] fsverity` = `yes`.
+    /// - [`Error::Unsupported`] if the fs-verity seal of a staged dirmeta
+    ///   object fails under `[ex-integrity] fsverity` = `yes`.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -829,9 +824,8 @@ impl<'txn> StagingTree<'txn> {
     ///   names.
     /// - [`Error::Staging`] if `path` has no final component, ends in `..`, or has
     ///   a component that is not UTF-8.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`, or
-    ///   if `[ex-integrity] fsverity` is `yes` and the fs-verity seal of a staged
-    ///   object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal of a staged object fails.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -869,9 +863,8 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::Staging`] if `path` has no final component, ends in `..`, or has
     ///   a component that is not UTF-8.
     /// - [`Error::Staging`] if a component of `target` is not UTF-8.
-    /// - [`Error::Unsupported`] if the call stages a dirmeta object in a
-    ///   `bare-split-xattrs` repository, or if its fs-verity seal fails under
-    ///   `[ex-integrity] fsverity` = `yes`.
+    /// - [`Error::Unsupported`] if the fs-verity seal of a staged dirmeta
+    ///   object fails under `[ex-integrity] fsverity` = `yes`.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -918,9 +911,8 @@ impl<'txn> StagingTree<'txn> {
     ///   names.
     /// - [`Error::Staging`] if `path` has no final component, ends in `..`, or has
     ///   a component that is not UTF-8.
-    /// - [`Error::Unsupported`] if the call stages a dirmeta object in a
-    ///   `bare-split-xattrs` repository, or if its fs-verity seal fails under
-    ///   `[ex-integrity] fsverity` = `yes`.
+    /// - [`Error::Unsupported`] if the fs-verity seal of a staged dirmeta
+    ///   object fails under `[ex-integrity] fsverity` = `yes`.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -1099,9 +1091,8 @@ impl<'txn> StagingTree<'txn> {
     ///   names.
     /// - [`Error::Staging`] if `from` or `to` has no final component, ends in
     ///   `..`, or has a component that is not UTF-8.
-    /// - [`Error::Unsupported`] if the call stages a dirmeta object in a
-    ///   `bare-split-xattrs` repository, or if its fs-verity seal fails under
-    ///   `[ex-integrity] fsverity` = `yes`.
+    /// - [`Error::Unsupported`] if the fs-verity seal of a staged dirmeta
+    ///   object fails under `[ex-integrity] fsverity` = `yes`.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -1366,9 +1357,8 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::ReplaceDirWithFile`] if a concurrent operation puts a directory at
     ///   a name where the merge records a file.
     /// - [`Error::Staging`] if a component of `base` is not UTF-8.
-    /// - [`Error::Unsupported`] if the call stages a dirmeta object in a
-    ///   `bare-split-xattrs` repository, or if its fs-verity seal fails under
-    ///   `[ex-integrity] fsverity` = `yes`.
+    /// - [`Error::Unsupported`] if the fs-verity seal of a staged dirmeta
+    ///   object fails under `[ex-integrity] fsverity` = `yes`.
     /// - [`Error::ObjectNotFound`] if a symlink object or a dirtree that the
     ///   merge loads on either side is not in the repository.
     /// - [`Error::Core`] if a dirtree that the merge loads is malformed.

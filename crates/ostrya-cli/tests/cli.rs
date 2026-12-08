@@ -20265,6 +20265,48 @@ fn init_refuses_an_invalid_collection_id() {
     }
 }
 
+/// `init` refuses the mode `bare-split-xattrs` at exit 1 and creates no
+/// repository.
+#[test]
+fn init_refuses_the_mode_bare_split_xattrs() {
+    let tmp = TmpDir::new("init-split-xattrs");
+    let out = ostrya_in(
+        Some(tmp.path()),
+        &["init", "--repo=repo", "--mode=bare-split-xattrs"],
+        None,
+        &[],
+    );
+    let (code, stderr) = code_and_stderr(&out);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "error: Invalid mode 'bare-split-xattrs' in repository configuration\n"
+    );
+    assert!(!tmp.path().join("repo").exists());
+}
+
+/// A command on a repository whose `config` names the mode
+/// `bare-split-xattrs` fails at exit 1 with the error of an unknown mode.
+#[test]
+fn a_command_refuses_a_repository_of_the_mode_bare_split_xattrs() {
+    let tmp = TmpDir::new("split-xattrs-repo");
+    let repo = create_repo(tmp.path(), RepoMode::Bare);
+    let config = config_text(&repo);
+    assert!(config.contains("mode=bare\n"), "{config}");
+    std::fs::write(
+        repo.join("config"),
+        config.replace("mode=bare\n", "mode=bare-split-xattrs\n"),
+    )
+    .unwrap();
+    let repo_arg = format!("--repo={}", repo.display());
+    let (code, stderr) = code_and_stderr(&ostrya(&["refs", &repo_arg], None, &[]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "error: opening repo: invalid format: unknown repository mode 'bare-split-xattrs'\n"
+    );
+}
+
 /// `init` with no `--repo` finds the repository of the current directory with
 /// `--remotes-config-dir`, as other subcommands do, and refuses it at exit 1.
 /// The key of the repository names a regular file, so an open without the

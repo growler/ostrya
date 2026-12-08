@@ -37,15 +37,42 @@ Ostrya reads each loose object with one `openat2` relative to `objects/`, with
 `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open mode.
 One `statx` on the open file then refuses each entry that is not a regular file,
 with the message `<path> is not a regular file`. The open of a FIFO does not
-wait for a writer.
+wait for a writer. Three accesses of a `.file` object start in a different way:
+
+- In the `bare-user-only` mode, a load of the object metadata starts with an
+  `openat2` with `O_PATH` and `O_NOFOLLOW`, and one `statx` on that descriptor.
+  For a symlink object, a second `openat2` of this type opens the symlink to
+  read its target. Ostrya opens a regular file only to read its content or its
+  fs-verity digest. It opens an entry of another type as a regular file, and
+  that open refuses the entry.
+- In the `bare` mode, and in the other loads in the `bare-user-only` mode, the
+  `openat2` of a symlink object fails with `ELOOP`. Ostrya then opens the
+  symlink with `O_PATH` and `O_NOFOLLOW` to read its target, and opens it again
+  in the same way to get its status.
+- An access that reads only the status of a `.file` object, and not its content,
+  starts in one of two ways. These accesses start with an `openat2` with
+  `O_PATH` and `O_NOFOLLOW`, and one `statx` on that descriptor: the count of
+  the content bytes of a push, the compare of the device, the inode, and the
+  mode in `checkout --union-identical`, the size read of `diff --stats`, the
+  size read of a local pull in its source repository or a localcache repository,
+  the size read of a fallback object when Ostrya makes a static delta, and the
+  size and presence reads of a `prune --no-prune` run. A prune that removes
+  objects, and the device and inode cache of a commit with
+  `--link-checkout-speedup`, open `objects/<xx>` and then use one `statx` with
+  `AT_SYMLINK_NOFOLLOW` on the name of the object. Each of these accesses gets
+  the status of an entry of each type, except the count of a push. The count
+  applies in the `bare` and `bare-user-only` modes, and in the `archive` mode
+  when the push sends the stored `.filez`. In the `bare` and `bare-user-only`
+  modes, it counts a symlink as 0 bytes. It opens an entry of another type as a
+  regular file, and that open refuses the entry.
 
 A symlink at `objects/<xx>`, or at the path of an object that the repository
 mode stores as a regular file, fails the read with the message `<path> passes
 through a symlink; ostrya refuses a symlink in the repository`. `<path>` is
-relative to the repository root. In the `bare`, `bare-user-only`, and
-`bare-split-xattrs` modes, a symlink at the path of a `.file` object is a
-symlink content object. Ostrya reads its target with `readlinkat` and does not
-follow it. A target of more than 4095 bytes fails the read.
+relative to the repository root. In the `bare` and `bare-user-only` modes, a
+symlink at the path of a `.file` object is a symlink content object. Ostrya
+reads its target with `readlinkat` and does not follow it. A target of more than
+4095 bytes fails the read.
 
 The check of the presence of an object is one `openat2` of the object path with
 `O_PATH` and `O_NOFOLLOW`. An entry of each type at the object path is present,

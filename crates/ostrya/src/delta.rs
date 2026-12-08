@@ -468,9 +468,8 @@ impl Repo {
     /// - [`Error::Io`] if the object store, a part file, a temp file, or the
     ///   staging directory cannot be read or written.
     /// - [`Error::Io`] if an xz body does not decode.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   which this crate does not write, or if `[ex-integrity] fsverity` is
-    ///   `yes` and the seal of an object fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   seal of an object fails.
     /// - The errors of [`Repo::transaction`], before the call writes an
     ///   object.
     /// - The errors of [`Transaction::commit`](crate::Transaction::commit).

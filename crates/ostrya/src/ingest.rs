@@ -125,8 +125,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if an entry is not a directory, a regular file, or a symlink.
+    /// - [`Error::Unsupported`] if an entry is not a directory, a regular
+    ///   file, or a symlink.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
     /// - [`Error::InvalidFormat`] if an entry name or a symlink target is not
@@ -162,11 +162,6 @@ impl Transaction {
         mtree: &mut MutableTree,
         modifier: Option<&mut CommitModifier>,
     ) -> Result<()> {
-        if self.repo().mode() == RepoMode::BareSplitXattrs {
-            return Err(Error::Unsupported(
-                "bare-split-xattrs is read-only; Ostrya does not write it".into(),
-            ));
-        }
         let flags = modifier
             .as_deref()
             .map_or(CommitModifierFlags::empty(), |m| m.flags);
@@ -235,8 +230,6 @@ impl Transaction {
     ///   form of the repository mode.
     /// - [`Error::InvalidFormat`] if `[ex-integrity] fsverity` or
     ///   `[ex-integrity] composefs` in the repository config is malformed.
-    /// - [`Error::Unsupported`] if the merge writes an object and the
-    ///   repository mode is `bare-split-xattrs`.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
     /// - [`Error::InsufficientFreeSpace`] if an object needs more space than

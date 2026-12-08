@@ -19,14 +19,10 @@ content of the type:
 - 6 `COMMIT_META` -- `.commitmeta` -- detached, mutable commit metadata.
 - 7 `PAYLOAD_LINK` -- `.payload-link` -- a symlink to a `.file`, keyed by the
   checksum of the payload alone (reflink dedup).
-- 8 `FILE_XATTRS` -- `.file-xattrs` -- a detached xattrs blob
-  (bare-split-xattrs).
-- 9 `FILE_XATTRS_LINK` -- `.file-xattrs-link` -- a hardlink to a `.file-xattrs`,
-  keyed by the `.file` checksum.
 
 The is-meta predicate is true for a type `t` in 2..=6. The checksum rules use
-this predicate ([Checksum computation](checksums.md)). Types 7, 8, and 9 are
-auxiliary types outside the metadata set.
+this predicate ([Checksum computation](checksums.md)). Type 7 is an auxiliary
+type outside the metadata set. Ostrya refuses a type value outside 1 to 7.
 
 The string form of an object name is `<hexchecksum>.<typestr>`. [Repository
 modes and on-disk storage](modes.md) states which objects take the `z` suffix.

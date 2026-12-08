@@ -50,11 +50,11 @@ to the receiver. It checks `ostree.ref-binding` as check 7 of [Commit and
 CommitReply](push-session.md "Commit and CommitReply") does, unless its caller
 skips that check.
 
-The server runs `Hello` checks 2, 3, 5, and 6 of a push session ([Hello and
+The server runs `Hello` checks 2, 4, and 5 of a push session ([Hello and
 HelloReply](push-session.md "Hello and HelloReply")). In place of check 1, a
 `Hello` with no `one-way` true is `protocol`. A name of a one-way `Hello` is
 `NAME`, `@ID:NAME`, or `REMOTE:NAME`, so a one-way stream writes local refs,
-collection refs, and remote refs. `Hello` checks 8 to 11 do not apply. The
+collection refs, and remote refs. `Hello` checks 7 to 10 do not apply. The
 server then opens the transaction as in a push session, with the same config
 reads and the same `bare` owner check. It reads no ref of `Hello` and sends no
 `HelloReply`.

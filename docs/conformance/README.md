@@ -32,7 +32,7 @@ A cell is identified by these axes.
 - `operated-by` -- the implementation that then performs the operation under
   test.
 - `mode` -- one of `archive`, `bare`, `bare-user`, `bare-user-only`,
-  `bare-user-shared`, `bare-user-private`, `bare-split-xattrs`.
+  `bare-user-shared`, `bare-user-private`.
 - `src-mode` and `dst-mode` -- replace `mode` for the transfer families, where
   the source and destination repositories carry independent modes.
 - `op` -- the operation the operator applies.
@@ -269,7 +269,7 @@ the `outcome` field states.
 
 Completeness rule: within one family, for each row key -- the corpus for M0, the
 operation and direction for M1 -- the `modes` values of the records cover all
-seven modes exactly once. A missing mode and a mode named twice are both errors.
+six modes exactly once. A missing mode and a mode named twice are both errors.
 This makes the matrix provably complete rather than merely long.
 
 ## M10 record format

@@ -1,9 +1,10 @@
 # Repository modes and on-disk storage {#format-modes}
 
-The mode strings are `bare`, `bare-user`, `bare-user-only`, `archive-z2` (alias
-`archive`), and `bare-split-xattrs`. The Ostrya extensions add
-`bare-user-shared` and `bare-user-private`. The mode string of the archive mode
-is always written as `archive-z2`.
+The mode strings are `bare`, `bare-user`, `bare-user-only`, and `archive-z2`
+(alias `archive`). The Ostrya extensions add `bare-user-shared` and
+`bare-user-private`. The mode string of the archive mode is always written as
+`archive-z2`. Ostrya refuses to make or to open a repository in the mode
+`bare-split-xattrs` of the `ostree` command.
 
 - `bare`: each object is a real file with the logical uid, gid, mode, and xattrs
   on the inode. A write that puts the logical uid and gid on the inode needs
@@ -15,9 +16,6 @@ is always written as `archive-z2`.
   back as 0. The checksum has its own variant ([Checksum
   computation](checksums.md)). The mode works on a filesystem without xattr
   support.
-- `bare-split-xattrs`: bare inode storage, with the xattrs in separate objects.
-  [bare-split-xattrs mode](bare-split-xattrs.md) states which implementation
-  reads and writes it.
 - `archive` (`archive-z2`): each content object is compressed with raw DEFLATE
   and stored as `.filez`. The uid, gid, mode, and xattrs are in the header of
   the object. An HTTP server can serve the repository. A checkout never
@@ -34,9 +32,8 @@ is always written as `archive-z2`.
 inode mode and the owner in each mode.
 
 Metadata objects are always stored uncompressed. The `z` suffix applies only to
-a `File` content object in archive mode (`.filez`). The auxiliary objects
-(`.payload-link`, `.file-xattrs`, `.file-xattrs-link`) are stored uncompressed
-and never take the suffix.
+a `File` content object in archive mode (`.filez`). The auxiliary object
+`.payload-link` is stored uncompressed and never takes the suffix.
 
 Observed behavior: `commit` writes only `.filez` content objects and
 uncompressed metadata into an archive repository. `pull-local` from a bare

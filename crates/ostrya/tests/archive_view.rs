@@ -11,9 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use async_compression::futures::bufread::DeflateDecoder;
-use common::modes::{
-    WRITABLE, build_tree, current_owner, file_objects, object_path, repo_of, write_split_object,
-};
+use common::modes::{ALL_MODES, build_tree, file_objects, object_path, repo_of};
 use common::{TmpDir, anyone, repo_access};
 use futures_lite::AsyncReadExt;
 use futures_lite::io::{BufReader, Cursor};
@@ -22,7 +20,7 @@ use ostrya::{
     ArchiveAnswer, ArchiveHead, ArchiveView, Checksum, CreateOptions, FileKind, ObjectType, Ref,
     Repo, RepoMode, SummaryOptions, loose_path,
 };
-use ostrya_core::{ContentHasher, DeflateReader, FileHeader, Xattrs};
+use ostrya_core::{ContentHasher, DeflateReader, FileHeader};
 use ostrya_rt::block_on;
 
 const BASE_CONFIG: &[u8] = b"[core]\nrepo_version=1\nmode=archive-z2\n";
@@ -71,7 +69,7 @@ async fn parse_filez(bytes: &[u8]) -> (FileHeader, u64, Vec<u8>) {
 fn the_config_is_built_in_every_mode() {
     let tmp = TmpDir::new("view-config");
     block_on(async {
-        for mode in WRITABLE {
+        for mode in ALL_MODES {
             let path = tmp.path().join(mode.as_mode_str());
             let repo = Repo::create(&path, CreateOptions::new(mode)).await.unwrap();
             let view = ArchiveView::new(repo.clone());
@@ -185,7 +183,7 @@ fn stored_files_are_served_as_stored() {
     let tmp = TmpDir::new("view-stored");
     let src = build_tree(tmp.path());
     block_on(async {
-        for mode in WRITABLE {
+        for mode in ALL_MODES {
             let (path, repo, commit) = repo_of(tmp.path(), mode, &src).await;
             repo.regenerate_summary(&SummaryOptions {
                 last_modified: Some(1_700_000_000),
@@ -240,7 +238,7 @@ fn a_built_filez_matches_the_archive_object() {
     block_on(async {
         let (archive_path, _, archive_commit) = repo_of(tmp.path(), RepoMode::Archive, &src).await;
         let mut compared = 0;
-        for mode in &WRITABLE[1..] {
+        for mode in &ALL_MODES[1..] {
             let (_, repo, commit) = repo_of(tmp.path(), *mode, &src).await;
             let view = ArchiveView::new(repo.clone());
             let mut symlinks = 0;
@@ -333,91 +331,6 @@ fn the_zlib_level_of_the_config_applies_to_the_next_filez() {
     });
 }
 
-/// In `bare-split-xattrs` mode, the header carries the owner and the mode of
-/// the inode and the extended attributes of the split object. The served
-/// `config` is the `config` of an `archive` repository.
-#[test]
-fn a_built_filez_carries_the_split_xattrs() {
-    let tmp = TmpDir::new("view-split");
-    block_on(async {
-        let root = tmp.path().join("repo");
-        let repo = Repo::create(&root, CreateOptions::new(RepoMode::BareSplitXattrs))
-            .await
-            .unwrap();
-        let demo = Xattrs::new([(b"user.demo\0".to_vec(), b"bar".to_vec())]).unwrap();
-        let regular = write_split_object(&root, 0o100644, "", &demo, b"split payload\n");
-        let link = write_split_object(&root, 0o120777, "elsewhere", &Xattrs::empty(), b"");
-        let view = ArchiveView::new(repo);
-        assert_eq!(get(&view, "config").await.1, BASE_CONFIG);
-
-        let (uid, gid) = current_owner(&root);
-        let bytes = get(&view, &object_path(ObjectType::File, &regular)).await.1;
-        let (header, size, payload) = parse_filez(&bytes).await;
-        assert_eq!((header.uid, header.gid, header.mode), (uid, gid, 0o100644));
-        assert_eq!(header.xattrs, demo);
-        assert_eq!(
-            (size, payload.as_slice()),
-            (14, b"split payload\n".as_slice())
-        );
-
-        let bytes = get(&view, &object_path(ObjectType::File, &link)).await.1;
-        let (header, size, _) = parse_filez(&bytes).await;
-        assert_eq!(header.symlink_target, "elsewhere");
-        assert_eq!(size, 0);
-        for id in [regular, link] {
-            assert_eq!(
-                view.head(&object_path(ObjectType::File, &id), &anyone())
-                    .await
-                    .unwrap(),
-                ArchiveHead::Found { len: None }
-            );
-        }
-
-        // A `HEAD` reads no xattr. A link with bytes that do not parse fails
-        // the `GET`, and the `HEAD` still answers found.
-        let other = write_split_object(
-            &root,
-            0o100644,
-            "",
-            &Xattrs::new([(b"user.other\0".to_vec(), b"x".to_vec())]).unwrap(),
-            b"other\n",
-        );
-        let other_link = root.join("objects").join(loose_path(
-            &other,
-            ObjectType::FileXattrsLink,
-            RepoMode::BareSplitXattrs,
-        ));
-        fs::remove_file(&other_link).unwrap();
-        fs::write(&other_link, b"\xff").unwrap();
-        let other_filez = object_path(ObjectType::File, &other);
-        assert!(view.get(&other_filez, &anyone()).await.is_err());
-        assert_eq!(
-            view.head(&other_filez, &anyone()).await.unwrap(),
-            ArchiveHead::Found { len: None }
-        );
-
-        // The view refuses a symlink at the link object. It does not serve
-        // the payload of the file that the symlink names.
-        let link_path = root.join("objects").join(loose_path(
-            &regular,
-            ObjectType::FileXattrsLink,
-            RepoMode::BareSplitXattrs,
-        ));
-        fs::remove_file(&link_path).unwrap();
-        symlink("/etc/passwd", &link_path).unwrap();
-        let filez = object_path(ObjectType::File, &regular);
-        assert_both(&view, &filez, true).await;
-
-        // The view checks the object before its link. An absent object is not
-        // found, in a fan-out directory that exists and in one that does not.
-        let hex = regular.to_hex();
-        for fanout in [&hex[..2], "00"] {
-            let absent = format!("objects/{fanout}/{}.filez", "e".repeat(62));
-            assert_both(&view, &absent, false).await;
-        }
-    });
-}
-
 fn assert_answer(answer: ArchiveAnswer, refused: bool, path: &str) {
     match (answer, refused) {
         (ArchiveAnswer::Refused, true) | (ArchiveAnswer::NotFound, false) => {}
@@ -451,7 +364,7 @@ fn private_and_absent_paths_are_refused_or_not_found() {
     let tmp = TmpDir::new("view-refuse");
     let src = build_tree(tmp.path());
     block_on(async {
-        for mode in WRITABLE {
+        for mode in ALL_MODES {
             let (path, repo, commit) = repo_of(tmp.path(), mode, &src).await;
             repo.set_ref_alias_immediate(&Ref::local("alias"), &Ref::local("main"))
                 .await

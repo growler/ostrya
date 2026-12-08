@@ -237,15 +237,14 @@ impl ReceiveService {
     /// The checks run in this order:
     ///
     /// 1. The protocol version (`version-unsupported`).
-    /// 2. The mode `bare-split-xattrs` (`mode-refused`).
-    /// 3. For a `Hello` with `one-way` false, `[core] locking=false`
+    /// 2. For a `Hello` with `one-way` false, `[core] locking=false`
     ///    (`locking-disabled`).
-    /// 4. Each ref name, which is `NAME`, `REMOTE:NAME`, or `@ID:NAME`, as
+    /// 3. Each ref name, which is `NAME`, `REMOTE:NAME`, or `@ID:NAME`, as
     ///    [`Ref`](crate::Ref) reads it (`invalid-ref`).
-    /// 5. No two names of `Hello` name one ref (`protocol`). A name sent two
+    /// 4. No two names of `Hello` name one ref (`protocol`). A name sent two
     ///    times names one ref, and so do `NAME` and `@ID:NAME` with `ID` the
     ///    collection id of the repository.
-    /// 6. For a `Hello` with `one-way` false, the size of the `HelloReply`
+    /// 5. For a `Hello` with `one-way` false, the size of the `HelloReply`
     ///    with a commit for each ref, against [`MAX_FRAME`]
     ///    (`limit-exceeded`).
     ///
@@ -275,8 +274,6 @@ impl ReceiveService {
     ///
     /// - [`remote::Error::VersionUnsupported`] if `hello` names a protocol
     ///   version that the server does not speak.
-    /// - [`remote::Error::ModeRefused`] if the repository mode is
-    ///   `bare-split-xattrs`.
     /// - [`remote::Error::LockingDisabled`] if `hello` has `one-way` false and
     ///   the repository sets `[core] locking=false`.
     /// - [`remote::Error::InvalidRef`] if a ref name of `hello` is not valid.

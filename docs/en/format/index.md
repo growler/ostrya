@@ -39,6 +39,5 @@ Three labels give the source of a statement:
 ## [Signing details](signing.md)
 ## [composefs](composefs.md)
 ## [tar](tar.md)
-## [bare-split-xattrs mode](bare-split-xattrs.md)
 ## [Ostrya extensions](extensions/index.md)
 :::

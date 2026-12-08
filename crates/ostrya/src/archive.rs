@@ -360,9 +360,7 @@ impl ArchiveView {
     /// and the same walk. It opens a stored file and does not read it.
     ///
     /// For a `.filez` built on request, the view checks that the object is
-    /// there. It reads no xattr and no byte of the object. Because of this, a
-    /// `bare-split-xattrs` object is found even if a `GET` cannot read its
-    /// xattrs.
+    /// there. It reads no xattr and no byte of the object.
     ///
     /// # Errors
     ///
@@ -376,11 +374,6 @@ impl ArchiveView {
     ///   fails with an error other than a missing object or a symlink.
     /// - [`Error::InvalidFormat`] if the content object for a built `.filez`
     ///   is neither a regular file nor a symlink.
-    /// - [`Error::InvalidFormat`] if the repository mode is `bare-split-xattrs`
-    ///   and the object has no `.file-xattrs-link` entry next to it. The view
-    ///   checks the object before this entry, so an absent object gives
-    ///   [`ArchiveHead::NotFound`], as [`get`](ArchiveView::get) gives
-    ///   [`ArchiveAnswer::NotFound`].
     ///
     /// [`Error::Core`]: crate::Error::Core
     /// [`Error::InvalidFormat`]: crate::Error::InvalidFormat
@@ -1216,7 +1209,7 @@ mod tests {
             }
             assert_eq!(route(&object("file"), mode), Route::NotFound);
             assert_eq!(route(&object("tombstone-commit"), mode), Route::NotFound);
-            assert_eq!(route(&object("file-xattrs-link"), mode), Route::NotFound);
+            assert_eq!(route(&object("payload-link"), mode), Route::NotFound);
             assert_eq!(
                 route(&format!("objects/{fanout}/{}.commit", &rest[1..]), mode),
                 Route::NotFound

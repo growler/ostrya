@@ -11,23 +11,6 @@
 # Field reference and the outcome vocabulary are in README.md.
 
 family: M0
-corpus: C0 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13
-modes: bare-split-xattrs
-tier: T0
-outcome: refused-both
-severity: interop
-identity: n-a
-oracle: exit-status stderr-text
-evidence: -
-spec: en/format/modes.md#format-modes
-question: Record both refusal texts. The tool answers "Not allowed due to repo
- mode" for every write. Confirm the port refuses when the transaction opens
- rather than failing later in the write.
-note: The tool refuses a commit into this mode ("Not allowed due to repo
- mode"), and the port does not write it. Read-side interoperability for a
- repository the tool produced is covered in m1-operate.matrix.
-
-family: M0
 corpus: C0
 modes: archive bare-user
 tier: T0

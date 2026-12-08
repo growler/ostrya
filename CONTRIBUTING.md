@@ -640,12 +640,8 @@ in these places:
 
 ### Fixtures that the tool cannot write
 
-The `ostree` tool refuses to write a `bare-split-xattrs` repository, so no
-golden fixture of that mode exists. The tests of that mode build a
-repository by hand from the public documentation and the observed layout.
-Such a repository is valid only after the `ostree` tool accepts it with
-`fsck`, `ls`, and `checkout`. `crates/ostrya/tests/read_split_xattrs.rs`
-runs these checks when the tool is on `PATH`.
+The `ostree` tool does not write the two modes of Ostrya, so the tests make
+these repositories in other ways.
 
 A `bare-user-shared` repository is made from a `bare-user` repository: the
 test changes the mode of the objects and the `[core] mode` key.

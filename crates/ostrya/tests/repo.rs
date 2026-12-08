@@ -640,6 +640,23 @@ fn assert_each_open_not_found(tmp: &TmpDir, text: &str) {
     }
 }
 
+/// Each open refuses the mode `bare-split-xattrs` as an unknown mode.
+#[test]
+fn each_open_refuses_the_mode_bare_split_xattrs() {
+    let tmp = TmpDir::new("split-xattrs-mode");
+    strict_fixture(&tmp);
+    let config = tmp.path().join("repo/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("mode=bare-user\n"), "{text}");
+    std::fs::write(
+        &config,
+        text.replace("mode=bare-user\n", "mode=bare-split-xattrs\n"),
+    )
+    .unwrap();
+
+    assert_each_open_invalid(&tmp, "unknown repository mode 'bare-split-xattrs'");
+}
+
 /// Each open refuses a `config` that is a symlink, and the target keeps its
 /// bytes.
 #[test]

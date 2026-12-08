@@ -628,14 +628,12 @@ enum Command {
     /// the objects and the refs of the stream in one transaction. `ostrya send
     /// --one-way` writes the stream. The repository must exist, so run
     /// `ostrya init` first. A `bare` repository refuses the stream with
-    /// `mode-refused` unless the process runs as root, and a
-    /// `bare-split-xattrs` repository refuses it with `mode-refused`. The
-    /// command reads no client group, no server group, no key group, and no
-    /// `LOGNAME`. It reads the trust group of --trust alone. Unless the
-    /// config sets `[core] locking=false`, it holds the repository lock as
-    /// shared from `Hello` to the end. It adds no server signature. It does
-    /// not read `[core] auto-update-summary` and writes no summary, also when
-    /// the key is true.
+    /// `mode-refused` unless the process runs as root. The command reads no
+    /// client group, no server group, no key group, and no `LOGNAME`. It reads
+    /// the trust group of --trust alone. Unless the config sets `[core]
+    /// locking=false`, it holds the repository lock as shared from `Hello` to
+    /// the end. It adds no server signature. It does not read `[core]
+    /// auto-update-summary` and writes no summary, also when the key is true.
     ///
     /// A plain ref takes a fast-forward update. A remote ref needs
     /// --allow-remote, and a ref of a collection other than the collection id
@@ -8071,10 +8069,6 @@ async fn init(repo: RepoArgs<'_>, verbose: bool, name: &str, args: InitArgs) -> 
 /// commands support. The set also holds `bare-user-shared` and
 /// `bare-user-private`, ostrya extensions. An unknown value ends the process
 /// with an error.
-///
-/// `bare-split-xattrs` is not in the set, although `init --mode` of `ostree`
-/// accepts it. ostrya reads that mode and does not write it, so a repository in
-/// that mode cannot take a commit from ostrya.
 fn parse_init_mode(mode: &str) -> RepoMode {
     match mode {
         "bare" => RepoMode::Bare,
@@ -14745,8 +14739,6 @@ fn object_type_name(ty: ObjectType) -> &'static str {
         ObjectType::DirMeta => "dirmeta",
         ObjectType::File => "file",
         ObjectType::CommitMeta => "commitmeta",
-        ObjectType::FileXattrs => "file-xattrs",
-        ObjectType::FileXattrsLink => "file-xattrs-link",
         ObjectType::PayloadLink => "payload-link",
         ObjectType::TombstoneCommit => "tombstone-commit",
         _ => ty.type_str(),

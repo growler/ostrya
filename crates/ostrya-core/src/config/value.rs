@@ -542,7 +542,6 @@ mod tests {
             RepoMode::Bare,
             RepoMode::BareUser,
             RepoMode::BareUserOnly,
-            RepoMode::BareSplitXattrs,
             RepoMode::Archive,
             RepoMode::BareUserShared,
             RepoMode::BareUserPrivate,

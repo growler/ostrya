@@ -27,9 +27,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use common::modes::{
-    WRITABLE, build_tree, commit, file_objects, object_path, repo_of, write_split_object,
-};
+use common::modes::{ALL_MODES, build_tree, commit, file_objects, object_path, repo_of};
 use common::pipe::{PipeReader, PipeWriter, pipe};
 use common::{TmpDir, anyone, repo_access};
 use futures_io::AsyncWrite;
@@ -43,10 +41,9 @@ use ostrya::remote::proto::{
     Message, ObjectRead, PullHello, PullHelloReply,
 };
 use ostrya::{
-    ArchiveAnswer, ArchiveView, Checksum, CreateOptions, Ed25519Signer, Error, FileKind,
-    ObjectType, Ref, Repo, RepoMode, SummaryOptions, loose_path,
+    ArchiveAnswer, ArchiveView, Checksum, CreateOptions, Ed25519Signer, Error, ObjectType, Ref,
+    Repo, RepoMode, SummaryOptions, loose_path,
 };
-use ostrya_core::Xattrs;
 use ostrya_rt::block_on;
 
 /// The capacity of each pipe. It is smaller than the buffers on the path of
@@ -366,72 +363,6 @@ fn write_delta_files(path: &Path) {
     }
 }
 
-/// A `bare-split-xattrs` repository at `base/bare-split-xattrs` with the
-/// commit of the `bare` repository `bare`. ostrya does not write this mode.
-/// The function copies the metadata objects and the files at the root. It
-/// writes each file object by hand with the same checksum.
-async fn split_repo(base: &Path, bare_path: &Path, bare: &Repo, commit: &Checksum) -> PathBuf {
-    let root = base.join(RepoMode::BareSplitXattrs.as_mode_str());
-    Repo::create(&root, CreateOptions::new(RepoMode::BareSplitXattrs))
-        .await
-        .unwrap();
-    let copy = |rel: &str| {
-        let to = root.join(rel);
-        fs::create_dir_all(to.parent().unwrap()).unwrap();
-        fs::copy(bare_path.join(rel), to).unwrap();
-    };
-    let mut names: Vec<_> = bare
-        .traverse_commit(commit, 0)
-        .await
-        .unwrap()
-        .into_iter()
-        .collect();
-    names.push(ostrya::ObjectName::new(*commit, ObjectType::CommitMeta));
-    for name in names {
-        if name.ty != ObjectType::File {
-            let rel = loose_path(&name.checksum, name.ty, RepoMode::Bare);
-            copy(&format!("objects/{rel}"));
-            continue;
-        }
-        let file = bare.load_file(&name.checksum).await.unwrap();
-        let header = file.header();
-        let mut payload = Vec::new();
-        if let FileKind::Regular { .. } = file.kind {
-            let mut reader = file.reader().await.unwrap();
-            reader.read_to_end(&mut payload).await.unwrap();
-        }
-        let id = write_split_object(
-            &root,
-            header.mode,
-            &header.symlink_target,
-            &header.xattrs,
-            &payload,
-        );
-        assert_eq!(id, name.checksum, "the hand-written split object");
-    }
-    // The summary of the `anonymous` item and its `.access` file. Both
-    // repositories have the implicit group and no collection id, so the
-    // file of the `bare` repository holds the digest of this one.
-    let stem = format!(
-        "extensions/ostrya/summary/{}",
-        Checksum::sha256(b"anonymous")
-    );
-    let sig = format!("{stem}.sig");
-    let access = format!("{stem}.access");
-    for rel in [
-        "refs/heads/main",
-        "summary",
-        "summary.sig",
-        &stem,
-        &sig,
-        &access,
-    ] {
-        copy(rel);
-    }
-    write_delta_files(&root);
-    root
-}
-
 /// The paths a pull asks for: `config`, the summary and its signature, the
 /// ref, each object of `commit`, its detached metadata, and the delta files.
 async fn pull_paths(repo: &Repo, commit: &Checksum) -> Vec<String> {
@@ -489,19 +420,11 @@ fn each_mode_serves_the_files_of_a_commit() {
     let src = source_tree(tmp.path());
     let mut served = Vec::new();
     block_on(async {
-        let mut bare = None;
-        for mode in WRITABLE {
+        for mode in ALL_MODES {
             let (path, repo, commit) = repo_of(tmp.path(), mode, &src).await;
             decorate(&path, &repo, &commit).await;
-            if mode == RepoMode::Bare {
-                bare = Some((path.clone(), repo.clone(), commit));
-            }
             served.push((mode, path, repo, commit));
         }
-        let (bare_path, bare, commit) = bare.unwrap();
-        let path = split_repo(tmp.path(), &bare_path, &bare, &commit).await;
-        let repo = Repo::open(&path).await.unwrap();
-        served.push((RepoMode::BareSplitXattrs, path, repo, commit));
     });
 
     for (mode, path, repo, commit) in served {
@@ -1366,10 +1289,8 @@ fn assert_internal_before_the_reply(repo: &Repo, path: &str) -> Error {
 
 /// A content object that the server cannot read gets `Error` with
 /// `internal` and no `GetReply`. This is also true when the server runs as
-/// root. The test uses two objects:
-///
-/// - a `bare-user` object whose `user.ostreemeta` does not parse
-/// - a `bare-split-xattrs` object whose extended attributes do not parse
+/// root. The test uses a `bare-user` object whose `user.ostreemeta` does
+/// not parse.
 #[test]
 fn an_object_that_does_not_load_is_internal_before_its_reply() {
     let tmp = TmpDir::new("send-internal");
@@ -1387,23 +1308,6 @@ fn an_object_that_does_not_load_is_internal_before_its_reply() {
     )
     .unwrap();
     assert_internal_before_the_reply(&repo, &object_path(ObjectType::File, &file));
-
-    let root = tmp.path().join("split");
-    let repo = block_on(Repo::create(
-        &root,
-        CreateOptions::new(RepoMode::BareSplitXattrs),
-    ))
-    .unwrap();
-    let demo = Xattrs::new([(b"user.demo\0".to_vec(), b"x".to_vec())]).unwrap();
-    let id = write_split_object(&root, 0o100644, "", &demo, b"payload\n");
-    let link = root.join("objects").join(loose_path(
-        &id,
-        ObjectType::FileXattrsLink,
-        RepoMode::BareSplitXattrs,
-    ));
-    fs::remove_file(&link).unwrap();
-    fs::write(&link, b"\xff").unwrap();
-    assert_internal_before_the_reply(&repo, &object_path(ObjectType::File, &id));
 }
 
 /// A file that the serving account cannot read (`EACCES`) gets `Error` with

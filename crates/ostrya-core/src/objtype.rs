@@ -9,7 +9,7 @@ use crate::mode::RepoMode;
 /// `u` member of the `(su)` serialization of an object name and the type byte
 /// of an `ostree.sizes` entry ([`SizeEntry`](crate::sizes::SizeEntry)).
 ///
-/// The values 1 to 9 are the types of the ostree format. A later version can
+/// The values 1 to 7 are the types that Ostrya knows. A later version can
 /// add other types, so a `match` on this type needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -36,12 +36,6 @@ pub enum ObjectType {
     ///
     /// Its name is the checksum of the payload only.
     PayloadLink = 7,
-    /// A detached xattrs blob (`.file-xattrs`).
-    FileXattrs = 8,
-    /// A hardlink to a `.file-xattrs` object (`.file-xattrs-link`).
-    ///
-    /// Its name is the checksum of the `.file` object.
-    FileXattrsLink = 9,
 }
 
 impl ObjectType {
@@ -54,7 +48,7 @@ impl ObjectType {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidObjectType`] if `v` is not in the range 1 to 9.
+    /// [`Error::InvalidObjectType`] if `v` is not in the range 1 to 7.
     pub fn from_u32(v: u32) -> Result<ObjectType> {
         Ok(match v {
             1 => ObjectType::File,
@@ -64,8 +58,6 @@ impl ObjectType {
             5 => ObjectType::TombstoneCommit,
             6 => ObjectType::CommitMeta,
             7 => ObjectType::PayloadLink,
-            8 => ObjectType::FileXattrs,
-            9 => ObjectType::FileXattrsLink,
             _ => return Err(Error::InvalidObjectType(v)),
         })
     }
@@ -106,8 +98,8 @@ impl ObjectType {
     /// on a `File` object in archive mode.
     ///
     /// The extensions of the other types do not depend on the mode. The
-    /// non-metadata types `payload-link`, `file-xattrs`, and
-    /// `file-xattrs-link` are stored uncompressed and have no `z` suffix.
+    /// non-metadata type `payload-link` is stored uncompressed and has no `z`
+    /// suffix.
     pub fn extension(self, mode: RepoMode) -> &'static str {
         match self {
             ObjectType::File => match mode {
@@ -115,7 +107,6 @@ impl ObjectType {
                 RepoMode::Bare
                 | RepoMode::BareUser
                 | RepoMode::BareUserOnly
-                | RepoMode::BareSplitXattrs
                 | RepoMode::BareUserShared
                 | RepoMode::BareUserPrivate => "file",
             },
@@ -125,8 +116,6 @@ impl ObjectType {
             ObjectType::TombstoneCommit => "tombstone-commit",
             ObjectType::CommitMeta => "commitmeta",
             ObjectType::PayloadLink => "payload-link",
-            ObjectType::FileXattrs => "file-xattrs",
-            ObjectType::FileXattrsLink => "file-xattrs-link",
         }
     }
 
@@ -147,8 +136,6 @@ impl ObjectType {
             ObjectType::TombstoneCommit => "tombstone-commit",
             ObjectType::CommitMeta => "commitmeta",
             ObjectType::PayloadLink => "payload-link",
-            ObjectType::FileXattrs => "file-xattrs",
-            ObjectType::FileXattrsLink => "file-xattrs-link",
         }
     }
 
@@ -167,8 +154,6 @@ impl ObjectType {
             "tombstone-commit" => ObjectType::TombstoneCommit,
             "commitmeta" => ObjectType::CommitMeta,
             "payload-link" => ObjectType::PayloadLink,
-            "file-xattrs" => ObjectType::FileXattrs,
-            "file-xattrs-link" => ObjectType::FileXattrsLink,
             _ => return None,
         })
     }
@@ -179,7 +164,7 @@ mod tests {
     use super::*;
 
     /// The numeric value of each type.
-    const ALL: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const ALL: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
 
     #[test]
     fn numeric_tags_round_trip() {
@@ -190,7 +175,7 @@ mod tests {
             ObjectType::from_u32(0),
             Err(Error::InvalidObjectType(0))
         ));
-        for v in [10, u32::MAX] {
+        for v in [8, 9, 10, u32::MAX] {
             assert!(matches!(
                 ObjectType::from_u32(v),
                 Err(Error::InvalidObjectType(n)) if n == v
@@ -232,7 +217,6 @@ mod tests {
             RepoMode::Bare,
             RepoMode::BareUser,
             RepoMode::BareUserOnly,
-            RepoMode::BareSplitXattrs,
             RepoMode::Archive,
             RepoMode::BareUserShared,
             RepoMode::BareUserPrivate,

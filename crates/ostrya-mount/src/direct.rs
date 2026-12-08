@@ -44,9 +44,9 @@ impl Direct {
     /// guarantee.
     ///
     /// `objects` is the `objects` directory of a repository of the mode
-    /// `bare`, `bare-user`, `bare-user-only`, `bare-split-xattrs`,
-    /// `bare-user-shared`, or `bare-user-private`. The call does not read the
-    /// mode of the repository. An `archive` repository stores compressed
+    /// `bare`, `bare-user`, `bare-user-only`, `bare-user-shared`, or
+    /// `bare-user-private`. The call does not read the mode of the
+    /// repository. An `archive` repository stores compressed
     /// `.filez` objects, so over its `objects` directory each regular file
     /// with content fails to open.
     ///

@@ -5773,10 +5773,6 @@ async fn link_import(
 /// Returns `err` with the path of the loose object `name` of `src` in its
 /// text, if `err` is an [`Error::Io`] that carries an OS error. The error
 /// keeps its kind. Each other error comes back unchanged.
-///
-/// For a content object of a `bare-split-xattrs` source, the file that
-/// failed can be the xattrs object of that content object. The path names
-/// the content object.
 fn source_object_error(src: &Repo, name: ObjectName, err: Error) -> Error {
     match err {
         Error::Io(e) if e.raw_os_error().is_some() => io_error(

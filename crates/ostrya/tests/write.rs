@@ -457,36 +457,6 @@ fn write_metadata_stages_a_metadata_object() {
 }
 
 #[test]
-fn write_metadata_rejects_bare_split_xattrs() {
-    let tmp = TmpDir::new("write-meta-split");
-    let root = tmp.path().join("repo");
-    block_on(async {
-        let repo = Repo::create(&root, CreateOptions::new(RepoMode::BareSplitXattrs))
-            .await
-            .unwrap();
-        let dirmeta = ostrya_core::DirMeta {
-            uid: 0,
-            gid: 0,
-            mode: 0o040755,
-            xattrs: ostrya_core::Xattrs::empty(),
-        };
-        let bytes = dirmeta.serialize().unwrap();
-        let txn = repo.transaction().await.unwrap();
-        // All writers treat bare-split-xattrs as read-only. The content,
-        // symlink, and metadata writers refuse the mode.
-        let err = txn
-            .write_metadata(ObjectType::DirMeta, None, &bytes)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, Error::Unsupported(_)),
-            "bare-split-xattrs is read-only, got {err:?}"
-        );
-        txn.abort().await.unwrap();
-    });
-}
-
-#[test]
 fn bare_content_applies_inode_xattrs() {
     let tmp = TmpDir::new("write-bare-xattr");
     // Bare writes the logical ownership to the inode, so the test uses ids

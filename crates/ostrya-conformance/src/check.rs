@@ -82,7 +82,7 @@ impl Report {
 ///
 /// - No two cells have the same id.
 /// - In the families `M0` and `M1`, the `modes` values of each row cover the
-///   seven [`MODES`] once each.
+///   six [`MODES`] once each.
 /// - A record names each probe of [`PROBES`](probe::PROBES).
 /// - Each `spec:` value names a heading of a design document. See
 ///   [Spec anchors](#spec-anchors).
@@ -361,7 +361,7 @@ fn duplicates(matrix: &Matrix, errors: &mut Vec<String>) {
     }
 }
 
-/// Checks that the `modes` values of each row of `M0` and `M1` cover the seven
+/// Checks that the `modes` values of each row of `M0` and `M1` cover the six
 /// modes once each.
 fn completeness(matrix: &Matrix, errors: &mut Vec<String>) {
     let mut counts: BTreeMap<(String, String), BTreeMap<String, usize>> = BTreeMap::new();
@@ -901,7 +901,6 @@ mod tests {
             "bare-user",
             "bare-user-only",
             "bare-user-shared",
-            "bare-user-private",
         ];
         let matrix = Matrix {
             dir: PathBuf::from("t"),
@@ -923,7 +922,7 @@ mod tests {
         completeness(&matrix, &mut errors);
         assert_eq!(
             errors,
-            vec!["M0 row `C0` states no outcome for `bare-split-xattrs`".to_owned()]
+            vec!["M0 row `C0` states no outcome for `bare-user-private`".to_owned()]
         );
     }
 

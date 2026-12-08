@@ -1868,55 +1868,6 @@ fn a_maybe_destination_links_where_it_cannot_seal() {
 }
 
 #[test]
-fn a_bare_split_xattrs_destination_is_refused() {
-    let tmp = TmpDir::new("pull-split-xattrs-dst");
-    block_on(async {
-        let base = tmp.path();
-        let (_src_dir, src, _c1, _c2) = source_repo(base, RepoMode::BareUser).await;
-        // A branch whose tree is one regular file. The only content object that
-        // a full pull of it imports is then an object of the clone path. `main`
-        // also holds a symlink, which a bare-user source and this destination
-        // store in different forms. In a full pull of `main`, the re-ingest
-        // path for that symlink can give the refusal, so `main` does not
-        // isolate the clone path.
-        std::fs::create_dir(base.join("flat")).unwrap();
-        std::fs::write(base.join("flat/only.txt"), b"only\n").unwrap();
-        commit_tree(&src, base, "flat", "flat", None).await;
-        let (dst_dir, dst) = make_repo(base, "dst", RepoMode::BareSplitXattrs).await;
-
-        // Both import paths reach the destination, and each checks the mode of
-        // the destination before it touches the source. The link path serves
-        // each metadata object and each same-mode content object. The clone
-        // path serves a content object whose payload the two modes share, as
-        // bare-user and bare-split-xattrs do. Neither path writes the
-        // `.file-xattrs` and `.file-xattrs-link` sidecars that this mode needs,
-        // so the destination refuses the import. The rest of the write surface
-        // refuses the mode in the same way. A commit-only pull isolates the link
-        // path, and a full pull of `flat` reaches the clone path.
-        for (ref_name, flags) in [("main", PullFlags::COMMIT_ONLY), ("flat", PullFlags::NONE)] {
-            let err = dst
-                .pull_local(
-                    &src,
-                    PullOptions {
-                        refs: vec![ref_name.to_owned()],
-                        flags,
-                        ..PullOptions::default()
-                    },
-                )
-                .await
-                .unwrap_err();
-
-            assert!(
-                matches!(err, Error::Unsupported(_)),
-                "bare-split-xattrs is read-only, got {err:?}"
-            );
-            assert!(object_names(&dst_dir).is_empty());
-            assert!(dst.resolve_rev(ref_name, true).await.unwrap().is_none());
-        }
-    });
-}
-
-#[test]
 fn a_read_only_file_imports_on_every_path() {
     let tmp = TmpDir::new("pull-readonly");
     block_on(async {

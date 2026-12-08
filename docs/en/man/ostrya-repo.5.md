@@ -21,6 +21,7 @@ In this page, `<repo>` is the repository directory.
 
 The key `core.mode` of `config` sets the mode of the repository.
 `ostrya init --mode` writes the key, and the default mode is `bare`.
+ostrya refuses to make or to open a repository in the mode `bare-split-xattrs` of the `ostree` tool.
 The mode controls how a file object is stored.
 An object has the same checksum in each mode other than `bare-user-only`.
 In `bare-user-only` an object records no owner, no group, and no extended attributes, and the permission bits of a regular file or a directory are masked with 0755.
@@ -42,12 +43,6 @@ The checksum covers this reduced form.
     The owner and the group read back as 0.
     The inode mode of a regular file is the committed permission bits masked with 0755.
     A commit records the owner, the group, and the mode in this reduced form, so its checksums follow from that form.
-
-[`bare-split-xattrs`]{#ostrya-repo-5-modes-bare-split-xattrs}
-:   A file object is stored as in `bare`, with no extended attributes on the inode.
-    The extended attributes are in separate `.file-xattrs` objects.
-    `ostrya` reads this mode and does not write it.
-    `ostrya init` refuses it.
 
 [`archive` and `archive-z2`]{#ostrya-repo-5-modes-archive}
 :   A file object is a `.filez` file.
@@ -130,10 +125,6 @@ The suffix gives the object type:
 :   A marker that records a commit that a prune deleted.
     `ostrya prune` writes it when the key `core.tombstone-commits` is true.
 
-[`.file-xattrs` and `.file-xattrs-link`]{#ostrya-repo-5-objects-file-xattrs}
-:   The extended attributes of a file object in a `bare-split-xattrs` repository.
-    `ostrya` reads these objects and does not write them.
-
 The byte layout of each object type is in `docs/en/format/index.md` of the ostrya source tree.
 
 ## Layout {#ostrya-repo-5-layout}
@@ -178,7 +169,7 @@ The other entries below appear when a command first needs them.
     Each read of an object refuses a symbolic link at `objects/<xx>`, with the error `invalid format: objects/<xx>/<name> passes through a symlink; ostrya refuses a symlink in the repository`.
     It refuses a symbolic link at an object that the repository mode stores as a regular file, with the same error.
     It refuses each other object that is not a regular file, with the error `invalid format: objects/<xx>/<name> is not a regular file`.
-    In a `bare`, `bare-user-only`, or `bare-split-xattrs` repository, a symbolic link at a `.file` object is a symbolic link object.
+    In a `bare` or `bare-user-only` repository, a symbolic link at a `.file` object is a symbolic link object.
     The read of a FIFO does not wait for a writer.
     A listing of the objects, the device and inode cache of `ostrya commit --link-checkout-speedup`, and the resolve of an abbreviated checksum refuse a symbolic link and an entry that is not a directory at `objects/<xx>`.
     Each write of an object, of a `.commitmeta`, and of a `.tombstone-commit` refuses a symbolic link and an entry that is not a directory at `objects/<xx>`.
@@ -269,7 +260,7 @@ The other entries below appear when a command first needs them.
 :   Reserved.
     `ostrya init` makes it empty, and `ostrya serve` serves its content as stored, except `extensions/ostrya/`.
     The repository holds no symbolic link.
-    A ref alias and a symbolic link object of a `bare`, `bare-user-only`, or `bare-split-xattrs` repository are entries of the format, and the rule does not apply to them.
+    A ref alias and a symbolic link object of a `bare` or `bare-user-only` repository are entries of the format, and the rule does not apply to them.
     The rule also does not apply to these entries: `<repo>/<remote>.trustedkeys.gpg` and `<repo>/gpgkeys.gpg`, which can be symbolic links, and a remotes directory in the repository, each component of its path, and each entry in it.
     The read of a symbolic link object reads its target and does not follow it.
     Each read of the files under `extensions/ostrya/summary/` refuses a symbolic link at `extensions/`, `extensions/ostrya/`, `extensions/ostrya/summary/`, and each path below it.

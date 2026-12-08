@@ -23,8 +23,7 @@ Read the chapters in this order:
    a pull reads.
 6. The other chapters, by subject: [Commit modifier](commit-modifier.md),
    [Extended attributes](xattrs.md), [fs-verity](fs-verity.md),
-   [composefs](composefs.md), [tar](tar.md), and
-   [bare-split-xattrs](bare-split-xattrs.md).
+   [composefs](composefs.md), and [tar](tar.md).
 7. [Ostrya extensions](extensions/index.md): the formats and the protocols that
    only Ostrya writes.
 
@@ -44,8 +43,6 @@ Read the chapters in this order:
   metadata](metadata-objects.md "Detached commit metadata (`.commitmeta`) -- `a{sv}`")
   and [Signing details](signing.md).
 - `.tombstone-commit` and `.payload-link`: [Object types](object-types.md).
-- `.file-xattrs` and `.file-xattrs-link`: [bare-split-xattrs
-  mode](bare-split-xattrs.md).
 - The name and the path of each object: [Checksum computation](checksums.md) and
   [Object store layout](object-store-layout.md).
 - The composefs image of a commit: [composefs](composefs.md) and [The composefs

@@ -670,8 +670,8 @@ impl Transaction {
     /// - [`Error::Core`] if an entry name holds a NUL byte, or if
     ///   `[core] fsync` or `[core] per-object-fsync` in the repository config
     ///   is malformed.
-    /// - [`Error::Unsupported`] if the repository mode is `bare-split-xattrs`,
-    ///   or if `[ex-integrity] fsverity` is `yes` and the fs-verity seal fails.
+    /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
+    ///   fs-verity seal fails.
     /// - [`Error::InsufficientFreeSpace`] if a dirtree needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::InvalidFormat`] if `[ex-integrity] fsverity` or

@@ -135,8 +135,6 @@ copies. For a regular file, by repository mode and checkout mode:
   (`../en/format/extensions/bare-user-private.md`, "bare-user-private mode"), so
   the port never hardlinks it. The copy applies the logical mode from
   `user.ostreemeta`.
-- `bare-split-xattrs`. Not observed: the result of the tool. The port copies
-  under both checkout modes.
 - `archive`: copy under both checkout modes. Under the unprivileged checkout the
   tool hardlinks from its uncompressed object cache.
 
@@ -204,9 +202,8 @@ The tool treats each shape as follows:
   symlink again in `bare-user` and in `bare-user-only` under both checkout
   modes, and refuses neither under `-H`.
 
-Not observed: the `-H` result of the tool in `bare-split-xattrs`.
-`cli-surface.md`, "P2", `checkout`, records the port rule for
-`bare-split-xattrs`, `bare-user-shared`, and `bare-user-private`.
+`cli-surface.md`, "P2", `checkout`, records the port rule for `bare-user-shared`
+and `bare-user-private`.
 
 These rules hold for four commits of one shape each: one directory, one
 zero-length file, one one-byte file, and one symlink. They hold for `archive`,
@@ -2527,8 +2524,7 @@ other records of a `file://` remote.
   timestamp 'Fri 02 Jan 2026 00:00:00 UTC'; use --allow-downgrade to permit`.
   Without `-T`, the pull moves the ref to the older commit at exit 0.
 - A source in `bare` mode and a source in `bare-user-only` mode pull at exit 0,
-  with the line of an `archive` source. Not observed: a source in
-  `bare-split-xattrs` mode, because `commit` into it failed for uid 1000.
+  with the line of an `archive` source.
 - `remote refs origin` and `remote summary origin` of a source with a summary
   give the reports of an HTTP remote. With no summary, `remote refs` exits 1
   with `error: Remote refs not available; server has no summary file`, and

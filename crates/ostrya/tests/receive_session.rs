@@ -440,18 +440,6 @@ fn a_reply_over_the_frame_limit_is_limit_exceeded() {
 }
 
 #[test]
-fn bare_split_xattrs_is_mode_refused_at_hello() {
-    let tmp = TmpDir::new("recv-bsx");
-    let repo = new_repo(&tmp, RepoMode::BareSplitXattrs, "");
-    let (result, error) = session(&repo, &policy(), |mut c| async move {
-        c.hello(&[]).await.unwrap();
-        c.error().await
-    });
-    assert_eq!(error.code, ErrorCode::ModeRefused);
-    assert_eq!(returned_code(&result), Some(ErrorCode::ModeRefused));
-}
-
-#[test]
 fn a_non_root_server_refuses_a_bare_repository() {
     if is_root() {
         eprintln!("skipping: the refusal of a bare repository applies to a non-root server");

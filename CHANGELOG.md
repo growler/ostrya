@@ -12,7 +12,7 @@ first.
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
 
-## [0.20.0] - unreleased
+## [0.20.0] - 2026-12-08
 
 ### Library
 
@@ -27,6 +27,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `ObjectType::from_u32` accepts 1 to 7, so a static delta or an
   `ostree.sizes` entry with the type 8 or 9 fails with
   `Error::InvalidObjectType` of `ostrya-core`.
+- The documentation site <https://growler.github.io/ostrya/> holds the
+  library guide, the user guide, and the byte-exact format reference. Each
+  Rust example of the library guide compiles as a doctest of the unpublished
+  crate `ostrya-guide`.
 
 ### CLI
 
@@ -39,6 +43,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   from it. `ostrya init --mode bare-split-xattrs` still exits 1.
   `ostrya-repo(5)`, `ostrya-config(1)`, and `ostrya-receive(1)` no longer
   describe the mode.
+- `ostrya-repo(5)` names `docs/en/format/index.md` as the file of the byte
+  layout of each object type.
+- The documentation site holds each man page of `ostrya` and `ostrya-mountd`
+  as a Markdown page. The man page tests write the roff page and the Markdown
+  page from one source.
 
 ## [0.19.1] - 2026-12-05
 

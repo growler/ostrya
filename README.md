@@ -1,10 +1,12 @@
 # Ostrya
 
-![Ostrya](ostrya.svg)
-
 [![crates.io](https://img.shields.io/crates/v/ostrya.svg)](https://crates.io/crates/ostrya)
 [![docs.rs](https://docs.rs/ostrya/badge.svg)](https://docs.rs/ostrya)
 [![license](https://img.shields.io/crates/l/ostrya.svg)](LICENSE)
+
+<p align="center">
+  <img src="ostrya.svg" alt="Ostrya" width="160">
+</p>
 
 > Ostrya, n. A genus of the birch family, commonly known as ironwood. 
 

@@ -1,5 +1,6 @@
 ---
 title: Ostrya
+logo: /ostrya.svg
 ---
 # Ostrya {#ostrya}
 

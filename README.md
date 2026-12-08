@@ -1,5 +1,7 @@
 # Ostrya
 
+![Ostrya](ostrya.svg)
+
 [![crates.io](https://img.shields.io/crates/v/ostrya.svg)](https://crates.io/crates/ostrya)
 [![docs.rs](https://docs.rs/ostrya/badge.svg)](https://docs.rs/ostrya)
 [![license](https://img.shields.io/crates/l/ostrya.svg)](LICENSE)
@@ -44,8 +46,8 @@ functions, which ostree does not have:
   of a host that mounts with composefs.
 
 The usual work of ostree is there too: commit, checkout, pull with static
-deltas, mirrors, the summary, prune, and fsck. [Overview](docs/en/intro/index.md)
-describes each function.
+deltas, mirrors, the summary, prune, and fsck. [Overview] describes each
+function.
 
 ## In your code
 
@@ -97,11 +99,11 @@ The library builds on Linux and needs Rust 1.97.1 or later. Each crate forbids
 `unsafe` code, except one small crate of audited system calls and one test
 harness. The library links one C library, liblzma, for the xz of static deltas.
 
-- [Library guide](docs/en/library/index.md): task pages with complete
-  programs, for read, write, checkout, transfer, and signatures.
-- [The crates](docs/en/library/crates.md): the eleven published crates.
-  Among them are the GVariant codec, the signing engines, the HTTP client,
-  the server, and the mount client, and each one works alone.
+- [Library guide]: task pages with complete programs, for read, write,
+  checkout, transfer, and signatures.
+- [The crates]: the eleven published crates. Among them are the GVariant
+  codec, the signing engines, the HTTP client, the server, and the mount
+  client, and each one works alone.
 - [docs.rs/ostrya](https://docs.rs/ostrya): the API reference.
 
 ## On the command line
@@ -124,9 +126,8 @@ To install the command from the source tree:
 cargo install --locked --path crates/ostrya-cli
 ```
 
-[Install](docs/en/intro/install.md) gives the Nix packages, the NixOS modules,
-and the Debian packages. [Quick start](docs/en/intro/quick-start.md) is the
-procedure above with its output, and [Manual pages](docs/en/man/index.md) has a
+[Install] gives the Nix packages, the NixOS modules, and the Debian packages.
+[Quick start] is the procedure above with its output, and [Manual pages] has a
 page for each subcommand.
 
 ## Ostrya and ostree
@@ -144,23 +145,64 @@ page for each subcommand.
   from the observed behavior of the `ostree` command. The developers did not
   read the source of libostree.
 
-[Relation to ostree](docs/en/intro/ostree.md) gives the details.
+[Relation to ostree] gives the details.
 
 ## Documentation
 
-The documentation site is <https://growler.github.io/ostrya/>. Its sources are
-in this tree:
+The documentation site is <https://growler.github.io/ostrya/>. Each release
+publishes it. It has these parts:
 
-- [User guide](docs/en/user-guide.md): the repository, the configuration, the
-  command, and push and pull.
-- [Library guide](docs/en/library/index.md): the library from Rust code.
-- [Manual pages](docs/en/man/index.md): each command, each config key, and the
-  layout of a repository.
-- [Format reference](docs/en/format/index.md): the byte format of ostree, and
-  the formats and protocols that Ostrya adds.
-- [Roadmap](docs/roadmap.md), [Changelog](CHANGELOG.md), and
-  [Contributing](CONTRIBUTING.md).
+- [User guide]: the repository, the configuration, the command, and push and
+  pull.
+- [Library guide]: the library from Rust code.
+- [Manual pages]: each command, each config key, and the layout of a repository.
+- [Format reference]: the byte format of ostree, and the formats and protocols
+  that Ostrya adds.
+- [Roadmap], [Changelog], and [Contributing].
+
+docbake builds the site from Markdown files in this tree. The parent document is
+`docs/en/index.md`. Each page is one file:
+
+- The user guide is `docs/en/user-guide.md` and the pages in `docs/en/intro/`,
+  `docs/en/repository/`, `docs/en/config/`, `docs/en/guide/`, and
+  `docs/en/transfer/`.
+- The library guide is in `docs/en/library/`.
+- The manual pages are in `docs/en/man/`. The man page tests write them.
+- The format reference is in `docs/en/format/`.
+- The project pages are `docs/en/project.md`, `docs/roadmap.md`, `CHANGELOG.md`,
+  and `CONTRIBUTING.md`.
+
+To check the site and build it in `target/site`, run from the repository root:
+
+```sh
+docbake check -f html -i docs/en/index.md -b .
+docbake build -f site -i docs/en/index.md -o target/site -b .
+```
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+[Overview]: https://growler.github.io/ostrya/intro/index.html
+
+[Install]: https://growler.github.io/ostrya/intro/install.html
+
+[Quick start]: https://growler.github.io/ostrya/intro/quick-start.html
+
+[Relation to ostree]: https://growler.github.io/ostrya/intro/ostree.html
+
+[User guide]: https://growler.github.io/ostrya/user-guide.html
+
+[Library guide]: https://growler.github.io/ostrya/library/index.html
+
+[The crates]: https://growler.github.io/ostrya/library/crates.html
+
+[Manual pages]: https://growler.github.io/ostrya/man/index.html
+
+[Format reference]: https://growler.github.io/ostrya/format/index.html
+
+[Roadmap]: https://growler.github.io/ostrya/docs/roadmap.html
+
+[Changelog]: https://growler.github.io/ostrya/CHANGELOG.html
+
+[Contributing]: https://growler.github.io/ostrya/CONTRIBUTING.html

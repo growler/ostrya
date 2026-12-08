@@ -476,7 +476,7 @@ jobs:
       # the site from its parent document. It puts docbake on the path of the
       # steps that follow.
       - name: Build the documentation site
-        uses: growler/docbake@v0.4.1
+        uses: growler/docbake@v0.5.0
         with:
           format: site
           input: docs/en/index.md

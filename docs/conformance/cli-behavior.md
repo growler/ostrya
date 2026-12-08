@@ -6662,9 +6662,9 @@ order").
 
 The report converts each labeled `t` field, and reads each other value in host
 order (`remote`, "`remote summary`"). `summary -m` stores a value in host order.
-The `t` fields of the format are big-endian (`../en/format/summary.md`,
-"Summary -- `(a(s(taya{sv}))a{sv})`"). So the report and the annotated forms
-state different numbers for a value from `-m`.
+The `t` fields of the format are big-endian (`../en/format/summary.md`, "Summary
+-- `(a(s(taya{sv}))a{sv})`"). So the report and the annotated forms state
+different numbers for a value from `-m`.
 
 On a little-endian host, a summary that holds `zzz.last` as the `u` value 42
 reports `zzz.last: 42` in the report and `uint32 704643072` under `--raw`.

@@ -149,10 +149,10 @@ observed and deliberately not reproduced:
   both, and the refs a prefix ahead of the refused one matched are removed in
   both;
 
-- one dangling alias -- a symlink under `refs/` whose target ref does not
-  exist -- makes the tool fail every invocation whose enumeration reaches it,
-  with `error: Listing refs: openat(<path>): No such file or directory` and exit
-  1: the default listing, `--list`, and `-r`; a `PREFIX` naming a directory that
+- one dangling alias -- a symlink under `refs/` whose target ref does not exist
+  -- makes the tool fail every invocation whose enumeration reaches it, with
+  `error: Listing refs: openat(<path>): No such file or directory` and exit 1:
+  the default listing, `--list`, and `-r`; a `PREFIX` naming a directory that
   holds the link, in a listing and in a `--delete`, which then removes nothing;
   and `--create`, `--create --force`, and `-A --create`, each of which writes no
   ref. A link under `refs/mirrors` reaches the `-c` listing alone, and `-c
@@ -1924,11 +1924,11 @@ accepts and the other does not. Nine divergences stand:
   `-00644`), and `inf`, `nan`, `-inf`, `1e100`, and `4294967296`, which the tool
   turns into `0x80000000` for a mode of `-020000000644` where the port leaves
   the mode alone. `4294967295` is the one member of the class the port refuses,
-  through the type-renaming rule above. Every form the documented format
-  states -- a mode in decimal, with or without a sign or leading zeros --
-  agrees, and a field holding no digit is the value zero in both. The port does
-  not reproduce the reader because the forms it takes sit outside the documented
-  format and its out-of-range conversion is platform-defined.
+  through the type-renaming rule above. Every form the documented format states
+  -- a mode in decimal, with or without a sign or leading zeros -- agrees, and a
+  field holding no digit is the value zero in both. The port does not reproduce
+  the reader because the forms it takes sit outside the documented format and
+  its out-of-range conversion is platform-defined.
 - Either control file is read to at most 128 mebibytes in the port and whole in
   the tool. A file past that reports `error: Control file larger than 134217728
   bytes` at exit 1, the same bound and the same shape `-F/--body-file` takes
@@ -2549,9 +2549,9 @@ held against the tool case by case in
 refusal is raised at the entry the checkout would have to copy. The two
 implementations agree on the whole table: a directory never refuses, a
 zero-length regular file never refuses, a regular file of non-zero length
-refuses wherever the repository mode and the checkout mode in force give a
-copy -- `archive` under either mode, `bare` under `-U`, and `bare-user` without
-`-U` -- and a symlink refuses in `archive` under either mode and in `bare` under
+refuses wherever the repository mode and the checkout mode in force give a copy
+-- `archive` under either mode, `bare` under `-U`, and `bare-user` without `-U`
+-- and a symlink refuses in `archive` under either mode and in `bare` under
 `-U`. A commit holding none of the refusing shapes is written whole at exit 0 in
 every mode, an empty commit and a directory-only commit among them. The refusal
 stands ahead of the destination disposition, so an entry `--union-add` would

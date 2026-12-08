@@ -782,6 +782,43 @@ these three properties and no verdict per input:
 when one of the two is absent. The gate is the only check of the engine
 against GnuPG, so CI sets `OSTRYA_REQUIRE_GNUPG`.
 
+## Documentation
+
+The documentation site is <https://growler.github.io/ostrya/>. docbake 0.5.0
+builds it from Markdown files in this tree. The parent document is
+`docs/en/index.md`, and each page of the site is one Markdown file:
+
+- The user guide is `docs/en/user-guide.md` and the pages in `docs/en/intro/`,
+  `docs/en/repository/`, `docs/en/config/`, `docs/en/guide/`, and
+  `docs/en/transfer/`.
+- The library guide is in `docs/en/library/`. Each Rust block of the library
+  guide is a doctest of the crate `ostrya-guide`, which is not published.
+- The manual pages are in `docs/en/man/`. The man page tests write them, as the
+  section "Man pages" states.
+- The format reference is in `docs/en/format/`.
+- The project pages are `docs/en/project.md`, `docs/roadmap.md`, `CHANGELOG.md`,
+  and this file.
+- The images of the site are in `docs/assets/`.
+
+A change to behavior changes the pages that describe it in the same commit.
+
+Before a commit, run these commands from the repository root. Each command must
+complete with no error and no warning:
+
+```sh
+docbake check -f html -i docs/en/index.md -b .
+docbake build -f site -i docs/en/index.md -o target/site -b .
+find docs -name '*.md' -not -path 'docs/en/man/*' -print0 \
+  | xargs -0 -n 1 docbake fmt --check
+cargo test --doc -p ostrya-guide
+```
+
+The build writes the site in `target/site`. docbake does not delete a file from
+the output directory, so remove `target/site` before a build.
+
+A push of a `v*` tag publishes the site to GitHub Pages through
+`.github/workflows/docs.yml`.
+
 ## Man pages
 
 The man pages of the `ostrya` command are in `crates/ostrya-cli/man/`. A unit

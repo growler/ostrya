@@ -174,6 +174,16 @@ enters the graph.
 The design lives in `docs/` and is the source of truth. Keep it in sync with the
 code in the same change that alters behavior.
 
+The documentation site is https://growler.github.io/ostrya/. docbake builds it
+from the parent document `docs/en/index.md`, and
+`.github/workflows/docs.yml` publishes it on a push of a `v*` tag. The format
+reference, `docs/roadmap.md`, and `CONTRIBUTING.md` are pages of the site.
+`docs/decisions.md`, the files of `docs/conformance/`, and `CLAUDE.md` are
+internal documents, and the site does not include them.
+
+- The user guide and the library guide -- the tasks and the explanations for
+  the operator and for the developer who calls the library. "Requirement:
+  guide pages follow the behavior" names their files.
 - `docs/en/format/index.md` and the chapter files in `docs/en/format/` --
   the byte-exact on-disk format. The correctness gate for every phase. The
   part "Ostrya extensions" is `docs/en/format/extensions/index.md` and the
@@ -247,6 +257,33 @@ OSTRYA_BLESS_MAN=1 cargo test -p ostrya-cli --bin ostrya man_pages
 The test writes each page in two forms: the roff page in
 `crates/ostrya-cli/man/` and the Markdown page of the site in
 `docs/en/man/`.
+
+## Requirement: guide pages follow the behavior
+
+The user guide and the library guide are pages of the site that describe the
+behavior of the command and of the library:
+
+- The user guide is `docs/en/user-guide.md` and the pages in
+  `docs/en/intro/`, `docs/en/repository/`, `docs/en/config/`,
+  `docs/en/guide/`, and `docs/en/transfer/`.
+- The library guide is the pages in `docs/en/library/`.
+
+A change to behavior changes each guide page that describes the behavior, in
+the same commit. Examples are a new option or key that a task uses, a new
+default, a new refused value, a change to the output that an example shows,
+and a change to the public API that an example calls. A command and its
+output in an example come from a run against the tree after the change.
+
+Each Rust block of the library guide is a doctest of `ostrya-guide`. After the
+change, run the doctests and check the site:
+
+```sh
+cargo test --doc -p ostrya-guide
+docbake check -f html -i docs/en/index.md -b .
+docbake build -f site -i docs/en/index.md -o target/site -b .
+```
+
+Each command must complete with no error and no warning.
 
 ## Requirement: repository file access goes through `repo_fs`
 
@@ -1537,7 +1574,9 @@ not push the tag and do not run `cargo publish` without the dry-run flag
 until the maintainer asks for that step in words.
 
 1. Set the new version in `[workspace.package] version` and in the path
-   versions of `[workspace.dependencies]` in the root `Cargo.toml`.
+   versions of `[workspace.dependencies]` in the root `Cargo.toml`. Set
+   the same version in the line "This site describes Ostrya version
+   <version>." of `docs/en/index.md`.
 2. Run `cargo update --workspace`, so that `Cargo.lock` has the new version
    of each member.
 3. Write the man pages of the `ostrya` command again from the `clap`

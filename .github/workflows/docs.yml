@@ -1,0 +1,58 @@
+name: Documentation
+
+# A push of a `v*` tag builds the documentation site and publishes it to
+# GitHub Pages, at https://growler.github.io/ostrya/. The Pages source of the
+# repository must be "GitHub Actions".
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+# One publication runs at a time. A publication that runs is not cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The action installs docbake, checks the links of the site, and builds
+      # the site from its parent document, as the CI job `docs` does.
+      - name: Build the documentation site
+        uses: growler/docbake@v0.5.0
+        with:
+          format: site
+          input: docs/en/index.md
+          output: target/site
+          base: .
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/site
+
+  deploy:
+    name: publish to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the site
+        id: deployment
+        uses: actions/deploy-pages@v5

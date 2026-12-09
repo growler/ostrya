@@ -2768,14 +2768,7 @@ mod tests {
             let repo = no_wait_repo(&scratch).await;
             let root = scratch.0.join("repo");
             let fifo = root.join("refs/heads/fifo");
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &fifo,
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o600),
-                0,
-            )
-            .unwrap();
+            crate::test_support::mkfifo(&fifo);
             let txn = repo.transaction().await.unwrap();
             txn.set_ref(&Ref::local("fifo"), Some(&Checksum::from_bytes([0x43; 32])));
             let err = txn.commit().await.unwrap_err();

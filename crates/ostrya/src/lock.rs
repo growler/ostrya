@@ -834,14 +834,7 @@ mod tests {
                 match label {
                     "symlink" => std::os::unix::fs::symlink(&target, &at).unwrap(),
                     "dangling" => std::os::unix::fs::symlink(&dangling, &at).unwrap(),
-                    "fifo" => rustix::fs::mknodat(
-                        rustix::fs::CWD,
-                        &at,
-                        rustix::fs::FileType::Fifo,
-                        rustix::fs::Mode::from_raw_mode(0o600),
-                        0,
-                    )
-                    .unwrap(),
+                    "fifo" => crate::test_support::mkfifo(&at),
                     "socket" => drop(std::os::unix::net::UnixListener::bind(&at).unwrap()),
                     _ => std::fs::create_dir(&at).unwrap(),
                 }

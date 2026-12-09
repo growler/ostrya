@@ -3340,18 +3340,6 @@ fn entry_names(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Makes a FIFO at `path`.
-fn make_fifo(path: &Path) {
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
-}
-
 /// Each write of a summary makes its temp file in `tmp/`, and the open of
 /// `tmp/` follows no symlink. A symlink at `tmp` fails the write of the
 /// summaries, the write of the summaries of the items alone, and the signing
@@ -3461,7 +3449,7 @@ fn a_summary_read_refuses_a_fifo_and_a_symlink() {
         let rel = file.strip_prefix(&repo_dir).unwrap().display().to_string();
 
         std::fs::remove_file(&file).unwrap();
-        make_fifo(&file);
+        common::mkfifo(&file);
         let err = repo.read_summary_of(&item("anonymous")).await;
         assert!(
             matches!(&err, Err(ostrya::Error::InvalidFormat(m))
@@ -3479,7 +3467,7 @@ fn a_summary_read_refuses_a_fifo_and_a_symlink() {
             "{err:?}"
         );
 
-        make_fifo(&repo_dir.join("summary.sig"));
+        common::mkfifo(&repo_dir.join("summary.sig"));
         let err = repo.read_summary_signature().await;
         assert!(
             matches!(&err, Err(ostrya::Error::InvalidFormat(m))
@@ -3520,7 +3508,7 @@ fn an_access_entry_that_is_no_regular_file_is_written_again() {
         assert_eq!(std::fs::read(&target).unwrap(), want);
 
         std::fs::remove_file(&access).unwrap();
-        make_fifo(&access);
+        common::mkfifo(&access);
         repo.regenerate_summary(&fixed()).await.unwrap();
         assert!(std::fs::symlink_metadata(&access).unwrap().is_file());
         assert_eq!(std::fs::read(&access).unwrap(), want);

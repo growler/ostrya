@@ -950,14 +950,7 @@ fn fsck_and_prune_skip_a_ref_entry_that_is_a_fifo() {
     .map(|rel| {
         let fifo = tmp.path().join("repo").join(rel);
         std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        common::mkfifo(&fifo);
         fifo
     })
     .collect();

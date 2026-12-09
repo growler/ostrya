@@ -2035,7 +2035,9 @@ fn stage_named_regular(
 /// [`Tristate::Maybe`] is best effort and ignores each enable error. With
 /// [`Tristate::Yes`], each I/O error of the seal, also of the read-only
 /// reopen through `/proc/self/fd`, gives [`Error::Unsupported`] with the
-/// errno in its text.
+/// errno in its text. On macOS, which has no fs-verity, [`Tristate::Yes`]
+/// gives [`Error::Unsupported`] and [`Tristate::Maybe`] gives `false`. The
+/// file does not change.
 fn seal_temp(temp: &mut TempFile, verity: Tristate) -> Result<bool> {
     temp.seal(verity).map_err(|e| match e {
         FsError::Io(e) if verity == Tristate::Yes => {
@@ -2054,17 +2056,30 @@ fn seal_temp(temp: &mut TempFile, verity: Tristate) -> Result<bool> {
 /// `ETXTBSY` retry. Each I/O error of the seal gives `false`. The drop of the
 /// temp file removes it.
 ///
+/// On macOS, which has no fs-verity, the function makes no I/O and gives
+/// `false`.
+///
 /// # Errors
 ///
 /// - [`Error::InvalidFormat`] if `tmp` is a symlink or not a directory.
 /// - [`Error::Io`] if the create or the write of the temp file fails.
+///
+/// On macOS the function gives no error.
 pub(crate) fn probe_seal_blocking(root: &RepoDir) -> Result<bool> {
-    let mut temp = TempFile::create(root)?;
-    temp.file_mut().write_all(&[0])?;
-    match temp.seal(Tristate::Yes) {
-        Ok(sealed) => Ok(sealed),
-        Err(FsError::Io(_)) => Ok(false),
-        Err(e) => Err(e.into()),
+    #[cfg(target_os = "macos")]
+    {
+        let _ = root;
+        Ok(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut temp = TempFile::create(root)?;
+        temp.file_mut().write_all(&[0])?;
+        match temp.seal(Tristate::Yes) {
+            Ok(sealed) => Ok(sealed),
+            Err(FsError::Io(_)) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 

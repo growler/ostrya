@@ -1032,6 +1032,36 @@ pub fn is_sealed(path: &Path) -> bool {
     std::fs::OpenOptions::new().write(true).open(path).is_err()
 }
 
+/// Makes a FIFO at `path` with the mode 0600, which the umask reduces. A
+/// failure panics.
+///
+/// On Linux it is one `mknodat`.
+#[cfg(target_os = "linux")]
+pub fn mkfifo(path: &Path) {
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+}
+
+/// Makes a FIFO at `path` with the mode 0600. A failure panics.
+///
+/// `rustix` gives no `mknodat` and no `mkfifo` on macOS, so the function runs
+/// `/usr/bin/mkfifo`.
+#[cfg(target_os = "macos")]
+pub fn mkfifo(path: &Path) {
+    let status = Command::new("/usr/bin/mkfifo")
+        .args(["-m", "600", "--"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo {} gives {status}", path.display());
+}
+
 /// Returns the loose objects under `root/objects` that are regular files.
 pub fn regular_objects(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

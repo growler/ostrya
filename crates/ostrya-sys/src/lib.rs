@@ -6,9 +6,11 @@
 //!
 //! A caller seals a file with fs-verity and reads the digest and the
 //! parameters that the kernel holds for the sealed file. The seal has the
-//! parameters that ostree uses: SHA-256, 4096-byte blocks, and no salt. A
-//! caller can also map a file read-only. On Linux, a caller attaches a file
-//! to a loop device, and writes bytes to a memory file that it then seals.
+//! parameters that ostree uses: SHA-256, 4096-byte blocks, and no salt. The
+//! fs-verity ioctls are Linux-only. On other targets, the fs-verity functions
+//! give `ENOTSUP` and make no call. A caller can also map a file read-only. On
+//! Linux, a caller attaches a file to a loop device, and writes bytes to a
+//! memory file that it then seals.
 //! It reads the type and the owner of a namespace, gives a thread its own
 //! file system attributes, sets an ID mapping on a detached mount, reads the
 //! groups of the peer of a Unix socket, and takes the socket that systemd
@@ -18,9 +20,12 @@
 //!
 //! # Entry points
 //!
-//! - [`enable_verity`] seals a file with fs-verity.
-//! - [`measure_verity`] returns the fs-verity digest of a sealed file.
-//! - [`read_verity_descriptor`] returns the parameters of a sealed file.
+//! - [`enable_verity`] seals a file with fs-verity. On other targets, it
+//!   gives `ENOTSUP`.
+//! - [`measure_verity`] returns the fs-verity digest of a sealed file. On
+//!   other targets, it gives `ENOTSUP`.
+//! - [`read_verity_descriptor`] returns the parameters of a sealed file. On
+//!   other targets, it gives `ENOTSUP`.
 //! - [`Mmap`] is a read-only memory map of a file.
 //! - [`LoopDevice::attach`] attaches a file to a free loop device with a
 //!   [`LoopConfig`]. Linux only.
@@ -64,10 +69,28 @@
 
 // All other library crates of ostrya are `#![forbid(unsafe_code)]`. This crate
 // holds the `rustix` calls that need `unsafe` and that no safe `rustix` wrapper
-// gives. The crate root is `#![deny(unsafe_code)]`. Each of the modules `imp`,
-// `mmap`, `loop_dev`, `ns`, and `sock` has a scoped `#![allow(unsafe_code)]`,
-// so the audited `unsafe` code stays in these five modules.
+// gives. The crate root is `#![deny(unsafe_code)]`. Each of the modules `imp`
+// of Linux, `mmap`, `loop_dev`, `ns`, and `sock` has a scoped
+// `#![allow(unsafe_code)]`, so the audited `unsafe` code stays in these five
+// modules. The fs-verity ioctls are Linux-only. On other targets the module
+// `imp` holds no `unsafe` code, and each of its functions gives `ENOTSUP`.
 
+/// The fs-verity parameters of a sealed file, from its `fsverity_descriptor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerityDescriptor {
+    /// The format version of the descriptor, which the kernel sets to 1.
+    pub version: u8,
+    /// The identifier of the hash algorithm, 1 for SHA-256.
+    pub hash_algorithm: u8,
+    /// The base-2 logarithm of the Merkle-tree block size, 12 for 4096 bytes.
+    pub log_blocksize: u8,
+    /// The length of the salt in bytes, 0 if the file has no salt.
+    pub salt_size: u8,
+    /// The size of the file data in bytes at the time of the seal.
+    pub data_size: u64,
+}
+
+#[cfg(target_os = "linux")]
 mod imp {
     #![allow(unsafe_code)]
 
@@ -76,6 +99,8 @@ mod imp {
 
     use rustix::io::{Errno, Result};
     use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, Setter, Updater, ioctl, opcode};
+
+    use super::VerityDescriptor;
 
     /// The SHA-256 fs-verity hash-algorithm identifier.
     const FS_VERITY_HASH_ALG_SHA256: u32 = 1;
@@ -157,6 +182,8 @@ mod imp {
     ///   fs-verity support.
     /// - `EINTR` if a fatal signal interrupts the call.
     /// - Another `Errno` for other failures.
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
     ///
     /// If `fd` is open for writing only, Linux 6.18 on btrfs returns `EBADF`.
     /// The kernel documentation does not state this value.
@@ -175,6 +202,8 @@ mod imp {
     /// - `EINVAL` if the length of `salt` does not fit in a `u32`.
     /// - `EMSGSIZE` from the kernel if `salt` is longer than 32 bytes.
     /// - The `Errno` values of [`enable_verity`].
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
     #[doc(hidden)]
     pub fn enable_verity_with_salt(fd: impl AsFd, salt: &[u8]) -> Result<()> {
         enable(fd, salt)
@@ -232,6 +261,8 @@ mod imp {
     /// - `ENOTTY` or `EOPNOTSUPP` from the kernel if the file system or the
     ///   kernel has no fs-verity support.
     /// - Another `Errno` from the `FS_IOC_MEASURE_VERITY` ioctl.
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
     pub fn measure_verity(fd: impl AsFd) -> Result<[u8; 32]> {
         let mut digest = FsverityDigestSha256 {
             digest_algorithm: 0,
@@ -346,21 +377,6 @@ mod imp {
         }
     }
 
-    /// The fs-verity parameters of a sealed file, from its `fsverity_descriptor`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct VerityDescriptor {
-        /// The format version of the descriptor, which the kernel sets to 1.
-        pub version: u8,
-        /// The identifier of the hash algorithm, 1 for SHA-256.
-        pub hash_algorithm: u8,
-        /// The base-2 logarithm of the Merkle-tree block size, 12 for 4096 bytes.
-        pub log_blocksize: u8,
-        /// The length of the salt in bytes, 0 if the file has no salt.
-        pub salt_size: u8,
-        /// The size of the file data in bytes at the time of the seal.
-        pub data_size: u64,
-    }
-
     /// Returns the fs-verity parameters that the kernel holds for `fd`.
     ///
     /// `fd` must refer to a file with fs-verity enabled. A caller can use the
@@ -381,6 +397,8 @@ mod imp {
     /// - `EIO` if the kernel returns fewer than 256 bytes, the size of the
     ///   descriptor struct. An interrupt can give a short read.
     /// - Another `Errno` from the `FS_IOC_READ_VERITY_METADATA` ioctl.
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
     pub fn read_verity_descriptor(fd: impl AsFd) -> Result<VerityDescriptor> {
         let mut buf = [0u8; DESCRIPTOR_SIZE];
         // SAFETY: `ReadMetadata::descriptor` takes `buf_ptr` and `length` from
@@ -404,10 +422,61 @@ mod imp {
     }
 }
 
-pub use imp::{
-    VerityDescriptor, enable_verity, enable_verity_with_salt, measure_verity,
-    read_verity_descriptor,
-};
+#[cfg(not(target_os = "linux"))]
+mod imp {
+    use std::os::fd::AsFd;
+
+    use rustix::io::{Errno, Result};
+
+    use super::VerityDescriptor;
+
+    /// Enables fs-verity on `fd` with SHA-256, 4096-byte blocks, and no salt.
+    ///
+    /// # Errors
+    ///
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
+    pub fn enable_verity(fd: impl AsFd) -> Result<()> {
+        let _ = fd;
+        Err(Errno::NOTSUP)
+    }
+
+    /// Enables fs-verity on `fd` with SHA-256, 4096-byte blocks, and `salt`.
+    ///
+    /// # Errors
+    ///
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
+    #[doc(hidden)]
+    pub fn enable_verity_with_salt(fd: impl AsFd, salt: &[u8]) -> Result<()> {
+        let _ = (fd, salt);
+        Err(Errno::NOTSUP)
+    }
+
+    /// Returns the fs-verity SHA-256 digest that the kernel holds for `fd`.
+    ///
+    /// # Errors
+    ///
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
+    pub fn measure_verity(fd: impl AsFd) -> Result<[u8; 32]> {
+        let _ = fd;
+        Err(Errno::NOTSUP)
+    }
+
+    /// Returns the fs-verity parameters that the kernel holds for `fd`.
+    ///
+    /// # Errors
+    ///
+    /// - `ENOTSUP` on a target other than Linux. The function makes no call
+    ///   there.
+    pub fn read_verity_descriptor(fd: impl AsFd) -> Result<VerityDescriptor> {
+        let _ = fd;
+        Err(Errno::NOTSUP)
+    }
+}
+
+pub use imp::{enable_verity, enable_verity_with_salt, measure_verity, read_verity_descriptor};
 pub use mmap::Mmap;
 
 mod mmap {
@@ -1358,6 +1427,28 @@ mod tests {
         let (path, ro) = read_only_file("verity-unsealed", b"not sealed");
         assert!(read_verity_descriptor(ro.as_fd()).is_err());
         assert!(measure_verity(ro.as_fd()).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// On a target other than Linux, each fs-verity function gives `ENOTSUP`,
+    /// and the file does not change.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn verity_functions_give_enotsup() {
+        use rustix::io::Errno;
+
+        let (path, ro) = read_only_file("verity-enotsup", b"no fs-verity");
+        assert_eq!(enable_verity(ro.as_fd()), Err(Errno::NOTSUP));
+        assert_eq!(
+            enable_verity_with_salt(ro.as_fd(), &[0x5a; 8]),
+            Err(Errno::NOTSUP)
+        );
+        assert_eq!(measure_verity(ro.as_fd()), Err(Errno::NOTSUP));
+        assert_eq!(read_verity_descriptor(ro.as_fd()), Err(Errno::NOTSUP));
+        assert!(
+            OpenOptions::new().write(true).open(&path).is_ok(),
+            "the file stays writable"
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

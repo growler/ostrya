@@ -4062,6 +4062,7 @@ mod tests {
     use rustix::fs::{Mode, OFlags};
 
     use super::*;
+    use crate::test_support::mkfifo;
 
     #[test]
     fn refspec_maps_local_and_remote() {
@@ -4374,18 +4375,6 @@ mod tests {
     /// Returns the content of a ref file that names `commit`.
     fn ref_text(commit: &Checksum) -> String {
         format!("{}\n", commit.to_hex())
-    }
-
-    /// Makes a FIFO at `path`.
-    fn mkfifo(path: &std::path::Path) {
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
     }
 
     /// Asserts that `result` is [`Error::NotARef`] with the reason `reason`.
@@ -5127,14 +5116,7 @@ mod tests {
         .map(|rel| {
             let fifo = root.dir.join("repo").join(rel);
             std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &fifo,
-                FileType::Fifo,
-                Mode::from_raw_mode(0o644),
-                0,
-            )
-            .unwrap();
+            mkfifo(&fifo);
             fifo
         })
         .collect();
@@ -5238,14 +5220,9 @@ mod tests {
             let dir = repo_dir.join(dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("main"), format!("{}\n", commit.to_hex())).unwrap();
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                dir.join("locked"),
-                FileType::Fifo,
-                Mode::empty(),
-                0,
-            )
-            .unwrap();
+            let locked = dir.join("locked");
+            mkfifo(&locked);
+            rustix::fs::chmod(&locked, Mode::empty()).unwrap();
         }
         let remotes = BTreeMap::from([("o".to_owned(), "org.example.O".to_owned())]);
         assert_eq!(

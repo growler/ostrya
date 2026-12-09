@@ -381,14 +381,7 @@ fn private_and_absent_paths_are_refused_or_not_found() {
             fs::write(path.join("extensions/real"), b"real\n").unwrap();
             symlink("real", path.join("extensions/inside")).unwrap();
             symlink("/etc/passwd", path.join("extensions/outside")).unwrap();
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                heads.join("fifo"),
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o644),
-                0,
-            )
-            .unwrap();
+            common::mkfifo(&heads.join("fifo"));
             let view = ArchiveView::new(repo.clone());
 
             // A ref alias inside `refs/` serves the ref it names.

@@ -11,9 +11,11 @@ and socket credentials.
 
 A caller seals a file with fs-verity and reads the digest and the
 parameters that the kernel holds for the sealed file. The seal has the
-parameters that ostree uses: SHA-256, 4096-byte blocks, and no salt. A
-caller can also map a file read-only. On Linux, a caller attaches a file
-to a loop device, and writes bytes to a memory file that it then seals.
+parameters that ostree uses: SHA-256, 4096-byte blocks, and no salt. The
+fs-verity ioctls are Linux-only. On other targets, the fs-verity functions
+give `ENOTSUP` and make no call. A caller can also map a file read-only. On
+Linux, a caller attaches a file to a loop device, and writes bytes to a
+memory file that it then seals.
 It reads the type and the owner of a namespace, gives a thread its own
 file system attributes, sets an ID mapping on a detached mount, reads the
 groups of the peer of a Unix socket, and takes the socket that systemd
@@ -25,9 +27,12 @@ API documentation: <https://docs.rs/ostrya-sys>
 
 ## Entry points
 
-- `enable_verity` seals a file with fs-verity.
-- `measure_verity` returns the fs-verity digest of a sealed file.
-- `read_verity_descriptor` returns the parameters of a sealed file.
+- `enable_verity` seals a file with fs-verity. On other targets, it
+  gives `ENOTSUP`.
+- `measure_verity` returns the fs-verity digest of a sealed file. On
+  other targets, it gives `ENOTSUP`.
+- `read_verity_descriptor` returns the parameters of a sealed file. On
+  other targets, it gives `ENOTSUP`.
 - `Mmap` is a read-only memory map of a file.
 - `LoopDevice::attach` attaches a file to a free loop device with a
   `LoopConfig`. Linux only.

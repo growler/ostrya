@@ -1998,14 +1998,7 @@ secret-key-file=/etc/ostrya/release.secret
     fn a_tls_path_that_is_not_a_regular_file_is_refused() {
         let dir = TlsDir::new();
         let fifo = dir.path("fifo.pem");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(&fifo);
         let dir = std::sync::Arc::new(dir);
         for path in [fifo, dir.path(""), PathBuf::from("/dev/null")] {
             let settings = ServerSettings {

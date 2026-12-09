@@ -19,7 +19,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use common::TmpDir;
+use common::{TmpDir, mkfifo};
 use ostrya::{
     Checksum, CreateOptions, DirMeta, Error, LockKind, ObjectType, Repo, RepoMode, Xattrs,
     loose_path,
@@ -238,18 +238,6 @@ fn boot_id() -> String {
         .unwrap()
         .trim()
         .to_owned()
-}
-
-/// Makes a FIFO at `path`.
-fn mkfifo(path: &Path) {
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
 }
 
 /// Runs `f` in a new thread and gives its result. A panic of `f` passes on.

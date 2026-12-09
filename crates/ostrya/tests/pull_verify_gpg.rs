@@ -1029,14 +1029,7 @@ fn a_fifo_gpgkeypath_entry_is_refused_by_name() {
     block_on(async {
         let (src, _commit) = source_repo(base).await;
         let entry = base.join("fifo.gpg");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &entry,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        common::mkfifo(&entry);
 
         let (_path, dst) = dest_with_remote(
             base,

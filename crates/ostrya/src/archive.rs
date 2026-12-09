@@ -1147,7 +1147,6 @@ mod tests {
 
     use futures_lite::AsyncReadExt;
     use ostrya_core::ObjectType;
-    use rustix::fs::{FileType, Mode};
 
     use super::*;
     use crate::repo::CreateOptions;
@@ -1525,14 +1524,7 @@ mod tests {
         let (repo, checksum) = ostrya_rt::block_on(repo_with_object(&dir));
         let object = bare_user_path(&dir, &checksum);
         std::fs::remove_file(&object).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &object,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(&object);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             ostrya_rt::block_on(async {

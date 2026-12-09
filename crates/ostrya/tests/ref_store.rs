@@ -956,14 +956,7 @@ fn list_refs_where_does_not_read_the_own_or_an_invalid_collection() {
 fn put_fifo(path: &Path, rel: &str) -> PathBuf {
     let fifo = path.join(rel);
     std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
+    common::mkfifo(&fifo);
     fifo
 }
 

@@ -1669,6 +1669,7 @@ mod tests {
     use ostrya_core::RepoMode;
 
     use super::*;
+    use crate::test_support::mkfifo;
 
     /// A temp directory that the drop removes.
     struct Scratch {
@@ -1707,18 +1708,6 @@ mod tests {
     fn marker_of(base: &Path, commit: &Checksum) -> PathBuf {
         base.join("repo/state")
             .join(crate::pull::partial_name(commit))
-    }
-
-    /// Makes a FIFO at `path`.
-    fn mkfifo(path: &Path) {
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
     }
 
     #[test]

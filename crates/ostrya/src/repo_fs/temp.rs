@@ -215,21 +215,37 @@ impl TempFile {
     /// Seals the file with fs-verity as `verity` asks, and gives `true` if
     /// the file is sealed.
     ///
-    /// [`Tristate::No`] gives `false` and makes no syscall. For each other
-    /// value, the function opens the file again read-only through
-    /// `/proc/self/fd` and closes the writable descriptor, because the kernel
-    /// refuses the seal while a writable descriptor is open. It then enables
-    /// fs-verity on the read-only descriptor. It tries again after `ETXTBSY`,
-    /// 50 attempts at most with a pause of 1 ms. A failure of the seal gives
-    /// `false` for [`Tristate::Maybe`] and [`FsError::Io`] for
-    /// [`Tristate::Yes`]. A failure of the open gives [`FsError::Io`] for
-    /// both: `ENOENT` gives a message that names `/proc/self/fd`.
+    /// [`Tristate::No`] gives `false` and makes no syscall. On a platform
+    /// with no fs-verity, such as macOS, [`Tristate::Maybe`] gives `false`
+    /// and [`Tristate::Yes`] gives [`FsError::Io`] with the kind
+    /// [`io::ErrorKind::Unsupported`]. For these two values, the function
+    /// makes no syscall there: the file does not change, and its descriptor
+    /// stays writable.
+    ///
+    /// On Linux, for [`Tristate::Maybe`] and [`Tristate::Yes`], the function
+    /// opens the file again read-only through `/proc/self/fd` and closes the
+    /// writable descriptor, because the kernel refuses the seal while a
+    /// writable descriptor is open. It then enables fs-verity on the
+    /// read-only descriptor. It tries again after `ETXTBSY`, 50 attempts at
+    /// most with a pause of 1 ms. A failure of the seal gives `false` for
+    /// [`Tristate::Maybe`] and [`FsError::Io`] for [`Tristate::Yes`]. A
+    /// failure of the open gives [`FsError::Io`] for both: `ENOENT` gives a
+    /// message that names `/proc/self/fd`.
     ///
     /// After the open, each other method and the publish use the read-only
     /// descriptor.
     pub(crate) fn seal(&mut self, verity: Tristate) -> Result<bool, FsError> {
         if verity == Tristate::No {
             return Ok(false);
+        }
+        if let Some(reason) = os::NO_VERITY {
+            return match verity {
+                Tristate::Maybe => Ok(false),
+                _ => Err(FsError::Io(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    reason,
+                ))),
+            };
         }
         let mut buf = [0; PROC_PATH_MAX];
         let fd = rustix::fs::open(
@@ -969,6 +985,26 @@ mod tests {
             verity_digest(file.as_fd(), data.len() as u64),
             Some(FsVerityHasher::hash(&data))
         );
+    }
+
+    /// macOS has no fs-verity. A seal with `yes` gives an `Unsupported` error,
+    /// and a seal with `maybe` gives `false`. The file stays writable.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seal_on_macos_seals_nothing_and_keeps_the_file_writable() {
+        let dir = TestDir::new("temp-seal-macos");
+        let refs = refs(&dir);
+        let mut temp = temp_with(&refs, b"x");
+        match temp.seal(Tristate::Yes) {
+            Err(FsError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!temp.seal(Tristate::Maybe).unwrap());
+        temp.file_mut().write_all(b"y").unwrap();
+        let result = temp.publish(&refs, "heads/unsealed", Publish::KeepExisting, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        let path = dir.path().join("refs/heads/unsealed");
+        assert_eq!(std::fs::read(&path).unwrap(), b"xy");
     }
 
     #[test]

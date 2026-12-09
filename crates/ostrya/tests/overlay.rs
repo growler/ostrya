@@ -31,6 +31,7 @@ use ostrya_rt::block_on;
 
 /// Returns `value` and checks at compile time that its type is `Send`.
 /// A call pins that the overlay merge future, with its callbacks, is `Send`.
+#[cfg(target_os = "linux")]
 fn assert_send<T: Send>(value: T) -> T {
     value
 }
@@ -51,7 +52,9 @@ fn write_file(path: &Path, content: &[u8], mode: u32) {
 }
 
 /// Creates an overlayfs whiteout: a character device with device number 0:0.
-/// A process needs no capability to create a character device 0:0.
+/// A process needs no capability to create a character device 0:0 on Linux.
+/// The function and the tests that call it compile on Linux alone.
+#[cfg(target_os = "linux")]
 fn whiteout(path: &Path) {
     rustix::fs::mknodat(
         rustix::fs::CWD,
@@ -104,6 +107,7 @@ fn canon_flags() -> CommitModifierFlags {
     CommitModifierFlags::CANONICAL_PERMISSIONS | CommitModifierFlags::SKIP_XATTRS
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn merge_equals_scratch_checkout_then_ingest() {
     // A merge of a changeset over a base mtree from a commit gives the same
@@ -207,6 +211,7 @@ fn merge_equals_scratch_checkout_then_ingest() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn whiteouts_remove_exactly_the_whited_out_paths() {
     // A whiteout removes its path and keeps all other entries. A whiteout of a

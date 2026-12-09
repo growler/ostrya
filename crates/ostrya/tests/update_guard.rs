@@ -1563,14 +1563,7 @@ fn add_remote_refuses_an_existing_conf_entry() {
     write_conf(&dir, "empty.conf", "");
     std::fs::create_dir(dir.join("dir.conf")).unwrap();
     std::os::unix::fs::symlink("absent", dir.join("dangling.conf")).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        dir.join("fifo.conf"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
+    common::mkfifo(&dir.join("fifo.conf"));
     let names = entry_names(&dir);
     let other = file_state(&dir.join("file.conf"));
     let before = config_file(&path);

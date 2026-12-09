@@ -2041,14 +2041,7 @@ mod content_size_tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         match kind {
             Kind::Symlink => std::os::unix::fs::symlink("../../config", &path).unwrap(),
-            Kind::Fifo => rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &path,
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o600),
-                0,
-            )
-            .unwrap(),
+            Kind::Fifo => crate::test_support::mkfifo(&path),
         }
         let err = repo.content_size_blocking(&[checksum], stored).unwrap_err();
         (err, format!("objects/{rel}"))

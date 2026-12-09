@@ -1052,18 +1052,8 @@ fn reference_file_mode(parent: &std::path::Path, request: u32) -> u32 {
     mode
 }
 
-/// Makes a FIFO at `path`.
 #[cfg(test)]
-fn mkfifo(path: &std::path::Path) {
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        path,
-        FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
-}
+use crate::test_support::mkfifo;
 
 /// Runs `f` in a new thread, and gives its result. If `f` does not return in
 /// 10 seconds, the function opens the FIFO `fifo` for write, which releases a

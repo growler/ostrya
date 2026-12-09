@@ -135,6 +135,8 @@ mod staging;
 pub mod staging_tree;
 pub mod summary;
 pub mod tar;
+#[cfg(test)]
+mod test_support;
 mod tombstone;
 pub mod traverse;
 pub mod tree;

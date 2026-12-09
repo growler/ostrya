@@ -1386,14 +1386,7 @@ fn delete_static_delta_removes_the_entry_and_keeps_the_fanout() {
         std::fs::write(scratch.join("n1/n2/n3/f"), b"nested").unwrap();
         std::os::unix::fs::symlink(&outside, scratch.join("n1/outside")).unwrap();
         std::os::unix::fs::symlink("nowhere", scratch.join("dangling")).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            scratch.join("fifo"),
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        common::mkfifo(&scratch.join("fifo"));
         std::fs::write(scratch.join(OsStr::from_bytes(b"n\xff\xfe")), b"bytes").unwrap();
 
         let b64 = c2.to_base64_modified();

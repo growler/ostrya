@@ -340,6 +340,61 @@ fn yes_fails_without_filesystem_support() {
     }
 }
 
+/// macOS has no fs-verity, so a commit with `yes` fails with
+/// `Error::Unsupported` that states the reason, and the transaction puts no
+/// loose object in place.
+#[cfg(target_os = "macos")]
+#[test]
+fn yes_is_refused_on_macos() {
+    block_on(async {
+        let tmp = TmpDir::new("fsverity-yes-macos");
+        let base = tmp.path().join("src-base");
+        build_source(&base);
+        let root = tmp.path().join("yes-repo");
+        let repo = make_repo(&root, RepoMode::BareUserShared, "yes").await;
+        let err = commit_source(&repo, &base).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Unsupported(m) if m.contains("macOS has no fs-verity")),
+            "{err:?}"
+        );
+        let (regulars, symlinks) = loose_objects(&root);
+        assert_eq!((regulars.len(), symlinks), (0, 0), "{regulars:?}");
+    });
+}
+
+/// On macOS, a `bare-user-private` repository with `maybe` commits and seals
+/// no object. Each content object has the mode 0400, and fsck passes.
+#[cfg(target_os = "macos")]
+#[test]
+fn maybe_and_bare_user_private_write_no_seal_on_macos() {
+    use std::os::unix::fs::PermissionsExt;
+    block_on(async {
+        let tmp = TmpDir::new("fsverity-private-macos");
+        let base = tmp.path().join("private");
+        build_source(&base);
+        let root = tmp.path().join("private-repo");
+        let repo = make_repo(&root, RepoMode::BareUserPrivate, "maybe").await;
+        assert!(!repo.seals_objects().await.unwrap());
+        commit_source(&repo, &base).await.unwrap();
+
+        let (regulars, _) = loose_objects(&root);
+        let mut content = 0;
+        for path in &regulars {
+            let perm = std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+            if path.extension().is_some_and(|e| e == "file") {
+                content += 1;
+                assert_eq!(perm, 0o400, "{}", path.display());
+            } else {
+                assert!(!is_sealed(path), "object sealed: {}", path.display());
+            }
+        }
+        // hello.txt, nested.txt, and link.
+        assert_eq!(content, 3);
+        let report = repo.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+    });
+}
+
 #[test]
 fn tool_reads_a_port_written_verity_repo() {
     if !ostree_available() {

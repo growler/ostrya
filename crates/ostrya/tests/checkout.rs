@@ -1373,6 +1373,7 @@ fn whiteouts_remove_a_deep_destination_subtree() {
 /// The clear of the opaque marker depends only on the name in the file-entry
 /// list, so a symlink with that name also clears the directory. The checkout
 /// then materializes the symlink.
+#[cfg(target_os = "linux")]
 #[test]
 fn whiteout_markers_act_on_regular_files_only() {
     let tmp = TmpDir::new("co-wh-types");
@@ -1475,6 +1476,7 @@ fn whiteout_markers_act_on_regular_files_only() {
 /// applies the attributes before the mode, so the device stays at the mode
 /// that `mknod` gave it. The `ostree` command gives the same result for the
 /// same commit.
+#[cfg(target_os = "linux")]
 #[test]
 fn passthrough_whiteout_xattrs_reach_the_device() {
     let tmp = TmpDir::new("co-wh-xattr");
@@ -1598,6 +1600,7 @@ fn passthrough_whiteout_xattrs_reach_the_device() {
 
 /// A marker that names no entry is refused. The switch of the marker and the
 /// type of the entry control each refusal.
+#[cfg(target_os = "linux")]
 #[test]
 fn whiteout_empty_names_are_refused() {
     let tmp = TmpDir::new("co-wh-empty");
@@ -1674,9 +1677,73 @@ fn whiteout_empty_names_are_refused() {
     });
 }
 
+/// macOS has no overlayfs whiteout device. A checkout with passthrough
+/// whiteouts is refused with `Error::Unsupported` before it touches the
+/// destination: a new destination is not made, and an existing directory
+/// keeps its entries.
+#[cfg(target_os = "macos")]
+#[test]
+fn passthrough_whiteouts_are_refused_on_macos() {
+    let tmp = TmpDir::new("co-wh-passthrough-macos");
+    let base = tmp.path();
+    let repo_dir = base.join("repo");
+
+    let src = base.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(".ostree-wh.x"), b"x\n").unwrap();
+    std::fs::write(src.join("keep"), b"k\n").unwrap();
+
+    block_on(async {
+        let repo = Repo::create(&repo_dir, CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let commit = commit_tree(&repo, base, "src").await;
+        let base_fd = std::fs::File::open(base).unwrap();
+
+        for (case, mode) in [("user", CheckoutMode::User), ("none", CheckoutMode::None)] {
+            let mut opts = CheckoutOptions::new(mode);
+            opts.process_passthrough_whiteouts = true;
+            let result = repo
+                .checkout_at(&mut opts, base_fd.as_fd(), Path::new(case), &commit)
+                .await;
+            assert!(
+                matches!(&result, Err(ostrya::Error::Unsupported(_))),
+                "{case}: {result:?}"
+            );
+            assert!(!base.join(case).exists(), "{case}: no destination");
+        }
+
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let over = base.join("over");
+        std::fs::create_dir_all(&over).unwrap();
+        std::fs::write(over.join("x"), b"old\n").unwrap();
+        let before = names(&over);
+        let mut opts = CheckoutOptions::new(CheckoutMode::User);
+        opts.overwrite = ostrya::OverwriteMode::UnionFiles;
+        opts.process_passthrough_whiteouts = true;
+        let result = repo
+            .checkout_at(&mut opts, base_fd.as_fd(), Path::new("over"), &commit)
+            .await;
+        assert!(
+            matches!(&result, Err(ostrya::Error::Unsupported(_))),
+            "{result:?}"
+        );
+        assert_eq!(names(&over), before);
+        assert_eq!(std::fs::read(over.join("x")).unwrap(), b"old\n");
+    });
+}
+
 /// A passthrough marker becomes a character device 0:0 at the target name of
 /// the marker, with the permission bits of the marker. The checkout does not
 /// materialize the marker under its own name.
+#[cfg(target_os = "linux")]
 #[test]
 fn passthrough_whiteouts_write_char_devices() {
     let tmp = TmpDir::new("co-wh-passthrough");
@@ -2808,6 +2875,7 @@ fn checkout_filter_skipping_the_root_creates_no_destination() {
 /// the path of a marker removes nothing and writes no device. The clear of the
 /// opaque marker is a pre-pass of the directory walk, and the filter does not
 /// apply to it.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_filter_runs_ahead_of_the_whiteout_decision() {
     let tmp = TmpDir::new("co-filter-whiteout");

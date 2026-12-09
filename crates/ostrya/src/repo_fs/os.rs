@@ -645,6 +645,14 @@ pub(super) fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Er
     Err(Errno::OPNOTSUPP)
 }
 
+/// The reason that the platform cannot seal a file with fs-verity, or `None`.
+#[cfg(target_os = "linux")]
+pub(super) const NO_VERITY: Option<&str> = None;
+
+/// The reason that the platform cannot seal a file with fs-verity, or `None`.
+#[cfg(target_os = "macos")]
+pub(super) const NO_VERITY: Option<&str> = Some("macOS has no fs-verity");
+
 /// Opens an anonymous temp file in the directory `dir`, for read and write,
 /// with the create mode `mode`. A file system with no anonymous temp files
 /// gives `EOPNOTSUPP`, `EISDIR`, or `EINVAL`.

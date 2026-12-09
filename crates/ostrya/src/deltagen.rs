@@ -3618,8 +3618,6 @@ mod tests {
     /// the walk.
     #[test]
     fn the_walk_skips_an_index_that_is_not_a_regular_file() {
-        use rustix::fs::{FileType, Mode};
-
         let root = scratch("walk-not-regular");
         let a = checksum(0xa1);
         let (fanout, name) = delta_index_parts(&a);
@@ -3638,14 +3636,7 @@ mod tests {
             outcomes.push(("symlink", repo.walk_delta_indexes([a]).await));
             std::fs::remove_file(&path).unwrap();
 
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &path,
-                FileType::Fifo,
-                Mode::from_raw_mode(0o600),
-                0,
-            )
-            .unwrap();
+            crate::test_support::mkfifo(&path);
             outcomes.push(("fifo", repo.walk_delta_indexes([a]).await));
             std::fs::remove_file(&path).unwrap();
 

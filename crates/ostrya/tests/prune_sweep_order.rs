@@ -11,7 +11,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use common::TmpDir;
+use common::{TmpDir, mkfifo};
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, DeltaOptions,
     MutableTree, ObjectName, ObjectType, PruneOptions, Ref, Repo, RepoMode,
@@ -409,18 +409,6 @@ fn a_delete_commit_run_removes_the_marker_of_the_named_commit() {
             "the marker of the named commit goes"
         );
     });
-}
-
-/// Makes a FIFO at `path`.
-fn mkfifo(path: &Path) {
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
 }
 
 /// A symlink or a file at `state` fails a prune, and a dry run, after the walk

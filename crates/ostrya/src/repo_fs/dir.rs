@@ -1150,12 +1150,13 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::rc::Rc;
 
     use super::super::{
-        FaultStep, HookPoint, TestDir, id_of, invalid, io_err, is_symlink, mode_of, names_with,
-        record_syncs, reference_mode, root, set_faults, set_hook, take_synced,
+        FaultStep, HookPoint, TestDir, id_of, invalid, io_err, is_symlink, mkfifo, mode_of,
+        names_with, record_syncs, reference_mode, root, set_faults, set_hook, take_synced,
     };
     use super::*;
 
@@ -1672,22 +1673,9 @@ mod tests {
         std::fs::write(dir.path().join("file"), b"x").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
         symlink("dir", dir.path().join("link")).unwrap();
-        rustix::fs::mknodat(
-            dir.fd(),
-            "fifo",
-            FileType::Fifo,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
-        rustix::fs::mknodat(
-            dir.fd(),
-            "sock",
-            FileType::Socket,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        mkfifo(&dir.path().join("fifo"));
+        // The socket file stays after the listener closes.
+        drop(UnixListener::bind(dir.path().join("sock")).unwrap());
         let raw = OsStr::from_bytes(b"\xff\xfe");
         std::fs::write(dir.path().join(raw), b"y").unwrap();
         let mut expected = vec![

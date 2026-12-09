@@ -1095,7 +1095,8 @@ impl Repo {
     ///   fails, the result is `false`. The probe removes the file. The
     ///   handle runs the probe one time, and each later call on the handle or
     ///   on a clone of it gives the same result. A transaction of the handle
-    ///   seals no object when the result is `false`.
+    ///   seals no object when the result is `false`. On macOS, which has no
+    ///   fs-verity, the probe makes no I/O and the result is `false`.
     ///
     /// The result covers the objects that a write stages. An object that the
     /// repository holds from before, for example from a write with
@@ -1109,6 +1110,8 @@ impl Repo {
     ///   directory.
     /// - [`Error::Io`] if the probe cannot create `tmp/`, or cannot open or
     ///   write its temp file.
+    ///
+    /// On macOS the probe gives no error.
     pub async fn seals_objects(&self) -> Result<bool> {
         match self.inner.config.fsverity()? {
             Tristate::Yes => Ok(true),

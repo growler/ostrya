@@ -627,7 +627,8 @@ fn hidden_entry(path: impl std::fmt::Display) -> FsError {
 /// The file must be sealed with SHA-256, 4096-byte blocks, no salt, and a
 /// data size of `size`. Each other file, each error, and each mismatch gives
 /// `None`. The function issues two ioctls, so a caller calls it only for a
-/// file that the `statx` reports as sealed ([`Stat::verity`]).
+/// file that the `statx` reports as sealed ([`Stat::verity`]). On macOS,
+/// which has no fs-verity, no file is sealed, and the result is `None`.
 pub(crate) fn verity_digest(fd: BorrowedFd<'_>, size: u64) -> Option<[u8; 32]> {
     let desc = ostrya_sys::read_verity_descriptor(fd).ok()?;
     if desc.hash_algorithm != 1
@@ -778,21 +779,29 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_a_device_or_a_directory_gives_not_regular() {
+    fn a_socket_or_a_directory_gives_not_regular() {
         let dir = TestDir::new("read-special");
         let objects = objects(&dir);
         let ab = dir.path().join("objects/ab");
         let _listener = UnixListener::bind(ab.join("sock.file")).unwrap();
         std::fs::create_dir(ab.join("dir.file")).unwrap();
-        let mut cases = vec![
+        let cases = [
             ("sock.file", FileType::Socket),
             ("dir.file", FileType::Directory),
         ];
+        assert_not_regular(&objects, &cases);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_device_gives_not_regular() {
+        let dir = TestDir::new("read-device");
+        let objects = objects(&dir);
         // A whiteout is a character device 0:0. Its create needs no
         // privilege, and its open gives `ENXIO`. A `nodev` mount, and a file
         // system that a user namespace mounts, refuse the open with `EACCES`
         // before the type check.
-        let dev = ab.join("dev.file");
+        let dev = dir.path().join("objects/ab/dev.file");
         match rustix::fs::mknodat(
             rustix::fs::CWD,
             &dev,
@@ -808,11 +817,16 @@ mod tests {
                 Err(Errno::ACCESS) => {
                     eprintln!("skipping the device case: the open of a device gives EACCES");
                 }
-                _ => cases.push(("dev.file", FileType::CharacterDevice)),
+                _ => assert_not_regular(&objects, &[("dev.file", FileType::CharacterDevice)]),
             },
             Err(e) => eprintln!("skipping the device case: mknod gives {e}"),
         }
-        for (name, expected) in cases {
+    }
+
+    /// Checks that each read of each entry `ab/<name>` of `objects` gives
+    /// [`Reason::NotRegular`] with the file type of the case.
+    fn assert_not_regular(objects: &RepoDir, cases: &[(&str, FileType)]) {
+        for &(name, expected) in cases {
             let path = format!("ab/{name}");
             let results = [
                 objects.open_regular(&path).map(drop),

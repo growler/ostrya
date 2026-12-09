@@ -6594,14 +6594,7 @@ mod tests {
     /// Replaces the file at `path` with a FIFO.
     fn swap_in_fifo(path: &std::path::Path) {
         std::fs::remove_file(path).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::FileType::Fifo,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(path);
     }
 
     /// The `.filez` copy follows no symlink at the fan-out directory
@@ -6648,14 +6641,7 @@ mod tests {
             .join("src/objects")
             .join(name.loose_path(RepoMode::Archive));
         std::fs::remove_file(&filez).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &filez,
-            rustix::fs::FileType::Fifo,
-            Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(&filez);
 
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

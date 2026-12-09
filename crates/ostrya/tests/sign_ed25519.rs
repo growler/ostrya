@@ -532,14 +532,7 @@ fn sign_key_store_refuses_a_fifo_by_name() {
     let tmp = TmpDir::new("ed25519-store-fifo");
     let root = tmp.path();
 
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        root.join("trusted.ed25519"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
+    common::mkfifo(&root.join("trusted.ed25519"));
 
     let err = load_sign_keys_from(&[root], "ed25519").unwrap_err();
     assert!(

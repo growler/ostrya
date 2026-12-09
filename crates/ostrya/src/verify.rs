@@ -2271,8 +2271,6 @@ fn read_verification_file(
 
 #[cfg(test)]
 mod tests {
-    use rustix::fs::{FileType, Mode};
-
     use super::*;
 
     /// Runs `f` with the handle of a new repository in a temp directory, and
@@ -3289,14 +3287,7 @@ mod tests {
             let repo = Repo::create(&root, CreateOptions::new(RepoMode::Archive))
                 .await
                 .unwrap();
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                root.join("origin.trustedkeys.gpg"),
-                FileType::Fifo,
-                Mode::from_raw_mode(0o600),
-                0,
-            )
-            .unwrap();
+            crate::test_support::mkfifo(&root.join("origin.trustedkeys.gpg"));
             gpg_verifier(&repo, &NO_SECTION).await.map(|_| ())
         });
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3322,14 +3313,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("keys.ed25519");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &path,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(&path);
         let outcome = key_file("ed25519", &path);
         std::fs::remove_dir_all(&dir).unwrap();
         let err = outcome.expect_err("a fifo at a key file's name has to be refused");

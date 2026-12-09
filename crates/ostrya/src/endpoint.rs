@@ -2262,6 +2262,7 @@ mod tests {
 
     use super::*;
     use crate::fetch::TlsOptions;
+    use crate::test_support::mkfifo;
 
     struct Dir(PathBuf);
 
@@ -3559,18 +3560,6 @@ mod tests {
         worker.join().unwrap()
     }
 
-    /// Makes a FIFO at `path`. Returns `false` if the file system refuses it.
-    fn make_fifo(path: &Path) -> bool {
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .is_ok()
-    }
-
     /// A relative TLS key in `config` is relative to the repository root,
     /// and not to the working directory. The read follows a symlink, and an
     /// absolute path with a `..` component opens. A relative key with a `..`
@@ -3629,9 +3618,8 @@ mod tests {
         let dir = Dir::new();
         let fifo = dir.absent("fifo.pem");
         let mut paths = vec![dir.0.clone(), PathBuf::from("/dev/null")];
-        if make_fifo(&fifo) {
-            paths.push(fifo);
-        }
+        mkfifo(&fifo);
+        paths.push(fifo);
         for path in paths {
             let o = EndpointOverrides {
                 url: Some("https://ex.com/repo".into()),
@@ -3966,21 +3954,20 @@ mod tests {
                 refused(push(Some(&cfg), "rel", o)),
                 "push-token-file ../token is a relative path with a `..` component"
             );
-            if make_fifo(&cfg.path().join("t/fifo")) {
-                let root = cfg.path().to_owned();
-                let result = in_time(move || {
-                    let repo = ostrya_rt::block_on(Repo::open(&root)).unwrap();
-                    ostrya_rt::block_on(resolve_push(
-                        Some(&repo),
-                        "fifo",
-                        EndpointOverrides::default(),
-                    ))
-                });
-                assert_eq!(
-                    invalid_input(result),
-                    "push-token-file 't/fifo' is not a regular file"
-                );
-            }
+            mkfifo(&cfg.path().join("t/fifo"));
+            let root = cfg.path().to_owned();
+            let result = in_time(move || {
+                let repo = ostrya_rt::block_on(Repo::open(&root)).unwrap();
+                ostrya_rt::block_on(resolve_push(
+                    Some(&repo),
+                    "fifo",
+                    EndpointOverrides::default(),
+                ))
+            });
+            assert_eq!(
+                invalid_input(result),
+                "push-token-file 't/fifo' is not a regular file"
+            );
         }
 
         /// An override wins over each key of the push on its own.

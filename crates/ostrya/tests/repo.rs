@@ -177,14 +177,7 @@ fn create_refuses_an_entry_config_of_each_type() {
             }
             "dangling" => std::os::unix::fs::symlink("absent", &config).unwrap(),
             "dir" => std::fs::create_dir(&config).unwrap(),
-            _ => rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &config,
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o644),
-                0,
-            )
-            .unwrap(),
+            _ => common::mkfifo(&config),
         }
         let before = entry_names(&path);
         let err = block_on(Repo::create(
@@ -681,14 +674,7 @@ fn each_open_refuses_a_fifo_config() {
     let parent = Arc::new(strict_fixture(&tmp));
     let repo = tmp.path().join("repo");
     std::fs::remove_file(repo.join("config")).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        repo.join("config"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
+    common::mkfifo(&repo.join("config"));
 
     for strict in [false, true] {
         let parent = Arc::clone(&parent);
@@ -1104,14 +1090,7 @@ fn each_reader_refuses_a_fifo_swapped_in_after_the_load() {
         let tmp = TmpDir::new("reader-fifo");
         let (strict_file, plain_file, path) = strict_reader_fixture(&tmp, mode);
         std::fs::remove_file(&path).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &path,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o644),
-            0,
-        )
-        .unwrap();
+        common::mkfifo(&path);
 
         let relative = repo_relative(&tmp, &path);
         for (open, file) in [("open_at", plain_file), ("open_at_strict", strict_file)] {
@@ -2011,14 +1990,7 @@ fn open_skips_entries_that_are_not_conf_files() {
     write_conf(&dir.join("sub"), "in.conf", "not a key file\n");
     std::os::unix::fs::symlink("sub", dir.join("linkdir.conf")).unwrap();
     std::os::unix::fs::symlink("absent", dir.join("dangling.conf")).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        dir.join("f.conf"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o644),
-        0,
-    )
-    .unwrap();
+    common::mkfifo(&dir.join("f.conf"));
     // The path of a socket has a short length limit, so the bind uses a short
     // path and a rename moves the socket into place.
     let short = tmp.path().join("s");

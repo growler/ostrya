@@ -1175,33 +1175,24 @@ fn a_relative_secret_key_file_is_relative_to_the_repository_root() {
     assert_eq!(group(&policies, "c").signers.len(), 1);
 
     let fifo = repo.path().join("keys/fifo");
-    if rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .is_ok()
-    {
-        let dir = TmpDir::new("receive-policy-fifo-key");
-        let groups = format!(
-            "{CLIENT_C}sign=k\n[ex-ostrya key \"k\"]\ntype=ed25519\nsecret-key-file={}\n",
-            fifo.display()
-        );
-        let repo = repo_with(dir.path(), "", &groups);
-        let read = std::thread::spawn(move || block_on(ReceivePolicies::from_config(&repo)));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !read.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(read.is_finished(), "the read of a FIFO does not block");
-        let err = read.join().unwrap().unwrap_err();
-        assert!(
-            matches!(&err, Error::Signature(m) if m.ends_with("is not a regular file")),
-            "{err}"
-        );
+    common::mkfifo(&fifo);
+    let dir = TmpDir::new("receive-policy-fifo-key");
+    let groups = format!(
+        "{CLIENT_C}sign=k\n[ex-ostrya key \"k\"]\ntype=ed25519\nsecret-key-file={}\n",
+        fifo.display()
+    );
+    let repo = repo_with(dir.path(), "", &groups);
+    let read = std::thread::spawn(move || block_on(ReceivePolicies::from_config(&repo)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !read.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    assert!(read.is_finished(), "the read of a FIFO does not block");
+    let err = read.join().unwrap().unwrap_err();
+    assert!(
+        matches!(&err, Error::Signature(m) if m.ends_with("is not a regular file")),
+        "{err}"
+    );
 
     assert_malformed(
         &format!("{CLIENT_C}sign=k\n[ex-ostrya key \"k\"]\ntype=ed25519\nsecret-key-file=../k\n"),

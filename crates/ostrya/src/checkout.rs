@@ -251,6 +251,9 @@ pub struct CheckoutOptions {
     /// the `ostree` command. [`CheckoutMode::None`] then applies the recorded
     /// mode in full, so the umask stays in effect under
     /// [`CheckoutMode::User`] only.
+    ///
+    /// macOS has no overlayfs whiteout device, so on macOS
+    /// [`Repo::checkout_at`] refuses this flag with [`Error::Unsupported`].
     pub process_passthrough_whiteouts: bool,
     /// A devino cache to fill.
     ///
@@ -450,6 +453,9 @@ impl Repo {
     ///   `require_hardlinks` and [`force_copy`](CheckoutOptions::force_copy)
     ///   are both set. These two checks run before the checkout touches the
     ///   destination.
+    /// - [`Error::Unsupported`] on macOS if
+    ///   [`process_passthrough_whiteouts`](CheckoutOptions::process_passthrough_whiteouts)
+    ///   is set. This check runs before the checkout touches the destination.
     /// - [`Error::Checkout`] if the commit is [`CommitState::Partial`].
     /// - [`Error::Checkout`] if the subpath names a file or a symlink and
     ///   `dest_path` has no final name.
@@ -522,6 +528,10 @@ impl Repo {
             return Err(Error::Checkout(
                 "require_hardlinks and force_copy are mutually exclusive".into(),
             ));
+        }
+        #[cfg(target_os = "macos")]
+        if policy.process_passthrough_whiteouts {
+            return Err(passthrough_unsupported());
         }
         let (commit_obj, state) = self.load_commit(commit).await?;
         if state == CommitState::Partial {
@@ -984,6 +994,7 @@ fn whiteout_verdict(policy: Policy, name: &str, obj: &FileObject) -> Result<Opti
 /// any type here, with no comparison. This is the one place where the identity
 /// rule does not run. Observed with a passthrough marker, checked out over a
 /// destination that holds a regular file, a symlink, a directory, and a device.
+#[cfg(target_os = "linux")]
 async fn place_whiteout_device(
     policy: Policy,
     dir_fd: BorrowedFd<'_>,
@@ -1012,7 +1023,34 @@ async fn place_whiteout_device(
     ostrya_rt::unblock(move || place_whiteout_device_blocking(plan)).await
 }
 
+/// Writes an overlayfs passthrough whiteout: a character device 0:0 under the
+/// target name of the marker.
+///
+/// macOS has no overlayfs whiteout device, so the function gives
+/// [`Error::Unsupported`] and changes no entry. [`Repo::checkout_at`] refuses
+/// the flag before the checkout starts, so this refusal is a second guard.
+#[cfg(target_os = "macos")]
+async fn place_whiteout_device(
+    policy: Policy,
+    dir_fd: BorrowedFd<'_>,
+    name: &str,
+    obj: &FileObject,
+) -> Result<()> {
+    let _ = (policy, dir_fd, name, obj);
+    Err(passthrough_unsupported())
+}
+
+/// Returns the refusal of
+/// [`CheckoutOptions::process_passthrough_whiteouts`] on macOS.
+#[cfg(target_os = "macos")]
+fn passthrough_unsupported() -> Error {
+    Error::Unsupported(
+        "process_passthrough_whiteouts: macOS has no overlayfs whiteout device".into(),
+    )
+}
+
 /// The data of the blocking half of [`place_whiteout_device`].
+#[cfg(target_os = "linux")]
 struct PlaceWhiteoutDevice {
     dir: OwnedFd,
     name: String,
@@ -1025,6 +1063,7 @@ struct PlaceWhiteoutDevice {
 }
 
 /// Creates the whiteout device and applies its checkout-mode metadata.
+#[cfg(target_os = "linux")]
 fn place_whiteout_device_blocking(plan: PlaceWhiteoutDevice) -> Result<()> {
     if plan.remove_existing {
         remove_dir_entry(plan.dir.as_fd(), &plan.name)?;
@@ -1080,12 +1119,14 @@ fn place_whiteout_device_blocking(plan: PlaceWhiteoutDevice) -> Result<()> {
 
 /// Returns the name of an extended attribute for a message, without its
 /// terminating NUL. A name that is not UTF-8 gets a lossy conversion.
+#[cfg(target_os = "linux")]
 fn xattr_name(name: &[u8]) -> String {
     String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name)).into_owned()
 }
 
 /// Returns the text of an error for a message that a caller wraps, without the
 /// numeric tail of an I/O error.
+#[cfg(target_os = "linux")]
 fn reason(err: Error) -> String {
     let text = match &err {
         Error::Io(io) => io.to_string(),

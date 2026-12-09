@@ -4433,14 +4433,7 @@ mod tests {
                 assert_eq!(repo.read_summary().await.unwrap().unwrap(), b"bytes");
             }
             std::fs::remove_file(dir.join(SUMMARY_FILE)).unwrap();
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                dir.join(SUMMARY_FILE),
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o644),
-                0,
-            )
-            .unwrap();
+            crate::test_support::mkfifo(&dir.join(SUMMARY_FILE));
             for repo in [&plain, &strict] {
                 let outcome = repo.read_summary().await;
                 assert!(

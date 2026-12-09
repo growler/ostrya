@@ -2701,14 +2701,7 @@ fn remote_fetch_summary_of_a_file_remote_refuses_a_file_that_is_not_a_summary() 
                             .to_owned()
                     }
                     "fifo" => {
-                        rustix::fs::mknodat(
-                            rustix::fs::CWD,
-                            &path,
-                            rustix::fs::FileType::Fifo,
-                            rustix::fs::Mode::from_raw_mode(0o644),
-                            0,
-                        )
-                        .unwrap();
+                        common::mkfifo(&path);
                         "is not a regular file".to_owned()
                     }
                     "directory" => {

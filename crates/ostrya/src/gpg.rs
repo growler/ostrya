@@ -975,6 +975,7 @@ fn remove_home_sockets(dir: &Path) {
 pub(crate) mod tests {
     use std::os::fd::OwnedFd;
 
+    #[cfg(target_os = "linux")]
     use rustix::fs::{FileType, Mode};
 
     use super::*;
@@ -1317,7 +1318,7 @@ pub(crate) mod tests {
     /// checks its type, so the open of the fifo does not block. The open of a
     /// device 0:0 gives `ENXIO`, and a `statx` that follows the symlink then
     /// reads the type. A process needs no capability to create a character
-    /// device 0:0.
+    /// device 0:0 on Linux. The device half runs on Linux alone.
     #[cfg(unix)]
     #[test]
     fn a_fifo_and_a_device_at_the_repository_keyring_are_refused_as_not_regular_files() {
@@ -1327,34 +1328,37 @@ pub(crate) mod tests {
         let name = remote_keyring_name(remote);
         std::fs::create_dir_all(&repo).unwrap();
         let fifo = dir.join("fifo");
-        let device = dir.join("device");
-        let special = [
-            (&fifo, FileType::Fifo, 0),
-            (
+        crate::test_support::mkfifo(&fifo);
+        #[cfg(target_os = "linux")]
+        let (targets, device_denied) = {
+            let device = dir.join("device");
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
                 &device,
                 FileType::CharacterDevice,
+                Mode::from_raw_mode(0o600),
                 rustix::fs::makedev(0, 0),
-            ),
-        ];
-        for (path, file_type, dev) in special {
-            let mode = Mode::from_raw_mode(0o600);
-            rustix::fs::mknodat(rustix::fs::CWD, path, file_type, mode, dev).unwrap();
-        }
-        // A `nodev` mount, and a file system that a user namespace mounts,
-        // refuse the open of a device with `EACCES`. There the device is
-        // refused as a file that cannot be opened.
-        let device_denied = matches!(
-            rustix::fs::open(
-                &device,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::NONBLOCK
-                    | rustix::fs::OFlags::CLOEXEC,
-                Mode::empty(),
-            ),
-            Err(rustix::io::Errno::ACCESS)
-        );
+            )
+            .unwrap();
+            // A `nodev` mount, and a file system that a user namespace mounts,
+            // refuse the open of a device with `EACCES`. There the device is
+            // refused as a file that cannot be opened.
+            let device_denied = matches!(
+                rustix::fs::open(
+                    &device,
+                    rustix::fs::OFlags::RDONLY
+                        | rustix::fs::OFlags::NONBLOCK
+                        | rustix::fs::OFlags::CLOEXEC,
+                    Mode::empty(),
+                ),
+                Err(rustix::io::Errno::ACCESS)
+            );
+            (vec![fifo, device], device_denied)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (targets, device_denied) = (vec![fifo], false);
         let mut results = Vec::new();
-        for target in [&fifo, &device] {
+        for target in &targets {
             std::fs::rename(target, repo.join(&name)).unwrap();
             results.push(read_in(&repo, None, remote));
             std::fs::rename(repo.join(&name), target).unwrap();
@@ -1727,14 +1731,7 @@ pub(crate) mod tests {
         symlink(dir.join("k.gpg"), dir.join("link.gpg")).unwrap();
         std::fs::write(dir.join("big.gpg"), vec![0u8; MAX_KEYRING as usize + 1]).unwrap();
         let fifo = dir.join("fifo.gpg");
-        let made = rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .is_ok();
+        crate::test_support::mkfifo(&fifo);
         let through = dir.join("sub/../k.gpg");
         let fifo_load = std::thread::spawn({
             let fifo = fifo.clone();
@@ -1765,14 +1762,12 @@ pub(crate) mod tests {
             "{:?}",
             big.err()
         );
-        if made {
-            let expected = format!("the keyring '{}' is not a regular file", fifo.display());
-            assert!(
-                matches!(&fifo_result, Err(Error::Signature(m)) if *m == expected),
-                "{:?}",
-                fifo_result.err()
-            );
-        }
+        let expected = format!("the keyring '{}' is not a regular file", fifo.display());
+        assert!(
+            matches!(&fifo_result, Err(Error::Signature(m)) if *m == expected),
+            "{:?}",
+            fifo_result.err()
+        );
     }
 
     /// A keyring load refuses a `gpgkeypath` path of the caller that is
@@ -2193,14 +2188,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&keyring).unwrap();
         results.push(GpgVerifier::for_repo_in(&repo).map(|_| ()));
         std::fs::remove_dir(&keyring).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &keyring,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        crate::test_support::mkfifo(&keyring);
         let worker = {
             let repo = repo.clone();
             std::thread::spawn(move || GpgVerifier::for_repo_in(&repo).map(|_| ()))

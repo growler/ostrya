@@ -30,7 +30,7 @@ use ostrya_core::{
     loose_path,
 };
 use ostrya_rt::File as RtFile;
-use rustix::fs::{FileType, Mode, OFlags, XattrFlags};
+use rustix::fs::{FileType, OFlags, XattrFlags};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
@@ -946,7 +946,7 @@ pub(crate) fn open_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
         dir.as_fd(),
         ".",
         OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC,
-        Mode::from_raw_mode(FIXED_MODE),
+        crate::raw_stat::mode_from_u32(FIXED_MODE),
     ) {
         Ok(fd) => Ok((fd, TempKind::Anonymous)),
         // Each failure of the O_TMPFILE attempt falls back to a named temp. A
@@ -965,7 +965,7 @@ fn open_named_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
         dir.as_fd(),
         name.as_str(),
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::from_raw_mode(FIXED_MODE),
+        crate::raw_stat::mode_from_u32(FIXED_MODE),
     )?;
     Ok((
         fd,

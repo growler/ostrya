@@ -44,6 +44,20 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Returns the device number `dev` as the `u64` that a `DevInoCache` key
+/// holds.
+#[cfg(target_os = "linux")]
+fn dev_u64(dev: rustix::fs::Dev) -> u64 {
+    dev
+}
+
+/// Returns the device number `dev` as the `u64` that a `DevInoCache` key
+/// holds. The value is zero-extended from the 32 bits of `dev_t`.
+#[cfg(target_os = "macos")]
+fn dev_u64(dev: rustix::fs::Dev) -> u64 {
+    u64::from(dev.cast_unsigned())
+}
+
 /// Builds the fixture source tree (hello/empty/nested/link) under `base/src`
 /// and returns the source directory. The tree does not depend on the owner.
 fn build_fixture_source(base: &Path) -> std::path::PathBuf {
@@ -856,7 +870,7 @@ fn canonical_permissions_reduce_the_mode_callback_result() {
             c
         };
         let mut cache = DevInoCache::new();
-        cache.insert(stat.st_dev, stat.st_ino, stored);
+        cache.insert(dev_u64(stat.st_dev), stat.st_ino, stored);
         assert_eq!(walk(0o777, Some(cache)).await, (0o100755, 0o40755));
     });
 }
@@ -887,7 +901,7 @@ fn devino_cache_hit_skips_rehashing() {
         let txn = repo.transaction().await.unwrap();
         let dfd = std::fs::File::open(base).unwrap();
         let mut cache = DevInoCache::new();
-        cache.insert(stat.st_dev, stat.st_ino, sentinel);
+        cache.insert(dev_u64(stat.st_dev), stat.st_ino, sentinel);
         let mut modifier = CommitModifier::new(
             CommitModifierFlags::DEVINO_CANONICAL | CommitModifierFlags::SKIP_XATTRS,
         );
@@ -959,7 +973,7 @@ fn devino_cache_hit_skips_rehashing() {
         let txn = repo.transaction().await.unwrap();
         let dfd = std::fs::File::open(base).unwrap();
         let mut cache = DevInoCache::new();
-        cache.insert(stat.st_dev, stat.st_ino, real);
+        cache.insert(dev_u64(stat.st_dev), stat.st_ino, real);
         let mut modifier = CommitModifier::new(CommitModifierFlags::SKIP_XATTRS);
         modifier.devino_cache = Some(cache.clone());
         let mut mtree = MutableTree::new();
@@ -1660,7 +1674,7 @@ fn devino_hit_bypasses_the_label_hook() {
         let txn = repo.transaction().await.unwrap();
         let dfd = std::fs::File::open(base).unwrap();
         let mut cache = DevInoCache::new();
-        cache.insert(stat.st_dev, stat.st_ino, sentinel);
+        cache.insert(dev_u64(stat.st_dev), stat.st_ino, sentinel);
         // The hook labels each path except the cached file. If the hook runs
         // for the cached file, it returns None, and ERROR_ON_UNLABELED stops
         // the ingest.
@@ -1725,7 +1739,7 @@ fn devino_hit_skips_the_xattr_callback() {
         let txn = repo.transaction().await.unwrap();
         let dfd = std::fs::File::open(base).unwrap();
         let mut cache = DevInoCache::new();
-        cache.insert(stat.st_dev, stat.st_ino, sentinel);
+        cache.insert(dev_u64(stat.st_dev), stat.st_ino, sentinel);
         let counter = Arc::clone(&hits);
         let mut modifier = CommitModifier::new(
             CommitModifierFlags::DEVINO_CANONICAL | CommitModifierFlags::SKIP_XATTRS,

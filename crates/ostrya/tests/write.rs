@@ -112,9 +112,9 @@ fn ostreemeta(root: &Path, hex: &str, mode: RepoMode) -> Vec<u8> {
 }
 
 fn inode_perm(root: &Path, hex: &str, ty: ObjectType, mode: RepoMode) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
     let path = root.join("objects").join(loose_path(&csum(hex), ty, mode));
-    let stat = rustix::fs::stat(&path).unwrap();
-    stat.st_mode & 0o7777
+    std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777
 }
 
 #[test]

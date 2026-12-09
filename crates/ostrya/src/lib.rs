@@ -106,6 +106,7 @@ pub mod prune;
 pub mod pull;
 #[cfg(feature = "push")]
 mod push_repo;
+mod raw_stat;
 pub mod read;
 #[cfg(feature = "receive")]
 pub mod receive;

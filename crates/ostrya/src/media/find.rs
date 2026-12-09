@@ -381,7 +381,7 @@ fn open_in_mount(
 /// Returns the device and the inode of the open file `fd`.
 pub(super) fn identity(fd: impl AsFd) -> std::result::Result<Identity, Errno> {
     let stat = rustix::fs::fstat(fd)?;
-    Ok((stat.st_dev, stat.st_ino))
+    Ok((crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino))
 }
 
 /// Returns `true` if the summary `bytes` lists a collection ref: a ref in

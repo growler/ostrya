@@ -6045,19 +6045,21 @@ pub(crate) mod import_seam {
 
     /// Arms `f` for the next import into the repository at `root`.
     pub(crate) fn arm(root: &std::path::Path, f: impl FnOnce() + Send + 'static) {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(root).unwrap();
+        let stat = rustix::fs::stat(root).unwrap();
         ACTIONS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(((meta.dev(), meta.ino()), Box::new(f)));
+            .push((
+                (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino),
+                Box::new(f),
+            ));
     }
 
     /// Runs the action armed for the repository whose root is open at
     /// `repo_fd`, if one is armed.
     pub(crate) fn run(repo_fd: BorrowedFd<'_>) {
         let stat = rustix::fs::fstat(repo_fd).unwrap();
-        let root = (stat.st_dev, stat.st_ino);
+        let root = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
         let action = {
             let mut actions = ACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
             actions
@@ -6077,9 +6079,8 @@ pub(crate) mod import_seam {
     /// does not run in a later test whose repository root gets the same
     /// inode.
     pub(crate) fn disarm(root: &std::path::Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(root).unwrap();
-        let root = (meta.dev(), meta.ino());
+        let stat = rustix::fs::stat(root).unwrap();
+        let root = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
         let mut actions = ACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
         let before = actions.len();
         actions.retain(|(at, _)| *at != root);

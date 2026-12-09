@@ -186,13 +186,12 @@ pub(crate) mod job_gate {
 
     fn root_of(fd: BorrowedFd<'_>) -> Root {
         let stat = rustix::fs::fstat(fd).unwrap();
-        (stat.st_dev, stat.st_ino)
+        (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino)
     }
 
     fn root_at(path: &std::path::Path) -> Root {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).unwrap();
-        (meta.dev(), meta.ino())
+        let stat = rustix::fs::stat(path).unwrap();
+        (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino)
     }
 
     /// Returns the key of the job `label` in the repository whose root is

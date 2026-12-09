@@ -177,6 +177,20 @@ fn dev_ino(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// Returns the device number `dev` as the `u64` that a `DevInoCache` key
+/// holds.
+#[cfg(target_os = "linux")]
+fn dev_u64(dev: rustix::fs::Dev) -> u64 {
+    dev
+}
+
+/// Returns the device number `dev` as the `u64` that a `DevInoCache` key
+/// holds. The value is zero-extended from the 32 bits of `dev_t`.
+#[cfg(target_os = "macos")]
+fn dev_u64(dev: rustix::fs::Dev) -> u64 {
+    u64::from(dev.cast_unsigned())
+}
+
 /// Returns the `(dev, ino)` of a loose content object.
 fn object_dev_ino(repo_root: &Path, checksum: &Checksum, mode: RepoMode) -> (u64, u64) {
     let path = repo_root
@@ -2869,8 +2883,8 @@ fn checkout_populates_devino_cache() {
         assert!(!cache.is_empty(), "checkout recorded regular-file inodes");
         // The recorded inode for hello.txt maps back to its checksum.
         let hello = file_checksum(&repo, &commit.to_hex(), "hello.txt").await;
-        let (dev, ino) = dev_ino(&base.join("co/hello.txt"));
-        assert_eq!(cache.get(dev, ino), Some(hello));
+        let stat = rustix::fs::lstat(base.join("co/hello.txt")).unwrap();
+        assert_eq!(cache.get(dev_u64(stat.st_dev), stat.st_ino), Some(hello));
     });
 }
 

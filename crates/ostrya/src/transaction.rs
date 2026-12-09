@@ -1899,14 +1899,14 @@ mod test_tail {
     /// Arms the gate for the repository root `root`, and returns the receiver
     /// of the start report and the sender that opens the gate.
     pub(super) fn arm(root: &std::path::Path) -> (Receiver<()>, Sender<()>) {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(root).unwrap();
+        let stat = rustix::fs::stat(root).unwrap();
         let (started_tx, started_rx) = channel();
         let (go_tx, go_rx) = channel();
-        GATES
-            .lock()
-            .unwrap()
-            .push(((meta.dev(), meta.ino()), started_tx, go_rx));
+        GATES.lock().unwrap().push((
+            (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino),
+            started_tx,
+            go_rx,
+        ));
         (started_rx, go_tx)
     }
 
@@ -1916,7 +1916,7 @@ mod test_tail {
         let Ok(stat) = rustix::fs::fstat(repo_fd) else {
             return;
         };
-        let key = (stat.st_dev, stat.st_ino);
+        let key = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
         let gate = {
             let mut gates = GATES.lock().unwrap();
             let index = gates.iter().position(|gate| gate.0 == key);

@@ -333,7 +333,7 @@ fn merge_dir<'a>(
 }
 
 /// Returns `true` if a device number marks an overlayfs whiteout (0:0).
-fn is_whiteout(rdev: u64) -> bool {
+fn is_whiteout(rdev: rustix::fs::Dev) -> bool {
     rustix::fs::major(rdev) == 0 && rustix::fs::minor(rdev) == 0
 }
 
@@ -341,7 +341,12 @@ fn is_whiteout(rdev: u64) -> bool {
 fn read_dir_own(dir: BorrowedFd<'_>) -> Result<(u32, u32, u32, Xattrs)> {
     let stat = rustix::fs::fstat(dir)?;
     let xattrs = crate::ingest::read_all_xattrs(dir)?;
-    Ok((stat.st_uid, stat.st_gid, stat.st_mode, xattrs))
+    Ok((
+        stat.st_uid,
+        stat.st_gid,
+        crate::raw_stat::mode_u32(stat.st_mode),
+        xattrs,
+    ))
 }
 
 /// Reads the entries of one upper directory in one blocking pass.
@@ -394,7 +399,7 @@ fn snapshot_overlay(dir: BorrowedFd<'_>) -> Result<Vec<OverlayEntry>> {
             kind,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: stat.st_mode,
+            mode: crate::raw_stat::mode_u32(stat.st_mode),
             size: stat.st_size as u64,
             xattrs,
         });

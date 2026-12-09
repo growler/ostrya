@@ -2725,17 +2725,18 @@ fn is_temp_name(name: &str) -> bool {
 /// The call sets the mode to [`DELTA_FILE_MODE`] whatever the umask is, as the
 /// `ostree` command does.
 fn create_file_blocking(dir: BorrowedFd<'_>, name: &str) -> Result<OwnedFd> {
-    use rustix::fs::{Mode, OFlags, fchmod, openat};
+    use rustix::fs::{OFlags, fchmod, openat};
 
     let _ = rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty());
     let fd = openat(
         dir,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::from_raw_mode(DELTA_FILE_MODE),
+        crate::raw_stat::mode_from_u32(DELTA_FILE_MODE),
     )
     .map_err(|e| Error::Io(e.into()))?;
-    fchmod(&fd, Mode::from_raw_mode(DELTA_FILE_MODE)).map_err(|e| Error::Io(e.into()))?;
+    fchmod(&fd, crate::raw_stat::mode_from_u32(DELTA_FILE_MODE))
+        .map_err(|e| Error::Io(e.into()))?;
     Ok(fd)
 }
 

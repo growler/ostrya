@@ -1098,7 +1098,7 @@ fn snapshot_dir(dir: BorrowedFd<'_>, path: &Path) -> Result<Vec<RawEntry>> {
             kind,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: stat.st_mode,
+            mode: crate::raw_stat::mode_u32(stat.st_mode),
             size: stat.st_size.max(0) as u64,
         });
     }

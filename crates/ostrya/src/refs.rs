@@ -3781,14 +3781,13 @@ pub(crate) mod test_syncs {
             SYNCS
                 .lock()
                 .unwrap()
-                .push(((stat.st_dev, stat.st_ino), held));
+                .push(((crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino), held));
         }
     }
 
     fn syncs(root: &std::path::Path) -> Vec<bool> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(root).unwrap();
-        let key = (meta.dev(), meta.ino());
+        let stat = rustix::fs::stat(root).unwrap();
+        let key = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
         let syncs = SYNCS.lock().unwrap();
         syncs
             .iter()
@@ -3802,9 +3801,8 @@ pub(crate) mod test_syncs {
     /// a deleted directory stay, and a file system can give its inode to
     /// `root`.
     pub(crate) fn forget(root: &std::path::Path) {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(root).unwrap();
-        let key = (meta.dev(), meta.ino());
+        let stat = rustix::fs::stat(root).unwrap();
+        let key = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
         SYNCS.lock().unwrap().retain(|(k, _)| *k != key);
     }
 

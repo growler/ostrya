@@ -141,6 +141,14 @@ pub enum FilterResult {
 /// If the `(device, inode)` of a source file is in the cache, the walk takes
 /// the file to be that object. It never reads the content of the file.
 ///
+/// # Device numbers
+///
+/// The device is the `st_dev` of `stat` as an unsigned 64-bit value. If the
+/// platform has a signed 32-bit `dev_t`, the value is zero-extended. Then it
+/// can differ from
+/// [`MetadataExt::dev`](std::os::unix::fs::MetadataExt::dev), which
+/// sign-extends.
+///
 /// # Hits
 ///
 /// If the cache is attached to a modifier, the walk looks up each entry that
@@ -166,11 +174,15 @@ impl DevInoCache {
     }
 
     /// Records that the object at `(dev, ino)` has the given content checksum.
+    ///
+    /// `dev` has the form that "Device numbers" in the type doc gives.
     pub fn insert(&mut self, dev: u64, ino: u64, checksum: Checksum) {
         self.map.insert((dev, ino), checksum);
     }
 
     /// Returns the checksum recorded for `(dev, ino)`, if there is one.
+    ///
+    /// `dev` has the form that "Device numbers" in the type doc gives.
     pub fn get(&self, dev: u64, ino: u64) -> Option<Checksum> {
         self.map.get(&(dev, ino)).copied()
     }

@@ -938,11 +938,11 @@ fn snapshot_dir(dir: BorrowedFd<'_>, read_xattrs: bool) -> Result<DirSnapshot> {
         entries.push(EntryInfo {
             name,
             kind,
-            dev: stat.st_dev,
+            dev: crate::raw_stat::dev_u64(stat.st_dev),
             ino: stat.st_ino,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: stat.st_mode,
+            mode: crate::raw_stat::mode_u32(stat.st_mode),
             size: stat.st_size as u64,
         });
     }
@@ -950,7 +950,7 @@ fn snapshot_dir(dir: BorrowedFd<'_>, read_xattrs: bool) -> Result<DirSnapshot> {
     Ok(DirSnapshot {
         uid: stat.st_uid,
         gid: stat.st_gid,
-        mode: stat.st_mode,
+        mode: crate::raw_stat::mode_u32(stat.st_mode),
         xattrs: dir_xattrs,
         entries,
     })

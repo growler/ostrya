@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::file::{FileKind, FileObject, Payload};
 use crate::ingest::join_path;
 use crate::modifier::{DevInoCache, FilterResult};
+use crate::raw_stat;
 use crate::read::{CommitState, object_path_error};
 use crate::repo::Repo;
 use crate::repo_fs::{self, FsError, Published};
@@ -1031,7 +1032,7 @@ fn place_whiteout_device_blocking(plan: PlaceWhiteoutDevice) -> Result<()> {
         plan.dir.as_fd(),
         plan.name.as_str(),
         FileType::CharacterDevice,
-        Mode::from_raw_mode(plan.mode),
+        raw_stat::mode_from_u32(plan.mode),
         rustix::fs::makedev(0, 0),
     ) {
         Ok(()) => {}
@@ -1073,7 +1074,7 @@ fn place_whiteout_device_blocking(plan: PlaceWhiteoutDevice) -> Result<()> {
         rustix::fs::chmodat(
             plan.dir.as_fd(),
             plan.name.as_str(),
-            Mode::from_raw_mode(plan.mode),
+            raw_stat::mode_from_u32(plan.mode),
             AtFlags::empty(),
         )?;
     }
@@ -1343,13 +1344,13 @@ async fn destination_is_identical(
                 return Ok(false);
             }
             let (dev, ino, obj_perm) = loose_object_stat(repo, obj.checksum()).await?;
-            if st.st_dev == dev && st.st_ino == ino {
+            if raw_stat::dev_u64(st.st_dev) == dev && st.st_ino == ino {
                 return Ok(true);
             }
             if u64::try_from(st.st_size).ok() != Some(*size) {
                 return Ok(false);
             }
-            if st.st_mode & PERM_MASK != obj_perm {
+            if raw_stat::mode_u32(st.st_mode) & PERM_MASK != obj_perm {
                 return Ok(false);
             }
             let fd = rustix::fs::openat(
@@ -1361,7 +1362,7 @@ async fn destination_is_identical(
             let meta = FileMeta {
                 uid: st.st_uid,
                 gid: st.st_gid,
-                mode: st.st_mode,
+                mode: raw_stat::mode_u32(st.st_mode),
                 xattrs: crate::ingest::read_all_xattrs(fd.as_fd())?,
             };
             let header = crate::write::canonical_header(policy.repo_mode, meta.regular_header());
@@ -1426,7 +1427,7 @@ fn create_dest_dir(
     overwrite: OverwriteMode,
     widen_type_conflict: bool,
 ) -> Result<(OwnedFd, bool)> {
-    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(TRANSIENT_DIR_MODE)) {
+    match rustix::fs::mkdirat(parent, name, raw_stat::mode_from_u32(TRANSIENT_DIR_MODE)) {
         Ok(()) => Ok((open_fresh_dir(parent, name)?, true)),
         Err(Errno::EXIST) => {
             // The name is taken. The `ostree` command reuses a directory and
@@ -1438,7 +1439,7 @@ fn create_dest_dir(
             let st = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(st.st_mode) != FileType::Directory && widen_type_conflict {
                 unlink_entry(parent, name, false)?;
-                rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(TRANSIENT_DIR_MODE))?;
+                rustix::fs::mkdirat(parent, name, raw_stat::mode_from_u32(TRANSIENT_DIR_MODE))?;
                 return Ok((open_fresh_dir(parent, name)?, true));
             }
             if overwrite != OverwriteMode::None && is_symlink(st.st_mode) {
@@ -1464,12 +1465,12 @@ fn create_dest_dir(
 /// umask, so it is writable while the checkout writes its children.
 fn open_fresh_dir(parent: BorrowedFd<'_>, name: &str) -> Result<OwnedFd> {
     let fd = open_dir(parent, name)?;
-    rustix::fs::fchmod(&fd, Mode::from_raw_mode(TRANSIENT_DIR_MODE))?;
+    rustix::fs::fchmod(&fd, raw_stat::mode_from_u32(TRANSIENT_DIR_MODE))?;
     Ok(fd)
 }
 
 /// Returns `true` if an `st_mode` names a symlink.
-fn is_symlink(mode: u32) -> bool {
+fn is_symlink(mode: rustix::fs::RawMode) -> bool {
     FileType::from_raw_mode(mode) == FileType::Symlink
 }
 
@@ -1522,7 +1523,7 @@ async fn try_link_object(
         match repo_fs::link(&objects, &loose, dir.as_fd(), &name, false) {
             Ok(Published::Created) => {
                 let st = rustix::fs::statat(dir.as_fd(), &name, AtFlags::SYMLINK_NOFOLLOW)?;
-                Ok(Some((st.st_dev, st.st_ino)))
+                Ok(Some((raw_stat::dev_u64(st.st_dev), st.st_ino)))
             }
             Ok(Published::Existed) => Err(collision(&name)),
             Err(FsError::Io(e)) if errno(&e) == Some(Errno::XDEV) => Ok(None),
@@ -1668,7 +1669,7 @@ fn finish_copy_blocking(mut plan: FinishCopy) -> Result<(u64, u64)> {
         }
     }
     let st = rustix::fs::statat(plan.dir.as_fd(), &plan.name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok((st.st_dev, st.st_ino))
+    Ok((raw_stat::dev_u64(st.st_dev), st.st_ino))
 }
 
 /// Applies the metadata to the temp inode of a copied regular file. If the plan
@@ -1715,10 +1716,10 @@ fn apply_regular_metadata(
             for (name, value) in xattrs.iter() {
                 crate::write::set_inode_xattr(fd, name, value)?;
             }
-            rustix::fs::fchmod(fd, Mode::from_raw_mode(mode & PERM_MASK))?;
+            rustix::fs::fchmod(fd, raw_stat::mode_from_u32(mode & PERM_MASK))?;
         }
         CheckoutMode::User => {
-            rustix::fs::fchmod(fd, Mode::from_raw_mode(mode & USER_PERM_MASK))?;
+            rustix::fs::fchmod(fd, raw_stat::mode_from_u32(mode & USER_PERM_MASK))?;
         }
     }
     Ok(())
@@ -1753,7 +1754,7 @@ fn apply_dir_metadata(
     } else {
         PERM_MASK
     };
-    rustix::fs::fchmod(fd, Mode::from_raw_mode(dm.mode & mask))?;
+    rustix::fs::fchmod(fd, raw_stat::mode_from_u32(dm.mode & mask))?;
     Ok(())
 }
 
@@ -2086,7 +2087,7 @@ fn check_hardlink_device(repo: &Repo, policy: Policy, dest: BorrowedFd<'_>) -> R
         return Ok(());
     }
     let src = repo_fs::stat_fd(repo.objects_fd())?.dev;
-    let dst = rustix::fs::fstat(dest)?.st_dev;
+    let dst = raw_stat::dev_u64(rustix::fs::fstat(dest)?.st_dev);
     if src == dst {
         return Ok(());
     }
@@ -2098,7 +2099,7 @@ fn check_hardlink_device(repo: &Repo, policy: Policy, dest: BorrowedFd<'_>) -> R
 /// system, so this function always returns the error.
 fn hardlink_across_devices(repo: &Repo, dest: BorrowedFd<'_>) -> Result<()> {
     let src = repo_fs::stat_fd(repo.objects_fd())?.dev;
-    let dst = rustix::fs::fstat(dest)?.st_dev;
+    let dst = raw_stat::dev_u64(rustix::fs::fstat(dest)?.st_dev);
     Err(Error::HardlinkAcrossDevices { src, dst })
 }
 

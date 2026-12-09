@@ -11,13 +11,36 @@
 //! entry calls [`FsResultExt::optional`]. A ref and an object have their own
 //! conversions: [`FsResultExt::optional_ref`] and
 //! [`FsError::into_object_error`].
+//!
+//! The module runs on Linux and on macOS. The docs of the module name the
+//! Linux calls. The submodule `os` holds each call that is different on
+//! macOS, and the macOS form of each Linux call is:
+//!
+//! - An `openat2` below a handle with `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS`
+//!   is an `openat` with `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`. It refuses a
+//!   symlink at each component with `ELOOP`, as on Linux.
+//! - `RESOLVE_NO_XDEV` is an `fstat` of the opened directory, which compares
+//!   its device with a device that the caller read before. A different
+//!   device gives `EXDEV`.
+//! - A `statx` is an `fstat` or an `fstatat`. The verity flag of a [`Stat`]
+//!   is always `false`.
+//! - An open of an entry itself with `O_PATH|O_NOFOLLOW` is an open of the
+//!   parent directory with `O_SEARCH`. The stat and the `readlinkat` then
+//!   name the leaf relative to it, with no follow.
+//! - An open of a directory with `O_PATH|O_DIRECTORY` is an open with
+//!   `O_SEARCH`. The `O_PATH` open needs no permission on the directory
+//!   itself. The `O_SEARCH` open needs search permission on the directory
+//!   itself, and no read permission.
+//! - `getdents` is `readdir`.
+//! - The `FICLONE` reflink is not available, so each reflink falls back to
+//!   the byte copy.
 
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::{Arc, OnceLock};
 
 use ostrya_core::{Checksum, ObjectType, RepoMode};
-use rustix::fs::{AtFlags, FileType, Statx, StatxAttributes, StatxFlags};
+use rustix::fs::FileType;
 use rustix::io::Errno;
 
 use crate::error::Error;
@@ -25,6 +48,7 @@ use crate::error::Error;
 mod dir;
 mod lock;
 mod named;
+mod os;
 mod read;
 mod temp;
 mod write;
@@ -631,12 +655,13 @@ const _: fn() = || {
     assert_send_sync::<Published>();
 };
 
-/// The status of an inode, from one `statx` call.
+/// The status of an inode, from one `statx` call on Linux, or from one `fstat`
+/// or `fstatat` call on macOS.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Stat {
     /// The file type.
     pub(crate) file_type: FileType,
-    /// The full `stx_mode`: the file type bits and the permission bits.
+    /// The full mode: the file type bits and the permission bits.
     pub(crate) mode: u32,
     /// The owner.
     pub(crate) uid: u32,
@@ -656,7 +681,8 @@ pub(crate) struct Stat {
     pub(crate) ctime_sec: i64,
     /// The nanoseconds of the status change time.
     pub(crate) ctime_nsec: u32,
-    /// `true` if the inode is sealed with fs-verity.
+    /// `true` if the inode is sealed with fs-verity. It is always `false` on
+    /// macOS.
     pub(crate) verity: bool,
 }
 
@@ -674,7 +700,7 @@ pub(crate) struct Entry {
 pub(crate) struct Opened {
     /// The open file. It is open read-only, with `O_NONBLOCK`.
     pub(crate) file: std::fs::File,
-    /// The status of the file, from one `statx` on the open descriptor.
+    /// The status of the file, from one stat of the open descriptor.
     pub(crate) stat: Stat,
 }
 
@@ -708,24 +734,15 @@ pub(crate) enum Published {
     Existed,
 }
 
-/// The `statx` fields that [`stat_fd`] and [`RepoDir::lstat`] read.
-const STAT_FIELDS: StatxFlags = StatxFlags::TYPE
-    .union(StatxFlags::MODE)
-    .union(StatxFlags::UID)
-    .union(StatxFlags::GID)
-    .union(StatxFlags::SIZE)
-    .union(StatxFlags::INO)
-    .union(StatxFlags::MTIME)
-    .union(StatxFlags::CTIME);
-
-/// Returns the status of the inode open at `fd`, from one `statx` call.
+/// Returns the status of the inode open at `fd`, from one `statx` call on
+/// Linux or one `fstat` call on macOS.
 ///
-/// The verity flag comes from the attributes word alone, as
-/// [`stat_from_statx`] states.
+/// On Linux the verity flag comes from the attributes word alone. The
+/// function does not read the attribute mask, because btrfs sets the
+/// attribute and leaves it out of the mask. On macOS the verity flag is
+/// `false`.
 pub(crate) fn stat_fd(fd: BorrowedFd<'_>) -> Result<Stat, FsError> {
-    let stx = rustix::fs::statx(fd, "", AtFlags::EMPTY_PATH, STAT_FIELDS)
-        .map_err(|errno| FsError::Io(errno.into()))?;
-    Ok(stat_from_statx(&stx))
+    os::stat_fd(fd).map_err(|errno| FsError::Io(errno.into()))
 }
 
 /// Returns the space of the file system that holds the inode open at `fd`,
@@ -741,30 +758,6 @@ pub(crate) fn fs_space(fd: BorrowedFd<'_>) -> Result<(u64, u64), FsError> {
         stat.f_bavail.saturating_mul(stat.f_frsize),
         stat.f_blocks.saturating_mul(stat.f_frsize),
     ))
-}
-
-/// Returns the [`Stat`] of the result `stx` of a `statx` call with the fields
-/// [`STAT_FIELDS`].
-///
-/// The verity flag comes from the attributes word alone. The function does not
-/// read the attribute mask, because btrfs sets the attribute and leaves it out
-/// of the mask.
-fn stat_from_statx(stx: &Statx) -> Stat {
-    let mode = u32::from(stx.stx_mode);
-    Stat {
-        file_type: FileType::from_raw_mode(mode),
-        mode,
-        uid: stx.stx_uid,
-        gid: stx.stx_gid,
-        size: stx.stx_size,
-        dev: rustix::fs::makedev(stx.stx_dev_major, stx.stx_dev_minor),
-        ino: stx.stx_ino,
-        mtime_sec: stx.stx_mtime.tv_sec,
-        mtime_nsec: stx.stx_mtime.tv_nsec,
-        ctime_sec: stx.stx_ctime.tv_sec,
-        ctime_nsec: stx.stx_ctime.tv_nsec,
-        verity: stx.stx_attributes.contains(StatxAttributes::VERITY),
-    }
 }
 
 /// A temp directory that a test removes when it drops.
@@ -1006,13 +999,12 @@ fn mode_of(path: &std::path::Path) -> u32 {
     std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
 }
 
-/// Returns the device and inode of `path`, with no follow.
+/// Returns the device and inode of `path`, with no follow. The device number
+/// has the encoding of [`Stat::dev`].
 #[cfg(test)]
 fn id_of(path: &std::path::Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-
-    let meta = std::fs::symlink_metadata(path).unwrap();
-    (meta.dev(), meta.ino())
+    let stat = rustix::fs::lstat(path).unwrap();
+    (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino)
 }
 
 /// Returns `true` if `path` is a symlink.
@@ -1595,7 +1587,7 @@ mod tests {
         assert_eq!(stat.gid, meta.gid());
         assert_eq!(stat.size, 12);
         assert_eq!(stat.size, meta.size());
-        assert_eq!(stat.dev, meta.dev());
+        assert_eq!(stat.dev, id_of(&path).0);
         assert_eq!(stat.ino, meta.ino());
         assert_eq!(stat.mtime_sec, meta.mtime());
         assert_eq!(i64::from(stat.mtime_nsec), meta.mtime_nsec());
@@ -1616,6 +1608,7 @@ mod tests {
         assert_eq!(stat.ino, meta.ino());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stat_fd_reads_a_symlink_opened_with_o_path() {
         let dir = TestDir::new("stat-link");

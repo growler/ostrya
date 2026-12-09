@@ -37,11 +37,11 @@ use rustix::fs::{AtFlags, Gid, Mode, OFlags, RenameFlags, Uid, XattrFlags};
 use rustix::io::Errno;
 
 use super::dir::{
-    BENEATH, SUFFIX_LEN, TEMP_ATTEMPTS, fsync_dir, io_error, open_beneath, push_random_suffix,
-    require,
+    SUFFIX_LEN, TEMP_ATTEMPTS, fsync_dir, io_error, open_beneath, push_random_suffix, require,
 };
-use super::{FsError, Publish, Published, RepoDir, TempHome};
+use super::{FsError, Publish, Published, RepoDir, TempHome, os};
 use crate::config::Tristate;
+use crate::raw_stat::mode_from_u32;
 
 /// The prefix of the name of a named temp entry.
 pub(super) const TEMP_PREFIX: &str = ".ostrya-tmp-";
@@ -169,15 +169,7 @@ impl TempFile {
     /// Makes a named temp file in the temp home `home` with `O_CREAT|O_EXCL`.
     fn create_named_in(home: RepoDir) -> Result<TempFile, FsError> {
         let (name, fd) = make_temp_name(
-            |name| {
-                rustix::fs::openat2(
-                    &home,
-                    name,
-                    NAMED_OPEN,
-                    Mode::from_raw_mode(TEMP_MODE),
-                    BENEATH,
-                )
-            },
+            |name| os::open_beneath(home.as_fd(), name, NAMED_OPEN, mode_from_u32(TEMP_MODE)),
             io_error,
         )?;
         Ok(TempFile {
@@ -198,7 +190,7 @@ impl TempFile {
     /// Sets the permission bits and the special bits `bits` with `fchmod`.
     /// The publish then keeps this mode. An error gives [`FsError::Io`].
     pub(crate) fn set_mode(&mut self, bits: u32) -> Result<(), FsError> {
-        rustix::fs::fchmod(&self.file, Mode::from_raw_mode(bits)).map_err(io_error)?;
+        rustix::fs::fchmod(&self.file, mode_from_u32(bits)).map_err(io_error)?;
         self.mode_set = true;
         Ok(())
     }
@@ -314,7 +306,7 @@ impl TempFile {
                 dir.file_mode(),
                 "a publish needs set_mode or a kind with a file mode",
             )?;
-            rustix::fs::fchmod(&self.file, Mode::from_raw_mode(mode)).map_err(io_error)?;
+            rustix::fs::fchmod(&self.file, mode_from_u32(mode)).map_err(io_error)?;
         }
         let (parent, leaf) = open_parent(dir, path)?;
         let at = parent.as_ref().map_or(dir.as_fd(), AsFd::as_fd);
@@ -465,7 +457,7 @@ fn open_tmpfile(home: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
     if super::FAULTS.with(|faults| faults.borrow().no_tmpfile) {
         return Err(Errno::OPNOTSUPP);
     }
-    rustix::fs::openat(home, c".", TMPFILE_OPEN, Mode::from_raw_mode(TEMP_MODE))
+    rustix::fs::openat(home, c".", TMPFILE_OPEN, mode_from_u32(TEMP_MODE))
 }
 
 /// Calls `make` with a new temp name until it does not give `EEXIST`, and

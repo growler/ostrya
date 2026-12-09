@@ -6,18 +6,20 @@
 //! of the process on it, also the close of a descriptor that a second open
 //! gave. A caller that examines a lock file while it holds the lock uses
 //! [`lstat`](RepoDir::lstat) or [`exists`](RepoDir::exists): they open the
-//! entry with `O_PATH`, and the close of an `O_PATH` descriptor drops no
-//! record lock. The open of an existing lock file uses `O_NONBLOCK`, and the
+//! entry with `O_PATH` on Linux, and the close of an `O_PATH` descriptor
+//! drops no record lock. On macOS they open no more than the parent
+//! directory of the entry, and the close of that descriptor drops no record
+//! lock either. The open of an existing lock file uses `O_NONBLOCK`, and the
 //! create of a new lock file does not. That flag does not change `F_SETLK`,
 //! which never waits.
 
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::dir::{BENEATH, io_error, require};
-use super::{FsError, Reason, RepoDir, RepoLayout, RootFile};
+use super::dir::{io_error, require};
+use super::{FsError, Reason, RepoDir, RepoLayout, RootFile, os};
 use crate::lock::LockKind;
 
 /// The flags of the open of an existing lock file. `O_RDWR` lets a caller
@@ -86,7 +88,8 @@ impl RepoDir {
     /// write. The function never creates the file. The call is on the root
     /// handle or on the `tmp/` handle.
     ///
-    /// The open is one `openat2` with
+    /// The open is one open below the handle, as in
+    /// [`open_regular`](RepoDir::open_regular), with
     /// `O_RDWR|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY`. The path rules and the errors
     /// are those of [`open_regular`](RepoDir::open_regular): an absent file
     /// gives [`FsError::Absent`], a symlink gives [`Reason::Symlink`], and an
@@ -112,7 +115,7 @@ impl RepoDir {
     pub(crate) fn open_existing_lock(&self, name: &str) -> Result<OwnedFd, FsError> {
         self.lock_modes("open_existing_lock needs the root handle or the tmp handle")?;
         self.check_path(name)?;
-        match rustix::fs::openat2(self, name, LOCK_OPEN, Mode::empty(), BENEATH) {
+        match os::open_beneath(self.as_fd(), name, LOCK_OPEN, Mode::empty()) {
             Ok(fd) => self
                 .finish(fd, name)
                 .map(|opened| OwnedFd::from(opened.file)),

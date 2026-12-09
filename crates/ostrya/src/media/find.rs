@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, ResolveFlags};
+use rustix::fs::{AtFlags, Dir, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::MediaSkip;
@@ -109,6 +109,11 @@ pub(super) enum MediaChoice {
 /// Candidates with the same device and inode are one media repository, at
 /// the path of the first one in table order.
 ///
+/// On macOS the mount table is empty, so the scan finds no media. A media
+/// import on macOS needs the directory of
+/// [`MediaImportOptions::mount`](crate::MediaImportOptions::mount), which
+/// [`find_media_in`] scans.
+///
 /// # Errors
 ///
 /// - [`Error::Io`](crate::Error::Io) if the call cannot read the device
@@ -175,8 +180,11 @@ struct Scan {
 
 /// A directory that the scan probes.
 struct MountDir {
-    /// The directory, open with `O_PATH`.
+    /// The directory, open with `O_PATH` on Linux and with `O_SEARCH` on
+    /// macOS.
     fd: OwnedFd,
+    /// The device of the directory, for the open of a candidate.
+    dev: MountDev,
     /// The names of the entries of `.ostree/repos.d`, in byte order, or the
     /// reason why the scan skips that directory.
     repos_d: std::result::Result<Vec<Vec<u8>>, MediaSkip>,
@@ -233,6 +241,7 @@ impl Scan {
             Vec::new()
         });
         let fd = Arc::new(mount.fd);
+        let dev = mount.dev;
         let candidates = names
             .iter()
             .map(|name| Path::new(REPOS_D).join(OsStr::from_bytes(name)))
@@ -244,7 +253,7 @@ impl Scan {
             let found: Vec<Identity> = self.found.iter().map(|(id, _)| *id).collect();
             let repo_path = path.clone();
             let probe = ostrya_rt::unblock(move || {
-                probe_candidate(fd.as_fd(), &relative, client, &found, repo_path)
+                probe_candidate(fd.as_fd(), dev, &relative, client, &found, repo_path)
                     .unwrap_or_else(Probe::Skipped)
             })
             .await;
@@ -279,28 +288,31 @@ impl Scan {
     }
 }
 
-/// Opens the directory `path` with `O_PATH`, and reads the names of the
-/// entries of its `.ostree/repos.d`. If `skip_writable` is `true`, the call
-/// returns `None` for a directory that any user can write (mode bit `o+w`),
-/// before it reads `.ostree`. Blocks the calling thread.
+/// Opens the directory `path` with `O_PATH` on Linux and with `O_SEARCH` on
+/// macOS, and reads the names of the entries of its `.ostree/repos.d`. The
+/// `O_PATH` open needs no permission on the directory itself. The `O_SEARCH`
+/// open needs search permission on the directory itself, and no read
+/// permission. If `skip_writable` is `true`, the call returns `None` for a
+/// directory that any user can write (mode bit `o+w`), before it reads
+/// `.ostree`. Blocks the calling thread.
 fn open_mount(path: &Path, skip_writable: bool) -> Result<Option<MountDir>> {
-    let fd = rustix::fs::open(
-        path,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    if skip_writable && Mode::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode).contains(Mode::WOTH) {
+    let fd = rustix::fs::open(path, MOUNT_OPEN, Mode::empty())?;
+    let (writable, dev) = mount_stat(fd.as_fd(), skip_writable)?;
+    if writable {
         return Ok(None);
     }
-    let repos_d = repos_d_names(fd.as_fd());
-    Ok(Some(MountDir { fd, repos_d }))
+    let repos_d = repos_d_names(fd.as_fd(), dev);
+    Ok(Some(MountDir { fd, dev, repos_d }))
 }
 
 /// Returns the names of the entries of `.ostree/repos.d` under the
-/// directory `dir`, in byte order, or no name if the directory does not
-/// exist. Blocks the calling thread.
-fn repos_d_names(dir: BorrowedFd<'_>) -> std::result::Result<Vec<Vec<u8>>, MediaSkip> {
-    let Some(fd) = open_in_mount(dir, Path::new(REPOS_D))? else {
+/// directory `dir` of the device `dev`, in byte order, or no name if the
+/// directory does not exist. Blocks the calling thread.
+fn repos_d_names(
+    dir: BorrowedFd<'_>,
+    dev: MountDev,
+) -> std::result::Result<Vec<Vec<u8>>, MediaSkip> {
+    let Some(fd) = open_in_mount(dir, dev, Path::new(REPOS_D))? else {
         return Ok(Vec::new());
     };
     let unreadable = |e: Errno| MediaSkip::Unreadable(e.into());
@@ -315,21 +327,22 @@ fn repos_d_names(dir: BorrowedFd<'_>) -> std::result::Result<Vec<Vec<u8>>, Media
     Ok(names)
 }
 
-/// Probes the candidate `relative` under the directory `dir`, for the
-/// client repository `client` and the media repositories `found` of the
-/// scan. The repository of a media candidate stores `path`. Blocks the
-/// calling thread.
+/// Probes the candidate `relative` under the directory `dir` of the device
+/// `dev`, for the client repository `client` and the media repositories
+/// `found` of the scan. The repository of a media candidate stores `path`.
+/// Blocks the calling thread.
 ///
 /// The call reads the summary before it opens the repository, so it reads
 /// the `config` of a media candidate alone.
 fn probe_candidate(
     dir: BorrowedFd<'_>,
+    dev: MountDev,
     relative: &Path,
     client: Identity,
     found: &[Identity],
     path: PathBuf,
 ) -> std::result::Result<Probe, MediaSkip> {
-    let Some(candidate) = open_in_mount(dir, relative)? else {
+    let Some(candidate) = open_in_mount(dir, dev, relative)? else {
         return Ok(Probe::Missing);
     };
     let id = identity(candidate.as_fd()).map_err(|e| MediaSkip::Unreadable(e.into()))?;
@@ -350,24 +363,26 @@ fn probe_candidate(
     Ok(Probe::Media(id, repo, summary))
 }
 
-/// Opens the directory `relative` under the directory `dir`, or returns
-/// `None` if it does not exist. Blocks the calling thread.
+/// Opens the directory `relative` under the directory `dir` of the device
+/// `dev`, or returns `None` if it does not exist. Blocks the calling thread.
 ///
-/// The open is an `openat2` with `RESOLVE_NO_XDEV`. It follows a symlink,
-/// and the resolution of the path crosses no mount point. A path whose
-/// resolution crosses a mount point is on another file system. A path with
-/// a component before the last one that is not a directory does not exist.
+/// On Linux the open is an `openat2` with `RESOLVE_NO_XDEV`. It follows a
+/// symlink, and the resolution of the path crosses no mount point. A path
+/// whose resolution crosses a mount point is on another file system. A path
+/// with a component before the last one that is not a directory does not
+/// exist.
+///
+/// On macOS the open is an `openat` that follows a symlink. An `fstat` of
+/// the opened directory then compares its device with `dev`, and a
+/// different device means another file system. The check compares the end
+/// point of the path alone: a path that crosses a mount point and ends on
+/// the file system of `dir` is not refused.
 fn open_in_mount(
     dir: BorrowedFd<'_>,
+    dev: MountDev,
     relative: &Path,
 ) -> std::result::Result<Option<OwnedFd>, MediaSkip> {
-    match rustix::fs::openat2(
-        dir,
-        relative,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::NO_XDEV,
-    ) {
+    match open_same_dev(dir, dev, relative) {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::NOENT) => Ok(None),
         Err(Errno::NOTDIR) if rustix::fs::statat(dir, relative, AtFlags::empty()).is_err() => {
@@ -376,6 +391,94 @@ fn open_in_mount(
         Err(Errno::XDEV) => Err(MediaSkip::OtherFileSystem),
         Err(e) => Err(MediaSkip::Unreadable(e.into())),
     }
+}
+
+/// The flags of the open of a directory that the finder probes. The open
+/// needs no permission on the directory itself.
+#[cfg(target_os = "linux")]
+const MOUNT_OPEN: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// The flags of the open of a directory that the finder probes. The open
+/// needs search permission on the directory itself, and no read permission.
+/// `O_SEARCH` is `O_EXEC|O_DIRECTORY`, and `0x4000_0000` is the value of
+/// `O_EXEC` in `sys/fcntl.h` on macOS. `rustix` names neither flag on Apple
+/// targets.
+#[cfg(target_os = "macos")]
+const MOUNT_OPEN: OFlags = OFlags::from_bits_retain(0x4000_0000)
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// The flags of the open of a candidate directory.
+const CANDIDATE_OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// The device of a directory that the finder probes. On Linux the open of
+/// a candidate has `RESOLVE_NO_XDEV`, so the value holds nothing.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct MountDev;
+
+/// The device of a directory that the finder probes. On macOS it is the
+/// `st_dev` that the open of a candidate compares with.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct MountDev(rustix::fs::Dev);
+
+/// Returns `true` if `skip_writable` is `true` and any user can write the
+/// directory open at `fd`, and the device of the directory.
+///
+/// On Linux the call makes one `fstat` if `skip_writable` is `true`, and no
+/// call otherwise.
+#[cfg(target_os = "linux")]
+fn mount_stat(fd: BorrowedFd<'_>, skip_writable: bool) -> Result<(bool, MountDev)> {
+    let writable =
+        skip_writable && Mode::from_raw_mode(rustix::fs::fstat(fd)?.st_mode).contains(Mode::WOTH);
+    Ok((writable, MountDev))
+}
+
+/// Returns `true` if `skip_writable` is `true` and any user can write the
+/// directory open at `fd`, and the device of the directory.
+///
+/// On macOS the call makes one `fstat`.
+#[cfg(target_os = "macos")]
+fn mount_stat(fd: BorrowedFd<'_>, skip_writable: bool) -> Result<(bool, MountDev)> {
+    let stat = rustix::fs::fstat(fd)?;
+    let writable = skip_writable && Mode::from_raw_mode(stat.st_mode).contains(Mode::WOTH);
+    Ok((writable, MountDev(stat.st_dev)))
+}
+
+/// Opens the directory `relative` under `dir`, and gives `EXDEV` for a
+/// directory on another file system. `open_in_mount` states the rules.
+#[cfg(target_os = "linux")]
+fn open_same_dev(
+    dir: BorrowedFd<'_>,
+    dev: MountDev,
+    relative: &Path,
+) -> std::result::Result<OwnedFd, Errno> {
+    let _ = dev;
+    rustix::fs::openat2(
+        dir,
+        relative,
+        CANDIDATE_OPEN,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::NO_XDEV,
+    )
+}
+
+/// Opens the directory `relative` under `dir`, and gives `EXDEV` for a
+/// directory on another file system. `open_in_mount` states the rules.
+#[cfg(target_os = "macos")]
+fn open_same_dev(
+    dir: BorrowedFd<'_>,
+    dev: MountDev,
+    relative: &Path,
+) -> std::result::Result<OwnedFd, Errno> {
+    let fd = rustix::fs::openat(dir, relative, CANDIDATE_OPEN, Mode::empty())?;
+    if rustix::fs::fstat(&fd)?.st_dev != dev.0 {
+        return Err(Errno::XDEV);
+    }
+    Ok(fd)
 }
 
 /// Returns the device and the inode of the open file `fd`.

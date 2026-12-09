@@ -21,15 +21,17 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path};
 
 use ostrya_core::RepoMode;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, StatxFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::dir::{
     DIR_OPEN, force_new_dir_mode, fsync_dir, io_error, is_component, require, root_error,
 };
+use super::os::WALK_OPEN;
 use super::read::{KEYRING_OPEN, followed_type_error};
 use super::temp::{NAMED_OPEN, created, make_temp_name, place_named};
-use super::{FsError, Publish, Published, Reason, stat_fd};
+use super::{FsError, Publish, Published, Reason, os, stat_fd};
+use crate::raw_stat::mode_from_u32;
 
 /// The mode that the create of a new file requests. The umask reduces it.
 const NEW_FILE_MODE: u32 = 0o666;
@@ -42,10 +44,6 @@ const NEW_DIR_MODE: u32 = 0o777;
 /// `bare-user-shared` repository for a directory of the repository. It is
 /// the shared directory mode of each layout kind.
 const SHARED_DIR_MODE: u32 = 0o2770;
-
-/// The flags of the open of a directory in a walk. `O_PATH` needs search
-/// permission on the directory alone, as `mkdir -p` does.
-const WALK_OPEN: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 
 /// The kind of the entry that [`open_named`] opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,23 +148,15 @@ pub(crate) fn put_named(
         is_component(name.as_bytes()).then_some(()),
         "put_named needs a name of one path component",
     )?;
-    let kept = match rustix::fs::statx(
-        dir,
-        name,
-        AtFlags::SYMLINK_NOFOLLOW,
-        StatxFlags::TYPE | StatxFlags::MODE,
-    ) {
+    let kept = match os::type_mode_at(dir, name) {
         Ok(_) if how == Publish::KeepExisting => return Ok(Published::Existed),
-        Ok(stx) => {
-            let mode = u32::from(stx.stx_mode);
-            (FileType::from_raw_mode(mode) == FileType::RegularFile).then_some(mode & 0o7777)
-        }
+        Ok((file_type, mode)) => (file_type == FileType::RegularFile).then_some(mode & 0o7777),
         Err(Errno::NOENT) => None,
         Err(e) => return Err(io_error(e)),
     };
     // The create request has no permission bit beyond the final mode, and
     // the umask can only remove bits.
-    let request = Mode::from_raw_mode(kept.unwrap_or(NEW_FILE_MODE) & 0o777);
+    let request = mode_from_u32(kept.unwrap_or(NEW_FILE_MODE) & 0o777);
     let (temp, fd) = make_temp_name(
         |temp| rustix::fs::openat(dir, temp, NAMED_OPEN, request),
         io_error,
@@ -220,8 +210,9 @@ pub(crate) fn remove_named(dir: BorrowedFd<'_>, name: &str, fsync: bool) -> Resu
 /// A relative `path` with a `..` component gives [`Reason::ParentDir`]
 /// before each syscall. The function first opens `path` with one `openat`
 /// that follows a symlink at each component. If that open gives `ENOENT`, a
-/// walk opens each existing component with `O_PATH|O_DIRECTORY`, so it needs
-/// search permission alone, as `mkdir -p` does. The walk follows a symlink
+/// walk opens each existing component with `O_PATH|O_DIRECTORY` on Linux, and
+/// with `O_SEARCH` on macOS, so it needs search permission alone, as
+/// `mkdir -p` does. The walk follows a symlink
 /// at each existing component. After a missing component, the walk makes
 /// each later component with no open first. An absolute `path` starts at
 /// `/`. A path with no component, such as `.`, gives `base`.
@@ -313,7 +304,7 @@ fn make_named_dir(
     force: Option<u32>,
     fsync: bool,
 ) -> Result<OwnedFd, Errno> {
-    let created = match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(request)) {
+    let created = match rustix::fs::mkdirat(parent, name, mode_from_u32(request)) {
         Ok(()) => true,
         Err(Errno::EXIST) => false,
         Err(e) => return Err(e),
@@ -353,7 +344,7 @@ fn open_new_dir(parent: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, Errno> 
 /// bit beyond `mode`.
 fn fill(mut file: File, bytes: &[u8], mode: Option<u32>, fsync: bool) -> Result<(), FsError> {
     if let Some(mode) = mode {
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(io_error)?;
+        rustix::fs::fchmod(&file, mode_from_u32(mode)).map_err(io_error)?;
     }
     file.write_all(bytes).map_err(FsError::Io)?;
     if fsync {

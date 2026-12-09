@@ -3,8 +3,9 @@
 //! entry, the extended attributes, and the fs-verity digest.
 //!
 //! Each open of a path below a [`RepoDir`] is one `openat2` with
-//! `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS`, as in the directory primitives,
-//! with two exceptions. The open of a keyring file by
+//! `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS` on Linux, and one `openat` with
+//! `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH` on macOS, as in the directory
+//! primitives, with two exceptions. The open of a keyring file by
 //! [`open_root_file`](RepoDir::open_root_file) is a plain `openat` that
 //! follows a symlink. [`link_xattrs`](RepoDir::link_xattrs) opens the parent
 //! directory with `openat2`, and then reaches the leaf through
@@ -28,13 +29,12 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use ostrya_core::Xattrs;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, StatxFlags};
+use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::dir::{BENEATH, DIR_OPEN, io_error, is_component, require};
+use super::dir::{io_error, is_component, open_beneath, require};
 use super::{
-    FsError, ObjectEntry, Opened, Reason, RepoDir, RepoLayout, RootFile, STAT_FIELDS, Stat,
-    stat_fd, stat_from_statx,
+    FsError, ObjectEntry, Opened, Reason, RepoDir, RepoLayout, RootFile, Stat, os, stat_fd,
 };
 
 /// The flags of the open of a regular file. `O_NOFOLLOW` refuses a symlink at
@@ -53,11 +53,6 @@ pub(super) const KEYRING_OPEN: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);
-
-/// The flags of the open of an entry itself. With `O_PATH|O_NOFOLLOW`, a
-/// symlink at the leaf opens as the symlink, also with
-/// `RESOLVE_NO_SYMLINKS`.
-const LINK_OPEN: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 /// The size of the first buffer of an xattr list or value.
 const XATTR_BUF_START: usize = 256;
@@ -94,7 +89,7 @@ impl RepoDir {
     /// [`lstat`](RepoDir::lstat).
     pub(crate) fn open_regular(&self, path: &str) -> Result<Opened, FsError> {
         self.check_path(path)?;
-        match rustix::fs::openat2(self, path, FILE_OPEN, Mode::empty(), BENEATH) {
+        match os::open_beneath(self.as_fd(), path, FILE_OPEN, Mode::empty()) {
             Ok(fd) => self.finish(fd, path),
             Err(e) => Err(self.open_error(e, path)),
         }
@@ -156,10 +151,12 @@ impl RepoDir {
     /// [`open_regular`](RepoDir::open_regular) does. When the open gives
     /// `ELOOP`, a second `openat2` with `O_PATH|O_NOFOLLOW` opens a symlink at
     /// the leaf as the symlink, and the function reads its target with a cap
-    /// of 4095 bytes. A longer target gives [`Reason::TooLarge`]. A symlink at
-    /// a component before the leaf fails the second open too, and gives
-    /// [`Reason::Symlink`]. An entry that is no longer a symlink at the read
-    /// of the target gives [`FsError::Io`] with `EINVAL`.
+    /// of 4095 bytes. On macOS the second open is of the parent directory of
+    /// the leaf, and the `readlinkat` names the leaf relative to it. A longer
+    /// target gives [`Reason::TooLarge`]. A symlink at a component before the
+    /// leaf fails the second open too, and gives [`Reason::Symlink`]. An entry
+    /// that is no longer a symlink at the read of the target gives
+    /// [`FsError::Io`] with `EINVAL`.
     ///
     /// The other errors are those of [`open_regular`](RepoDir::open_regular).
     /// A call on a handle of another kind is a defect of the caller.
@@ -169,11 +166,11 @@ impl RepoDir {
             "open_object needs an objects handle or a staging handle",
         )?;
         self.check_path(path)?;
-        match rustix::fs::openat2(self, path, FILE_OPEN, Mode::empty(), BENEATH) {
+        match os::open_beneath(self.as_fd(), path, FILE_OPEN, Mode::empty()) {
             Ok(fd) => self.finish(fd, path).map(ObjectEntry::Regular),
             Err(Errno::LOOP) => {
-                let fd = self.open_link(path)?;
-                self.read_link_fd(fd.as_fd(), path, OBJECT_LINK_CAP)
+                let entry = self.open_link(path)?;
+                self.read_link_fd(entry.fd.as_fd(), entry.leaf, path, OBJECT_LINK_CAP)
                     .map(ObjectEntry::Symlink)
             }
             Err(e) => Err(self.open_error(e, path)),
@@ -240,6 +237,9 @@ impl RepoDir {
     ///
     /// For a longer `path`, one `openat2` with `O_PATH|O_NOFOLLOW` opens the
     /// symlink itself, and a `readlinkat` on its descriptor reads the target.
+    /// On macOS one open of the parent directory with `O_SEARCH` and one
+    /// `fstatat` of the leaf with `AT_SYMLINK_NOFOLLOW` take the place of
+    /// that open, and the `readlinkat` names the leaf relative to the parent.
     /// The path rules and the errors of the open are those of
     /// [`open_dir`](RepoDir::open_dir). A symlink at a component before the
     /// leaf gives [`Reason::Symlink`].
@@ -256,8 +256,8 @@ impl RepoDir {
                 FsError::at(e, self.err_path(path))
             });
         }
-        let fd = self.open_link(path)?;
-        self.read_link_fd(fd.as_fd(), path, cap)
+        let entry = self.open_link(path)?;
+        self.read_link_fd(entry.fd.as_fd(), entry.leaf, path, cap)
     }
 
     /// Returns the status of the entry at `path` below this handle. A
@@ -269,19 +269,20 @@ impl RepoDir {
     /// leaf. Its errno maps by [`FsError::at`] with `path`.
     ///
     /// A longer `path` costs one `openat2` with `O_PATH|O_NOFOLLOW`, one
-    /// `statx` on the descriptor, and one `close`. The path rules and the
+    /// `statx` on the descriptor, and one `close`. On macOS it costs one open
+    /// of the parent directory with `O_SEARCH`, one `fstatat` of the leaf
+    /// with `AT_SYMLINK_NOFOLLOW`, and one `close`. The path rules and the
     /// errors of the open are those of [`open_dir`](RepoDir::open_dir). A
     /// symlink at a component before the leaf gives [`Reason::Symlink`]. An
     /// error of the `statx` gives [`FsError::Io`].
     pub(crate) fn lstat(&self, path: &str) -> Result<Stat, FsError> {
         self.check_path(path)?;
         if !path.contains('/') {
-            return rustix::fs::statx(self, path, AtFlags::SYMLINK_NOFOLLOW, STAT_FIELDS)
-                .map(|stx| stat_from_statx(&stx))
+            return os::stat_at(self.as_fd(), path, false)
                 .map_err(|e| FsError::at(e, self.err_path(path)));
         }
-        let fd = self.open_link(path)?;
-        stat_fd(fd.as_fd())
+        let entry = self.open_link(path)?;
+        os::stat_entry(&entry).map_err(io_error)
     }
 
     /// Returns `true` if an entry exists at `path` below this handle. A
@@ -290,6 +291,8 @@ impl RepoDir {
     /// A `path` of one component costs one `statx` with
     /// `AT_SYMLINK_NOFOLLOW`, as in [`lstat`](RepoDir::lstat). A longer
     /// `path` costs one `openat2` with `O_PATH|O_NOFOLLOW` and one `close`.
+    /// On macOS it costs one open of the parent directory with `O_SEARCH`,
+    /// one `fstatat` of the leaf with `AT_SYMLINK_NOFOLLOW`, and one `close`.
     /// An absent entry gives `false`. Each other error stays an error, as in
     /// [`lstat`](RepoDir::lstat): a symlink at a component before the leaf
     /// gives [`Reason::Symlink`], and a file there gives
@@ -297,9 +300,9 @@ impl RepoDir {
     pub(crate) fn exists(&self, path: &str) -> Result<bool, FsError> {
         self.check_path(path)?;
         let found = if path.contains('/') {
-            rustix::fs::openat2(self, path, LINK_OPEN, Mode::empty(), BENEATH).map(drop)
+            os::open_entry(self.as_fd(), path).map(drop)
         } else {
-            rustix::fs::statx(self, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE).map(drop)
+            os::file_type_at(self.as_fd(), path, false).map(drop)
         };
         match found {
             Ok(()) => Ok(true),
@@ -329,7 +332,7 @@ impl RepoDir {
         self.check_path(path)?;
         let (parent, leaf) = match path.rsplit_once('/') {
             Some((parent, leaf)) => {
-                let fd = rustix::fs::openat2(self, parent, DIR_OPEN, Mode::empty(), BENEATH)
+                let fd = open_beneath(self.as_fd(), parent)
                     .map_err(|e| FsError::at(e, self.err_path(parent)))?;
                 (Some(fd), leaf)
             }
@@ -353,7 +356,7 @@ impl RepoDir {
         if errno != Errno::NOENT {
             return io_error(errno);
         }
-        match rustix::fs::statx(dir, leaf, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE) {
+        match os::file_type_at(dir, leaf, false) {
             Err(Errno::NOENT) => FsError::Absent {
                 path: self.err_path(path),
             },
@@ -362,22 +365,30 @@ impl RepoDir {
         }
     }
 
-    /// Opens the entry at `path` below this handle itself, with
-    /// `O_PATH|O_NOFOLLOW`. The caller checks `path`.
-    fn open_link(&self, path: &str) -> Result<OwnedFd, FsError> {
-        rustix::fs::openat2(self, path, LINK_OPEN, Mode::empty(), BENEATH)
-            .map_err(|e| FsError::at(e, self.err_path(path)))
+    /// Opens the entry at `path` below this handle itself with
+    /// [`os::open_entry`]. On Linux the open is one `openat2` with
+    /// `O_PATH|O_NOFOLLOW`, and the name of the entry is empty. On macOS the
+    /// descriptor is of the parent directory, and the name is the leaf. The
+    /// caller checks `path`.
+    fn open_link<'p>(&self, path: &'p str) -> Result<os::OpenEntry<'p>, FsError> {
+        os::open_entry(self.as_fd(), path).map_err(|e| FsError::at(e, self.err_path(path)))
     }
 
-    /// Reads the target of the symlink open at `fd` with `O_PATH|O_NOFOLLOW`.
-    /// The target has `cap` bytes at most. `path` is the path of the symlink
-    /// below this handle, for an error.
+    /// Reads the target of the symlink that [`open_link`](RepoDir::open_link)
+    /// gives as `fd` and `leaf`. The target has `cap` bytes at most. `path`
+    /// is the path of the symlink below this handle, for an error.
     ///
-    /// `ENOENT` from the `readlinkat` means that the entry is not a symlink,
-    /// and gives `EINVAL`. The read is that of
+    /// `ENOENT` from the `readlinkat` means that the entry is not a symlink
+    /// (Linux) or is gone (macOS), and gives `EINVAL`. The read is that of
     /// [`read_link_at`](RepoDir::read_link_at).
-    fn read_link_fd(&self, fd: BorrowedFd<'_>, path: &str, cap: u64) -> Result<Vec<u8>, FsError> {
-        self.read_link_at(fd, c"", path, cap, |e| {
+    fn read_link_fd(
+        &self,
+        fd: BorrowedFd<'_>,
+        leaf: &str,
+        path: &str,
+        cap: u64,
+    ) -> Result<Vec<u8>, FsError> {
+        self.read_link_at(fd, leaf, path, cap, |e| {
             io_error(if e == Errno::NOENT { Errno::INVAL } else { e })
         })
     }
@@ -468,13 +479,11 @@ pub(super) fn followed_type_error<P: rustix::path::Arg>(
     errno: Errno,
     err_path: impl FnOnce() -> String,
 ) -> FsError {
-    match rustix::fs::statx(base, path, AtFlags::empty(), StatxFlags::TYPE) {
-        Ok(stx) => match FileType::from_raw_mode(u32::from(stx.stx_mode)) {
-            FileType::RegularFile => io_error(errno),
-            other => FsError::Invalid {
-                path: err_path(),
-                reason: Reason::NotRegular(other),
-            },
+    match os::file_type_at(base, path, true) {
+        Ok(FileType::RegularFile) => io_error(errno),
+        Ok(other) => FsError::Invalid {
+            path: err_path(),
+            reason: Reason::NotRegular(other),
         },
         Err(e) => io_error(e),
     }
@@ -555,7 +564,7 @@ pub(crate) fn xattr(fd: BorrowedFd<'_>, name: &str) -> Result<Option<Vec<u8>>, F
 pub(crate) fn link_xattrs_at(dir: BorrowedFd<'_>, name: &Path) -> Result<Xattrs, FsError> {
     let mut link = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     link.push(name);
-    let found = || rustix::fs::statx(dir, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE);
+    let found = || os::file_type_at(dir, name, false);
     proc_xattrs(&link, |e| match e {
         Errno::NOENT if found().is_ok() => proc_hidden(name.display()),
         e => io_error(e),

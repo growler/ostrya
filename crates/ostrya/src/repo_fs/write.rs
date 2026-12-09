@@ -21,17 +21,19 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 
-use rustix::fs::{AtFlags, Mode};
+use rustix::fs::AtFlags;
 use rustix::io::Errno;
 
-use super::dir::{BENEATH, fchmod_new, fsync_dir, io_error, is_component, require};
+use super::dir::{fchmod_new, fsync_dir, io_error, is_component, require};
 use super::temp::{NAMED_OPEN, created, open_parent, place_named};
-use super::{FsError, Publish, Published, Reason, RepoDir, RepoLayout, RootFile, TempFile};
+use super::{FsError, Publish, Published, Reason, RepoDir, RepoLayout, RootFile, TempFile, os};
+use crate::raw_stat::mode_from_u32;
 
 /// The way that [`clone_or_copy`] filled a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cloned {
-    /// A `FICLONE` reflink shares the extents of the source file.
+    /// A `FICLONE` reflink shares the extents of the source file. macOS has
+    /// no such reflink.
     Reflinked,
     /// A copy wrote the bytes of the source file.
     Copied,
@@ -231,11 +233,12 @@ impl RepoDir {
         let at = parent.as_ref().map_or(self.as_fd(), AsFd::as_fd);
         let is_shared = self.ctx.is_shared();
         let request = if is_shared { shared & 0o777 } else { plain };
-        let fd = rustix::fs::openat2(at, leaf, NAMED_OPEN, Mode::from_raw_mode(request), BENEATH)
-            .map_err(|e| match e {
-            Errno::EXIST => FsError::Exists,
-            e => FsError::at(e, self.err_path(path)),
-        })?;
+        let fd = os::open_beneath(at, leaf, NAMED_OPEN, mode_from_u32(request)).map_err(
+            |e| match e {
+                Errno::EXIST => FsError::Exists,
+                e => FsError::at(e, self.err_path(path)),
+            },
+        )?;
         if is_shared && let Err(e) = fchmod_new(fd.as_fd(), shared) {
             let _ = rustix::fs::unlinkat(at, leaf, AtFlags::empty());
             return Err(io_error(e));
@@ -434,7 +437,8 @@ pub(crate) fn rename(
 /// `src` is open for read, and `dst` is open for write. The function first
 /// calls the `FICLONE` reflink. Where the file system gives `EOPNOTSUPP`,
 /// `EXDEV`, or `EINVAL`, the function sets the position of `src` to the start
-/// and copies the bytes with [`std::io::copy`]. The copy writes at the
+/// and copies the bytes with [`std::io::copy`]. On macOS the reflink always
+/// gives `EOPNOTSUPP`, so the function always copies. The copy writes at the
 /// position of `dst`. Between two files, the copy uses `copy_file_range` or
 /// `sendfile` where the kernel supports them, and else a stack buffer of
 /// fixed size. Thus the content does not go into memory as a whole.
@@ -457,13 +461,14 @@ pub(crate) fn clone_or_copy(src: &File, dst: &File) -> Result<Cloned, FsError> {
     }
 }
 
-/// Shares the extents of `src` with `dst` with the `FICLONE` reflink.
+/// Shares the extents of `src` with `dst` with the `FICLONE` reflink
+/// ([`os::reflink`]).
 fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Errno> {
     #[cfg(test)]
     if let Some(errno) = super::FAULTS.with(|faults| faults.borrow().reflink_error) {
         return Err(errno);
     }
-    rustix::fs::ioctl_ficlone(dst, src)
+    os::reflink(dst, src)
 }
 
 #[cfg(test)]
@@ -477,7 +482,7 @@ mod tests {
     use std::rc::Rc;
 
     use ostrya_core::RepoMode;
-    use rustix::fs::OFlags;
+    use rustix::fs::{Mode, OFlags};
 
     use super::super::{
         FaultStep, HookPoint, TestDir, id_of, invalid, io_err, is_symlink, mode_of, names_with,
@@ -1094,7 +1099,7 @@ mod tests {
         let probe = file_with(&dir, "probe", b"");
         let dst = file_with(&dir, "dst", b"");
         let result = clone_or_copy(&src, &dst);
-        match rustix::fs::ioctl_ficlone(&probe, &src) {
+        match os::reflink(probe.as_fd(), src.as_fd()) {
             Ok(()) => assert_eq!(result.unwrap(), Cloned::Reflinked),
             Err(e @ (Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL)) => {
                 assert_eq!(result.unwrap(), Cloned::Copied);

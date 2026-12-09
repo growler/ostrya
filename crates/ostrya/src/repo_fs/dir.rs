@@ -2,11 +2,14 @@
 //! directories, the listing, the removal of a tree, and the directory sync.
 //!
 //! Each open of a path below a [`RepoDir`] is one `openat2` with
-//! `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS`. The kernel refuses a symlink at each
-//! component with `ELOOP`. Each primitive refuses a `..`, `.`, or empty
-//! component, and an absolute path, before the call. The opens of a tree
-//! removal also use `RESOLVE_NO_XDEV`, so the removal does not go into a
-//! mount.
+//! `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS` on Linux, and one `openat` with
+//! `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH` on macOS. The kernel refuses a symlink
+//! at each component with `ELOOP`. Each primitive refuses a `..`, `.`, or
+//! empty component, and an absolute path, before the call. The opens of a
+//! tree removal also use `RESOLVE_NO_XDEV` on Linux. On macOS an `fstat` of
+//! each opened directory compares its device with the device of the handle,
+//! which one `fstat` reads before the removal. A different device gives
+//! `EXDEV`. The removal thus does not go into a mount.
 //!
 //! A primitive that changes the names in a directory takes `fsync`. With
 //! `fsync`, it syncs the directory that it changed with `fsync` before it
@@ -15,7 +18,6 @@
 
 use std::ffi::{CStr, OsStr};
 use std::io;
-use std::mem::MaybeUninit;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -23,26 +25,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ostrya_core::RepoMode;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, StatxFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::{DirPath, Entry, FsError, Reason, RepoContext, RepoDir, RepoLayout};
+use super::{DirPath, Entry, FsError, Reason, RepoContext, RepoDir, RepoLayout, os};
+use crate::raw_stat::mode_from_u32;
 
 /// The flags of each directory open.
 pub(super) const DIR_OPEN: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
-
-/// The resolve flags of each open below a handle.
-pub(super) const BENEATH: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_SYMLINKS);
-
-/// The resolve flags of each open of a tree removal. They are the flags of
-/// [`BENEATH`] with `RESOLVE_NO_XDEV`, so the open of a mount point gives
-/// `EXDEV`.
-const BENEATH_SAME_MOUNT: ResolveFlags = BENEATH.union(ResolveFlags::NO_XDEV);
-
-/// The size of the `getdents` buffer of a listing or a tree removal.
-const LIST_BUF_LEN: usize = 32 * 1024;
 
 /// The size of the stack buffer that joins the path of a nested handle. A
 /// longer path costs one more allocation.
@@ -125,7 +117,7 @@ impl RepoDir {
             RepoLayout::Root,
             RepoLayout::Root.rules().dir_mode,
         );
-        let created = match rustix::fs::mkdirat(base, path, Mode::from_raw_mode(request)) {
+        let created = match rustix::fs::mkdirat(base, path, mode_from_u32(request)) {
             Ok(()) => true,
             Err(Errno::EXIST) => false,
             Err(e) => return Err(root_error(e, path)),
@@ -378,12 +370,14 @@ impl RepoDir {
     ///
     /// The function opens `.` of the directory again, so it needs search
     /// permission on the directory. A listing of a clone of the handle thus
-    /// does not share the read position. It uses one `getdents` buffer of
-    /// 32 KiB, and makes no allocation for each entry. A name stays as bytes,
-    /// also a name that is not UTF-8. The type comes from `getdents`. For an
-    /// entry of unknown type, one `statx` with no follow gives the type, and
-    /// an entry that is gone at that `statx` is left out. A directory that is
-    /// removed after its open gives no more entries.
+    /// does not share the read position. On Linux it uses one `getdents`
+    /// buffer of 32 KiB, and makes no allocation for each entry. On macOS it
+    /// reads with `readdir`, and each entry costs one allocation of its name.
+    /// A name stays as bytes, also a name that is not UTF-8. The type comes
+    /// from `getdents`. For an entry of unknown type, one `statx` with no
+    /// follow gives the type, and an entry that is gone at that `statx` is
+    /// left out. A directory that is removed after its open gives no more
+    /// entries.
     pub(crate) fn for_each_entry(
         &self,
         visit: impl FnMut(&CStr, FileType) -> ControlFlow<()>,
@@ -412,7 +406,9 @@ impl RepoDir {
     ///
     /// The removal follows no symlink. It reads each directory with one
     /// `getdents` buffer for all levels, unlinks each entry that is not a
-    /// directory at once, and keeps the names of the subdirectories alone. It
+    /// directory at once, and keeps the names of the subdirectories alone. On
+    /// macOS `readdir` can skip an entry while entries are unlinked, so the
+    /// removal reads each directory again until a read removes no entry. It
     /// unlinks a symlink as a link, so the target stays. It removes a
     /// subdirectory that has no subdirectory of its own from the parent that
     /// it holds. It descends into each other subdirectory, and holds two
@@ -423,7 +419,10 @@ impl RepoDir {
     /// directory. An entry that is gone before the removal gets to it is
     /// skipped.
     ///
-    /// Each open of the removal uses `RESOLVE_NO_XDEV`, so the removal does
+    /// Each open of the removal uses `RESOLVE_NO_XDEV` on Linux. On macOS an
+    /// `fstat` of each opened directory compares its device with the device
+    /// of this directory, which one `fstat` reads before the removal. A
+    /// different device gives `EXDEV`. Thus the removal does
     /// not go into a mount. A mount on the directory `name` or on a directory
     /// below it gives [`Reason::Escape`] with the path of the mount point.
     /// The removal then stops. The mount point and its content stay. The
@@ -442,12 +441,13 @@ impl RepoDir {
                 reason: Reason::Escape,
             });
         }
-        let top = match open_same_mount(self.as_fd(), name) {
+        let dev = os::device(self.as_fd()).map_err(io_error)?;
+        let top = match open_same_mount(self.as_fd(), name, dev) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(false),
             Err(e) => return Err(FsError::at(e, err_path())),
         };
-        self.clear_tree(bytes, top)?;
+        self.clear_tree(bytes, top, dev)?;
         unlink_entry(self.as_fd(), name, AtFlags::REMOVEDIR)
             .map_err(|e| FsError::at(e, err_path()))?;
         if fsync {
@@ -457,20 +457,22 @@ impl RepoDir {
     }
 
     /// Removes each entry below the directory `name`, open at `top`. The
-    /// directory `name` stays.
-    fn clear_tree(&self, name: &[u8], top: OwnedFd) -> Result<(), FsError> {
-        let mut buf: Box<[MaybeUninit<u8>]> = Box::new_uninit_slice(LIST_BUF_LEN);
+    /// directory `name` stays. `dev` is the device of `top`.
+    fn clear_tree(&self, name: &[u8], top: OwnedFd, dev: os::Device) -> Result<(), FsError> {
+        let mut buf = os::ReadBuf::new();
         let mut levels = vec![Level {
             name: name.to_vec(),
             id: None,
             subdirs: Vec::new(),
         }];
-        clear_level(top.as_fd(), &mut buf, &mut levels[0].subdirs)
+        // The directory of the last level.
+        let mut level_dir =
+            os::DirReader::new(top).map_err(|e| self.clear_error(&levels, None, (e, None)))?;
+        clear_level(&mut level_dir, &mut buf, &mut levels[0].subdirs)
             .map_err(|e| self.clear_error(&levels, None, e))?;
-        // The descriptor of the last level.
-        let mut level_fd = top;
 
         loop {
+            let level_fd = level_dir.fd().map_err(io_error)?;
             let Some(level) = levels.last_mut() else {
                 unreachable!("a level is in hand within the loop");
             };
@@ -484,8 +486,8 @@ impl RepoDir {
                 };
                 // `..` is never a symlink. The device and inode check below
                 // guards the open.
-                let up = rustix::fs::openat(level_fd.as_fd(), c"..", DIR_OPEN, Mode::empty())
-                    .map_err(|e| {
+                let up =
+                    rustix::fs::openat(level_fd, c"..", DIR_OPEN, Mode::empty()).map_err(|e| {
                         FsError::at(e, self.tree_path(&levels, &[cleared.name.as_slice()]))
                     })?;
                 if Some(identity(up.as_fd())?) != parent.id {
@@ -493,30 +495,29 @@ impl RepoDir {
                         "a directory moved during the removal",
                     )));
                 }
-                level_fd = up;
-                unlink_entry(
-                    level_fd.as_fd(),
-                    cleared.name.as_slice(),
-                    AtFlags::REMOVEDIR,
-                )
-                .map_err(|e| FsError::at(e, self.tree_path(&levels, &[cleared.name.as_slice()])))?;
+                unlink_entry(up.as_fd(), cleared.name.as_slice(), AtFlags::REMOVEDIR).map_err(
+                    |e| FsError::at(e, self.tree_path(&levels, &[cleared.name.as_slice()])),
+                )?;
+                level_dir = os::DirReader::new(up).map_err(io_error)?;
                 continue;
             };
-            let child_fd = match open_same_mount(level_fd.as_fd(), child.as_slice()) {
+            let child_fd = match open_same_mount(level_fd, child.as_slice(), dev) {
                 Ok(fd) => fd,
                 Err(Errno::NOENT) => continue,
                 Err(e) => {
                     return Err(FsError::at(e, self.tree_path(&levels, &[child.as_slice()])));
                 }
             };
+            let mut child_dir = os::DirReader::new(child_fd)
+                .map_err(|e| self.clear_error(&levels, Some(child.as_slice()), (e, None)))?;
             let mut subdirs = Vec::new();
-            clear_level(child_fd.as_fd(), &mut buf, &mut subdirs)
+            clear_level(&mut child_dir, &mut buf, &mut subdirs)
                 .map_err(|e| self.clear_error(&levels, Some(child.as_slice()), e))?;
             #[cfg(test)]
             run_hook(super::HookPoint::Descend, &child);
             if subdirs.is_empty() {
-                drop(child_fd);
-                unlink_entry(level_fd.as_fd(), child.as_slice(), AtFlags::REMOVEDIR)
+                drop(child_dir);
+                unlink_entry(level_fd, child.as_slice(), AtFlags::REMOVEDIR)
                     .map_err(|e| FsError::at(e, self.tree_path(&levels, &[child.as_slice()])))?;
                 continue;
             }
@@ -526,9 +527,9 @@ impl RepoDir {
             if let Some(level) = levels.last_mut()
                 && level.id.is_none()
             {
-                level.id = Some(identity(level_fd.as_fd())?);
+                level.id = Some(identity(level_fd)?);
             }
-            level_fd = child_fd;
+            level_dir = child_dir;
             levels.push(Level {
                 name: child,
                 id: None,
@@ -721,41 +722,33 @@ fn reopen_and_visit(
     mut visit: impl FnMut(&CStr, FileType) -> ControlFlow<()>,
 ) -> Result<(), Errno> {
     let fd = rustix::fs::openat(dir, c".", DIR_OPEN, Mode::empty())?;
-    let mut buf: Box<[MaybeUninit<u8>]> = Box::new_uninit_slice(LIST_BUF_LEN);
-    read_entries(fd.as_fd(), &mut buf, |name, file_type| {
+    let mut dir = os::DirReader::new(fd)?;
+    read_entries(&mut dir, &mut os::ReadBuf::new(), |_, name, file_type| {
         Ok(visit(name, file_type))
     })
 }
 
-/// Reads the directory open at `dir` from its read position, with `buf` as the
-/// `getdents` buffer, and calls `visit` with the name and the type of each
-/// entry until `visit` gives [`ControlFlow::Break`] or an error.
+/// Reads the directory `dir` from its read position with
+/// [`os::DirReader::read`], with `buf` as the buffer of the read, and calls
+/// `visit` with the descriptor of the directory and the name and the type of
+/// each entry until `visit` gives [`ControlFlow::Break`] or an error.
 ///
 /// The function skips `.` and `..`. [`entry_type`] gives the type, and the
-/// function skips an entry that is gone at its `statx`. `ENOENT` from
-/// `getdents` means that the directory was removed after its open, and ends
-/// the read.
+/// function skips an entry that is gone at its `statx`. The read of a
+/// directory that was removed after its open gives no more entries.
 fn read_entries(
-    dir: BorrowedFd<'_>,
-    buf: &mut [MaybeUninit<u8>],
-    mut visit: impl FnMut(&CStr, FileType) -> Result<ControlFlow<()>, Errno>,
+    dir: &mut os::DirReader,
+    buf: &mut os::ReadBuf,
+    mut visit: impl FnMut(BorrowedFd<'_>, &CStr, FileType) -> Result<ControlFlow<()>, Errno>,
 ) -> Result<(), Errno> {
     #[cfg(test)]
     let unknown_type = super::FAULTS.with(|faults| faults.borrow().unknown_type);
     #[cfg(test)]
     run_hook(super::HookPoint::Getdents, b"");
-    let mut raw = RawDir::new(dir, buf);
-    while let Some(entry) = raw.next() {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(Errno::NOENT) => break,
-            Err(e) => return Err(e),
-        };
-        let name = entry.file_name();
+    dir.read(buf, |fd, name, d_type| {
         if matches!(name.to_bytes(), b"." | b"..") {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         }
-        let d_type = entry.file_type();
         #[cfg(test)]
         let d_type = if unknown_type {
             FileType::Unknown
@@ -764,38 +757,63 @@ fn read_entries(
         };
         #[cfg(test)]
         run_hook(super::HookPoint::Entry, name.to_bytes());
-        let Some(file_type) = entry_type(dir, name, d_type)? else {
-            continue;
+        let Some(file_type) = entry_type(fd, name, d_type)? else {
+            return Ok(ControlFlow::Continue(()));
         };
-        if visit(name, file_type)?.is_break() {
-            break;
-        }
-    }
-    Ok(())
+        visit(fd, name, file_type)
+    })
 }
 
-/// Reads the directory open at `dir` in a tree removal. The function unlinks
-/// each entry that is not a directory, and adds the name of each
-/// subdirectory to `subdirs`.
+/// Reads the directory `dir` from its start in a tree removal. The function
+/// unlinks each entry that is not a directory, and adds the name of each
+/// subdirectory to the empty `subdirs`.
 ///
 /// An `unlinkat` with no flag removes a symlink itself, and never follows
 /// it. An entry that is gone at its unlink is skipped.
+///
+/// Where a directory read can skip an entry while entries are unlinked
+/// (macOS), the function rewinds `dir` and reads it again until a read
+/// removes no entry. An entry that is gone at its unlink is not a removal.
+/// A later read adds a name to `subdirs` only if an earlier read did not
+/// add it.
 fn clear_level(
-    dir: BorrowedFd<'_>,
-    buf: &mut [MaybeUninit<u8>],
+    dir: &mut os::DirReader,
+    buf: &mut os::ReadBuf,
     subdirs: &mut Vec<Vec<u8>>,
 ) -> Result<(), ClearError> {
-    let mut failed = None;
-    read_entries(dir, buf, |name, file_type| {
-        if file_type == FileType::Directory {
-            subdirs.push(name.to_bytes().to_vec());
-        } else if let Err(e) = unlink_entry(dir, name, AtFlags::empty()) {
-            failed = Some(name.to_bytes().to_vec());
-            return Err(e);
+    loop {
+        // The names of the earlier reads, in sorted order.
+        let known = subdirs.len();
+        let mut failed = None;
+        let mut removed = false;
+        read_entries(dir, buf, |fd, name, file_type| {
+            let bytes = name.to_bytes();
+            if file_type == FileType::Directory {
+                if subdirs[..known]
+                    .binary_search_by(|seen| seen.as_slice().cmp(bytes))
+                    .is_err()
+                {
+                    subdirs.push(bytes.to_vec());
+                }
+                return Ok(ControlFlow::Continue(()));
+            }
+            match rustix::fs::unlinkat(fd, name, AtFlags::empty()) {
+                Ok(()) => removed = true,
+                Err(Errno::NOENT) => {}
+                Err(e) => {
+                    failed = Some(bytes.to_vec());
+                    return Err(e);
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .map_err(|e| (e, failed.take()))?;
+        if !(os::REREAD_AFTER_UNLINK && removed) {
+            return Ok(());
         }
-        Ok(ControlFlow::Continue(()))
-    })
-    .map_err(|e| (e, failed.take()))
+        subdirs.sort_unstable();
+        dir.rewind().map_err(|e| (e, None))?;
+    }
 }
 
 /// Returns the type of the entry `name` of `dir`, with the type `d_type` from
@@ -812,27 +830,32 @@ fn entry_type(
     if d_type != FileType::Unknown {
         return Ok(Some(d_type));
     }
-    match rustix::fs::statx(dir, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE) {
-        Ok(stx) => Ok(Some(FileType::from_raw_mode(u32::from(stx.stx_mode)))),
+    match os::file_type_at(dir, name, false) {
+        Ok(file_type) => Ok(Some(file_type)),
         Err(Errno::NOENT) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Opens the directory `path` below `dir` with one `openat2`. The open
-/// refuses a symlink at each component, and a path that leaves `dir`.
+/// Opens the directory `path` below `dir` with one open below a handle
+/// ([`os::open_beneath`]). The open refuses a symlink at each component, and
+/// a path that leaves `dir`.
 pub(super) fn open_beneath<P: rustix::path::Arg>(
     dir: BorrowedFd<'_>,
     path: P,
 ) -> Result<OwnedFd, Errno> {
-    rustix::fs::openat2(dir, path, DIR_OPEN, Mode::empty(), BENEATH)
+    os::open_beneath(dir, path, DIR_OPEN, Mode::empty())
 }
 
-/// Opens the directory `path` below `dir` with one `openat2`, as
-/// [`open_beneath`] does. The open also refuses a mount point at each
-/// component with `EXDEV`.
-fn open_same_mount<P: rustix::path::Arg>(dir: BorrowedFd<'_>, path: P) -> Result<OwnedFd, Errno> {
-    rustix::fs::openat2(dir, path, DIR_OPEN, Mode::empty(), BENEATH_SAME_MOUNT)
+/// Opens the directory `path` below `dir` as [`open_beneath`] does. The open
+/// also refuses a mount point with `EXDEV` ([`os::open_beneath_same_dev`]).
+/// `dev` is the device of `dir`. The callers give a `path` of one component.
+fn open_same_mount<P: rustix::path::Arg>(
+    dir: BorrowedFd<'_>,
+    path: P,
+    dev: os::Device,
+) -> Result<OwnedFd, Errno> {
+    os::open_beneath_same_dev(dir, path, DIR_OPEN, dev)
 }
 
 /// Opens the directory `name` of `parent`, and makes it if it is missing. It
@@ -868,7 +891,7 @@ fn make_component(
     force: Option<u32>,
     fsync: bool,
 ) -> Result<(OwnedFd, bool), Errno> {
-    let created = match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(request)) {
+    let created = match rustix::fs::mkdirat(parent, name, mode_from_u32(request)) {
         Ok(()) => true,
         Err(Errno::EXIST) => false,
         Err(e) => return Err(e),
@@ -902,7 +925,7 @@ fn ensure_child(
         Err(Errno::NOENT) => {}
         Err(e) => return Err(e),
     }
-    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(request)) {
+    match rustix::fs::mkdirat(parent, name, mode_from_u32(request)) {
         Ok(()) => {}
         Err(Errno::EXIST) => return check_dir_entry(parent, name).map(|()| false),
         Err(e) => return Err(e),
@@ -918,8 +941,7 @@ fn ensure_child(
 /// directory gives `Ok`, a symlink gives `ELOOP`, and each other type gives
 /// `ENOTDIR`.
 fn check_dir_entry(parent: BorrowedFd<'_>, name: &str) -> Result<(), Errno> {
-    let stx = rustix::fs::statx(parent, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE)?;
-    match FileType::from_raw_mode(u32::from(stx.stx_mode)) {
+    match os::file_type_at(parent, name, false)? {
         FileType::Directory => Ok(()),
         FileType::Symlink => Err(Errno::LOOP),
         _ => Err(Errno::NOTDIR),
@@ -945,7 +967,7 @@ pub(super) fn force_new_dir_mode<P: rustix::path::Arg + Copy>(
 pub(super) fn fchmod_new(fd: BorrowedFd<'_>, force: u32) -> Result<(), Errno> {
     #[cfg(test)]
     fault_after_mkdir(super::FaultStep::Fchmod)?;
-    rustix::fs::fchmod(fd, Mode::from_raw_mode(force))
+    rustix::fs::fchmod(fd, mode_from_u32(force))
 }
 
 /// Syncs the directory open at `fd` with `fsync`.
@@ -977,7 +999,7 @@ fn mkdir_temp(tmp: BorrowedFd<'_>, name: &str, request: u32) -> Result<(), Errno
     if super::FAULTS.with(|faults| faults.borrow().force_eexist) {
         return Err(Errno::EXIST);
     }
-    rustix::fs::mkdirat(tmp, name, Mode::from_raw_mode(request))
+    rustix::fs::mkdirat(tmp, name, mode_from_u32(request))
 }
 
 /// Opens the new temp directory `name` of `tmp`, and forces the mode `force`
@@ -1088,13 +1110,9 @@ fn join_arc(head: &str, tail: &str) -> Arc<str> {
 }
 
 /// Returns the device and inode of the directory open at `fd`, from one
-/// `statx`.
+/// stat ([`os::dev_ino`]).
 fn identity(fd: BorrowedFd<'_>) -> Result<Identity, FsError> {
-    let stx = rustix::fs::statx(fd, c"", AtFlags::EMPTY_PATH, StatxFlags::INO).map_err(io_error)?;
-    Ok((
-        rustix::fs::makedev(stx.stx_dev_major, stx.stx_dev_minor),
-        stx.stx_ino,
-    ))
+    os::dev_ino(fd).map_err(io_error)
 }
 
 /// Maps the error of the open or the create of the root, or of a path that a
@@ -1734,25 +1752,31 @@ mod tests {
         assert_eq!(sorted(list_fd(dir.fd()).unwrap()), expected);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn getdents_of_a_directory_removed_after_its_open_gives_enoent() {
+        let dir = TestDir::new("getdents-removed");
+        let ab = dir.path().join("objects/ab");
+        std::fs::create_dir_all(&ab).unwrap();
+        let objects = root(&dir).open_layout(RepoLayout::Objects).unwrap();
+        let handle = objects.open_dir("ab").unwrap();
+        let mut buf: Box<[std::mem::MaybeUninit<u8>]> = Box::new_uninit_slice(os::LIST_BUF_LEN);
+        std::fs::remove_dir(&ab).unwrap();
+        let mut raw = rustix::fs::RawDir::new(handle.as_fd(), &mut buf);
+        assert!(matches!(raw.next(), Some(Err(Errno::NOENT))));
+    }
+
     #[test]
     fn list_of_a_directory_removed_after_its_open_is_empty() {
         let dir = TestDir::new("list-removed");
         let ab = dir.path().join("objects/ab");
         std::fs::create_dir_all(&ab).unwrap();
         let objects = root(&dir).open_layout(RepoLayout::Objects).unwrap();
-        let handle = objects.open_dir("ab").unwrap();
 
-        // `getdents` of a removed directory gives `ENOENT`.
         let removed = ab.clone();
         let _reset = set_hook(HookPoint::Getdents, move |_| {
             let _ = std::fs::remove_dir(&removed);
         });
-        let mut buf: Box<[MaybeUninit<u8>]> = Box::new_uninit_slice(LIST_BUF_LEN);
-        std::fs::remove_dir(&ab).unwrap();
-        let mut raw = RawDir::new(handle.as_fd(), &mut buf);
-        assert!(matches!(raw.next(), Some(Err(Errno::NOENT))));
-
-        std::fs::create_dir(&ab).unwrap();
         let handle = objects.open_dir("ab").unwrap();
         assert!(handle.list().unwrap().is_empty());
         assert!(!ab.exists());
@@ -2004,6 +2028,115 @@ mod tests {
         assert!(dir.path().join("ran").is_file(), "the child ran no test");
         assert!(dir.path().join("below/mnt").is_dir());
         assert!(dir.path().join("top").is_dir());
+    }
+
+    /// A disk image that `hdiutil` attaches at a mount point. The drop
+    /// detaches it.
+    #[cfg(target_os = "macos")]
+    struct Attached {
+        /// The mount point.
+        point: PathBuf,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Attached {
+        /// Makes a disk image of 2 MiB at `image`, and attaches it at the
+        /// existing directory `point`. It gives `None` with a note if
+        /// `hdiutil` fails.
+        fn new(image: &Path, point: &Path) -> Option<Attached> {
+            let run = |args: &[&std::ffi::OsStr]| {
+                std::process::Command::new("hdiutil")
+                    .args(args)
+                    .output()
+                    .map_err(|e| e.to_string())
+                    .and_then(|output| {
+                        if output.status.success() {
+                            Ok(())
+                        } else {
+                            Err(String::from_utf8_lossy(&output.stderr).into_owned())
+                        }
+                    })
+            };
+            let os = |s: &'static str| OsStr::new(s);
+            let created = run(&[
+                os("create"),
+                os("-quiet"),
+                os("-size"),
+                os("2m"),
+                os("-fs"),
+                os("HFS+"),
+                os("-volname"),
+                os("ostrya-test"),
+                image.as_os_str(),
+            ]);
+            let attached = created.and_then(|()| {
+                run(&[
+                    os("attach"),
+                    os("-quiet"),
+                    os("-nobrowse"),
+                    os("-mountpoint"),
+                    point.as_os_str(),
+                    image.as_os_str(),
+                ])
+            });
+            match attached {
+                Ok(()) => Some(Attached {
+                    point: point.to_owned(),
+                }),
+                Err(e) => {
+                    eprintln!("skipped: hdiutil does not attach a disk image: {e}");
+                    None
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Attached {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("hdiutil")
+                .args([
+                    OsStr::new("detach"),
+                    OsStr::new("-quiet"),
+                    OsStr::new("-force"),
+                ])
+                .arg(&self.point)
+                .output();
+        }
+    }
+
+    /// Attaches a disk image at `below/mnt` and at `top`, and runs the
+    /// removal. The test skips when `hdiutil` cannot attach the images.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn remove_tree_stops_at_a_disk_image_mount_point_and_keeps_it() {
+        let dir = TestDir::new("remove-image");
+        let images = TestDir::new("remove-image-files");
+        let base = dir.path();
+        std::fs::create_dir_all(base.join("below/mnt")).unwrap();
+        std::fs::write(base.join("below/file"), b"x").unwrap();
+        std::fs::create_dir(base.join("top")).unwrap();
+        let Some(_below) = Attached::new(&images.path().join("below.dmg"), &base.join("below/mnt"))
+        else {
+            return;
+        };
+        let Some(_top) = Attached::new(&images.path().join("top.dmg"), &base.join("top")) else {
+            return;
+        };
+        std::fs::write(base.join("below/mnt/inside"), b"x").unwrap();
+        std::fs::write(base.join("top/inside"), b"x").unwrap();
+        let repo = root(&dir);
+
+        let (path, reason) = invalid(repo.remove_tree(OsStr::new("below"), false));
+        assert_eq!(path, "below/mnt");
+        assert!(matches!(reason, Reason::Escape), "{reason:?}");
+        assert!(base.join("below/mnt/inside").is_file());
+        assert!(!base.join("below/file").exists());
+
+        let (path, reason) = invalid(repo.remove_tree(OsStr::new("top"), false));
+        assert_eq!(path, "top");
+        assert!(matches!(reason, Reason::Escape), "{reason:?}");
+        assert!(base.join("top/inside").is_file());
     }
 
     #[test]

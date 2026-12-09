@@ -82,7 +82,8 @@ pub struct MediaImportOptions {
     /// table.
     ///
     /// The directory need not be a mount point. The default is `None`: the
-    /// finder reads the mount table of the process.
+    /// finder reads the mount table of the process. On macOS the finder reads
+    /// no mount table, so a media import on macOS needs this directory.
     pub mount: Option<PathBuf>,
     /// The refs to import.
     ///

@@ -8,11 +8,11 @@
 //! system of its home.
 //!
 //! A temp file of [`TempFile::create`] is an anonymous `O_TMPFILE` inode
-//! where the file system supports it. On each other file system it is a named
-//! file `.ostrya-tmp-<pid>-XXXXXX`, where `XXXXXX` is six random characters
-//! from `[A-Za-z0-9]`. A temp file of [`TempFile::create_named`] and a temp
-//! symlink always have a name of this form. The drop of an entry that has a
-//! name in its home unlinks the name.
+//! where the file system supports it. On each other file system, and on macOS,
+//! which has no `O_TMPFILE`, it is a named file `.ostrya-tmp-<pid>-XXXXXX`,
+//! where `XXXXXX` is six random characters from `[A-Za-z0-9]`. A temp file of
+//! [`TempFile::create_named`] and a temp symlink always have a name of this
+//! form. The drop of an entry that has a name in its home unlinks the name.
 //!
 //! The publish of an entry at a path that exists follows a [`Publish`] rule:
 //!
@@ -31,6 +31,7 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::path::Path;
 use std::time::Duration;
 
 use rustix::fs::{AtFlags, Gid, Mode, OFlags, RenameFlags, Uid, XattrFlags};
@@ -57,9 +58,9 @@ const TEMP_NAME_MAX: usize = TEMP_PREFIX.len() + U32_DIGITS + 1 + SUFFIX_LEN;
 /// The prefix of a path through `/proc/self/fd`.
 const PROC_FD: &str = "/proc/self/fd/";
 
-/// The length of the longest path that [`proc_path`] writes: the prefix, the
-/// descriptor number, `/`, and a temp name.
-const PROC_PATH_MAX: usize = PROC_FD.len() + U32_DIGITS + 1 + TEMP_NAME_MAX;
+/// The length of the longest path that [`proc_path`] writes: the prefix and
+/// the descriptor number.
+const PROC_PATH_MAX: usize = PROC_FD.len() + U32_DIGITS;
 
 /// The message of an `ENOENT` from the link of an anonymous file through
 /// `/proc/self/fd`.
@@ -70,11 +71,6 @@ const LINK_ENOENT: &str = "a link through /proc/self/fd gives ENOENT: the direct
 /// `/proc/self/fd`.
 const REOPEN_ENOENT: &str =
     "an open through /proc/self/fd gives ENOENT: /proc/self/fd is not available";
-
-/// The message of an `ENOENT` from the `lsetxattr` of a temp symlink through
-/// `/proc/self/fd`.
-const LINK_XATTR_ENOENT: &str = "an lsetxattr through /proc/self/fd gives ENOENT: the temp \
-     symlink or its directory is gone, or /proc/self/fd is not available";
 
 /// The mode of the create request of a temp file. The umask reduces it.
 const TEMP_MODE: u32 = 0o600;
@@ -90,9 +86,6 @@ const SEAL_ATTEMPTS: u32 = 50;
 
 /// The pause between two attempts to enable fs-verity.
 const SEAL_PAUSE: Duration = Duration::from_millis(1);
-
-/// The flags of the open of an anonymous temp file.
-const TMPFILE_OPEN: OFlags = OFlags::RDWR.union(OFlags::TMPFILE).union(OFlags::CLOEXEC);
 
 /// The flags of the create of a named temp file and of an exclusive create.
 pub(super) const NAMED_OPEN: OFlags = OFlags::RDWR
@@ -137,9 +130,10 @@ impl TempFile {
     /// The file is in the temp home of the kind of `dir`. The function first
     /// opens an anonymous file with `O_TMPFILE`. Where the file system gives
     /// `EOPNOTSUPP`, `EISDIR`, or `EINVAL`, it makes a named file with
-    /// `O_CREAT|O_EXCL`. A name that exists makes the function draw a new
-    /// name. The function tries 128 names at most, and then gives an
-    /// `AlreadyExists` error. The mode of the create request is `0600`, and
+    /// `O_CREAT|O_EXCL`. On macOS, which has no `O_TMPFILE`, the function
+    /// makes the named file at once. A name that exists makes the function
+    /// draw a new name. The function tries 128 names at most, and then gives
+    /// an `AlreadyExists` error. The mode of the create request is `0600`, and
     /// the umask reduces it. Each other error gives [`FsError::Io`]. The
     /// errors of the open of `tmp/` are those of
     /// [`tmp_dir`](RepoDir::tmp_dir).
@@ -239,7 +233,7 @@ impl TempFile {
         }
         let mut buf = [0; PROC_PATH_MAX];
         let fd = rustix::fs::open(
-            proc_path(&mut buf, self.file.as_fd(), None)?,
+            proc_path(&mut buf, self.file.as_fd())?,
             OFlags::RDONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )
@@ -313,7 +307,7 @@ impl TempFile {
         let entry = &mut self.entry;
         if entry.name.is_none() {
             let mut buf = [0; PROC_PATH_MAX];
-            let from = proc_path(&mut buf, self.file.as_fd(), None)?;
+            let from = proc_path(&mut buf, self.file.as_fd())?;
             let link = |to: BorrowedFd<'_>, name: &str| {
                 rustix::fs::linkat(rustix::fs::CWD, from, to, name, AtFlags::SYMLINK_FOLLOW)
             };
@@ -396,19 +390,44 @@ impl TempLink {
         .map_err(io_error)
     }
 
-    /// Sets the extended attribute `name` of the symlink itself to `value`.
+    /// Sets the extended attributes of the symlink itself, in the order of
+    /// `pairs`. Each item of `pairs` is a name and its value, or an error of
+    /// the caller.
     ///
-    /// A symlink does not open for a descriptor, so the function calls
-    /// `lsetxattr` on the path of the symlink through `/proc/self/fd`. The
-    /// kernel refuses a `user.*` attribute on a symlink. An error gives
-    /// [`FsError::Io`]: `ENOENT` gives a message that states the two causes:
-    /// the symlink or its directory is gone, or `/proc/self/fd` is not
-    /// available.
-    pub(crate) fn set_xattr(&self, name: &CStr, value: &[u8]) -> Result<(), FsError> {
-        let mut buf = [0; PROC_PATH_MAX];
-        let link = proc_path(&mut buf, self.entry.home.as_fd(), Some(self.name()?))?;
-        rustix::fs::lsetxattr(link, name, value, XattrFlags::empty())
-            .map_err(|e| proc_error(e, LINK_XATTR_ENOENT))
+    /// Before the first set, the function reaches the symlink with one
+    /// [`os::link_entry`], and each set uses it. An empty `pairs` makes no
+    /// call. On Linux a symlink does not open for a descriptor, so each set
+    /// is an `lsetxattr` on the path of the symlink through `/proc/self/fd`.
+    /// The Linux kernel refuses a `user.*` attribute on a symlink. On macOS
+    /// the function opens the symlink itself with `O_SYMLINK` below the temp
+    /// home, and each set is an `fsetxattr` on the descriptor.
+    ///
+    /// An error item stops the function, and the function gives that error.
+    /// Each other error gives [`FsError::Io`]: `ENOENT` gives a message that
+    /// states the causes: the symlink or its directory is gone, or on Linux
+    /// `/proc/self/fd` is not available.
+    pub(crate) fn set_xattrs<'v, N, E>(
+        &self,
+        pairs: impl IntoIterator<Item = Result<(N, &'v [u8]), E>>,
+    ) -> Result<(), E>
+    where
+        N: AsRef<CStr>,
+        E: From<FsError>,
+    {
+        let mut link = None;
+        for pair in pairs {
+            let (name, value) = pair?;
+            let link = match &mut link {
+                Some(link) => link,
+                None => link.insert(
+                    os::link_entry(self.entry.home.as_fd(), Path::new(self.name()?), true)
+                        .map_err(|e| proc_error(e, os::LINK_XATTR_ENOENT))?,
+                ),
+            };
+            link.set(name.as_ref(), value)
+                .map_err(|e| proc_error(e, os::LINK_XATTR_ENOENT))?;
+        }
+        Ok(())
     }
 
     /// Publishes the symlink at `path` below `dir` by the rule `how`, and
@@ -449,7 +468,7 @@ fn temp_home(dir: &RepoDir) -> Result<RepoDir, FsError> {
     }
 }
 
-/// Opens an anonymous temp file in `home` with `O_TMPFILE`.
+/// Opens an anonymous temp file in `home` with [`os::open_tmpfile`].
 fn open_tmpfile(home: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
     #[cfg(test)]
     super::dir::run_hook(super::HookPoint::Tmpfile, b"");
@@ -457,7 +476,7 @@ fn open_tmpfile(home: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
     if super::FAULTS.with(|faults| faults.borrow().no_tmpfile) {
         return Err(Errno::OPNOTSUPP);
     }
-    rustix::fs::openat(home, c".", TMPFILE_OPEN, mode_from_u32(TEMP_MODE))
+    os::open_tmpfile(home, mode_from_u32(TEMP_MODE))
 }
 
 /// Calls `make` with a new temp name until it does not give `EEXIST`, and
@@ -585,28 +604,23 @@ fn enable_verity(fd: BorrowedFd<'_>) -> Result<(), Errno> {
     }
 }
 
-/// Writes the path `/proc/self/fd/<fd>` into `buf`, followed by `/<name>`
-/// when there is a `name`, and gives the path.
+/// Writes the path `/proc/self/fd/<fd>` into `buf`, and gives the path.
 ///
-/// [`PROC_PATH_MAX`] holds each descriptor number and each temp name. A path
-/// longer than `buf` is a defect, as for [`require`].
+/// [`PROC_PATH_MAX`] holds each descriptor number. A path longer than `buf`
+/// is a defect, as for [`require`].
 fn proc_path<'b>(
     buf: &'b mut [u8; PROC_PATH_MAX],
     fd: BorrowedFd<'_>,
-    name: Option<&str>,
 ) -> Result<&'b [u8], FsError> {
     let mut rest = &mut buf[..];
-    let fd = fd.as_raw_fd();
-    let written = match name {
-        None => write!(rest, "{PROC_FD}{fd}"),
-        Some(name) => write!(rest, "{PROC_FD}{fd}/{name}"),
-    };
+    let written = write!(rest, "{PROC_FD}{}", fd.as_raw_fd());
     require(written.ok(), "a /proc/self/fd path fits its buffer")?;
     let len = PROC_PATH_MAX - rest.len();
     Ok(&buf[..len])
 }
 
-/// Returns the error of `errno` from a call through `/proc/self/fd`.
+/// Returns the error of `errno` from a call through `/proc/self/fd`, or from
+/// a call on a temp symlink with [`os::LinkEntry`].
 ///
 /// `ENOENT` gives [`FsError::Io`] with the message `enoent`, which states
 /// the causes for the call. Each other errno gives [`FsError::Io`] with the
@@ -649,8 +663,7 @@ mod tests {
     /// Sets the faults that force `way`, or gives `None` with a note if the
     /// file system of `dir` has no `O_TMPFILE` for an anonymous file.
     fn set_way(dir: &TestDir, way: Way) -> Option<FaultReset> {
-        if way == Way::Anonymous
-            && rustix::fs::openat(dir.fd(), c".", TMPFILE_OPEN, Mode::from_raw_mode(0o600)).is_err()
+        if way == Way::Anonymous && os::open_tmpfile(dir.fd(), Mode::from_raw_mode(0o600)).is_err()
         {
             eprintln!("skipping the anonymous case: the file system has no O_TMPFILE");
             return None;
@@ -837,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn temp_link_publishes_a_symlink_with_its_xattrs() {
+    fn temp_link_publishes_a_symlink() {
         for linkat in [false, true] {
             let dir = TestDir::new("temp-link");
             let refs = refs(&dir);
@@ -867,14 +880,18 @@ mod tests {
             drop(TempLink::create(&refs, "target-d").unwrap());
             assert!(temp_names(&dir).is_empty(), "{linkat}");
         }
+    }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn temp_link_set_xattr_refuses_a_user_xattr_and_sets_a_trusted_xattr() {
         // The kernel refuses a `user.*` attribute on a symlink with `EPERM`.
         // A path through `/proc/self/fd` that does not find the symlink
         // gives `ENOENT`.
         let dir = TestDir::new("temp-link-xattr");
         let refs = refs(&dir);
         let link = TempLink::create(&refs, "target").unwrap();
-        let result = link.set_xattr(c"user.demo", b"value");
+        let result = link.set_xattrs([Ok::<_, FsError>((c"user.demo", &b"value"[..]))]);
         assert!(is_errno(&result, Errno::PERM), "{result:?}");
         drop(link);
 
@@ -883,7 +900,7 @@ mod tests {
             return;
         }
         let link = TempLink::create(&refs, "target").unwrap();
-        let result = link.set_xattr(c"trusted.demo", b"value");
+        let result = link.set_xattrs([Ok::<_, FsError>((c"trusted.demo", &b"value"[..]))]);
         if is_errno(&result, Errno::NOTSUP) {
             eprintln!("skipping the xattr part: the file system has no trusted xattrs");
             return;
@@ -897,6 +914,33 @@ mod tests {
                 .any(|(name, value)| name == b"trusted.demo\0" && value == b"value"),
             "{set:?}"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn temp_link_set_xattr_sets_the_xattr_of_the_symlink_itself() {
+        let dir = TestDir::new("temp-link-xattr");
+        let refs = refs(&dir);
+        std::fs::write(dir.path().join("refs/heads/file"), b"x").unwrap();
+        let link = TempLink::create(&refs, "file").unwrap();
+        let pairs = [(c"user.demo", &b"value"[..]), (c"user.other", b"other")];
+        link.set_xattrs(pairs.map(Ok::<_, FsError>)).unwrap();
+        let failed = Err(FsError::Io(Errno::INVAL.into()));
+        let result = link.set_xattrs([failed, Ok((c"user.late", &b""[..]))]);
+        assert!(is_errno(&result, Errno::INVAL), "{result:?}");
+        link.publish(&refs, "heads/link", Publish::KeepExisting, false)
+            .unwrap();
+        let has = |path: &str, want: &[u8], want_value: &[u8]| {
+            refs.link_xattrs(path)
+                .unwrap()
+                .iter()
+                .any(|(name, value)| name == want && value == want_value)
+        };
+        assert!(has("heads/link", b"user.demo\0", b"value"));
+        assert!(has("heads/link", b"user.other\0", b"other"));
+        assert!(!has("heads/link", b"user.late\0", b""));
+        assert!(!has("heads/file", b"user.demo\0", b"value"));
+        assert!(temp_names(&dir).is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! [`DevInoCache`] to fill, and a [`CheckoutFilterFn`].
 
 use std::future::Future;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use futures_lite::AsyncReadExt;
 use ostrya_core::{Checksum, Commit, DirMeta, ObjectType, RepoMode, Xattrs, loose_path};
 use ostrya_rt::{File as RtFile, FileReader};
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Uid};
+use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Uid};
 use rustix::io::Errno;
 
 use crate::error::{Error, Result};
@@ -435,11 +435,12 @@ impl Repo {
     /// destination after the drop. That step can write, replace, or remove an
     /// entry, clear a directory, or change the metadata of a directory.
     ///
-    /// If the file system does not support `O_TMPFILE`, a copy writes a named
-    /// temp file in the destination directory. The checkout removes that file
-    /// when the future drops, or shortly after on the blocking pool. A process
-    /// that exits or is killed before that can leave a file whose name starts
-    /// with `.ostrya-tmp-` in the destination.
+    /// If the file system does not support `O_TMPFILE`, and on macOS, which
+    /// has no `O_TMPFILE`, a copy writes a named temp file in the destination
+    /// directory. The checkout removes that file when the future drops, or
+    /// shortly after on the blocking pool. A process that exits or is killed
+    /// before that can leave a file whose name starts with `.ostrya-tmp-` in
+    /// the destination.
     ///
     /// # Errors
     ///
@@ -1052,18 +1053,14 @@ fn place_whiteout_device_blocking(plan: PlaceWhiteoutDevice) -> Result<()> {
         // `apply_regular_metadata` applies the owner first, so a regular file
         // keeps its `security.capability`. The chown here removes that xattr
         // from the device, which has no use for a file capability.
-        for (name, value) in plan.xattrs.iter() {
-            crate::write::set_link_xattr(plan.dir.as_fd(), &plan.name, name, value).map_err(
-                |err| {
-                    Error::Checkout(format!(
-                        "{}: setting the extended attribute {}: {}",
-                        plan.name,
-                        xattr_name(name),
-                        reason(err),
-                    ))
-                },
-            )?;
-        }
+        crate::write::set_link_xattrs(plan.dir.as_fd(), &plan.name, &plan.xattrs, |name, err| {
+            Error::Checkout(format!(
+                "{}: setting the extended attribute {}: {}",
+                plan.name,
+                xattr_name(name),
+                reason(err),
+            ))
+        })?;
         rustix::fs::chownat(
             plan.dir.as_fd(),
             plan.name.as_str(),
@@ -1615,20 +1612,8 @@ struct FinishCopy {
 fn finish_copy_blocking(mut plan: FinishCopy) -> Result<(u64, u64)> {
     prepare_copy_blocking(&plan)?;
     match &mut plan.kind {
-        TempKind::Anonymous => {
-            let proc = format!("/proc/self/fd/{}", plan.temp.as_raw_fd());
-            match rustix::fs::linkat(
-                CWD,
-                proc.as_str(),
-                plan.dir.as_fd(),
-                &plan.name,
-                AtFlags::SYMLINK_FOLLOW,
-            ) {
-                Ok(()) => {}
-                Err(Errno::EXIST) => return Err(collision(&plan.name)),
-                Err(e) => return Err(e.into()),
-            }
-        }
+        #[cfg(target_os = "linux")]
+        TempKind::Anonymous => link_anonymous(plan.temp.as_fd(), plan.dir.as_fd(), &plan.name)?,
         TempKind::Named(tmp) => {
             // If the copy does not remove an existing entry first, a taken
             // destination name is a collision. The anonymous (linkat) path
@@ -1670,6 +1655,26 @@ fn finish_copy_blocking(mut plan: FinishCopy) -> Result<(u64, u64)> {
     }
     let st = rustix::fs::statat(plan.dir.as_fd(), &plan.name, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok((raw_stat::dev_u64(st.st_dev), st.st_ino))
+}
+
+/// Links the anonymous temp inode `temp` to the name `name` of `dir` through
+/// `/proc/self/fd`. A taken name is a collision.
+#[cfg(target_os = "linux")]
+fn link_anonymous(temp: BorrowedFd<'_>, dir: BorrowedFd<'_>, name: &str) -> Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let proc = format!("/proc/self/fd/{}", temp.as_raw_fd());
+    match rustix::fs::linkat(
+        rustix::fs::CWD,
+        proc.as_str(),
+        dir,
+        name,
+        AtFlags::SYMLINK_FOLLOW,
+    ) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) => Err(collision(name)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Applies the metadata to the temp inode of a copied regular file. If the plan
@@ -1788,9 +1793,7 @@ fn recreate_symlink_blocking(plan: RecreateSymlink) -> Result<()> {
             Some(Gid::from_raw(plan.gid)),
             AtFlags::SYMLINK_NOFOLLOW,
         )?;
-        for (name, value) in plan.xattrs.iter() {
-            crate::write::set_link_xattr(plan.dir.as_fd(), &plan.name, name, value)?;
-        }
+        crate::write::set_link_xattrs(plan.dir.as_fd(), &plan.name, &plan.xattrs, |_, err| err)?;
     }
     Ok(())
 }

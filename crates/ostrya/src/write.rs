@@ -17,7 +17,7 @@
 use std::ffi::CString;
 use std::future::poll_fn;
 use std::io::{self, SeekFrom, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -184,7 +184,9 @@ fn canonical_dirmeta(meta: &DirMeta) -> DirMeta {
 #[derive(Debug)]
 pub(crate) enum TempKind {
     /// An `O_TMPFILE` anonymous inode, linked into place through
-    /// `/proc/self/fd`. The inode goes away when its last fd closes.
+    /// `/proc/self/fd`. The inode goes away when its last fd closes. Linux
+    /// alone has this kind.
+    #[cfg(target_os = "linux")]
     Anonymous,
     /// A named temp file, renamed into place. The guard removes the name when
     /// it drops.
@@ -264,9 +266,10 @@ impl Drop for NamedTemp {
 /// - The payload goes into a temp file in the staging directory. If the file
 ///   system supports `O_TMPFILE`, the temp file is an unnamed inode that
 ///   `linkat` gives a name. Where the file system gives `EOPNOTSUPP`,
-///   `EISDIR`, or `EINVAL` for `O_TMPFILE`, it is a named temp file
-///   `.ostrya-tmp-<pid>-XXXXXX`, where `XXXXXX` is six random characters.
-///   Each other error of the create fails the write.
+///   `EISDIR`, or `EINVAL` for `O_TMPFILE`, and on macOS, which has no
+///   `O_TMPFILE`, it is a named temp file `.ostrya-tmp-<pid>-XXXXXX`, where
+///   `XXXXXX` is six random characters. Each other error of the create fails
+///   the write.
 /// - In the bare modes, the temp file receives the raw payload.
 /// - In archive mode, the bytes go through a raw-DEFLATE encoder at the level
 ///   of `[archive] zlib-level`, clamped to the range 1-9. The stored `.filez`
@@ -934,7 +937,8 @@ thread_local! {
 /// Opens a temp file in the directory `dir`.
 ///
 /// The function uses `O_TMPFILE` if the file system supports it, and a named
-/// temp file otherwise. A [`NamedTemp`] guards the name of a named temp file
+/// temp file otherwise. On macOS, which has no `O_TMPFILE`, it always opens
+/// a named temp file. A [`NamedTemp`] guards the name of a named temp file
 /// from its creation. The checkout copy path uses this function to open its
 /// temp files in the destination directory.
 pub(crate) fn open_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
@@ -942,6 +946,15 @@ pub(crate) fn open_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
     if FORCE_NAMED_TEMP.get() {
         return open_named_temp(dir);
     }
+    open_new_temp(dir)
+}
+
+/// Opens a temp file in the directory `dir` for [`open_temp`].
+///
+/// On Linux the function tries `O_TMPFILE` first, and opens a named temp file
+/// after each failure of that open.
+#[cfg(target_os = "linux")]
+fn open_new_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
     match rustix::fs::openat(
         dir.as_fd(),
         ".",
@@ -953,6 +966,14 @@ pub(crate) fn open_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
         // real error, for example ENOSPC, comes back from that open.
         Err(_) => open_named_temp(dir),
     }
+}
+
+/// Opens a temp file in the directory `dir` for [`open_temp`].
+///
+/// On macOS the function opens a named temp file.
+#[cfg(target_os = "macos")]
+fn open_new_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
+    open_named_temp(dir)
 }
 
 /// Opens a named temp file in the directory `dir`, with an armed guard on its
@@ -1203,9 +1224,12 @@ pub(crate) fn stage_symlink_blocking(
         RepoMode::Bare => {
             let link = TempLink::create(ctx.staging, target)?;
             link.set_owner(header.uid, header.gid)?;
-            for (name, value) in header.xattrs.iter() {
-                link.set_xattr(&xattr_name(name)?, value)?;
-            }
+            link.set_xattrs(
+                header
+                    .xattrs
+                    .iter()
+                    .map(|(name, value)| Ok::<_, Error>((xattr_name(name)?, value))),
+            )?;
             link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
             target.len() as u64
         }
@@ -1856,25 +1880,115 @@ pub(crate) fn set_inode_xattr(fd: BorrowedFd<'_>, name: &[u8], value: &[u8]) -> 
     Ok(())
 }
 
-/// Sets one xattr on a symlink inode of a checkout, without the terminating
-/// NUL of the stored name.
+/// Sets the xattrs `xattrs` on a symlink inode of a checkout, in the order of
+/// the set, each without the terminating NUL of its stored name.
 ///
-/// A symlink cannot be opened for a descriptor. The function sets the
-/// attribute with no-follow, through the `/proc/self/fd` path of the
-/// directory. The checkout path uses this function to apply the link xattrs
-/// of a symlink object.
-pub(crate) fn set_link_xattr(
+/// The function sets the attributes of the entry `leaf` of `dir` itself, with
+/// no follow of a symlink. Before the first set, it reaches the entry with
+/// one [`LinkXattrs::open`], and each set uses it. An empty set makes no
+/// call. The error of an attribute is the result of `fail` for the stored
+/// name of the attribute and the error. The checkout path uses this function
+/// to apply the link xattrs of a symlink object.
+pub(crate) fn set_link_xattrs(
     dir: BorrowedFd<'_>,
-    staging_name: &str,
+    leaf: &str,
+    xattrs: &Xattrs,
+    fail: impl Fn(&[u8], Error) -> Error,
+) -> Result<()> {
+    let mut link = None;
+    for (name, value) in xattrs.iter() {
+        set_link_xattr(dir, leaf, &mut link, name, value).map_err(|err| fail(name, err))?;
+    }
+    Ok(())
+}
+
+/// Sets one xattr for [`set_link_xattrs`], without the terminating NUL of the
+/// stored name. `link` holds the entry from the first call that reaches it.
+fn set_link_xattr(
+    dir: BorrowedFd<'_>,
+    leaf: &str,
+    link: &mut Option<LinkXattrs>,
     name: &[u8],
     value: &[u8],
 ) -> Result<()> {
     let name = name.strip_suffix(&[0]).unwrap_or(name);
     let name = std::str::from_utf8(name)
         .map_err(|_| Error::InvalidFormat("xattr name is not valid UTF-8".into()))?;
-    let link = format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), staging_name);
-    rustix::fs::lsetxattr(link.as_str(), name, value, XattrFlags::empty())?;
-    Ok(())
+    let link = match link {
+        Some(link) => link,
+        None => link.insert(LinkXattrs::open(dir, leaf)?),
+    };
+    link.set(name, value)
+}
+
+/// An entry of a checkout for a set of its xattrs. A symlink is the symlink
+/// itself.
+///
+/// On Linux a symlink cannot be opened for a descriptor, so it is the
+/// `/proc/self/fd` path of the entry.
+#[cfg(target_os = "linux")]
+struct LinkXattrs(String);
+
+/// An entry of a checkout for a set of its xattrs. A symlink is the symlink
+/// itself.
+///
+/// On macOS it is a descriptor of the entry from an open with `O_SYMLINK`.
+#[cfg(target_os = "macos")]
+struct LinkXattrs(OwnedFd);
+
+impl LinkXattrs {
+    /// Returns the entry `leaf` of `dir`, with no follow of a symlink.
+    ///
+    /// On Linux the function makes no call, and an error of the path comes
+    /// from [`set`](LinkXattrs::set).
+    #[cfg(target_os = "linux")]
+    fn open(dir: BorrowedFd<'_>, leaf: &str) -> Result<LinkXattrs> {
+        use std::os::fd::AsRawFd;
+
+        Ok(LinkXattrs(format!(
+            "/proc/self/fd/{}/{}",
+            dir.as_raw_fd(),
+            leaf
+        )))
+    }
+
+    /// Returns the entry `leaf` of `dir`, with no follow of a symlink.
+    ///
+    /// On macOS the function opens the entry with
+    /// `O_SYMLINK|O_NOFOLLOW_ANY|O_NONBLOCK|O_NOCTTY` for read. `O_SYMLINK`
+    /// opens a symlink as the symlink itself, and `O_NOFOLLOW_ANY` refuses a
+    /// symlink at each other component. An open of a symlink with
+    /// `O_SYMLINK|O_NOFOLLOW` gives `ELOOP`, so the flags have no
+    /// `O_NOFOLLOW`.
+    #[cfg(target_os = "macos")]
+    fn open(dir: BorrowedFd<'_>, leaf: &str) -> Result<LinkXattrs> {
+        let flags = OFlags::RDONLY
+            | OFlags::SYMLINK
+            | OFlags::NOFOLLOW_ANY
+            | OFlags::NONBLOCK
+            | OFlags::NOCTTY
+            | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(dir, leaf, flags, rustix::fs::Mode::empty())?;
+        Ok(LinkXattrs(fd))
+    }
+
+    /// Sets the xattr `name` of the entry to `value`.
+    ///
+    /// On Linux it is one `lsetxattr` on the path.
+    #[cfg(target_os = "linux")]
+    fn set(&self, name: &str, value: &[u8]) -> Result<()> {
+        rustix::fs::lsetxattr(self.0.as_str(), name, value, XattrFlags::empty())?;
+        Ok(())
+    }
+
+    /// Sets the xattr `name` of the entry to `value`.
+    ///
+    /// On macOS it is one `fsetxattr` on the descriptor.
+    #[cfg(target_os = "macos")]
+    fn set(&self, name: &str, value: &[u8]) -> Result<()> {
+        rustix::fs::fsetxattr(&self.0, name, value, XattrFlags::empty())?;
+        Ok(())
+    }
 }
 
 /// Writes `content` into a new temp file of the staging directory `staging`
@@ -2208,6 +2322,7 @@ mod temp_tests {
 
     /// A drop of a named temp file removes its name from the directory.
     #[test]
+    #[cfg_attr(target_os = "macos", allow(irrefutable_let_patterns))]
     fn named_temp_removed_on_drop() {
         let dir = scratch("named-temp-drop");
         let (fd, kind) = open_named_temp(&open_dir(&dir)).unwrap();
@@ -2225,6 +2340,7 @@ mod temp_tests {
     /// A drop of a disarmed guard unlinks nothing. After the rename, the test
     /// puts a foreign file at the temp name, and the drop keeps it.
     #[test]
+    #[cfg_attr(target_os = "macos", allow(irrefutable_let_patterns))]
     fn named_temp_kept_after_rename_and_disarm() {
         let dir = scratch("named-temp-keep");
         let (fd, kind) = open_named_temp(&open_dir(&dir)).unwrap();

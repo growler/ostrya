@@ -838,6 +838,88 @@ fn checkout_applies_xattrs_to_read_only_entries() {
     });
 }
 
+/// On macOS a `user.*` xattr can be on a symlink. A `CheckoutMode::None`
+/// checkout with the ids of the user puts the xattr of a symlink object on
+/// the symlink itself, and not on its target.
+#[cfg(target_os = "macos")]
+#[test]
+fn checkout_applies_symlink_xattrs_to_the_symlink_itself() {
+    let tmp = TmpDir::new("co-link-xattr");
+    let base = tmp.path();
+    let repo_dir = base.join("repo");
+    let (uid, gid) = self_owner(base);
+
+    block_on(async {
+        let repo = Repo::create(&repo_dir, CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let commit = {
+            let txn = repo.transaction().await.unwrap();
+            let file_meta = FileMeta {
+                uid,
+                gid,
+                mode: S_IFREG | 0o644,
+                xattrs: Xattrs::empty(),
+            };
+            let file = txn
+                .write_regfile_inline(None, &file_meta, b"target\n")
+                .await
+                .unwrap();
+            let link_meta = FileMeta {
+                uid,
+                gid,
+                mode: 0o120777,
+                xattrs: Xattrs::new([(b"user.demo\0".to_vec(), b"value".to_vec())]).unwrap(),
+            };
+            let link = txn
+                .write_symlink("target.txt", &link_meta, None)
+                .await
+                .unwrap();
+            let dirmeta = DirMeta {
+                uid,
+                gid,
+                mode: S_IFDIR | 0o755,
+                xattrs: Xattrs::empty(),
+            };
+            let dm = txn
+                .write_metadata(ObjectType::DirMeta, None, &dirmeta.serialize().unwrap())
+                .await
+                .unwrap();
+            let mut mtree = MutableTree::new();
+            mtree.set_metadata_checksum(dm);
+            mtree.replace_file("target.txt", file).unwrap();
+            mtree.replace_file("link", link).unwrap();
+            let root = txn.write_mtree(&mut mtree).await.unwrap();
+            let commit = txn
+                .write_commit(CommitOptions::default(), &root)
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            commit
+        };
+
+        let mut opts = CheckoutOptions::new(CheckoutMode::None);
+        let base_fd = std::fs::File::open(base).unwrap();
+        repo.checkout_at(&mut opts, base_fd.as_fd(), Path::new("co"), &commit)
+            .await
+            .unwrap();
+
+        let dir = base.join("co");
+        let link = dir.join("link");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let mut buf = [0u8; 256];
+        let len = rustix::fs::lgetxattr(&link, "user.demo", &mut buf).unwrap();
+        assert_eq!(&buf[..len], b"value", "symlink xattr");
+        let target = rustix::fs::getxattr(dir.join("target.txt"), "user.demo", &mut buf);
+        assert_eq!(target, Err(rustix::io::Errno::NOATTR), "target xattr");
+    });
+}
+
 /// A faithful checkout that writes a regular file keeps the logical
 /// `security.capability` value of the file. The test covers two owners:
 ///

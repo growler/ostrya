@@ -1108,8 +1108,10 @@ fn snapshot_dir(dir: BorrowedFd<'_>, path: &Path) -> Result<Vec<RawEntry>> {
 /// Reads the extended attributes of the named entries in one blocking pass.
 ///
 /// The key of each result is the position of the entry in the listing. Each
-/// kind goes through the path-based no-follow reader. An entry that the
-/// comparison later opens for its payload is opened only once.
+/// kind goes through the path-based no-follow reader. On Linux the reader
+/// does not open the entry, so an entry that the comparison later opens for
+/// its payload is opened only once. On macOS the reader opens each entry, so
+/// such an entry is opened twice.
 fn read_xattrs(
     root: BorrowedFd<'_>,
     rel: &Path,

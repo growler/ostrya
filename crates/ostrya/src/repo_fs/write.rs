@@ -643,13 +643,23 @@ mod tests {
         assert_eq!((drawn.len(), opens), (1, 0), "{drawn:?}");
         assert!(temp_names(&dir).is_empty());
 
+        // macOS has no `O_TMPFILE`, so the open of an anonymous file fails,
+        // and the create draws a temp name.
+        let keep_existing = || {
+            let (drawn, opens) = take();
+            #[cfg(target_os = "linux")]
+            assert_eq!((drawn, opens), (Vec::new(), 1));
+            #[cfg(target_os = "macos")]
+            assert_eq!((drawn.len(), opens), (1, 1), "{drawn:?}");
+        };
+
         let result = refs.write_atomic("heads/other", b"b", Publish::KeepExisting, false);
         assert_eq!(result.unwrap(), Published::Created);
-        assert_eq!(take(), (Vec::new(), 1));
+        keep_existing();
 
         let result = repo.write_root_file(RootFile::Config, b"c", Publish::KeepExisting, false);
         assert_eq!(result.unwrap(), Published::Created);
-        assert_eq!(take(), (Vec::new(), 1));
+        keep_existing();
         assert!(temp_names(&dir).is_empty());
     }
 

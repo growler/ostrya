@@ -19,8 +19,12 @@
 //! before the open, so the refusal of the kernel is a second guard.
 
 use std::ffi::CStr;
+use std::marker::PhantomData;
 use std::ops::ControlFlow;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::Path;
 
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -68,6 +72,49 @@ const BENEATH: rustix::fs::ResolveFlags =
 #[cfg(target_os = "linux")]
 const LINK_OPEN: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
+/// The flags of the open of an anonymous temp file.
+#[cfg(target_os = "linux")]
+const TMPFILE_OPEN: OFlags = OFlags::RDWR.union(OFlags::TMPFILE).union(OFlags::CLOEXEC);
+
+/// The flags of the open of an entry for its extended attributes.
+/// `O_SYMLINK` opens a symlink at the leaf as the symlink itself, and each
+/// other entry as the entry. `O_NONBLOCK` keeps the open of a FIFO from
+/// waiting for a writer, and `O_NOCTTY` keeps a terminal from becoming the
+/// controlling terminal. An open of a symlink with `O_SYMLINK|O_NOFOLLOW`
+/// gives `ELOOP`, so the flags have no `O_NOFOLLOW`.
+#[cfg(target_os = "macos")]
+const LINK_XATTR_OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::SYMLINK)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+
+/// The message of an `ENOENT` from the set of an extended attribute of a temp
+/// symlink with [`LinkEntry::set`].
+#[cfg(target_os = "linux")]
+pub(super) const LINK_XATTR_ENOENT: &str = "an lsetxattr through /proc/self/fd gives ENOENT: the \
+     temp symlink or its directory is gone, or /proc/self/fd is not available";
+
+/// The message of an `ENOENT` from the set of an extended attribute of a temp
+/// symlink with [`link_entry`] and [`LinkEntry::set`].
+#[cfg(target_os = "macos")]
+pub(super) const LINK_XATTR_ENOENT: &str = "the open of the temp symlink for an fsetxattr gives \
+     ENOENT: the temp symlink or its directory is gone";
+
+/// The end of the message of an xattr read of an entry that gives `ENOENT`,
+/// while a stat of the entry finds it. The message starts with the path of
+/// the entry.
+#[cfg(target_os = "linux")]
+pub(super) const LINK_XATTR_HIDDEN: &str = "through /proc/self/fd gives ENOENT, but the entry \
+     exists: /proc is not mounted or is of another PID namespace";
+
+/// The end of the message of an xattr read of an entry that gives `ENOENT`,
+/// while a stat of the entry finds it. The message starts with the path of
+/// the entry.
+#[cfg(target_os = "macos")]
+pub(super) const LINK_XATTR_HIDDEN: &str = "gives ENOENT, but the entry exists: an entry was \
+     made at the name during the read";
+
 /// The `statx` fields that [`stat_fd`], [`stat_entry`], and [`stat_at`]
 /// read.
 #[cfg(target_os = "linux")]
@@ -111,7 +158,9 @@ pub(super) fn open_beneath<P: rustix::path::Arg>(
 /// path that leaves `dir`.
 ///
 /// On macOS the open is one `openat` with `flags`, with no `O_NOFOLLOW`, and
-/// with `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`.
+/// with `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`. With `O_SYMLINK` in `flags`, as
+/// [`link_entry`] gives, a symlink at the leaf opens as the symlink itself,
+/// and the open does not refuse it.
 #[cfg(target_os = "macos")]
 pub(super) fn open_beneath<P: rustix::path::Arg>(
     dir: BorrowedFd<'_>,
@@ -594,6 +643,198 @@ pub(super) fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Er
 pub(super) fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Errno> {
     let _ = (dst, src);
     Err(Errno::OPNOTSUPP)
+}
+
+/// Opens an anonymous temp file in the directory `dir`, for read and write,
+/// with the create mode `mode`. A file system with no anonymous temp files
+/// gives `EOPNOTSUPP`, `EISDIR`, or `EINVAL`.
+///
+/// On Linux it is one `openat` of `.` with `O_TMPFILE`.
+#[cfg(target_os = "linux")]
+pub(super) fn open_tmpfile(dir: BorrowedFd<'_>, mode: Mode) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat(dir, c".", TMPFILE_OPEN, mode)
+}
+
+/// Opens an anonymous temp file in the directory `dir`, for read and write,
+/// with the create mode `mode`. A file system with no anonymous temp files
+/// gives `EOPNOTSUPP`, `EISDIR`, or `EINVAL`.
+///
+/// macOS has no `O_TMPFILE`, so the function gives `EOPNOTSUPP` and makes no
+/// call.
+#[cfg(target_os = "macos")]
+pub(super) fn open_tmpfile(dir: BorrowedFd<'_>, mode: Mode) -> Result<OwnedFd, Errno> {
+    let _ = (dir, mode);
+    Err(Errno::OPNOTSUPP)
+}
+
+/// An entry for a read and a set of its extended attributes, from
+/// [`link_entry`]. A symlink at the leaf is the symlink itself.
+///
+/// On Linux it is the path `/proc/self/fd/<dir>/<name>`, and each method is
+/// one `l*xattr` call on the path. The path holds the descriptor number of
+/// `dir`, so the entry borrows `dir`.
+#[cfg(target_os = "linux")]
+pub(super) struct LinkEntry<'fd>(std::path::PathBuf, PhantomData<BorrowedFd<'fd>>);
+
+/// An entry for a read and a set of its extended attributes, from
+/// [`link_entry`]. A symlink at the leaf is the symlink itself.
+///
+/// On macOS it is a descriptor of the entry from an open with `O_SYMLINK`,
+/// and each method is one `f*xattr` call on the descriptor. The entry
+/// borrows `dir`, as on Linux.
+#[cfg(target_os = "macos")]
+pub(super) struct LinkEntry<'fd>(OwnedFd, PhantomData<BorrowedFd<'fd>>);
+
+/// Returns the entry `name` relative to `dir` for its extended attributes,
+/// with no follow of a symlink at the leaf.
+///
+/// With `beneath`, `name` is one component, and the caller checks it.
+/// Without `beneath`, `name` can have more than one component, and the
+/// kernel follows a symlink at a component before the leaf.
+///
+/// On Linux the function makes no call, and an error of the path comes from
+/// the methods of [`LinkEntry`]. `beneath` changes nothing. The calls do not
+/// check the mode of a symlink at the leaf.
+#[cfg(target_os = "linux")]
+pub(super) fn link_entry<'fd>(
+    dir: BorrowedFd<'fd>,
+    name: &Path,
+    beneath: bool,
+) -> Result<LinkEntry<'fd>, Errno> {
+    use std::fmt::Write;
+
+    const PREFIX: &str = "/proc/self/fd/";
+    let _ = beneath;
+    // Ten digits hold each descriptor number, and `/` comes before `name`, so
+    // the path needs one allocation.
+    let len = PREFIX.len() + 10 + 1 + name.as_os_str().len();
+    let mut path = std::ffi::OsString::with_capacity(len);
+    let _ = write!(path, "{PREFIX}{}", dir.as_raw_fd());
+    let mut path = std::path::PathBuf::from(path);
+    path.push(name);
+    Ok(LinkEntry(path, PhantomData))
+}
+
+/// Returns the entry `name` relative to `dir` for its extended attributes,
+/// with no follow of a symlink at the leaf.
+///
+/// With `beneath`, `name` is one component, and the caller checks it.
+/// Without `beneath`, `name` can have more than one component, and the
+/// kernel follows a symlink at a component before the leaf.
+///
+/// On macOS the function opens the entry with `O_SYMLINK`, `O_RDONLY`,
+/// `O_NONBLOCK`, and `O_NOCTTY`, and an error of the path comes from the
+/// open. With `beneath`, the open is that of [`open_beneath`], which adds
+/// `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`. Without `beneath`, it is one `openat`.
+/// The open has the limits of an open for read: a socket gives
+/// `EOPNOTSUPP`, an entry with no read permission gives `EACCES`, and the
+/// open of a device node opens its device driver. For a symlink at the leaf,
+/// the mode of the symlink itself counts, so a symlink with no read
+/// permission for the process gives `EACCES`. Linux does not check the mode
+/// of a symlink.
+#[cfg(target_os = "macos")]
+pub(super) fn link_entry<'fd>(
+    dir: BorrowedFd<'fd>,
+    name: &Path,
+    beneath: bool,
+) -> Result<LinkEntry<'fd>, Errno> {
+    let fd = if beneath {
+        open_beneath(dir, name, LINK_XATTR_OPEN, Mode::empty())?
+    } else {
+        rustix::fs::openat(dir, name, LINK_XATTR_OPEN, Mode::empty())?
+    };
+    Ok(LinkEntry(fd, PhantomData))
+}
+
+impl LinkEntry<'_> {
+    /// Reads the list of the attribute names into `buf`, and gives the
+    /// length of the list. A `buf` that is too small gives `ERANGE`.
+    ///
+    /// On Linux it is one `llistxattr`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn list(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+        rustix::fs::llistxattr(self.0.as_path(), buf)
+    }
+
+    /// Reads the list of the attribute names into `buf`, and gives the
+    /// length of the list. A `buf` that is too small gives `ERANGE`.
+    ///
+    /// On macOS it is one `flistxattr`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn list(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+        rustix::fs::flistxattr(&self.0, buf)
+    }
+
+    /// Returns the length of the list of the attribute names.
+    ///
+    /// On Linux it is one `llistxattr` with no buffer.
+    #[cfg(target_os = "linux")]
+    pub(super) fn list_query(&self) -> Result<usize, Errno> {
+        rustix::fs::llistxattr_query(self.0.as_path())
+    }
+
+    /// Returns the length of the list of the attribute names.
+    ///
+    /// On macOS it is one `flistxattr` with no buffer.
+    #[cfg(target_os = "macos")]
+    pub(super) fn list_query(&self) -> Result<usize, Errno> {
+        rustix::fs::flistxattr_query(&self.0)
+    }
+
+    /// Reads the value of the attribute `name` into `buf`, and gives the
+    /// length of the value. A `buf` that is too small gives `ERANGE`.
+    ///
+    /// On Linux it is one `lgetxattr`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn get(&self, name: &CStr, buf: &mut [u8]) -> Result<usize, Errno> {
+        rustix::fs::lgetxattr(self.0.as_path(), name, buf)
+    }
+
+    /// Reads the value of the attribute `name` into `buf`, and gives the
+    /// length of the value. A `buf` that is too small gives `ERANGE`.
+    ///
+    /// On macOS it is one `fgetxattr`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn get(&self, name: &CStr, buf: &mut [u8]) -> Result<usize, Errno> {
+        rustix::fs::fgetxattr(&self.0, name, buf)
+    }
+
+    /// Returns the length of the value of the attribute `name`.
+    ///
+    /// On Linux it is one `lgetxattr` with no buffer.
+    #[cfg(target_os = "linux")]
+    pub(super) fn get_query(&self, name: &CStr) -> Result<usize, Errno> {
+        rustix::fs::lgetxattr_query(self.0.as_path(), name)
+    }
+
+    /// Returns the length of the value of the attribute `name`.
+    ///
+    /// On macOS it is one `fgetxattr` with no buffer.
+    #[cfg(target_os = "macos")]
+    pub(super) fn get_query(&self, name: &CStr) -> Result<usize, Errno> {
+        rustix::fs::fgetxattr_query(&self.0, name)
+    }
+
+    /// Sets the attribute `name` to `value`.
+    ///
+    /// On Linux it is one `lsetxattr`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn set(&self, name: &CStr, value: &[u8]) -> Result<(), Errno> {
+        rustix::fs::lsetxattr(
+            self.0.as_path(),
+            name,
+            value,
+            rustix::fs::XattrFlags::empty(),
+        )
+    }
+
+    /// Sets the attribute `name` to `value`.
+    ///
+    /// On macOS it is one `fsetxattr`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn set(&self, name: &CStr, value: &[u8]) -> Result<(), Errno> {
+        rustix::fs::fsetxattr(&self.0, name, value, rustix::fs::XattrFlags::empty())
+    }
 }
 
 /// Returns the `AT_*` flags of a stat: no flag with `follow`, and

@@ -1324,6 +1324,75 @@ fn ingest_reads_symlink_xattrs_no_follow() {
     });
 }
 
+/// On macOS a `user.*` xattr can be on a symlink. A commit of a tree with
+/// such a symlink into a `bare-user` repository records the xattr in the
+/// symlink object, and `fsck` of the repository passes.
+#[cfg(target_os = "macos")]
+#[test]
+fn ingest_records_the_xattr_of_a_symlink_itself() {
+    let tmp = TmpDir::new("ingest-symlink-xattr");
+    let base = tmp.path();
+    let src = base.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("target.txt"), b"payload\n").unwrap();
+    set_mode(&src.join("target.txt"), 0o644);
+    std::os::unix::fs::symlink("target.txt", src.join("link")).unwrap();
+    rustix::fs::lsetxattr(
+        src.join("link"),
+        "user.demo",
+        b"value",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    set_mode(&src, 0o755);
+    let root = base.join("repo");
+
+    block_on(async {
+        let repo = Repo::create(&root, CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let dfd = std::fs::File::open(base).unwrap();
+        let mut mtree = MutableTree::new();
+        txn.write_dfd_to_mtree(dfd.as_fd(), Path::new("src"), &mut mtree, None)
+            .await
+            .unwrap();
+        let rt = txn.write_mtree(&mut mtree).await.unwrap();
+        let root_dirtree = *rt.dirtree_checksum();
+        txn.write_commit(ostrya::CommitOptions::default(), &rt)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let repo = Repo::open(&root).await.unwrap();
+        let report = repo.fsck(&ostrya::FsckOptions::default()).await.unwrap();
+        assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+
+        let tree = repo.load_dirtree(&root_dirtree).await.unwrap();
+        let has_demo = |xattrs: &Xattrs| {
+            xattrs
+                .iter()
+                .any(|(n, v)| n == b"user.demo\0" && v == b"value")
+        };
+        let link = tree.files.iter().find(|(n, _)| n == "link").unwrap().1;
+        let link_file = repo.load_file(&link).await.unwrap();
+        let FileKind::Symlink { target } = link_file.kind else {
+            panic!("expected a symlink");
+        };
+        assert_eq!(target, "target.txt");
+        assert!(has_demo(&link_file.xattrs), "{:?}", link_file.xattrs);
+
+        let target = tree
+            .files
+            .iter()
+            .find(|(n, _)| n == "target.txt")
+            .unwrap()
+            .1;
+        let target_file = repo.load_file(&target).await.unwrap();
+        assert!(!has_demo(&target_file.xattrs), "{:?}", target_file.xattrs);
+    });
+}
+
 #[test]
 fn label_callback_sets_selinux_in_the_object_id() {
     // A label callback gives an SELinux label. The label goes into the xattr

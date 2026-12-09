@@ -8,8 +8,9 @@
 //! primitives, with two exceptions. The open of a keyring file by
 //! [`open_root_file`](RepoDir::open_root_file) is a plain `openat` that
 //! follows a symlink. [`link_xattrs`](RepoDir::link_xattrs) opens the parent
-//! directory with `openat2`, and then reaches the leaf through
-//! `/proc/self/fd`. The path rules of the directory primitives apply.
+//! directory below the handle, and then reaches the leaf with
+//! [`os::link_entry`]: through `/proc/self/fd` on Linux, and with an open with
+//! `O_SYMLINK` on macOS. The path rules of the directory primitives apply.
 //! [`link_xattrs_at`] reads an entry of a tree outside the repository below a
 //! plain descriptor, with no path rule. A regular file opens with
 //! `O_NONBLOCK`, so the open of a FIFO does not wait for a writer. One `statx`
@@ -25,8 +26,8 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::Path;
 
 use ostrya_core::Xattrs;
 use rustix::fs::{FileType, Mode, OFlags};
@@ -315,18 +316,27 @@ impl RepoDir {
     /// handle. A symlink at the leaf gives the attributes of the symlink
     /// itself.
     ///
-    /// One `openat2` opens the parent directory of the leaf, with the path
-    /// rules and the errors of [`open_dir`](RepoDir::open_dir). The leaf is
-    /// read through `/proc/self/fd` with `llistxattr` and `lgetxattr`, which
-    /// do not follow a symlink. An `ENOENT` from them also comes when `/proc`
-    /// is not mounted or is of another PID namespace, so one `statx` of the
-    /// leaf with `AT_SYMLINK_NOFOLLOW` then makes sure that the leaf is
-    /// absent. An absent leaf gives [`FsError::Absent`]. A leaf that the
-    /// `statx` finds gives [`FsError::Io`] with a message that names
-    /// `/proc/self/fd`. A
-    /// file system with no xattr support gives an empty set. An attribute
-    /// that is removed between the list and the read of its value is left
-    /// out. Each other error gives [`FsError::Io`]. The rules of
+    /// One open below the handle opens the parent directory of the leaf, with
+    /// the path rules and the errors of [`open_dir`](RepoDir::open_dir). The
+    /// leaf is read with [`os::link_entry`], which does not follow a symlink:
+    ///
+    /// - On Linux the reads are `llistxattr` and `lgetxattr` through
+    ///   `/proc/self/fd`. An `ENOENT` from them also comes when `/proc` is not
+    ///   mounted or is of another PID namespace.
+    /// - On macOS one open of the leaf with `O_SYMLINK`, below the parent with
+    ///   `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`, gives a descriptor, and the reads
+    ///   are `flistxattr` and `fgetxattr`. The open has the limits that
+    ///   [`os::link_entry`] states. The mode of a symlink at the leaf counts,
+    ///   so a symlink with no read permission for the process gives `EACCES`.
+    ///   Linux does not check the mode of a symlink.
+    ///
+    /// After an `ENOENT`, one stat of the leaf with `AT_SYMLINK_NOFOLLOW`
+    /// makes sure that the leaf is absent. An absent leaf gives
+    /// [`FsError::Absent`]. A leaf that the stat finds gives [`FsError::Io`]
+    /// with a message that states the cause: on Linux it names
+    /// `/proc/self/fd`. A file system with no xattr support gives an empty
+    /// set. An attribute that is removed between the list and the read of its
+    /// value is left out. Each other error gives [`FsError::Io`]. The rules of
     /// [`xattrs`] for the size and the names apply.
     pub(crate) fn link_xattrs(&self, path: &str) -> Result<Xattrs, FsError> {
         self.check_path(path)?;
@@ -339,19 +349,20 @@ impl RepoDir {
             None => (None, path),
         };
         let dir = parent.as_ref().map_or(self.as_fd(), AsFd::as_fd);
-        let link = format!("/proc/self/fd/{}/{leaf}", dir.as_raw_fd());
-        proc_xattrs(Path::new(&link), |e| self.link_error(e, dir, leaf, path))
+        let map = |e| self.link_error(e, dir, leaf, path);
+        let entry = os::link_entry(dir, Path::new(leaf), true).map_err(map)?;
+        link_entry_xattrs(&entry, map)
     }
 
-    /// Returns the error of `errno` from an xattr call on the leaf `leaf` of
-    /// the directory open at `dir`, through `/proc/self/fd`. `path` is the
+    /// Returns the error of `errno` from [`os::link_entry`] or from an xattr
+    /// call on the leaf `leaf` of the directory open at `dir`. `path` is the
     /// path of the leaf below this handle.
     ///
-    /// For `ENOENT`, one `statx` of the leaf with `AT_SYMLINK_NOFOLLOW` makes
+    /// For `ENOENT`, one stat of the leaf with `AT_SYMLINK_NOFOLLOW` makes
     /// sure that the leaf is absent, and then gives [`FsError::Absent`]. A
-    /// leaf that the `statx` finds gives [`FsError::Io`] with a message that
-    /// names `/proc/self/fd`. An error of the `statx` and each other errno
-    /// give [`FsError::Io`].
+    /// leaf that the stat finds gives [`FsError::Io`] with the message of
+    /// [`hidden_entry`]. An error of the stat and each other errno give
+    /// [`FsError::Io`].
     fn link_error(&self, errno: Errno, dir: BorrowedFd<'_>, leaf: &str, path: &str) -> FsError {
         if errno != Errno::NOENT {
             return io_error(errno);
@@ -361,7 +372,7 @@ impl RepoDir {
                 path: self.err_path(path),
             },
             Err(e) => io_error(e),
-            Ok(_) => proc_hidden(self.err_path(path)),
+            Ok(_) => hidden_entry(self.err_path(path)),
         }
     }
 
@@ -553,62 +564,60 @@ pub(crate) fn xattr(fd: BorrowedFd<'_>, name: &str) -> Result<Option<Vec<u8>>, F
 /// tree of a commit. A symlink at the leaf gives the attributes of the
 /// symlink itself.
 ///
-/// The reads are those of [`link_xattrs`](RepoDir::link_xattrs), through
-/// `/proc/self/fd/<dir>/<name>`, with no path rule. `name` can have more than
-/// one component, and the kernel follows a symlink at a component before the
-/// leaf. For an `ENOENT` of the reads, one `statx` of the leaf with
-/// `AT_SYMLINK_NOFOLLOW` checks the leaf. A leaf that exists gives
-/// [`FsError::Io`] with a message that names `/proc/self/fd`. Each other
-/// error, also an absent leaf, gives [`FsError::Io`] with the errno of the
-/// xattr call. The rules of [`xattrs`] for the size and the names apply.
+/// The reads are those of [`link_xattrs`](RepoDir::link_xattrs) with
+/// [`os::link_entry`], with no path rule: through
+/// `/proc/self/fd/<dir>/<name>` on Linux, and through a descriptor from one
+/// `openat` of `name` with `O_SYMLINK` on macOS. `name` can have more than one
+/// component, and the kernel follows a symlink at a component before the
+/// leaf. For an `ENOENT`, one stat of the leaf with `AT_SYMLINK_NOFOLLOW`
+/// checks the leaf. A leaf that exists gives [`FsError::Io`] with the message
+/// of [`hidden_entry`]. Each other error, also an absent leaf, gives
+/// [`FsError::Io`] with the errno of the call. The rules of [`xattrs`] for the
+/// size and the names apply.
+///
+/// On macOS the open of the entry has the limits of an open for read: a
+/// socket gives `EOPNOTSUPP`, an entry with no read permission for the
+/// process gives `EACCES`, and the open of a device node opens its device
+/// driver, with `O_NONBLOCK` and `O_NOCTTY`. The mode of a symlink at the
+/// leaf counts, so a symlink with no read permission for the process gives
+/// `EACCES`. Linux does not check the mode of a symlink.
 pub(crate) fn link_xattrs_at(dir: BorrowedFd<'_>, name: &Path) -> Result<Xattrs, FsError> {
-    let mut link = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
-    link.push(name);
     let found = || os::file_type_at(dir, name, false);
-    proc_xattrs(&link, |e| match e {
-        Errno::NOENT if found().is_ok() => proc_hidden(name.display()),
+    let map = |e| match e {
+        Errno::NOENT if found().is_ok() => hidden_entry(name.display()),
         e => io_error(e),
-    })
+    };
+    let entry = os::link_entry(dir, name, false).map_err(map)?;
+    link_entry_xattrs(&entry, map)
 }
 
-/// Returns the extended attributes of the entry at `link`, a path through
-/// `/proc/self/fd`, with `llistxattr` and `lgetxattr`. A file system with no
-/// xattr support gives an empty set. `map` gives the error of each other
-/// errno of the two calls.
-fn proc_xattrs(link: &Path, map: impl Fn(Errno) -> FsError) -> Result<Xattrs, FsError> {
+/// Returns the extended attributes of `entry` with the list and the get of
+/// [`os::LinkEntry`]. A file system with no xattr support gives an empty
+/// set. `map` gives the error of each other errno of the calls.
+fn link_entry_xattrs(
+    entry: &os::LinkEntry<'_>,
+    map: impl Fn(Errno) -> FsError,
+) -> Result<Xattrs, FsError> {
     let mut list = Vec::new();
-    let len = match read_grown(
-        &mut list,
-        |buf| rustix::fs::llistxattr(link, buf),
-        || rustix::fs::llistxattr_query(link),
-    ) {
+    let len = match read_grown(&mut list, |buf| entry.list(buf), || entry.list_query()) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(Xattrs::empty()),
         Err(e) => return Err(map(e)),
     };
     collect_xattrs(
         &list[..len],
-        |name, buf| {
-            read_grown(
-                buf,
-                |b| rustix::fs::lgetxattr(link, name, b),
-                || rustix::fs::lgetxattr_query(link, name),
-            )
-        },
+        |name, buf| read_grown(buf, |b| entry.get(name, b), || entry.get_query(name)),
         map,
     )
 }
 
-/// Returns the error of an xattr read of `path` through `/proc/self/fd` that
-/// gives `ENOENT` for an entry that exists.
-fn proc_hidden(path: impl std::fmt::Display) -> FsError {
+/// Returns the error of an xattr read of `path` with [`os::link_entry`] that
+/// gives `ENOENT` for an entry that exists. The message ends with
+/// [`os::LINK_XATTR_HIDDEN`].
+fn hidden_entry(path: impl std::fmt::Display) -> FsError {
     FsError::Io(io::Error::new(
         io::ErrorKind::NotFound,
-        format!(
-            "the xattr read of {path} through /proc/self/fd gives ENOENT, but \
-             the entry exists: /proc is not mounted or is of another PID \
-             namespace"
-        ),
+        format!("the xattr read of {path} {}", os::LINK_XATTR_HIDDEN),
     ))
 }
 
@@ -1341,6 +1350,7 @@ mod tests {
             let err = io_err::<()>(Err(error(leaf)));
             assert_eq!(err.kind(), io::ErrorKind::NotFound, "{leaf}");
             let message = err.to_string();
+            #[cfg(target_os = "linux")]
             assert!(message.contains("/proc/self/fd"), "{message}");
             assert!(message.contains(&format!("objects/ab/{leaf}")), "{message}");
         }
@@ -1426,6 +1436,43 @@ mod tests {
         assert!(has_demo(&at("cd/file").unwrap()));
         let err = io_err(at("ab/none"));
         assert_eq!(err.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn link_xattrs_reads_the_xattrs_of_the_symlink_itself() {
+        let dir = TestDir::new("read-link-own-xattrs");
+        let objects = objects(&dir);
+        let ab = dir.path().join("objects/ab");
+        std::fs::write(ab.join("file"), b"x").unwrap();
+        for (leaf, target) in [("link", "file"), ("dangling", "nowhere")] {
+            symlink(target, ab.join(leaf)).unwrap();
+            rustix::fs::lsetxattr(
+                ab.join(leaf).as_path(),
+                "user.demo",
+                b"value",
+                XattrFlags::empty(),
+            )
+            .unwrap();
+        }
+        symlink("ab", dir.path().join("objects/cd")).unwrap();
+        let has_demo = |set: Xattrs| {
+            set.iter()
+                .any(|(name, value)| name == b"user.demo\0" && value == b"value")
+        };
+
+        assert!(has_demo(objects.link_xattrs("ab/link").unwrap()));
+        assert!(has_demo(objects.link_xattrs("ab/dangling").unwrap()));
+        assert!(!has_demo(objects.link_xattrs("ab/file").unwrap()));
+        let ab_dir = objects.open_dir("ab").unwrap();
+        assert!(has_demo(ab_dir.link_xattrs("link").unwrap()));
+        assert!(!has_demo(ab_dir.link_xattrs("file").unwrap()));
+
+        let at = |name: &str| link_xattrs_at(objects.as_fd(), Path::new(name));
+        assert!(has_demo(at("ab/link").unwrap()));
+        assert!(has_demo(at("ab/dangling").unwrap()));
+        assert!(has_demo(at("cd/link").unwrap()));
+        assert!(!has_demo(at("ab/file").unwrap()));
     }
 
     #[test]

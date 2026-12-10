@@ -2479,9 +2479,10 @@ mod tests {
 
     /// A failed metadata apply removes the named temp file. The plan keeps the
     /// owner of the temp file, so the chown succeeds for each user. The xattr
-    /// name is longer than the 255-byte name limit of the kernel. The kernel
-    /// refuses it before it calls the file system, so the refusal is the same
-    /// on each file system and for each user.
+    /// name is longer than the name limit of the kernel: 255 bytes on Linux,
+    /// which gives `ERANGE`, and 127 bytes on macOS, which gives
+    /// `ENAMETOOLONG`. The kernel refuses it before it calls the file system,
+    /// so the refusal is the same on each file system and for each user.
     #[test]
     fn named_temp_removed_when_metadata_apply_fails() {
         use std::os::unix::fs::MetadataExt as _;
@@ -2497,9 +2498,15 @@ mod tests {
         plan.xattrs = Xattrs::new([(name, b"v".to_vec())]).unwrap();
 
         let err = finish_copy_blocking(plan);
+        #[cfg(target_os = "linux")]
         assert!(
             matches!(&err, Err(Error::Io(e)) if e.raw_os_error() == Some(Errno::RANGE.raw_os_error())),
             "the xattr apply fails with ERANGE, got {err:?}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            matches!(&err, Err(Error::Io(e)) if e.raw_os_error() == Some(Errno::NAMETOOLONG.raw_os_error())),
+            "the xattr apply fails with ENAMETOOLONG, got {err:?}"
         );
         assert!(
             !scratch.path().join(".ostrya-test-tmp").exists(),

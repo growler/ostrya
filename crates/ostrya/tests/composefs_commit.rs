@@ -1089,6 +1089,7 @@ fn a_commit_with_no_key_gives_the_image_with_no_check() {
 /// In a `bare-user` repository with `[ex-integrity] fsverity=yes`, the image
 /// file is sealed, and the lookup returns the sealed descriptor whose kernel
 /// digest is the key.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_lookup_returns_the_sealed_image() {
     let scratch = TmpDir::new("cfs-commit-sealed");

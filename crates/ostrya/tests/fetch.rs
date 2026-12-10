@@ -5283,6 +5283,7 @@ struct ReservedPort {
 }
 
 fn reserved_port() -> ReservedPort {
+    #[cfg(target_os = "linux")]
     let socket = net::socket_with(
         net::AddressFamily::INET,
         net::SocketType::STREAM,
@@ -5290,6 +5291,18 @@ fn reserved_port() -> ReservedPort {
         None,
     )
     .unwrap();
+    #[cfg(target_os = "macos")]
+    let socket = {
+        let socket = net::socket_with(
+            net::AddressFamily::INET,
+            net::SocketType::STREAM,
+            net::SocketFlags::empty(),
+            None,
+        )
+        .unwrap();
+        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC).unwrap();
+        socket
+    };
     net::sockopt::set_socket_reuseaddr(&socket, true).unwrap();
     net::bind(&socket, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     let bound = SocketAddrV4::try_from(net::getsockname(&socket).unwrap()).unwrap();

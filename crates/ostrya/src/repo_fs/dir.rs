@@ -704,7 +704,41 @@ pub(crate) fn for_each_entry_fd(
 /// support the full fsync gets a plain `fsync` of `fd`. On Linux the call
 /// makes no syscall.
 pub(crate) fn flush_drive(fd: BorrowedFd<'_>) -> Result<(), FsError> {
+    #[cfg(test)]
+    test_flushes::record(fd);
     os::flush_drive(fd).map_err(io_error)
+}
+
+/// The calls of [`flush_drive`], for the unit tests. Each call has one
+/// entry, a failed call too. The entry holds the `(device, inode)` of the
+/// file or the directory that the call flushed.
+#[cfg(test)]
+pub(crate) mod test_flushes {
+    use std::os::fd::BorrowedFd;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    static FLUSHES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+    /// Records one call on `fd`. If the stat of `fd` fails, the call records
+    /// nothing.
+    pub(crate) fn record(fd: BorrowedFd<'_>) {
+        if let Ok(key) = super::identity(fd) {
+            FLUSHES.lock().unwrap().push(key);
+        }
+    }
+
+    /// Returns the number of calls on the directory at `root`.
+    pub(crate) fn count(root: &Path) -> usize {
+        let stat = rustix::fs::stat(root).unwrap();
+        let key = (crate::raw_stat::dev_u64(stat.st_dev), stat.st_ino);
+        FLUSHES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == key)
+            .count()
+    }
 }
 
 /// Returns the entries of the directory open at `dir`, with no `.` and no

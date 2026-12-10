@@ -53,6 +53,8 @@ mod read;
 mod temp;
 mod write;
 
+#[cfg(test)]
+pub(crate) use dir::test_flushes;
 pub(crate) use dir::{flush_drive, list_fd};
 pub(crate) use lock::{try_lock, unlock};
 pub(crate) use named::{Named, ensure_named_dir, open_named, put_named, remove_named};

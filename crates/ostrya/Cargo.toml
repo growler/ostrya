@@ -96,6 +96,11 @@ futures-io = "0.3"
 futures-lite = "2"
 smol-tar = { version = "0.2.0", default-features = false, features = ["smol"] }
 
+# The writer lock of a bucket repository reads the host name with `uname` on
+# macOS. The `system` feature gives `uname`.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["system"] }
+
 [dev-dependencies]
 ostrya-rt = { workspace = true }
 futures-lite = "2"

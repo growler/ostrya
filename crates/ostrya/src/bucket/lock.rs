@@ -1,5 +1,6 @@
 //! The writer lock of a bucket repository.
 
+#[cfg(target_os = "linux")]
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +33,7 @@ const MAX_LOCK: u64 = 64 * 1024;
 const MAX_HOST: u64 = 256;
 
 /// The file that gives the host name.
+#[cfg(target_os = "linux")]
 const HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
 
 /// The operation of a writer, the key `operation` of the lock body.
@@ -445,6 +447,7 @@ fn new_id(host: &str) -> String {
 ///
 /// The name is the first line of `/proc/sys/kernel/hostname`, at most 256
 /// bytes. A name that is not UTF-8 gives an empty name.
+#[cfg(target_os = "linux")]
 fn host_name() -> String {
     let mut bytes = Vec::new();
     let read = std::fs::File::open(HOSTNAME_FILE)
@@ -453,6 +456,21 @@ fn host_name() -> String {
         return String::new();
     }
     String::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Returns the host name.
+///
+/// The name is the first line of the node name that `uname` gives, at most
+/// 256 bytes. A name that is not UTF-8 gives an empty name.
+#[cfg(target_os = "macos")]
+fn host_name() -> String {
+    let uname = rustix::system::uname();
+    let bytes = uname.nodename().to_bytes();
+    let bytes = &bytes[..bytes.len().min(MAX_HOST as usize)];
+    std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.lines().next().map(str::to_owned))
         .unwrap_or_default()
@@ -642,6 +660,21 @@ mod tests {
     #[test]
     fn the_host_name_is_one_line() {
         let host = host_name();
+        assert!(!host.contains('\n'), "{host:?}");
+        assert!(host.len() <= MAX_HOST as usize);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_host_name_comes_from_uname() {
+        let output = std::process::Command::new("/usr/bin/uname")
+            .arg("-n")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let node = String::from_utf8(output.stdout).unwrap();
+        let host = host_name();
+        assert_eq!(host, node.lines().next().unwrap_or_default());
         assert!(!host.contains('\n'), "{host:?}");
         assert!(host.len() <= MAX_HOST as usize);
     }

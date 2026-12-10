@@ -3737,10 +3737,12 @@ of the lock removes it.
 
 The `id` of a run is the SHA-256 of the host name, the process id, the time in
 nanoseconds, and a counter of the process, in lowercase hex. The id needs no
-random source: `getrandom` is authorized for `ostrya-server` alone. The host
-name comes from `/proc/sys/kernel/hostname`, because `ostrya` builds on Linux
-alone. The feature `system` of `rustix`, for `uname`, was rejected: it changes a
-feature of a dependency and gives the same value on Linux.
+random source: `getrandom` is authorized for `ostrya-server` alone. On Linux,
+the host name comes from `/proc/sys/kernel/hostname`. On macOS, it comes from
+the node name that `uname` gives, through the feature `system` of `rustix`.
+Only a macOS build turns on this feature. A Linux build does not turn it on:
+on Linux, the file gives the same value as `uname`, with no change to a
+feature of a dependency.
 
 Before a request to the lock key, the writer probes that the server honors
 `If-None-Match`, on the key `extensions/ostrya/lock-probe`. It sends the fixed

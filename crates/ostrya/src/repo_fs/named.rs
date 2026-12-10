@@ -27,7 +27,7 @@ use rustix::io::Errno;
 use super::dir::{
     DIR_OPEN, force_new_dir_mode, fsync_dir, io_error, is_component, require, root_error,
 };
-use super::os::WALK_OPEN;
+use super::os::{LeafName, WALK_OPEN};
 use super::read::{KEYRING_OPEN, followed_type_error};
 use super::temp::{NAMED_OPEN, created, make_temp_name, place_named};
 use super::{FsError, Publish, Published, Reason, os, stat_fd};
@@ -127,6 +127,22 @@ pub(crate) fn open_named(
 /// also replaces a FIFO and a socket. With [`Publish::Replace`], a directory
 /// at `name` gives [`FsError::Io`].
 ///
+/// An entry that the first stat of `name` finds, and whose stored name is
+/// not `name` byte for byte, gives [`FsError::Collision`], before
+/// [`Published::Existed`] and before the temp file. Such an entry is found
+/// on a file system that does not tell apart names that differ only in
+/// letter case or in Unicode normalization, as on macOS. If the first stat
+/// finds no entry, the function checks the stored name of the new file
+/// after the move. A file system such as HFS+ stores a name in another
+/// Unicode normalization. A stored name that is not `name` makes the
+/// function unlink the new file and give [`FsError::OtherForm`]. On Linux
+/// the checks make no call. On macOS the check of an existing entry costs
+/// one open, one `F_GETPATH`, and one close of the entry, and a read of
+/// `dir` only if the names differ or the entry does not open, as
+/// [`os::other_name`] states. The check of a new file adds one `fstatat`,
+/// as [`os::leaf_name`] states. A writer that makes such an entry after the
+/// check is not detected.
+///
 /// The caller holds all of `bytes` in memory, so the function is for a file
 /// whose size the caller caps.
 ///
@@ -148,10 +164,26 @@ pub(crate) fn put_named(
         is_component(name.as_bytes()).then_some(()),
         "put_named needs a name of one path component",
     )?;
-    let kept = match os::type_mode_at(dir, name) {
-        Ok(_) if how == Publish::KeepExisting => return Ok(Published::Existed),
-        Ok((file_type, mode)) => (file_type == FileType::RegularFile).then_some(mode & 0o7777),
-        Err(Errno::NOENT) => None,
+    let mut new = false;
+    let kept = match os::stat_at(dir, name, false) {
+        Ok(stat) => {
+            if let Some(existing) =
+                os::other_name(dir, name, stat.file_type, stat.ino).map_err(io_error)?
+            {
+                return Err(FsError::Collision {
+                    path: name.to_owned(),
+                    existing,
+                });
+            }
+            if how == Publish::KeepExisting {
+                return Ok(Published::Existed);
+            }
+            (stat.file_type == FileType::RegularFile).then_some(stat.mode & 0o7777)
+        }
+        Err(Errno::NOENT) => {
+            new = true;
+            None
+        }
         Err(e) => return Err(io_error(e)),
     };
     // The create request has no permission bit beyond the final mode, and
@@ -172,7 +204,19 @@ pub(crate) fn put_named(
         let _ = rustix::fs::unlinkat(dir, temp, AtFlags::empty());
     }
     match placed? {
-        Published::Created => created(dir, fsync),
+        Published::Created => {
+            if new && let LeafName::Other(stored) = os::leaf_name(dir, name).map_err(io_error)? {
+                let _ = rustix::fs::unlinkat(dir, name, AtFlags::empty());
+                if fsync {
+                    fsync_dir(dir).map_err(io_error)?;
+                }
+                return Err(FsError::OtherForm {
+                    path: name.to_owned(),
+                    stored,
+                });
+            }
+            created(dir, fsync)
+        }
         Published::Existed => Ok(Published::Existed),
     }
 }
@@ -846,6 +890,72 @@ mod tests {
         assert!(take_synced().is_empty());
         assert_eq!(names_with(dir.path(), ""), ["a"]);
         assert!(names_with(&dir.path().join("a"), "").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn put_named_refuses_a_name_that_differs_from_an_entry_in_letter_case_alone() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("named-put-case");
+        assert_case_insensitive(&dir);
+        std::fs::write(dir.path().join("x.conf"), b"old").unwrap();
+        let _record = record_syncs();
+        let calls = Rc::new(Cell::new(0));
+        let hook_calls = Rc::clone(&calls);
+        let _hook = set_hook(HookPoint::TempName, move |_| {
+            hook_calls.set(hook_calls.get() + 1);
+        });
+        for how in [Publish::Replace, Publish::KeepExisting] {
+            match put_named(dir.fd(), "X.conf", b"new", how, true) {
+                Err(FsError::Collision { path, existing }) => {
+                    assert_eq!((path.as_str(), existing.as_str()), ("X.conf", "x.conf"));
+                }
+                other => panic!("{how:?}: {other:?}"),
+            }
+        }
+        assert_eq!(calls.get(), 0, "the refusal comes before the temp file");
+        assert!(take_synced().is_empty());
+        assert_eq!(names_with(dir.path(), ""), ["x.conf"]);
+        assert_eq!(std::fs::read(dir.path().join("x.conf")).unwrap(), b"old");
+
+        let result = put_named(dir.fd(), "x.conf", b"new", Publish::Replace, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        assert_eq!(std::fs::read(dir.path().join("x.conf")).unwrap(), b"new");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn put_named_removes_a_new_file_stored_in_another_form() {
+        use super::super::keeps_composed_names;
+
+        let dir = TestDir::new("named-put-form");
+        let composed = "\u{AC00}.conf";
+        let decomposed = "\u{1100}\u{1161}.conf";
+        let keeps = keeps_composed_names(&dir);
+        for how in [Publish::Replace, Publish::KeepExisting] {
+            let result = put_named(dir.fd(), composed, b"new", how, true);
+            if keeps {
+                assert_eq!(result.unwrap(), Published::Created);
+                assert_eq!(names_with(dir.path(), ""), [composed]);
+                std::fs::remove_file(dir.path().join(composed)).unwrap();
+                continue;
+            }
+            match result {
+                Err(FsError::OtherForm { path, stored }) => {
+                    assert_eq!((path.as_str(), stored.as_str()), (composed, decomposed));
+                }
+                other => panic!("{how:?}: {other:?}"),
+            }
+            assert!(names_with(dir.path(), "").is_empty(), "{how:?}");
+        }
+
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        for _ in 0..2 {
+            let result = put_named(dir.fd(), decomposed, b"new", Publish::Replace, false);
+            assert_eq!(result.unwrap(), Published::Created);
+        }
+        assert_eq!(names_with(dir.path(), ""), [decomposed]);
     }
 
     #[cfg(debug_assertions)]

@@ -16,6 +16,7 @@
 //! - [`Transaction::set_ref`] queues a ref write for the transaction commit.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 #[cfg(feature = "receive")]
 use std::sync::Arc;
 
@@ -28,7 +29,10 @@ use crate::archive::resolve_alias;
 use crate::config::{remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
-use crate::repo_fs::{FsError, FsResultExt, Publish, Reason, RepoDir, RepoLayout, TempLink};
+use crate::repo_fs::{
+    COLLISION_CAUSE, FsError, FsResultExt, OTHER_FORM_CAUSE, Publish, Reason, RepoDir, RepoLayout,
+    TempLink,
+};
 use crate::summary::SelectionFloor;
 use crate::transaction::Transaction;
 
@@ -461,7 +465,9 @@ pub(crate) fn write_resolved_refs_blocking(
 ) -> Result<()> {
     let mut dirs = Vec::new();
     let written = refs.iter().try_for_each(|r| match r.checksum {
-        Some(checksum) => put_ref_file_blocking(root, &r.relpath, checksum, fsync, &mut dirs),
+        Some(checksum) => {
+            put_ref_file_blocking(root, &r.name, &r.relpath, checksum, fsync, &mut dirs)
+        }
         None => remove_ref_blocking(root, &r.relpath, fsync, &mut dirs),
     });
     if !fsync {
@@ -1582,6 +1588,26 @@ impl Repo {
     ///   error, with the reason `passes through an alias`, if `refs` or a
     ///   component above the ref is a symlink, also a dangling one. It then
     ///   writes nothing through the symlink.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, and a directory or a file of the path of the
+    ///   ref exists with a name that differs in this way, for example
+    ///   `refs/heads/Foo` for the ref `foo`. The reason starts with
+    ///   `collides with the existing entry` and names that entry. The call
+    ///   then writes no ref file, and makes no directory below the entry. The
+    ///   check applies to a write of a ref. A delete, with `None`, by a name
+    ///   that differs only in letter case or in Unicode normalization removes
+    ///   the existing entry. A writer outside the update lock that makes such
+    ///   an entry during the call is not detected. If such a writer changes
+    ///   the entry during the check, the call can give [`Error::Io`] with the
+    ///   raw errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the file system stores a name in
+    ///   another Unicode normalization, as HFS+ does, and the call makes a
+    ///   directory or the ref file whose stored name is not the name in the
+    ///   ref, for example `refs/heads/\u{1100}\u{1161}` for the ref
+    ///   `\u{AC00}`. The reason starts with `is stored as` and names the
+    ///   stored path. The call removes that new entry, so it writes no ref
+    ///   file.
     /// - [`Error::Core`] if `[core] fsync`, `[core] locking`, or `[core]
     ///   lock-timeout-secs` does not parse.
     /// - [`Error::InvalidFormat`] if `[core] lock-timeout-secs` is below `-1`,
@@ -1729,6 +1755,21 @@ impl Repo {
     ///   alias`, and the call writes nothing. If `refs` or a component above
     ///   the path of `target` is a symlink, the reason is `passes through an
     ///   alias`.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, and a directory or a file of the path of
+    ///   `alias` exists with a name that differs in this way, for example
+    ///   `refs/heads/Foo` for the alias `foo`. The reason starts with
+    ///   `collides with the existing entry` and names that entry. The call
+    ///   writes nothing, and makes no directory below the entry. A writer
+    ///   outside the update lock that makes such an entry during the call is
+    ///   not detected. If such a writer changes the entry during the check,
+    ///   the call can give [`Error::Io`] with the raw errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the file system stores a name in
+    ///   another Unicode normalization, as HFS+ does, and the call makes a
+    ///   directory or the link whose stored name is not the name in `alias`.
+    ///   The reason starts with `is stored as` and names the stored path. The
+    ///   call removes that new entry, so it writes no link.
     /// - [`Error::Core`] if `[core] fsync`, `[core] locking`, or `[core]
     ///   lock-timeout-secs` does not parse.
     /// - [`Error::InvalidFormat`] if `[core] lock-timeout-secs` is below `-1`,
@@ -3602,6 +3643,8 @@ fn write_ref_blocking(
 ///
 /// If `relpath` names an alias, or passes through an alias, the call fails
 /// with [`Error::RefNotWritable`] for the ref `name`, and changes nothing.
+/// The call gives the same error for an entry of `relpath` whose stored
+/// name differs, as [`put_ref_file_blocking`] states.
 pub(crate) fn put_ref_blocking(
     root: &RepoDir,
     name: &str,
@@ -3622,7 +3665,7 @@ pub(crate) fn put_ref_blocking(
         });
     }
     match checksum {
-        Some(checksum) => put_ref_file_blocking(root, relpath, checksum, fsync, dirs),
+        Some(checksum) => put_ref_file_blocking(root, &name, relpath, checksum, fsync, dirs),
         None => remove_ref_blocking(root, relpath, fsync, dirs),
     }
 }
@@ -3660,9 +3703,15 @@ fn open_refs_for_write(root: &RepoDir, fsync: bool) -> Result<RepoDir> {
 /// The call makes the directories below `refs/` with
 /// [`RepoDir::ensure_dir`], with the mode of the kind below `refs/`. With
 /// `fsync`, each make syncs the parent of the new directory at once. A
-/// symlink or a file at a component fails with [`Error::InvalidFormat`].
+/// symlink or a file at a component fails with [`Error::InvalidFormat`]. A
+/// component whose stored name differs from its name in `relpath`, in letter
+/// case or in Unicode normalization, fails with [`Error::RefNotWritable`]
+/// for the ref `name`, as [`ref_write_error`] states, and the call makes no
+/// directory below it. A new directory whose stored name is not its
+/// component gives the same error, and the call removes that directory.
 fn ensure_ref_parent<'p>(
     refs: &RepoDir,
+    name: &dyn fmt::Display,
     relpath: &'p str,
     fsync: bool,
 ) -> Result<(RepoDir, &'p str)> {
@@ -3672,7 +3721,37 @@ fn ensure_ref_parent<'p>(
     else {
         return Err(Error::InvalidInput(format!("not a ref path: {relpath}")));
     };
-    Ok((refs.ensure_dir(parent, fsync)?, leaf))
+    let parent = refs
+        .ensure_dir(parent, fsync)
+        .map_err(|e| ref_write_error(name, e))?;
+    Ok((parent, leaf))
+}
+
+/// Returns the [`Error`] of `err` from a write of the ref `name`.
+///
+/// [`FsError::Collision`] gives [`Error::RefNotWritable`] with the reason
+/// `collides with the existing entry <path>: <cause>`, where `<path>` is the
+/// path of the existing entry relative to the repository root. The file
+/// system does not tell apart names that differ only in letter case or in
+/// Unicode normalization, as on macOS, so a write of the ref changes the
+/// existing entry. [`FsError::OtherForm`] gives [`Error::RefNotWritable`]
+/// with the reason `is stored as <path>: <cause>`, where `<path>` is the
+/// path of the new entry with its stored name. The file system stores the
+/// name in another Unicode normalization, as HFS+ does, and the write
+/// removed the new entry. Each other error gives the result of
+/// `From<FsError> for Error`.
+fn ref_write_error(name: &dyn fmt::Display, err: FsError) -> Error {
+    match err {
+        FsError::Collision { existing, .. } => Error::RefNotWritable {
+            name: name.to_string(),
+            reason: format!("collides with the existing entry {existing}: {COLLISION_CAUSE}"),
+        },
+        FsError::OtherForm { stored, .. } => Error::RefNotWritable {
+            name: name.to_string(),
+            reason: format!("is stored as {stored}: {OTHER_FORM_CAUSE}"),
+        },
+        other => other.into(),
+    }
 }
 
 /// Writes the ref file `relpath` through a temp file, as
@@ -3687,8 +3766,16 @@ fn ensure_ref_parent<'p>(
 /// cannot make adds no such directory. If `refs/` is absent,
 /// [`open_refs_for_write`] makes `refs/` and its directories `heads`,
 /// `remotes`, and `mirrors` before the temp file.
+///
+/// An entry at a component or at the leaf of `relpath` whose stored name
+/// differs, in letter case or in Unicode normalization, fails the write with
+/// [`Error::RefNotWritable`] for the ref `name`, as [`ref_write_error`]
+/// states. The call then writes no ref file, and removes the temp file. A
+/// new directory or a new ref file whose stored name is not its name in
+/// `relpath` gives the same error, and the call removes that entry.
 fn put_ref_file_blocking(
     root: &RepoDir,
+    name: &dyn fmt::Display,
     relpath: &str,
     checksum: Checksum,
     fsync: bool,
@@ -3696,8 +3783,9 @@ fn put_ref_file_blocking(
 ) -> Result<()> {
     let refs = open_refs_for_write(root, fsync)?;
     let temp = refs.stage_atomic(format!("{}\n", checksum.to_hex()).as_bytes(), fsync)?;
-    let (parent, leaf) = ensure_ref_parent(&refs, relpath, fsync)?;
-    temp.publish(&parent, leaf, Publish::Replace, false)?;
+    let (parent, leaf) = ensure_ref_parent(&refs, name, relpath, fsync)?;
+    temp.publish(&parent, leaf, Publish::Replace, false)
+        .map_err(|e| ref_write_error(name, e))?;
     if fsync {
         dirs.push(ref_parent(relpath).to_owned());
     }
@@ -3890,6 +3978,13 @@ fn write_alias_blocking(
 ///   alias`.
 ///
 /// An absent target, and a target that passes through a file, are allowed.
+///
+/// An entry at a component or at the leaf of `relpath` whose stored name
+/// differs, in letter case or in Unicode normalization, fails the write with
+/// [`Error::RefNotWritable`] for the alias `name`, as [`ref_write_error`]
+/// states. The call then writes no link. A new directory or a new link
+/// whose stored name is not its name in `relpath` gives the same error, and
+/// the call removes that entry.
 pub(crate) fn put_alias_blocking(
     root: &RepoDir,
     name: &str,
@@ -3918,8 +4013,10 @@ pub(crate) fn put_alias_blocking(
         _ => {}
     }
     let link = TempLink::create(root, &relative_link(relpath, target))?;
-    let (parent, leaf) = ensure_ref_parent(&open_refs_for_write(root, fsync)?, relpath, fsync)?;
-    link.publish(&parent, leaf, Publish::Replace, false)?;
+    let refs = open_refs_for_write(root, fsync)?;
+    let (parent, leaf) = ensure_ref_parent(&refs, &name, relpath, fsync)?;
+    link.publish(&parent, leaf, Publish::Replace, false)
+        .map_err(|e| ref_write_error(&name, e))?;
     if fsync {
         dirs.push(ref_parent(relpath).to_owned());
     }

@@ -40,6 +40,7 @@ use rustix::io::Errno;
 use super::dir::{
     SUFFIX_LEN, TEMP_ATTEMPTS, fsync_dir, io_error, open_beneath, push_random_suffix, require,
 };
+use super::os::LeafName;
 use super::{FsError, Publish, Published, RepoDir, TempHome, os};
 use crate::config::Tristate;
 use crate::raw_stat::mode_from_u32;
@@ -305,6 +306,23 @@ impl TempFile {
     ///
     /// With `fsync`, the function syncs the parent directory after it puts
     /// the file in place. [`Published::Existed`] syncs nothing.
+    ///
+    /// On a `dir` of [`RepoLayout::Refs`](super::RepoLayout::Refs), an entry
+    /// at the leaf whose stored name differs from the leaf, in letter case or
+    /// in Unicode normalization, gives [`FsError::Collision`] before the
+    /// placement, also with [`Publish::KeepExisting`]. The drop of the file
+    /// then removes its temp name. If no entry was at the leaf, the function
+    /// checks the stored name of the new entry after the placement. A file
+    /// system such as HFS+ stores a name in another Unicode normalization. A
+    /// stored name that is not the leaf makes the function unlink the new
+    /// entry and give [`FsError::OtherForm`]. The sync of `fsync` then comes
+    /// after that check. On Linux the checks make no call. On macOS each
+    /// check costs one `fstatat` of the leaf and, for an existing leaf, one
+    /// open, one `F_GETPATH`, and one close, as [`os::leaf_name`] and
+    /// [`os::other_name`] state. For a path longer than `MAXPATHLEN`, 1024
+    /// bytes, `F_GETPATH` fails, and each check also reads the directory of
+    /// the leaf. A writer that makes such an entry after the check is not
+    /// detected.
     pub(crate) fn publish(
         mut self,
         dir: &RepoDir,
@@ -322,6 +340,22 @@ impl TempFile {
         }
         let (parent, leaf) = open_parent(dir, path)?;
         let at = parent.as_ref().map_or(dir.as_fd(), AsFd::as_fd);
+        let new = check_leaf(dir, path, at, leaf)?;
+        let published = self.place(at, leaf, how, fsync && !new)?;
+        let check = new && published == Published::Created;
+        check_new_leaf(dir, path, at, leaf, check, fsync)?;
+        Ok(published)
+    }
+
+    /// Puts the file at `leaf` of `parent` by the rule `how`, and syncs
+    /// `parent` with `fsync` when the file is in place.
+    fn place(
+        &mut self,
+        parent: BorrowedFd<'_>,
+        leaf: &str,
+        how: Publish,
+        fsync: bool,
+    ) -> Result<Published, FsError> {
         let entry = &mut self.entry;
         if entry.name.is_none() {
             let mut buf = [0; PROC_PATH_MAX];
@@ -330,8 +364,8 @@ impl TempFile {
                 rustix::fs::linkat(rustix::fs::CWD, from, to, name, AtFlags::SYMLINK_FOLLOW)
             };
             if how == Publish::KeepExisting {
-                return match link(at, leaf) {
-                    Ok(()) => created(at, fsync),
+                return match link(parent, leaf) {
+                    Ok(()) => created(parent, fsync),
                     Err(Errno::EXIST) => Ok(Published::Existed),
                     Err(e) => Err(proc_error(e, LINK_ENOENT)),
                 };
@@ -342,7 +376,14 @@ impl TempFile {
             )?;
             entry.name = Some(name);
         }
-        place_named(entry.home.as_fd(), &mut entry.name, at, leaf, how, fsync)
+        place_named(
+            entry.home.as_fd(),
+            &mut entry.name,
+            parent,
+            leaf,
+            how,
+            fsync,
+        )
     }
 }
 
@@ -451,10 +492,10 @@ impl TempLink {
     /// Publishes the symlink at `path` below `dir` by the rule `how`, and
     /// gives the result.
     ///
-    /// The path rules, the open of the parent, the placement of a named
-    /// entry, the errors, and the sync are those of
-    /// [`TempFile::publish`]. The `linkat` of the name links the symlink
-    /// itself.
+    /// The path rules, the open of the parent, the checks of the stored name
+    /// of the leaf, the placement of a named entry, the errors, and the sync
+    /// are those of [`TempFile::publish`]. The `linkat` of the name links the
+    /// symlink itself.
     pub(crate) fn publish(
         mut self,
         dir: &RepoDir,
@@ -465,8 +506,19 @@ impl TempLink {
         dir.check_path(path)?;
         let (parent, leaf) = open_parent(dir, path)?;
         let at = parent.as_ref().map_or(dir.as_fd(), AsFd::as_fd);
+        let new = check_leaf(dir, path, at, leaf)?;
         let entry = &mut self.entry;
-        place_named(entry.home.as_fd(), &mut entry.name, at, leaf, how, fsync)
+        let published = place_named(
+            entry.home.as_fd(),
+            &mut entry.name,
+            at,
+            leaf,
+            how,
+            fsync && !new,
+        )?;
+        let check = new && published == Published::Created;
+        check_new_leaf(dir, path, at, leaf, check, fsync)?;
+        Ok(published)
     }
 
     /// Returns the name of the temp entry.
@@ -545,6 +597,61 @@ pub(super) fn open_parent<'p>(
     };
     let fd = open_beneath(dir.as_fd(), parent).map_err(|e| FsError::at(e, dir.err_path(parent)))?;
     Ok((Some(fd), leaf))
+}
+
+/// On a `dir` that [`checks_names`](RepoDir::checks_names), refuses an entry
+/// at `leaf` of `parent` whose stored name is not `leaf`, with
+/// [`FsError::Collision`] for `path`. `parent` is the directory of `path`
+/// below `dir`. Each other `dir` makes no call.
+///
+/// The result is `true` if [`os::leaf_name`] found no entry at `leaf`, so
+/// [`check_new_leaf`] checks the entry that the publish makes.
+fn check_leaf(
+    dir: &RepoDir,
+    path: &str,
+    parent: BorrowedFd<'_>,
+    leaf: &str,
+) -> Result<bool, FsError> {
+    if !dir.checks_names() {
+        return Ok(false);
+    }
+    match os::leaf_name(parent, leaf).map_err(io_error)? {
+        LeafName::Other(stored) => Err(dir.collision(path, &stored)),
+        LeafName::Absent => Ok(true),
+        LeafName::Same => Ok(false),
+    }
+}
+
+/// With `check`, checks the stored name of the new entry at `leaf` of
+/// `parent` with [`os::leaf_name`], and then syncs `parent` with `fsync`.
+/// A stored name that is not `leaf` makes the function unlink the entry and
+/// give [`FsError::OtherForm`] for `path`. `parent` is the directory of
+/// `path` below `dir`. Without `check`, the function makes no call.
+fn check_new_leaf(
+    dir: &RepoDir,
+    path: &str,
+    parent: BorrowedFd<'_>,
+    leaf: &str,
+    check: bool,
+    fsync: bool,
+) -> Result<(), FsError> {
+    if !check {
+        return Ok(());
+    }
+    let stored = match os::leaf_name(parent, leaf).map_err(io_error)? {
+        LeafName::Other(stored) => Some(stored),
+        LeafName::Absent | LeafName::Same => None,
+    };
+    if stored.is_some() {
+        let _ = rustix::fs::unlinkat(parent, leaf, AtFlags::empty());
+    }
+    if fsync {
+        fsync_dir(parent).map_err(io_error)?;
+    }
+    match stored {
+        Some(stored) => Err(dir.other_form(path, &stored)),
+        None => Ok(()),
+    }
 }
 
 /// Puts the temp entry `name` of `home` at `leaf` of `parent` by the rule
@@ -865,6 +972,81 @@ mod tests {
             assert!(matches!(result, Err(FsError::Io(_))), "{way:?}: {result:?}");
             assert!(temp_names(&dir).is_empty(), "{way:?}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn publish_into_refs_refuses_a_leaf_that_differs_in_letter_case_alone() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("temp-case");
+        assert_case_insensitive(&dir);
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        std::fs::write(heads.join("Main"), b"old").unwrap();
+        let refused = |result: Result<Published, FsError>| match result {
+            Err(FsError::Collision { path, existing }) => {
+                assert_eq!(path, "refs/heads/main");
+                assert_eq!(existing, "refs/heads/Main");
+            }
+            other => panic!("{other:?}"),
+        };
+        for how in [Publish::Replace, Publish::KeepExisting] {
+            refused(temp_with(&refs, b"new").publish(&refs, "heads/main", how, false));
+            let link = TempLink::create(&refs, "target").unwrap();
+            refused(link.publish(&refs, "heads/main", how, false));
+            assert!(temp_names(&dir).is_empty(), "{how:?}");
+        }
+        assert_eq!(names_with(&heads, ""), ["Main"]);
+        assert_eq!(std::fs::read(heads.join("Main")).unwrap(), b"old");
+
+        let result = temp_with(&refs, b"new").publish(&refs, "heads/Main", Publish::Replace, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        assert_eq!(std::fs::read(heads.join("Main")).unwrap(), b"new");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn publish_into_refs_removes_a_new_leaf_stored_in_another_form() {
+        use super::super::keeps_composed_names;
+
+        let dir = TestDir::new("temp-form");
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        let composed = "\u{AC00}";
+        let decomposed = "\u{1100}\u{1161}";
+        let keeps = keeps_composed_names(&dir);
+        let path = format!("heads/{composed}");
+        let check = |result: Result<Published, FsError>| {
+            if keeps {
+                assert_eq!(result.unwrap(), Published::Created);
+                assert_eq!(names_with(&heads, ""), [composed]);
+                std::fs::remove_file(heads.join(composed)).unwrap();
+                return;
+            }
+            match result {
+                Err(FsError::OtherForm { path, stored }) => {
+                    assert_eq!(path, format!("refs/heads/{composed}"));
+                    assert_eq!(stored, format!("refs/heads/{decomposed}"));
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(names_with(&heads, "").is_empty());
+        };
+        for how in [Publish::Replace, Publish::KeepExisting] {
+            check(temp_with(&refs, b"new").publish(&refs, &path, how, true));
+            let link = TempLink::create(&refs, "target").unwrap();
+            check(link.publish(&refs, &path, how, true));
+            assert!(temp_names(&dir).is_empty(), "{how:?}");
+        }
+
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        let path = format!("heads/{decomposed}");
+        let result = temp_with(&refs, b"new").publish(&refs, &path, Publish::Replace, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        let result = temp_with(&refs, b"new").publish(&refs, &path, Publish::Replace, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        assert_eq!(names_with(&heads, ""), [decomposed]);
     }
 
     #[test]

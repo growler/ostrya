@@ -93,6 +93,13 @@ const LINK_XATTR_OPEN: OFlags = OFlags::RDONLY
     .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);
 
+/// The flags of the open of a directory for a read of its entries in
+/// [`other_name`].
+#[cfg(target_os = "macos")]
+const LIST_OPEN: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
 /// The message of an `ENOENT` from the set of an extended attribute of a temp
 /// symlink with [`LinkEntry::set`].
 #[cfg(target_os = "linux")]
@@ -470,42 +477,301 @@ pub(super) fn dev_ino(fd: BorrowedFd<'_>) -> Result<(u64, u64), Errno> {
     Ok((crate::raw_stat::dev_u64(st.st_dev), st.st_ino))
 }
 
-/// Returns the file type and the full mode of the entry `name` of `dir`,
-/// with no follow of a symlink. The mode holds the file type bits and the
-/// permission bits.
+/// Returns the stored name of the entry that the lookup of `name` in the
+/// directory `parent` finds, if that name is not `name` byte for byte. `ty`
+/// and `ino` are the type and the inode of the entry, from a stat of `name`
+/// with no follow. `None` tells that the entry has the name `name`, or that
+/// the entry is gone.
 ///
-/// On Linux it is one `statx` with `AT_SYMLINK_NOFOLLOW` that asks for the
-/// type and the mode alone.
+/// A lookup in a file system that does not tell apart names that differ
+/// only in letter case or in Unicode normalization finds an entry of such a
+/// name. On Linux the function makes no call and gives `None`.
 #[cfg(target_os = "linux")]
-pub(super) fn type_mode_at<P: rustix::path::Arg>(
-    dir: BorrowedFd<'_>,
-    name: P,
-) -> Result<(FileType, u32), Errno> {
-    let stx = rustix::fs::statx(
-        dir,
-        name,
-        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-        rustix::fs::StatxFlags::TYPE | rustix::fs::StatxFlags::MODE,
-    )?;
-    let mode = u32::from(stx.stx_mode);
-    Ok((FileType::from_raw_mode(mode), mode))
+pub(super) fn other_name(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    ty: FileType,
+    ino: u64,
+) -> Result<Option<String>, Errno> {
+    let _ = (parent, name, ty, ino);
+    Ok(None)
 }
 
-/// Returns the file type and the full mode of the entry `name` of `dir`,
-/// with no follow of a symlink. The mode holds the file type bits and the
-/// permission bits.
+/// Returns the stored name of the entry that the lookup of `name` in the
+/// directory `parent` finds, if that name is not `name` byte for byte. `ty`
+/// and `ino` are the type and the inode of the entry, from a stat of `name`
+/// with no follow. `None` tells that the entry has the name `name`, or that
+/// the entry is gone.
 ///
-/// On macOS it is one `fstatat` with `AT_SYMLINK_NOFOLLOW`.
+/// A lookup in a file system that does not tell apart names that differ
+/// only in letter case or in Unicode normalization finds an entry of such a
+/// name. On macOS the function first opens a regular file, a directory, or
+/// a symlink at `name` with `O_SYMLINK`, `O_RDONLY`, `O_NONBLOCK`, and
+/// `O_NOCTTY`, and reads its path with `F_GETPATH`. The close of that
+/// descriptor drops each record lock of the process on the entry. A last
+/// component of the path that is `name` gives `None`, and the function makes
+/// no other call. The function does not open an entry of each other type.
+/// For a directory, a last component that is not `name` is the result, and
+/// the function makes no other call: a directory of a repository has one
+/// name, so its path gives its stored name.
+///
+/// If the names of an entry that is not a directory differ, or if the open
+/// or `F_GETPATH` fails, the function reads the directory with `readdir`,
+/// and the listing gives the answer. `F_GETPATH` fails for a path longer
+/// than `MAXPATHLEN`, 1024 bytes, so on such a path each call reads the
+/// directory. An entry with the name `name` stops the read and gives `None`.
+/// Else the name of the entry with the inode `ino` is the result, or the
+/// name from `F_GETPATH` if no entry has that inode. For a directory, the
+/// entry with the inode `ino` stops the read: the lookup of `name` found
+/// that directory, so an entry with the name `name` is that entry. If
+/// neither name is known, one `fstatat` reads `name` again: an absent entry
+/// gives `None`, and an entry gives `EAGAIN`. That occurs only if a writer
+/// changes the entry during the check. The read keeps one name at a time,
+/// and holds no list of the directory.
 #[cfg(target_os = "macos")]
-pub(super) fn type_mode_at<P: rustix::path::Arg>(
+pub(super) fn other_name(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    ty: FileType,
+    ino: u64,
+) -> Result<Option<String>, Errno> {
+    let path = match ty {
+        FileType::RegularFile | FileType::Directory | FileType::Symlink => {
+            match rustix::fs::openat(parent, name, LINK_XATTR_OPEN, Mode::empty()) {
+                Ok(fd) => rustix::fs::getpath(&fd).ok(),
+                Err(Errno::NOENT) => return Ok(None),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    let stored = path.as_ref().map(|path| last_component(path.to_bytes()));
+    settle_name(parent, name, ty, ino, stored)
+}
+
+/// Gives the result of [`other_name`] for the entry `name` of `parent`, of
+/// the type `ty` and the inode `ino`. `stored` is the last component of the
+/// path that `F_GETPATH` gave for the entry, or `None` if the function has
+/// no such path.
+#[cfg(target_os = "macos")]
+fn settle_name(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    ty: FileType,
+    ino: u64,
+    stored: Option<&[u8]>,
+) -> Result<Option<String>, Errno> {
+    let is_dir = ty == FileType::Directory;
+    match stored {
+        Some(stored) if stored == name.as_bytes() => return Ok(None),
+        Some(stored) if is_dir => return Ok(Some(lossy(stored))),
+        _ => {}
+    }
+    let fd = rustix::fs::openat(parent, c".", LIST_OPEN, Mode::empty())?;
+    let mut dir = rustix::fs::Dir::new(fd)?;
+    let mut same_inode = None;
+    while let Some(entry) = dir.read() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(Errno::NOENT) => break,
+            Err(e) => return Err(e),
+        };
+        let entry_name = entry.file_name().to_bytes();
+        if entry_name == name.as_bytes() {
+            return Ok(None);
+        }
+        if same_inode.is_none() && entry.ino() == ino && entry_name != b"." && entry_name != b".." {
+            // An entry with the name `name` has the inode `ino`, and a
+            // directory has no other entry.
+            if is_dir {
+                return Ok(Some(lossy(entry_name)));
+            }
+            same_inode = Some(lossy(entry_name));
+        }
+    }
+    if let Some(found) = same_inode.or_else(|| stored.map(lossy)) {
+        return Ok(Some(found));
+    }
+    match file_type_at(parent, name, false) {
+        Err(Errno::NOENT) => Ok(None),
+        Ok(_) => Err(Errno::AGAIN),
+        Err(e) => Err(e),
+    }
+}
+
+/// The stored name of the entry at a name, as [`leaf_name`] gives it.
+#[derive(Debug, PartialEq, Eq)]
+// On Linux, `leaf_name` gives `Same` alone.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(super) enum LeafName {
+    /// No entry is at the name.
+    Absent,
+    /// The entry has the name byte for byte, or the entry went away during
+    /// the check. On Linux, where [`leaf_name`] makes no call, each result is
+    /// `Same`.
+    Same,
+    /// The entry has this stored name, which is not the name.
+    Other(String),
+}
+
+/// Returns the stored name of the entry `name` of the directory `parent`, as
+/// [`other_name`] does, after one stat of `name` with no follow.
+///
+/// On Linux the function makes no call and gives [`LeafName::Same`].
+#[cfg(target_os = "linux")]
+pub(super) fn leaf_name(parent: BorrowedFd<'_>, name: &str) -> Result<LeafName, Errno> {
+    let _ = (parent, name);
+    Ok(LeafName::Same)
+}
+
+/// Returns the stored name of the entry `name` of the directory `parent`, as
+/// [`other_name`] does, after one stat of `name` with no follow.
+///
+/// On macOS the stat is one `fstatat` with `AT_SYMLINK_NOFOLLOW`. An absent
+/// entry gives [`LeafName::Absent`].
+#[cfg(target_os = "macos")]
+pub(super) fn leaf_name(parent: BorrowedFd<'_>, name: &str) -> Result<LeafName, Errno> {
+    match stat_at(parent, name, false) {
+        Ok(stat) => Ok(match other_name(parent, name, stat.file_type, stat.ino)? {
+            Some(stored) => LeafName::Other(stored),
+            None => LeafName::Same,
+        }),
+        Err(Errno::NOENT) => Ok(LeafName::Absent),
+        Err(e) => Err(e),
+    }
+}
+
+/// Returns the stored name of the directory `name` of `parent`, open at
+/// `dir`, if that name is not `name` byte for byte. The caller has just made
+/// the directory with the name `name`.
+///
+/// A file system that stores each name in one Unicode normalization, such as
+/// HFS+, stores a name in another form. On Linux the function makes no call
+/// and gives `None`.
+#[cfg(target_os = "linux")]
+pub(super) fn other_dir_name(
+    parent: BorrowedFd<'_>,
+    name: &str,
     dir: BorrowedFd<'_>,
-    name: P,
-) -> Result<(FileType, u32), Errno> {
-    let st = rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok((
-        FileType::from_raw_mode(st.st_mode),
-        crate::raw_stat::mode_u32(st.st_mode),
-    ))
+) -> Result<Option<String>, Errno> {
+    let _ = (parent, name, dir);
+    Ok(None)
+}
+
+/// Returns the stored name of the directory `name` of `parent`, open at
+/// `dir`, if that name is not `name` byte for byte. The caller has just made
+/// the directory with the name `name`.
+///
+/// A file system that stores each name in one Unicode normalization, such as
+/// HFS+, stores a name in another form. On macOS the function reads the path
+/// of `dir` with one `F_GETPATH`, and its last component gives the answer.
+/// If `F_GETPATH` fails, for example for a path longer than `MAXPATHLEN`,
+/// one `fstat` of `dir` reads the inode, and the function reads `parent` as
+/// [`other_name`] does.
+#[cfg(target_os = "macos")]
+pub(super) fn other_dir_name(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    dir: BorrowedFd<'_>,
+) -> Result<Option<String>, Errno> {
+    match rustix::fs::getpath(dir) {
+        Ok(path) => {
+            let stored = last_component(path.to_bytes());
+            Ok((stored != name.as_bytes()).then(|| lossy(stored)))
+        }
+        Err(_) => {
+            let ino = rustix::fs::fstat(dir)?.st_ino;
+            settle_name(parent, name, FileType::Directory, ino, None)
+        }
+    }
+}
+
+/// Finds the first component of `path` whose stored name is not the name in
+/// `path` byte for byte. `path` is a checked relative path of one or more
+/// components below the directory `base`, and `opened` is the directory at
+/// `path`, open. The result is the byte end of that component in `path` and
+/// its stored name, or `None` if each component has its name in `path`.
+///
+/// On Linux the function makes no call and gives `None`.
+#[cfg(target_os = "linux")]
+pub(super) fn other_component(
+    base: BorrowedFd<'_>,
+    path: &str,
+    opened: BorrowedFd<'_>,
+) -> Result<Option<(usize, String)>, Errno> {
+    let _ = (base, path, opened);
+    Ok(None)
+}
+
+/// Finds the first component of `path` whose stored name is not the name in
+/// `path` byte for byte. `path` is a checked relative path of one or more
+/// components below the directory `base`, and `opened` is the directory at
+/// `path`, open. The result is the byte end of that component in `path` and
+/// its stored name, or `None` if each component has its name in `path`.
+///
+/// On macOS the function reads the path of `opened` with one `F_GETPATH`,
+/// and compares its last components with the components of `path`. Each
+/// component is a directory, and a directory of a repository has one name,
+/// so the path gives the answer, and the function makes no other call. If
+/// `F_GETPATH` fails, for example for a path longer than `MAXPATHLEN`, 1024
+/// bytes, the function goes through the components from the first. It opens
+/// each parent below `base` as [`open_beneath`] does, and checks each
+/// component with [`leaf_name`]. `F_GETPATH` on each component then also
+/// fails, so each check reads the directory of the component.
+#[cfg(target_os = "macos")]
+pub(super) fn other_component(
+    base: BorrowedFd<'_>,
+    path: &str,
+    opened: BorrowedFd<'_>,
+) -> Result<Option<(usize, String)>, Errno> {
+    if let Ok(full) = rustix::fs::getpath(opened) {
+        let mut stored = full.to_bytes().rsplit(|&b| b == b'/');
+        let mut end = path.len();
+        let mut first = None;
+        let mut complete = true;
+        for component in path.rsplit('/') {
+            match stored.next() {
+                Some(name) if name == component.as_bytes() => {}
+                Some(name) => first = Some((end, name)),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+            end = end.saturating_sub(component.len() + 1);
+        }
+        if complete {
+            return Ok(first.map(|(end, name)| (end, lossy(name))));
+        }
+    }
+    let mut parent: Option<OwnedFd> = None;
+    let mut end = 0;
+    let mut components = path.split('/').peekable();
+    while let Some(component) = components.next() {
+        end += component.len();
+        let at = parent.as_ref().map_or(base, AsFd::as_fd);
+        if let LeafName::Other(stored) = leaf_name(at, component)? {
+            return Ok(Some((end, stored)));
+        }
+        if components.peek().is_some() {
+            parent = Some(open_beneath(at, component, WALK_OPEN, Mode::empty())?);
+            end += 1;
+        }
+    }
+    Ok(None)
+}
+
+/// Returns the last component of the path `path`.
+#[cfg(target_os = "macos")]
+fn last_component(path: &[u8]) -> &[u8] {
+    path.rsplit(|&b| b == b'/').next().unwrap_or(path)
+}
+
+/// Returns the name `name` as text. A byte sequence that is not UTF-8 gives
+/// U+FFFD.
+#[cfg(target_os = "macos")]
+fn lossy(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
 }
 
 /// Returns the status of the entry `path` relative to `dir`. With `follow`,
@@ -1193,6 +1459,136 @@ mod tests {
         // The removal of the test directory needs read permission on `x`.
         std::fs::set_permissions(&only_search, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(found.unwrap(), FileType::RegularFile);
+    }
+
+    /// Returns the stored name that [`leaf_name`] gives for `name` of `dir`
+    /// if it is not `name`.
+    fn other(dir: &super::super::TestDir, name: &str) -> Option<String> {
+        match leaf_name(dir.fd(), name).unwrap() {
+            LeafName::Other(stored) => Some(stored),
+            LeafName::Same | LeafName::Absent => None,
+        }
+    }
+
+    /// Returns the stored name of the one entry of `dir` that is not a
+    /// directory.
+    fn stored_file_name(dir: &super::super::TestDir) -> String {
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| !entry.file_type().unwrap().is_dir())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        names.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn other_name_gives_the_stored_name_of_a_case_or_normalization_variant() {
+        use std::os::unix::fs::symlink;
+
+        use super::super::{TestDir, assert_case_insensitive};
+
+        let dir = TestDir::new("os-other-name");
+        assert_case_insensitive(&dir);
+        let base = dir.path();
+        let composed = "\u{AC00}";
+        let decomposed = "\u{1100}\u{1161}";
+        // APFS keeps the composed name. HFS+ stores the decomposed form.
+        std::fs::write(base.join(composed), b"x").unwrap();
+        let stored = stored_file_name(&dir);
+        assert!(stored == composed || stored == decomposed, "{stored:?}");
+        let other_than = |name: &str| (stored != name).then(|| stored.clone());
+        assert_eq!(other(&dir, composed), other_than(composed));
+        assert_eq!(other(&dir, decomposed), other_than(decomposed));
+        std::fs::remove_file(base.join(&stored)).unwrap();
+
+        std::fs::write(base.join("Foo"), b"x").unwrap();
+        std::fs::create_dir(base.join("Dir")).unwrap();
+        symlink("absent", base.join("Link")).unwrap();
+        for name in ["Foo", "Dir", "Link", "absent"] {
+            assert_eq!(other(&dir, name), None, "{name}");
+        }
+        assert_eq!(leaf_name(dir.fd(), "absent").unwrap(), LeafName::Absent);
+        assert_eq!(leaf_name(dir.fd(), "Foo").unwrap(), LeafName::Same);
+        assert_eq!(other(&dir, "foo").as_deref(), Some("Foo"));
+        assert_eq!(other(&dir, "FOO").as_deref(), Some("Foo"));
+        assert_eq!(other(&dir, "dir").as_deref(), Some("Dir"));
+        assert_eq!(other(&dir, "link").as_deref(), Some("Link"));
+    }
+
+    #[test]
+    fn other_dir_name_gives_the_stored_name_of_a_new_directory() {
+        use super::super::TestDir;
+
+        let dir = TestDir::new("os-other-dir");
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let made = |name: &str| {
+            rustix::fs::mkdirat(dir.fd(), name, Mode::from_raw_mode(0o755)).unwrap();
+            let fd = open_beneath(dir.fd(), name, flags, Mode::empty()).unwrap();
+            other_dir_name(dir.fd(), name, fd.as_fd()).unwrap()
+        };
+        assert_eq!(made("Dir"), None);
+        // APFS keeps the composed name. HFS+ stores the decomposed form.
+        let composed = "\u{AC00}";
+        let found = made(composed);
+        let listed: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "Dir")
+            .collect();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(found, (listed[0] != composed).then(|| listed[0].clone()));
+    }
+
+    #[test]
+    fn other_name_reads_the_directory_for_a_hard_link_and_a_socket() {
+        use std::os::unix::net::UnixListener;
+
+        use super::super::{TestDir, assert_case_insensitive};
+
+        let dir = TestDir::new("os-other-list");
+        assert_case_insensitive(&dir);
+        let base = dir.path();
+        std::fs::write(base.join("Foo"), b"x").unwrap();
+        std::fs::hard_link(base.join("Foo"), base.join("bar")).unwrap();
+        // The path of a socket has a short length limit, so the bind uses a
+        // short path and a rename moves the socket into place.
+        let short = base.join("s");
+        let _socket = UnixListener::bind(&short).unwrap();
+        std::fs::rename(&short, base.join("Sock")).unwrap();
+
+        // `F_GETPATH` can give the other name of the inode. The read of the
+        // directory finds the name of the lookup.
+        assert_eq!(other(&dir, "bar"), None);
+        assert_eq!(other(&dir, "Foo"), None);
+        let found = other(&dir, "foo").unwrap();
+        assert!(found == "Foo" || found == "bar", "{found}");
+
+        // A socket does not open, so the read of the directory answers.
+        assert_eq!(other(&dir, "Sock"), None);
+        assert_eq!(other(&dir, "sock").as_deref(), Some("Sock"));
+    }
+
+    #[test]
+    fn other_component_gives_the_first_component_with_another_name() {
+        use super::super::{TestDir, assert_case_insensitive};
+
+        let dir = TestDir::new("os-other-component");
+        assert_case_insensitive(&dir);
+        std::fs::create_dir_all(dir.path().join("a/B/c")).unwrap();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let check = |path: &str| {
+            let opened = open_beneath(dir.fd(), path, flags, Mode::empty()).unwrap();
+            other_component(dir.fd(), path, opened.as_fd()).unwrap()
+        };
+        assert_eq!(check("a/B/c"), None);
+        assert_eq!(check("a/B"), None);
+        assert_eq!(check("a"), None);
+        assert_eq!(check("a/b/c"), Some((3, "B".to_owned())));
+        assert_eq!(check("a/b"), Some((3, "B".to_owned())));
+        assert_eq!(check("A/b/C"), Some((1, "a".to_owned())));
+        assert_eq!(check("a/B/C"), Some((5, "c".to_owned())));
     }
 
     #[test]

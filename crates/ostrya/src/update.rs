@@ -389,6 +389,26 @@ impl UpdateGuard {
     ///   error, with the reason `passes through an alias`, if `refs` or a
     ///   component above the ref is a symlink, also a dangling one. It then
     ///   writes nothing through the symlink.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, and a directory or a file of the path of the
+    ///   ref exists with a name that differs in this way, for example
+    ///   `refs/heads/Foo` for the ref `foo`. The reason starts with
+    ///   `collides with the existing entry` and names that entry. The call
+    ///   then writes no ref file, and makes no directory below the entry. The
+    ///   check applies to a write of a ref. A delete, with `None`, by a name
+    ///   that differs only in letter case or in Unicode normalization removes
+    ///   the existing entry. A writer outside the update lock that makes such
+    ///   an entry during the call is not detected. If such a writer changes
+    ///   the entry during the check, the call can give [`Error::Io`] with the
+    ///   raw errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the file system stores a name in
+    ///   another Unicode normalization, as HFS+ does, and the call makes a
+    ///   directory or the ref file whose stored name is not the name in the
+    ///   ref, for example `refs/heads/\u{1100}\u{1161}` for the ref
+    ///   `\u{AC00}`. The reason starts with `is stored as` and names the
+    ///   stored path. The call removes that new entry, so it writes no ref
+    ///   file.
     /// - [`Error::InvalidFormat`] if a file is at a directory component of
     ///   the path, if a symlink is at `tmp`, or if a writer puts a symlink at
     ///   a component of the path after the check of the path. The call then
@@ -432,6 +452,21 @@ impl UpdateGuard {
     ///   or the path of `alias` itself (reason `targets an alias`), or if
     ///   `refs` or a component above the path of `target` is a symlink
     ///   (reason `passes through an alias`). The call writes nothing.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, and a directory or a file of the path of
+    ///   `alias` exists with a name that differs in this way, for example
+    ///   `refs/heads/Foo` for the alias `foo`. The reason starts with
+    ///   `collides with the existing entry` and names that entry. The call
+    ///   writes nothing, and makes no directory below the entry. A writer
+    ///   outside the update lock that makes such an entry during the call is
+    ///   not detected. If such a writer changes the entry during the check,
+    ///   the call can give [`Error::Io`] with the raw errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the file system stores a name in
+    ///   another Unicode normalization, as HFS+ does, and the call makes a
+    ///   directory or the link whose stored name is not the name in `alias`.
+    ///   The reason starts with `is stored as` and names the stored path. The
+    ///   call removes that new entry, so it writes no link.
     /// - [`Error::InvalidFormat`] if a file is at a directory component of
     ///   the path, if a symlink is at `tmp`, or if a writer puts a symlink at
     ///   a component of the path after the check of the path. The call then
@@ -659,6 +694,23 @@ impl UpdateGuard {
     ///   [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the call
     ///   writes into the remotes directory and the directory holds an entry
     ///   `<name>.conf`. The message starts with the path of the entry.
+    /// - [`Error::Io`] of the kind
+    ///   [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the call
+    ///   writes into the remotes directory, the file system of the directory
+    ///   does not tell apart names that differ only in letter case or in
+    ///   Unicode normalization, as on macOS by default, and the directory
+    ///   holds an entry whose name differs from `<name>.conf` in this way,
+    ///   for example `origin.conf` for the name `Origin`. The message names
+    ///   the two entries, and the call writes nothing. If a writer changes
+    ///   the entry during the check, the call can give [`Error::Io`] with the
+    ///   raw errno `EAGAIN`.
+    /// - [`Error::Io`] of the kind
+    ///   [`InvalidFilename`](std::io::ErrorKind::InvalidFilename) if the call
+    ///   writes into the remotes directory, the file system of the directory
+    ///   stores a name in another Unicode normalization, as HFS+ does, and
+    ///   the stored name of the new file is not `<name>.conf`. The message
+    ///   names the file and its stored name, and the call removes the new
+    ///   file.
     /// - [`Error::Core`] if `[core] add-remotes-config-dir` of `config` is not
     ///   a boolean and no forced value applies. The call reads the key only
     ///   for a handle with a remotes directory.

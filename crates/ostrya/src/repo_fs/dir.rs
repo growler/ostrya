@@ -228,6 +228,24 @@ impl RepoDir {
     ///
     /// With `fsync`, the function syncs the parent of each new directory at
     /// once. It syncs no other directory, so an existing path syncs nothing.
+    ///
+    /// On a handle of [`RepoLayout::Refs`], the function also checks the
+    /// stored name of each existing component, from the top down. A
+    /// component whose stored name differs from its name in `path`, in
+    /// letter case or in Unicode normalization, gives
+    /// [`FsError::Collision`], and the function makes no directory below
+    /// it. The function also checks the stored name of each directory that
+    /// it makes. A file system such as HFS+ stores a name in another
+    /// Unicode normalization. A stored name that is not the component makes
+    /// the function remove that directory, sync its parent with `fsync`, and
+    /// give [`FsError::OtherForm`]. On Linux the checks make no call. On
+    /// macOS an existing `path` costs one `F_GETPATH` on the opened
+    /// directory, and the walk one `F_GETPATH` on each existing component
+    /// and on each new directory, as [`os::other_component`],
+    /// [`os::other_name`], and [`os::other_dir_name`] state. For a path
+    /// longer than `MAXPATHLEN`, 1024 bytes, `F_GETPATH` fails, and each
+    /// check also reads the directory of the component. A writer that makes
+    /// such a component after the check is not detected.
     pub(crate) fn ensure_dir(&self, path: &str, fsync: bool) -> Result<RepoDir, FsError> {
         let below = require(
             self.kind.rules().below_mode,
@@ -235,7 +253,10 @@ impl RepoDir {
         )?;
         self.check_path(path)?;
         match open_beneath(self.as_fd(), path) {
-            Ok(fd) => return Ok(self.nested(fd, path)),
+            Ok(fd) => {
+                self.check_names(self.as_fd(), path, 0..path.len(), fd.as_fd())?;
+                return Ok(self.nested(fd, path));
+            }
             Err(Errno::NOENT) => {}
             Err(e) => return Err(FsError::at(e, self.err_path(path))),
         }
@@ -258,6 +279,11 @@ impl RepoDir {
                 ensure_component(at, component, request, force, fsync)
             };
             let (fd, created) = result.map_err(|e| FsError::at(e, self.err_path(&path[..end])))?;
+            if !created {
+                self.check_names(at, path, end - component.len()..end, fd.as_fd())?;
+            } else if self.checks_names() {
+                self.check_new_dir(at, &path[..end], component, fd.as_fd(), fsync)?;
+            }
             made |= created;
             parent = Some(fd);
             end += 1;
@@ -581,6 +607,85 @@ impl RepoDir {
             path: self.err_path(path),
             reason: Reason::Escape,
         })
+    }
+
+    /// Returns `true` if the primitives check the stored names of the
+    /// entries of the directory: on a handle of [`RepoLayout::Refs`].
+    pub(super) fn checks_names(&self) -> bool {
+        self.kind == RepoLayout::Refs
+    }
+
+    /// On a handle that [`checks_names`](RepoDir::checks_names), checks the
+    /// stored name of each component of `path[range]` with
+    /// [`os::other_component`]. `path` is a path below this handle,
+    /// `path[range]` is its part below the directory `at`, and `opened` is
+    /// the directory at `path[..range.end]`. Each other handle makes no call.
+    fn check_names(
+        &self,
+        at: BorrowedFd<'_>,
+        path: &str,
+        range: std::ops::Range<usize>,
+        opened: BorrowedFd<'_>,
+    ) -> Result<(), FsError> {
+        if !self.checks_names() {
+            return Ok(());
+        }
+        let start = range.start;
+        match os::other_component(at, &path[range], opened).map_err(io_error)? {
+            Some((end, stored)) => Err(self.collision(&path[..start + end], &stored)),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks the stored name of the directory `name` of `at`, open at
+    /// `dir`, which the caller has just made at `rel` below this handle,
+    /// with [`os::other_dir_name`]. A stored name that is not `name` makes
+    /// the function remove the directory, sync `at` with `fsync`, and give
+    /// [`FsError::OtherForm`].
+    fn check_new_dir(
+        &self,
+        at: BorrowedFd<'_>,
+        rel: &str,
+        name: &str,
+        dir: BorrowedFd<'_>,
+        fsync: bool,
+    ) -> Result<(), FsError> {
+        let Some(stored) = os::other_dir_name(at, name, dir).map_err(io_error)? else {
+            return Ok(());
+        };
+        let _ = rustix::fs::unlinkat(at, name, AtFlags::REMOVEDIR);
+        if fsync {
+            fsync_dir(at).map_err(io_error)?;
+        }
+        Err(self.other_form(rel, &stored))
+    }
+
+    /// Returns the [`FsError::Collision`] of the entry `rel` below this
+    /// handle, whose stored name is `stored`.
+    pub(super) fn collision(&self, rel: &str, stored: &str) -> FsError {
+        FsError::Collision {
+            path: self.err_path(rel),
+            existing: self.stored_path(rel, stored),
+        }
+    }
+
+    /// Returns the [`FsError::OtherForm`] of the new entry `rel` below this
+    /// handle, whose stored name is `stored`.
+    pub(super) fn other_form(&self, rel: &str, stored: &str) -> FsError {
+        FsError::OtherForm {
+            path: self.err_path(rel),
+            stored: self.stored_path(rel, stored),
+        }
+    }
+
+    /// Returns the path of the entry `rel` below this handle with the stored
+    /// name `stored` in place of its last component, relative to the
+    /// repository root.
+    fn stored_path(&self, rel: &str, stored: &str) -> String {
+        match rel.rsplit_once('/') {
+            Some((parent, _)) => self.err_path(&format!("{parent}/{stored}")),
+            None => self.err_path(stored),
+        }
     }
 
     /// Returns a handle of the kind `kind` on `fd`, in the context of this
@@ -1475,6 +1580,77 @@ mod tests {
             assert!(!objects_path.join("nowhere").exists(), "{case}");
             assert!(!objects_path.join("real/b").exists(), "{case}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ensure_dir_on_refs_refuses_a_component_that_differs_in_letter_case_alone() {
+        use super::super::{assert_case_insensitive, refs};
+
+        let dir = TestDir::new("dir-ensure-case");
+        assert_case_insensitive(&dir);
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        std::fs::create_dir(heads.join("A")).unwrap();
+        for path in ["heads/a", "heads/a/b", "heads/a/b/c", "Heads/A"] {
+            let (want_path, want_existing) = match path {
+                "Heads/A" => ("refs/Heads", "refs/heads"),
+                _ => ("refs/heads/a", "refs/heads/A"),
+            };
+            match refs.ensure_dir(path, false) {
+                Err(FsError::Collision { path: p, existing }) => {
+                    assert_eq!((p.as_str(), existing.as_str()), (want_path, want_existing));
+                }
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        assert!(std::fs::read_dir(heads.join("A")).unwrap().next().is_none());
+        refs.ensure_dir("heads/A/b", false).unwrap();
+        assert!(heads.join("A/b").is_dir());
+
+        // The objects kind does not check the names.
+        let objects = root(&dir)
+            .ensure_layout(RepoLayout::Objects, false)
+            .unwrap();
+        std::fs::create_dir(dir.path().join("objects/AB")).unwrap();
+        objects.ensure_dir("ab", false).unwrap();
+        objects.ensure_dir("ab/cd", false).unwrap();
+        assert!(dir.path().join("objects/AB/cd").is_dir());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ensure_dir_on_refs_removes_a_new_directory_stored_in_another_form() {
+        use super::super::{keeps_composed_names, refs};
+
+        let dir = TestDir::new("dir-ensure-form");
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        let composed = "\u{AC00}";
+        let decomposed = "\u{1100}\u{1161}";
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        refs.ensure_dir(&format!("heads/{decomposed}/a"), true)
+            .unwrap();
+        assert_eq!(names_with(&heads, ""), [decomposed]);
+        std::fs::remove_dir_all(heads.join(decomposed)).unwrap();
+
+        let _record = record_syncs();
+        let result = refs.ensure_dir(&format!("heads/{composed}/a"), true);
+        if keeps_composed_names(&dir) {
+            result.unwrap();
+            assert_eq!(names_with(&heads, ""), [composed]);
+            return;
+        }
+        match result {
+            Err(FsError::OtherForm { path, stored }) => {
+                assert_eq!(path, format!("refs/heads/{composed}"));
+                assert_eq!(stored, format!("refs/heads/{decomposed}"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(names_with(&heads, "").is_empty());
+        // The parent is synced after the make and after the removal.
+        assert_eq!(take_synced().len(), 2);
     }
 
     #[test]

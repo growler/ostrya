@@ -104,6 +104,24 @@ pub enum Error {
     /// through a file or an alias, or names a special file.
     /// [`Repo::prune`](crate::Repo::prune) gives it for a weak ref to delete
     /// whose path passes through an alias.
+    ///
+    /// A write of a ref or an alias also gives this error on a file system
+    /// that does not tell apart names that differ only in letter case or in
+    /// Unicode normalization, as on macOS by default. The cause is a
+    /// directory on the path of the ref, or the ref entry itself, whose name
+    /// differs in this way, for example `refs/heads/Foo` for the ref `foo`.
+    /// The reason starts with `collides with the existing entry` and names
+    /// that entry. The other checks of the path come first, so a ref file at
+    /// a directory component gives `passes through a file`, and an alias at
+    /// the ref gives `names an alias`. A delete of a ref has no such check.
+    /// [`Transaction::commit`](crate::Transaction::commit) finds such an
+    /// entry when it writes the ref, so the refs that it wrote before stay.
+    ///
+    /// On a file system that stores a name in another Unicode
+    /// normalization, as HFS+ does, a write of a ref or an alias that makes
+    /// a directory or the ref entry whose stored name is not the name in the
+    /// ref gives this error. The reason starts with `is stored as` and names
+    /// the stored path. The write removes that new entry.
     #[error("ref not writable: {name}: {reason}")]
     RefNotWritable {
         /// The ref as text: `<name>`, `<remote>:<name>`, or

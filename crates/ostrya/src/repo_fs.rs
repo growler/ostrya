@@ -46,6 +46,21 @@
 //!   the flag, as `EINVAL` on Linux.
 //! - The open below a handle gives `ENOTCAPABLE` for a path that leaves the
 //!   handle. The module gives it as `EXDEV`. `EACCES` stays as it is.
+//! - A lookup on a file system that does not tell apart names that differ
+//!   only in letter case or in Unicode normalization, such as APFS by
+//!   default, finds an entry whose stored name is not the name of the
+//!   lookup. [`put_named`], [`RepoDir::ensure_dir`] on a directory of
+//!   [`RepoLayout::Refs`], and [`TempFile::publish`] and
+//!   [`TempLink::publish`] into such a directory compare the stored name with
+//!   `F_GETPATH`, and read the directory only when the names differ. An
+//!   entry of a different name gives [`FsError::Collision`]. On Linux the
+//!   check makes no call.
+//! - A file system that stores each name in one Unicode normalization, such
+//!   as HFS+, stores a new entry under a name in another form. A later
+//!   lookup of the name then finds an entry of a different name. The same
+//!   primitives compare the stored name of each entry that they make with
+//!   the name. A different name makes the primitive remove the new entry,
+//!   and gives [`FsError::OtherForm`]. On Linux the check makes no call.
 
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -90,6 +105,14 @@ pub(crate) use write::{Cloned, clone_or_copy, link, rename};
 ///   `{path} does not exist`. The error has no raw errno.
 /// - [`Exists`](FsError::Exists) gives [`Error::Io`] with the raw errno
 ///   `EEXIST`.
+/// - [`Collision`](FsError::Collision) gives [`Error::Io`] of kind
+///   [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) with the text
+///   `{path} collides with the existing entry {existing}: ` and
+///   [`COLLISION_CAUSE`]. The error has no raw errno.
+/// - [`OtherForm`](FsError::OtherForm) gives [`Error::Io`] of kind
+///   [`InvalidFilename`](std::io::ErrorKind::InvalidFilename) with the text
+///   `{path} is stored as {stored}: ` and [`OTHER_FORM_CAUSE`]. The error
+///   has no raw errno.
 #[derive(Debug)]
 pub(crate) enum FsError {
     /// The entry does not exist.
@@ -106,9 +129,37 @@ pub(crate) enum FsError {
         /// The cause.
         reason: Reason,
     },
+    /// The lookup of the path found an entry whose stored name differs from
+    /// the last component of the path, in letter case or in Unicode
+    /// normalization. The file system does not tell apart the two names, so
+    /// a write at the path changes the existing entry.
+    Collision {
+        /// The path of the entry.
+        path: String,
+        /// The path of the existing entry, with its stored name.
+        existing: String,
+    },
+    /// The file system stored a new entry at the path under a name in
+    /// another form, for example a name in Unicode NFC in NFD on HFS+. A
+    /// later write at the path would find an entry of a different name, so
+    /// the primitive removed the new entry.
+    OtherForm {
+        /// The path of the entry.
+        path: String,
+        /// The path of the new entry, with its stored name.
+        stored: String,
+    },
     /// Each other I/O error.
     Io(std::io::Error),
 }
+
+/// The cause of an [`FsError::Collision`], as the messages state it.
+pub(crate) const COLLISION_CAUSE: &str = "the file system does not tell apart names that differ \
+     only in letter case or in Unicode normalization";
+
+/// The cause of an [`FsError::OtherForm`], as the messages state it.
+pub(crate) const OTHER_FORM_CAUSE: &str =
+    "the file system stores the name in another form, so the write removes the new entry";
 
 /// The cause of an [`FsError::Invalid`].
 ///
@@ -197,6 +248,14 @@ impl From<FsError> for Error {
                 format!("{path} does not exist"),
             )),
             FsError::Exists => Error::Io(std::io::Error::from(Errno::EXIST)),
+            FsError::Collision { path, existing } => Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{path} collides with the existing entry {existing}: {COLLISION_CAUSE}"),
+            )),
+            FsError::OtherForm { path, stored } => Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidFilename,
+                format!("{path} is stored as {stored}: {OTHER_FORM_CAUSE}"),
+            )),
         }
     }
 }
@@ -827,6 +886,36 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+/// Fails the test unless the file system of `dir` does not tell apart names
+/// that differ only in letter case, as APFS by default.
+#[cfg(all(test, target_os = "macos"))]
+fn assert_case_insensitive(dir: &TestDir) {
+    let probe = dir.path().join("case-probe");
+    std::fs::write(&probe, b"").unwrap();
+    let found = dir.path().join("CASE-PROBE").exists();
+    std::fs::remove_file(&probe).unwrap();
+    assert!(
+        found,
+        "the test needs a file system that does not tell apart names that differ only in \
+         letter case, such as APFS by default, at {}",
+        dir.path().display()
+    );
+}
+
+/// Returns `true` if the file system of `dir` keeps the composed name
+/// U+AC00 as it is, as APFS does, and `false` if it stores the decomposed
+/// form U+1100 U+1161, as HFS+ does.
+#[cfg(all(test, target_os = "macos"))]
+fn keeps_composed_names(dir: &TestDir) -> bool {
+    let probe = dir.path().join("\u{AC00}-probe");
+    std::fs::write(&probe, b"").unwrap();
+    let kept = std::fs::read_dir(dir.path())
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == "\u{AC00}-probe");
+    std::fs::remove_file(&probe).unwrap();
+    kept
 }
 
 /// Returns a root handle on a duplicate of the descriptor of `dir`.

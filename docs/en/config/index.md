@@ -88,6 +88,16 @@ In each other case, the key is false in effect. See [Remotes
 directory](../man/ostrya-config.1.md#ostrya-config-1-remotes-directory) for the
 rules of the read and the write.
 
+A file system that does not tell apart names that differ only in letter case or
+in Unicode normalization, such as APFS by default on macOS, keeps `origin.conf`
+and `Origin.conf` in one file. On such a file system, `ostrya remote add`
+refuses the remote `Origin` when the remotes directory holds `origin.conf`, and
+writes nothing. The error names the two files. A file system that stores each
+name in one Unicode normalization, such as HFS+, stores a composed character in
+the decomposed form. On such a file system, `ostrya remote add` refuses a remote
+whose file name the file system stores in another form, and removes the new
+file. The error names the file and its stored name.
+
 ## Paths in keys {#config-paths}
 
 The keys that name a file take an absolute or a relative path, for example

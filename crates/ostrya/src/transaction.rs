@@ -1628,6 +1628,25 @@ impl Transaction {
     /// - [`Error::RefNotWritable`] if the check of step 3 refuses a queued
     ///   ref. The published objects stay, and the call writes no detached
     ///   metadata and no ref.
+    /// - [`Error::RefNotWritable`] if the write of a queued ref finds a
+    ///   directory or a file of the path of the ref with a name that differs
+    ///   only in letter case or in Unicode normalization, on a file system
+    ///   that does not tell apart such names, as on macOS by default. The
+    ///   reason starts with `collides with the existing entry` and names
+    ///   that entry. The check is part of the write, so the refs that the
+    ///   call wrote before that ref stay, and the call writes no later ref.
+    ///   The check applies to a write of a ref. A delete by a name that
+    ///   differs only in letter case or in Unicode normalization removes the
+    ///   existing entry. If a writer outside the update lock changes the
+    ///   entry during the check, the call can give [`Error::Io`] with the raw
+    ///   errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the file system stores a name in
+    ///   another Unicode normalization, as HFS+ does, and the write of a
+    ///   queued ref makes a directory or the ref file whose stored name is
+    ///   not the name in the ref. The reason starts with `is stored as` and
+    ///   names the stored path. The call removes that new entry. The refs
+    ///   that the call wrote before that ref stay, and the call writes no
+    ///   later ref.
     /// - [`Error::RefMismatch`] if the ref of an entry of
     ///   [`set_ref_expecting`](Transaction::set_ref_expecting) does not have
     ///   the expected state. The published objects stay, and the call writes

@@ -207,6 +207,31 @@ The name of a ref is a series of parts with `/` between them. See [Ref name
 validation](../format/object-store-layout.md "Ref name
 validation") for the valid names.
 
+A file system that does not tell apart names that differ only in letter case or
+in Unicode normalization, such as APFS by default on macOS, keeps
+`exampleos/stable` and `ExampleOS/stable` in one file. Ostrya refuses a write of
+a ref if the path of the ref holds a directory or a file with such a different
+name. For example, after the commits above, a commit to `ExampleOS/stable`
+fails:
+
+```sh
+ostrya commit --repo=repo --branch=ExampleOS/stable --subject='Build 2' rootfs
+```
+
+```text
+error: ref not writable: ExampleOS/stable: collides with the existing entry refs/heads/exampleos: the file system does not tell apart names that differ only in letter case or in Unicode normalization
+```
+
+The command writes no ref. The new commit stays in the repository with no ref,
+until `ostrya prune` removes it. Use one spelling for each part of a name.
+
+A file system that stores each name in one Unicode normalization, such as HFS+,
+stores a composed character, such as U+AC00, in the decomposed form, such as
+U+1100 U+1161. On such a file system Ostrya refuses a ref whose name the file
+system stores in another form. The error starts with `ref not writable: <ref>:
+is stored as <path>`, and the command writes no ref. A ref name in the
+decomposed form keeps its bytes on such a file system.
+
 ## Ref patterns {#guide-refs-patterns}
 
 Some keys of `config` select refs with ref patterns. The list after the examples

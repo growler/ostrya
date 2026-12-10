@@ -24,8 +24,8 @@ use crate::config::{RemoteFile, RepoConfig, ex_ostrya, remote_group, remote_grou
 use crate::error::{Error, Result, io_error};
 use crate::repo::{MAX_CONFIG_SIZE, RemotesDir};
 use crate::repo_fs::{
-    FsError, FsResultExt, Named, Publish, Published, Reason, ensure_named_dir, flush_drive,
-    list_fd, open_named, put_named, remove_named,
+    COLLISION_CAUSE, FsError, FsResultExt, Named, OTHER_FORM_CAUSE, Publish, Published, Reason,
+    ensure_named_dir, flush_drive, list_fd, open_named, put_named, remove_named,
 };
 
 /// The name suffix of a file that the read takes.
@@ -372,6 +372,18 @@ impl DirWriter<'_> {
     /// each with `fsync`, and on macOS ends with a full fsync of the drive.
     /// An error names `file` or the directory, and the call removes the temp
     /// file.
+    ///
+    /// An entry at `file` whose stored name differs from `file`, in letter
+    /// case or in Unicode normalization, gives an [`Error::Io`] of the kind
+    /// `AlreadyExists` by each rule, and the call writes nothing. The message
+    /// names `file` and the existing entry. The file system of the directory
+    /// does not tell apart such names, as on macOS. A new file whose stored
+    /// name is not `file`, on a file system such as HFS+ that stores a name
+    /// in another Unicode normalization, gives an [`Error::Io`] of the kind
+    /// `InvalidFilename`, and the call removes the new file. The message
+    /// names `file` and the stored name. The checks are those of
+    /// `put_named`, and a writer that makes such an entry after the check is
+    /// not detected.
     pub(crate) fn put(&self, file: &str, bytes: &[u8], how: Publish) -> Result<()> {
         self.check_size(file, bytes)?;
         let created;
@@ -427,7 +439,14 @@ impl DirWriter<'_> {
 /// `<display>: <reason>`. [`FsError::Invalid`] gives an
 /// [`Error::InvalidFormat`] with the message `<display> <reason>`.
 /// [`FsError::Absent`] gives an [`Error::Io`] of the kind `NotFound` with the
-/// message `<display> does not exist`.
+/// message `<display> does not exist`. [`FsError::Collision`] gives an
+/// [`Error::Io`] of the kind `AlreadyExists` with the message
+/// `<display> collides with the existing entry <existing>: <cause>`, where
+/// `<existing>` is `<display>` with the stored name of the entry.
+/// [`FsError::OtherForm`] gives an [`Error::Io`] of the kind
+/// `InvalidFilename` with the message `<display> is stored as <stored>:
+/// <cause>`, where `<stored>` is `<display>` with the stored name of the new
+/// file.
 fn fs_error(display: &Path, err: FsError) -> Error {
     match err {
         FsError::Io(err) => io_error(display, err),
@@ -439,6 +458,22 @@ fn fs_error(display: &Path, err: FsError) -> Error {
             format!("{} does not exist", display.display()),
         )),
         FsError::Exists => io_error(display, Errno::EXIST),
+        FsError::Collision { existing, .. } => Error::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "{} collides with the existing entry {}: {COLLISION_CAUSE}",
+                display.display(),
+                display.with_file_name(existing).display()
+            ),
+        )),
+        FsError::OtherForm { stored, .. } => Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidFilename,
+            format!(
+                "{} is stored as {}: {OTHER_FORM_CAUSE}",
+                display.display(),
+                display.with_file_name(stored).display()
+            ),
+        )),
     }
 }
 

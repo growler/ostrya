@@ -638,6 +638,31 @@ pub fn ostree_available() -> bool {
     found
 }
 
+/// The environment variable that turns the skip of a test that needs root
+/// into a failure.
+///
+/// A harness that sets it declares that the test runs as root. If the test
+/// runs as another user in such a run, the harness is broken, so the test
+/// fails.
+pub const REQUIRE_ROOT: &str = "OSTRYA_REQUIRE_ROOT";
+
+/// Returns `true` if the effective user id of the test is 0.
+///
+/// If the test does not run as root and [`REQUIRE_ROOT`] is set, the
+/// function fails the test. If it is not set, the function writes a message
+/// about the skip, and the caller skips the test.
+pub fn running_as_root() -> bool {
+    if rustix::process::geteuid().is_root() {
+        return true;
+    }
+    assert!(
+        std::env::var_os(REQUIRE_ROOT).is_none(),
+        "{REQUIRE_ROOT} is set and the test does not run as root"
+    );
+    eprintln!("skipped: the test needs root");
+    false
+}
+
 /// Runs `ostree fsck` on `root` and asserts that it passes.
 pub fn tool_fsck(root: &Path) {
     let out = tool_fsck_output(root, &[]);

@@ -14,6 +14,7 @@
 //! - the read-back through `load_file`
 //! - the canonical header that bare-user-only stores and names its objects
 //!   for
+//! - the refusal of a foreign owner in bare for a user who is not root
 
 mod common;
 
@@ -24,8 +25,8 @@ use common::{TmpDir, fixture_repo, ostree_available};
 use futures_lite::AsyncReadExt;
 use futures_lite::io::Cursor;
 use ostrya::{
-    Checksum, CreateOptions, Error, FileKind, FileMeta, FsckOptions, Repo, RepoMode, Transaction,
-    TransactionStats,
+    Checksum, CreateOptions, Error, FileKind, FileMeta, FsckOptions, Ref, Repo, RepoMode,
+    Transaction, TransactionStats,
 };
 use ostrya_core::{ObjectType, loose_path};
 use ostrya_rt::block_on;
@@ -491,6 +492,58 @@ fn bare_content_applies_inode_xattrs() {
         );
         assert_eq!(inode_xattr(&root, &hex, "user.one"), b"first");
         assert_eq!(inode_xattr(&root, &hex, "user.two"), b"second");
+    });
+}
+
+/// A user who is not root writes a content object with a foreign owner into
+/// a `bare` repository. The write gives `EPERM`, publishes no object, and
+/// leaves no temp file. The abort drops the ref that the transaction queued
+/// before the write.
+#[test]
+fn a_bare_write_with_a_foreign_owner_gives_eperm() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: root can give a file any owner");
+        return;
+    }
+    let tmp = TmpDir::new("write-bare-foreign");
+    let owned = rustix::fs::stat(tmp.path()).unwrap();
+    let root = tmp.path().join("repo");
+    block_on(async {
+        let repo = Repo::create(&root, CreateOptions::new(RepoMode::Bare))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        txn.set_ref(&Ref::local("main"), Some(&csum(&"ab".repeat(32))));
+        let meta = FileMeta::regular(owned.st_uid + 1, owned.st_gid, 0o644);
+        match txn.write_regfile_inline(None, &meta, HELLO).await {
+            Err(Error::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+                assert_eq!(
+                    e.raw_os_error(),
+                    Some(rustix::io::Errno::PERM.raw_os_error()),
+                    "{e}"
+                );
+            }
+            other => panic!("the write gives {other:?}"),
+        }
+        // `tmp/` holds `cache`, the staging directory, and its lock file. The
+        // staging directory is empty.
+        let tmp_names = || {
+            let mut names: Vec<String> = std::fs::read_dir(root.join("tmp"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        for name in tmp_names() {
+            assert!(name == "cache" || name.starts_with("staging-"), "{name}");
+        }
+        assert_eq!(staged_entries(&root), Vec::new(), "staged entries");
+        txn.abort().await.unwrap();
+        assert_eq!(tmp_names(), ["cache"]);
+        assert!(walk_objects(&root.join("objects")).is_empty());
+        assert_eq!(repo.list_refs(None).await.unwrap(), Vec::new());
     });
 }
 

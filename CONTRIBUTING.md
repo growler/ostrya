@@ -80,6 +80,26 @@ OSTRYA_REQUIRE_HDIUTIL=1 cargo test -p ostrya --test checkout \
     a_copy_checkout_to_an_exfat_volume_puts_each_file_in_place
 ```
 
+The test `create_on_an_exfat_volume_refuses_each_mode` in
+`crates/ostrya/tests/repo.rs` uses the same image and the same rule. It
+creates a repository of each mode on the volume, and expects a refusal.
+
+The test `bare_commit_as_root_keeps_each_owner` in
+`crates/ostrya/tests/bare_macos.rs` runs on macOS and needs root. It commits
+into a `bare` repository with the owner 0:0 and with an owner that is not
+the user of the process. As another user it skips. If `OSTRYA_REQUIRE_ROOT`
+is set, a run as another user fails it. Build the test binary as your user.
+Cargo writes its path in the line `Executable tests/bare_macos.rs (<path>)`.
+Then run that binary under `sudo -E` with the switch set. The test has the
+`#[ignore]` attribute, so the run needs `--include-ignored`:
+
+```sh
+bin=$(cargo test -p ostrya --test bare_macos --no-run 2>&1 |
+    sed -n 's/.*Executable .*(\(.*\))$/\1/p')
+sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --include-ignored --exact \
+    bare_commit_as_root_keeps_each_owner
+```
+
 The tests of the bucket client in `ostrya-remote` need the `s3` feature. The
 tests in `crates/ostrya-remote/tests/s3_bucket.rs` run `rclone serve s3` on a
 scratch directory, with a key pair and a port that the server picks. They
@@ -749,7 +769,9 @@ test:
   "Tests").
 - `OSTRYA_REQUIRE_HDIUTIL` -- macOS with `hdiutil` that can create and
   attach an exFAT disk image, for the copy checkout onto an exFAT volume
-  (see "Tests").
+  and for the create on it (see "Tests").
+- `OSTRYA_REQUIRE_ROOT` -- root, for the macOS tests that need root (see
+  "Tests").
 - `OSTRYA_REQUIRE_S3` -- `rclone`, for the tests of the bucket client, of
   the pull from an `s3://` address, of the pull of collection refs, and of
   a bucket repository against `rclone serve s3`: the writer lock, the

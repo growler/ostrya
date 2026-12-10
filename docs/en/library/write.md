@@ -31,7 +31,9 @@ acceptable in an async program.
 `Repo::create` makes a new repository and gives its handle. `CreateOptions` sets
 the mode, the collection id, and the other keys that `Repo::create` writes into
 the config file. `CreateOptions::set` sets one key. `Repo::create` refuses a
-path that holds a repository.
+path that holds a repository. It gives `Error::Unsupported` on a file system
+that does not support an operation that the write of the config file needs. An
+example is exFAT on macOS, which has no exclusive rename and no hard link.
 
 ```rust no_run
 use std::path::Path;

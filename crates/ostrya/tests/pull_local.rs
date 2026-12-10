@@ -954,6 +954,46 @@ fn force_copy_clones_the_object_instead_of_linking() {
     });
 }
 
+/// A commit of a `bare` repository pulls into a `bare-user` and an `archive`
+/// repository, and from the `archive` repository into a new `bare`
+/// repository. Each repository resolves `main` to the same commit, reaches
+/// the same objects from it, and passes fsck.
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the xattr list reads of a bare object do not skip com.apple.provenance yet"
+)]
+fn a_bare_commit_pulls_through_bare_user_and_archive_into_bare() {
+    let tmp = TmpDir::new("pull-bare-chain");
+    block_on(async {
+        let base = tmp.path();
+        let (_src_dir, src, _c1, c2) = source_repo(base, RepoMode::Bare).await;
+        let (_, user) = make_repo(base, "user", RepoMode::BareUser).await;
+        let (_, archive) = make_repo(base, "archive", RepoMode::Archive).await;
+        let (_, bare) = make_repo(base, "bare", RepoMode::Bare).await;
+        pull_main(&user, &src, PullFlags::empty()).await;
+        pull_main(&archive, &src, PullFlags::empty()).await;
+        pull_main(&bare, &archive, PullFlags::empty()).await;
+
+        let want = src.traverse_commit(&c2, 0).await.unwrap();
+        for (name, repo) in [
+            ("bare", &src),
+            ("bare-user", &user),
+            ("archive", &archive),
+            ("bare from archive", &bare),
+        ] {
+            assert_eq!(
+                repo.resolve_rev("main", false).await.unwrap(),
+                Some(c2),
+                "{name}"
+            );
+            assert_eq!(repo.traverse_commit(&c2, 0).await.unwrap(), want, "{name}");
+            let report = repo.fsck(&FsckOptions::new()).await.unwrap();
+            assert!(report.is_ok(), "{name}: fsck reported {:?}", report.errors);
+        }
+    });
+}
+
 /// Two `bare-user-private` repositories store each object in the same form,
 /// inode included, so the pull links each object of the source. Under
 /// `FORCE_COPY`, the pull writes each object on a new inode. In both cases a

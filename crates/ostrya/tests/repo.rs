@@ -64,30 +64,57 @@ fn opens_fixture_repos_and_reads_mode() {
     }
 }
 
+/// A create writes the exact bytes of `config` for each mode, and the handle
+/// gives that mode. The default options create a `bare` repository.
 #[test]
 fn create_writes_exact_config_bytes() {
     let cases = [
         (
             CreateOptions::new(RepoMode::Archive),
+            RepoMode::Archive,
             "[core]\nrepo_version=1\nmode=archive-z2\n",
         ),
         (
             CreateOptions::new(RepoMode::Bare),
+            RepoMode::Bare,
+            "[core]\nrepo_version=1\nmode=bare\n",
+        ),
+        (
+            CreateOptions::default(),
+            RepoMode::Bare,
             "[core]\nrepo_version=1\nmode=bare\n",
         ),
         (
             CreateOptions::new(RepoMode::Bare).collection_id("org.example.Foo"),
+            RepoMode::Bare,
             "[core]\nrepo_version=1\nmode=bare\ncollection-id=org.example.Foo\n",
         ),
         (
+            CreateOptions::new(RepoMode::BareUser),
+            RepoMode::BareUser,
+            "[core]\nrepo_version=1\nmode=bare-user\n",
+        ),
+        (
+            CreateOptions::new(RepoMode::BareUserOnly),
+            RepoMode::BareUserOnly,
+            "[core]\nrepo_version=1\nmode=bare-user-only\n",
+        ),
+        (
+            CreateOptions::new(RepoMode::BareUserShared),
+            RepoMode::BareUserShared,
+            "[core]\nrepo_version=1\nmode=bare-user-shared\n",
+        ),
+        (
             CreateOptions::new(RepoMode::BareUserPrivate),
+            RepoMode::BareUserPrivate,
             "[core]\nrepo_version=1\nmode=bare-user-private\n",
         ),
     ];
-    for (i, (opts, expected)) in cases.into_iter().enumerate() {
+    for (i, (opts, mode, expected)) in cases.into_iter().enumerate() {
         let tmp = TmpDir::new(&format!("cfg{i}"));
         let repo_path = tmp.path().join("repo");
-        block_on(Repo::create(&repo_path, opts)).expect("create repo");
+        let repo = block_on(Repo::create(&repo_path, opts)).expect("create repo");
+        assert_eq!(repo.mode(), mode, "mode for case {i}");
         let bytes = std::fs::read(repo_path.join("config")).expect("read config");
         assert_eq!(bytes, expected.as_bytes(), "config bytes for case {i}");
     }
@@ -120,6 +147,39 @@ fn create_builds_expected_layout() {
         .mode()
         & 0o777;
     assert_eq!(config_mode, 0o644, "config file mode");
+}
+
+/// A create on an exFAT volume refuses each mode with `Unsupported` and
+/// writes no `config`. exFAT on macOS has no exclusive rename and no hard
+/// link. The test skips when `hdiutil` cannot attach the image, and fails
+/// then if `OSTRYA_REQUIRE_HDIUTIL` is set.
+#[cfg(target_os = "macos")]
+#[test]
+fn create_on_an_exfat_volume_refuses_each_mode() {
+    let Some(attached) = common::Attached::exfat() else {
+        return;
+    };
+    for mode in common::modes::ALL_MODES {
+        let repo_path = attached.point().join(mode.as_mode_str());
+        match block_on(Repo::create(&repo_path, CreateOptions::new(mode))) {
+            Err(Error::Unsupported(message)) => assert!(
+                message.starts_with(&format!(
+                    "{}: the file system does not support an operation that the write of \
+                     config needs: ",
+                    repo_path.display()
+                )),
+                "message of {mode:?}: {message}"
+            ),
+            Err(other) => panic!("create of {mode:?}: {other:?}"),
+            Ok(_) => panic!("create of {mode:?} succeeds"),
+        }
+        let entry = std::fs::symlink_metadata(repo_path.join("config"));
+        assert_eq!(
+            entry.map_err(|e| e.kind()).err(),
+            Some(std::io::ErrorKind::NotFound),
+            "config of {mode:?}"
+        );
+    }
 }
 
 /// A second create on one path refuses with `RepoExists` and the path as

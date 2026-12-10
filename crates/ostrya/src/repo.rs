@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ostrya_core::{KeyFile, RepoMode};
+use rustix::io::Errno;
 
 use crate::access::{AuthItem, ClientAccess, ReadAccess};
 use crate::config::{
@@ -638,6 +639,12 @@ impl CreateOptions {
     ///   with `a link through /proc/self/fd gives ENOENT`. The layout
     ///   directories then stay with no `config`, and a later create at
     ///   `path` writes `config`.
+    /// - [`Error::Unsupported`] if the file system of `path` does not support
+    ///   an operation that the write of `config` needs. An example is exFAT
+    ///   on macOS, which has no exclusive rename and no hard link. Without
+    ///   them, the call cannot put `config` in place only if no entry
+    ///   `config` exists. The message starts with `path`, and the cause
+    ///   follows. The layout directories then stay with no `config`.
     /// - [`Error::Io`] if a create, a write, a read, or the check of the
     ///   entry `config` fails.
     /// - The errors of [`OpenOptions::open`] for the key
@@ -1573,13 +1580,36 @@ fn materials_from_root(root: RepoDir) -> Result<Materials> {
 /// makes no call. If an entry `config` exists, the call keeps it and gives
 /// [`Error::RepoExists`] with `path`, the path of the root as the caller
 /// gave it.
+///
+/// If a step of the write of `config` fails with `ENOTSUP` or `EOPNOTSUPP`,
+/// the call gives [`Error::Unsupported`] with `path` and the cause. The steps
+/// are the create of the temp file, the write, the mode change, the syncs,
+/// the open of the parent, and the publish. An example is exFAT on macOS,
+/// which has no exclusive rename and no hard link for the publish.
 fn write_initial_config(root: &RepoDir, path: &Path, text: &str) -> Result<()> {
-    match root.write_root_file(
-        RootFile::Config,
-        text.as_bytes(),
-        Publish::KeepExisting,
-        true,
-    )? {
+    let published = root
+        .write_root_file(
+            RootFile::Config,
+            text.as_bytes(),
+            Publish::KeepExisting,
+            true,
+        )
+        .map_err(|e| match e {
+            // `ENOTSUP` and `EOPNOTSUPP` have one value on Linux, and two
+            // values on macOS.
+            repo_fs::FsError::Io(e)
+                if Errno::from_io_error(&e)
+                    .is_some_and(|n| n == Errno::NOTSUP || n == Errno::OPNOTSUPP) =>
+            {
+                Error::Unsupported(format!(
+                    "{}: the file system does not support an operation that the write of \
+                     config needs: {e}",
+                    path.display()
+                ))
+            }
+            e => e.into(),
+        })?;
+    match published {
         Published::Created => Ok(root.flush_drive()?),
         Published::Existed => Err(Error::RepoExists(path.to_owned())),
     }

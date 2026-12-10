@@ -1542,8 +1542,8 @@ pub(crate) fn stage_import_blocking(
 /// type `ty`, and gives `false` if the link falls back to the copy.
 ///
 /// `ENOENT` gives [`Error::ObjectNotFound`]. A refusal from the file system or
-/// the kernel (`EXDEV`, `EMLINK`, `EOPNOTSUPP`, `EPERM`) leaves the object
-/// unstaged and gives `false`. The causes are the same as in the
+/// the kernel (`EXDEV`, `EMLINK`, `ENOTSUP`, `EOPNOTSUPP`, `EPERM`) leaves the
+/// object unstaged and gives `false`. The causes are the same as in the
 /// `# Return value` list of [`stage_import_blocking`]. Each other failure
 /// belongs to the import and carries its errno out. A copy fails the same way
 /// and reports a less specific cause.
@@ -1553,7 +1553,16 @@ fn link_refused(e: io::Error, checksum: &Checksum, ty: ObjectType) -> Result<boo
             checksum: *checksum,
             ty,
         }),
-        Some(Errno::XDEV | Errno::MLINK | Errno::OPNOTSUPP | Errno::PERM) => Ok(false),
+        // `ENOTSUP` and `EOPNOTSUPP` have one value on Linux, and two values
+        // on macOS.
+        Some(errno)
+            if matches!(
+                errno,
+                Errno::XDEV | Errno::MLINK | Errno::OPNOTSUPP | Errno::PERM
+            ) || errno == Errno::NOTSUP =>
+        {
+            Ok(false)
+        }
         _ => Err(Error::Io(e)),
     }
 }

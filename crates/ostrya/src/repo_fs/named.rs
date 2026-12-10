@@ -84,7 +84,7 @@ pub(crate) fn open_named(
     };
     let fd = match rustix::fs::openat(base, path, flags, Mode::empty()) {
         Ok(fd) => fd,
-        Err(e @ (Errno::NXIO | Errno::NODEV)) => {
+        Err(e) if os::not_openable(e) => {
             return Err(followed_type_error(base, path, e, || {
                 path.display().to_string()
             }));
@@ -179,10 +179,12 @@ pub(crate) fn put_named(
 
 /// Unlinks the entry `name` of the directory open at `dir`.
 ///
-/// The unlink is one `unlinkat`. A symlink at `name` is unlinked, and its
-/// target stays. An absent entry gives [`FsError::Absent`] with `name` as
-/// the path. A directory at `name` gives [`FsError::Io`] with `EISDIR`, and
-/// each other errno gives [`FsError::Io`].
+/// The unlink is one `unlinkat`. On macOS, where `unlinkat` of a directory
+/// gives `EPERM`, an `EPERM` adds one `fstatat` of the leaf with no follow,
+/// which gives `EISDIR` for a directory. A symlink at `name` is unlinked,
+/// and its target stays. An absent entry gives [`FsError::Absent`] with
+/// `name` as the path. A directory at `name` gives [`FsError::Io`] with
+/// `EISDIR`, and each other errno gives [`FsError::Io`].
 ///
 /// With `fsync`, the function syncs `dir` after the unlink.
 ///
@@ -194,7 +196,7 @@ pub(crate) fn remove_named(dir: BorrowedFd<'_>, name: &str, fsync: bool) -> Resu
         is_component(name.as_bytes()).then_some(()),
         "remove_named needs a name of one path component",
     )?;
-    match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
+    match os::unlink_file(dir, name) {
         Ok(()) if fsync => fsync_dir(dir).map_err(io_error),
         Ok(()) => Ok(()),
         Err(Errno::NOENT) => Err(FsError::Absent {

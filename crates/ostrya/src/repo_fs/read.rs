@@ -134,7 +134,7 @@ impl RepoDir {
             Err(Errno::NOENT) => Err(FsError::Absent {
                 path: self.err_path(name),
             }),
-            Err(e @ (Errno::NXIO | Errno::NODEV)) => {
+            Err(e) if os::not_openable(e) => {
                 Err(followed_type_error(self.as_fd(), name.as_str(), e, || {
                     self.err_path(name)
                 }))
@@ -457,12 +457,14 @@ impl RepoDir {
     /// `path` below this handle.
     ///
     /// `ENXIO` and `ENODEV` come from a socket and a device with no driver.
-    /// For them, [`lstat`](RepoDir::lstat) reads the type: an entry that is
-    /// not a regular file gives [`Reason::NotRegular`], a regular file gives
-    /// [`FsError::Io`] with `errno`, and an error of the `lstat` stays as it
-    /// is. Each other errno gives the result of [`FsError::at`].
+    /// On macOS an open of a socket gives `EOPNOTSUPP`
+    /// ([`os::not_openable`]). For these errnos, [`lstat`](RepoDir::lstat)
+    /// reads the type: an entry that is not a regular file gives
+    /// [`Reason::NotRegular`], a regular file gives [`FsError::Io`] with
+    /// `errno`, and an error of the `lstat` stays as it is. Each other errno
+    /// gives the result of [`FsError::at`].
     pub(super) fn open_error(&self, errno: Errno, path: &str) -> FsError {
-        if !matches!(errno, Errno::NXIO | Errno::NODEV) {
+        if !os::not_openable(errno) {
             return FsError::at(errno, self.err_path(path));
         }
         match self.lstat(path) {
@@ -479,10 +481,11 @@ impl RepoDir {
 /// Returns the error of `errno`, `ENXIO` or `ENODEV`, from an open of `path`
 /// relative to `base` that follows each symlink.
 ///
-/// A socket and a device with no driver give these errnos. One `statx` that
-/// follows each symlink reads the type: an entry that is not a regular file
-/// gives [`Reason::NotRegular`] with the path from `err_path`, and a regular
-/// file gives [`FsError::Io`] with `errno`. An error of the `statx` gives
+/// A socket and a device with no driver give these errnos. On macOS an open
+/// of a socket gives `EOPNOTSUPP`. One `statx` that follows each symlink
+/// reads the type: an entry that is not a regular file gives
+/// [`Reason::NotRegular`] with the path from `err_path`, and a regular file
+/// gives [`FsError::Io`] with `errno`. An error of the `statx` gives
 /// [`FsError::Io`].
 pub(super) fn followed_type_error<P: rustix::path::Arg>(
     base: BorrowedFd<'_>,
@@ -520,7 +523,7 @@ pub(crate) fn xattrs(fd: BorrowedFd<'_>) -> Result<Xattrs, FsError> {
         || rustix::fs::flistxattr_query(fd),
     ) {
         Ok(len) => len,
-        Err(Errno::NOTSUP) => return Ok(Xattrs::empty()),
+        Err(e) if os::is_unsupported(e) => return Ok(Xattrs::empty()),
         Err(e) => return Err(io_error(e)),
     };
     collect_xattrs(
@@ -554,7 +557,7 @@ pub(crate) fn xattr(fd: BorrowedFd<'_>, name: &str) -> Result<Option<Vec<u8>>, F
             value.truncate(len);
             Ok(Some(value))
         }
-        Err(Errno::NODATA | Errno::NOTSUP) => Ok(None),
+        Err(e) if e == os::NO_ATTR || os::is_unsupported(e) => Ok(None),
         Err(e) => Err(io_error(e)),
     }
 }
@@ -601,7 +604,7 @@ fn link_entry_xattrs(
     let mut list = Vec::new();
     let len = match read_grown(&mut list, |buf| entry.list(buf), || entry.list_query()) {
         Ok(len) => len,
-        Err(Errno::NOTSUP) => return Ok(Xattrs::empty()),
+        Err(e) if os::is_unsupported(e) => return Ok(Xattrs::empty()),
         Err(e) => return Err(map(e)),
     };
     collect_xattrs(
@@ -679,8 +682,9 @@ fn read_grown(
 /// with a NUL.
 ///
 /// `get` reads the value of a name into the buffer that it gets, and gives
-/// the length of the value. `ENODATA` leaves the name out, and `map` gives
-/// the error of each other errno. One buffer serves all values.
+/// the length of the value. The errno of a missing name, [`os::NO_ATTR`],
+/// leaves the name out, and `map` gives the error of each other errno. One
+/// buffer serves all values.
 fn collect_xattrs(
     list: &[u8],
     mut get: impl FnMut(&CStr, &mut Vec<u8>) -> Result<usize, Errno>,
@@ -697,7 +701,7 @@ fn collect_xattrs(
         };
         match get(c_name, &mut value) {
             Ok(len) => pairs.push((name.to_vec(), value[..len].to_vec())),
-            Err(Errno::NODATA) => {}
+            Err(e) if e == os::NO_ATTR => {}
             Err(e) => return Err(map(e)),
         }
     }
@@ -1411,6 +1415,21 @@ mod tests {
             .map(|(name, value)| (name.to_vec(), value.to_vec()))
             .collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn xattr_of_a_file_with_no_ostreemeta_gives_none() {
+        let dir = TestDir::new("read-xattr-none");
+        let path = dir.path().join("file");
+        std::fs::write(&path, b"x").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(xattr(file.as_fd(), "user.ostreemeta").unwrap(), None);
+    }
+
+    #[test]
+    fn collect_xattrs_leaves_out_a_name_that_is_gone() {
+        let set = collect_xattrs(b"user.a\0", |_, _| Err(os::NO_ATTR), io_error).unwrap();
+        assert!(set.is_empty());
     }
 
     #[test]

@@ -1186,6 +1186,45 @@ fn force_copy_makes_an_independent_copy() {
     });
 }
 
+/// A copy checkout to an exFAT volume puts each file in place. exFAT on
+/// macOS has no `RENAME_EXCL`, so the rename of the temp file falls back to a
+/// plain rename. The test skips when `hdiutil` cannot attach the image,
+/// and fails then if `OSTRYA_REQUIRE_HDIUTIL` is set.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copy_checkout_to_an_exfat_volume_puts_each_file_in_place() {
+    let Some(attached) = common::Attached::exfat() else {
+        return;
+    };
+    let mount = attached.point();
+    let tmp = TmpDir::new("co-exfat");
+    let base = tmp.path();
+    std::fs::create_dir_all(base.join("src/subdir")).unwrap();
+    std::fs::write(base.join("src/hello.txt"), b"hello ostree\n").unwrap();
+    std::fs::write(base.join("src/subdir/nested.txt"), b"nested\n").unwrap();
+
+    block_on(async {
+        let repo = Repo::create(&base.join("repo"), CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let commit = commit_tree(&repo, base, "src").await;
+        let mut opts = CheckoutOptions::new(CheckoutMode::User);
+        opts.force_copy = true;
+        let mount_fd = std::fs::File::open(mount).unwrap();
+        repo.checkout_at(&mut opts, mount_fd.as_fd(), Path::new("co"), &commit)
+            .await
+            .unwrap();
+    });
+    assert_eq!(
+        std::fs::read(mount.join("co/hello.txt")).unwrap(),
+        b"hello ostree\n"
+    );
+    assert_eq!(
+        std::fs::read(mount.join("co/subdir/nested.txt")).unwrap(),
+        b"nested\n"
+    );
+}
+
 // --- whiteouts -----------------------------------------------------------
 
 #[test]

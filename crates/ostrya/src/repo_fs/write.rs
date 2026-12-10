@@ -253,8 +253,10 @@ impl RepoDir {
     /// Unlinks the entry at `path` below this directory, and gives `true`. An
     /// absent entry or an absent parent directory gives `false`.
     ///
-    /// The unlink is one `unlinkat` relative to the parent directory. A
-    /// symlink at `path` is unlinked, and its target stays. A directory at
+    /// The unlink is one `unlinkat` relative to the parent directory. On
+    /// macOS, where `unlinkat` of a directory gives `EPERM`, an `EPERM` adds
+    /// one `fstatat` of the leaf with no follow, which gives `EISDIR` for a
+    /// directory. A symlink at `path` is unlinked, and its target stays. A directory at
     /// `path` gives [`FsError::Io`] with `EISDIR`. Each other errno of the
     /// unlink maps by [`FsError::at`] with `path`. A symlink at a directory
     /// component gives [`Reason::Symlink`] with the path of the parent, as
@@ -270,7 +272,7 @@ impl RepoDir {
             Err(e) => return Err(e),
         };
         let at = parent.as_ref().map_or(self.as_fd(), AsFd::as_fd);
-        match rustix::fs::unlinkat(at, leaf, AtFlags::empty()) {
+        match os::unlink_file(at, leaf) {
             Ok(()) => {
                 if fsync {
                     fsync_dir(at).map_err(io_error)?;
@@ -451,7 +453,7 @@ pub(crate) fn rename(
 pub(crate) fn clone_or_copy(src: &File, dst: &File) -> Result<Cloned, FsError> {
     match reflink(dst.as_fd(), src.as_fd()) {
         Ok(()) => Ok(Cloned::Reflinked),
-        Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL) => {
+        Err(e) if os::is_unsupported(e) || matches!(e, Errno::XDEV | Errno::INVAL) => {
             let (mut src, mut dst) = (src, dst);
             src.seek(SeekFrom::Start(0)).map_err(FsError::Io)?;
             io::copy(&mut src, &mut dst).map_err(FsError::Io)?;

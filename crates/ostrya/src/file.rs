@@ -1534,6 +1534,27 @@ mod sealed_verity_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A `bare-user` object with no `user.ostreemeta` xattr gives
+    /// `InvalidFormat` on a load, and not an I/O error. This runs on every
+    /// file system with user xattrs.
+    #[test]
+    fn a_bare_user_object_with_no_ostreemeta_is_invalid_format() {
+        let dir = scratch("no-ostreemeta");
+        block_on(async {
+            let (repo, checksum) = repo_with_object(&dir, RepoMode::BareUser, "no").await;
+            let object = object_path(&dir, &checksum, RepoMode::BareUser);
+            rustix::fs::removexattr(&object, "user.ostreemeta").unwrap();
+            match repo.load_file(&checksum).await {
+                Err(crate::Error::InvalidFormat(message)) => assert!(
+                    message.contains("missing its user.ostreemeta xattr"),
+                    "{message}"
+                ),
+                other => panic!("{other:?}"),
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An object sealed with a salt carries a digest that ostree does not use,
     /// so it yields none.
     #[test]

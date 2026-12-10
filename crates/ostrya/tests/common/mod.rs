@@ -159,6 +159,122 @@ impl Drop for TmpDir {
     }
 }
 
+/// The environment variable that turns the skip for a disk image that
+/// `hdiutil` does not create or attach into a failure.
+///
+/// A harness that sets it declares that `hdiutil` can create and attach an
+/// exFAT disk image. If `hdiutil` fails in such a run, the harness is broken,
+/// so the test fails.
+#[cfg(target_os = "macos")]
+pub const REQUIRE_HDIUTIL: &str = "OSTRYA_REQUIRE_HDIUTIL";
+
+/// An exFAT disk image that `hdiutil` attaches at a mount point.
+///
+/// The image and the mount point are in a temporary directory of the value.
+/// The drop unmounts the volume and detaches the image, and then removes the
+/// directory. If the detach fails, the drop writes a note and keeps the
+/// directory, so that it removes no file of the volume.
+#[cfg(target_os = "macos")]
+pub struct Attached {
+    /// The mount point.
+    point: PathBuf,
+    /// The device node of the image, for example `/dev/disk4`.
+    device: String,
+    /// The directory of the image and of the mount point.
+    dir: Option<TmpDir>,
+}
+
+#[cfg(target_os = "macos")]
+impl Attached {
+    /// Makes an exFAT disk image of 32 MiB, and attaches it at an empty
+    /// mount point.
+    ///
+    /// If `hdiutil` fails, the function writes a note and gives `None`, and
+    /// the caller skips the test. If [`REQUIRE_HDIUTIL`] is set, a failure of
+    /// `hdiutil` fails the test.
+    pub fn exfat() -> Option<Attached> {
+        let dir = TmpDir::new("exfat");
+        let image = dir.path().join("exfat.dmg");
+        let point = dir.path().join("mnt");
+        std::fs::create_dir(&point).unwrap();
+        let run = |args: &[&std::ffi::OsStr]| {
+            Command::new("hdiutil")
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())
+                .and_then(|output| {
+                    if output.status.success() {
+                        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+                    } else {
+                        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+                    }
+                })
+        };
+        let os = std::ffi::OsStr::new;
+        let created = run(&[
+            os("create"),
+            os("-quiet"),
+            os("-size"),
+            os("32m"),
+            os("-fs"),
+            os("ExFAT"),
+            os("-volname"),
+            os("ostrya-test"),
+            image.as_os_str(),
+        ]);
+        // The first word of the output is the device node of the image.
+        let attached = created.and_then(|_| {
+            run(&[
+                os("attach"),
+                os("-nobrowse"),
+                os("-mountpoint"),
+                point.as_os_str(),
+                image.as_os_str(),
+            ])
+        });
+        match attached {
+            Ok(stdout) => Some(Attached {
+                point,
+                device: stdout.split_whitespace().next().unwrap_or("").to_owned(),
+                dir: Some(dir),
+            }),
+            Err(e) => {
+                assert!(
+                    std::env::var_os(REQUIRE_HDIUTIL).is_none(),
+                    "{REQUIRE_HDIUTIL} is set and hdiutil does not attach a disk image: {e}"
+                );
+                eprintln!("skipped: hdiutil does not attach a disk image: {e}");
+                None
+            }
+        }
+    }
+
+    /// Returns the mount point.
+    pub fn point(&self) -> &Path {
+        &self.point
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let ok = |command: &mut Command| command.output().is_ok_and(|o| o.status.success());
+        let detached = (ok(Command::new("umount").arg(&self.point))
+            && ok(Command::new("hdiutil").arg("detach").arg(&self.device)))
+            || ok(Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.device));
+        if !detached {
+            eprintln!(
+                "note: hdiutil does not detach {}, so {} stays",
+                self.device,
+                self.point.display()
+            );
+            std::mem::forget(self.dir.take());
+        }
+    }
+}
+
 /// The time limit of each wait on a writer that an update guard holds back.
 pub const GUARD_WAIT: Duration = Duration::from_secs(30);
 

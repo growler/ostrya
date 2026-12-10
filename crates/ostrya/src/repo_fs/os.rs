@@ -13,8 +13,11 @@
 //!   A path that leaves the handle gives `EXDEV`.
 //! - On macOS it is one `openat` with `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`, and
 //!   with no `O_NOFOLLOW`, because the kernel refuses `O_NOFOLLOW` together
-//!   with `O_NOFOLLOW_ANY` with `EINVAL`. A path that leaves the handle gives
-//!   `EACCES` on macOS 15.4 to 15.6, and `ENOTCAPABLE` from macOS 26.0.
+//!   with `O_NOFOLLOW_ANY` with `EINVAL`. The kernel refuses a path that
+//!   leaves the handle with `EACCES` on macOS 15.4 to 15.6, and with
+//!   `ENOTCAPABLE` from macOS 26.0. The open gives `ENOTCAPABLE` as `EXDEV`,
+//!   as on Linux. `EACCES` stays as it is, because a permission denial also
+//!   gives it.
 //!
 //! The callers refuse a `..`, `.`, or empty component and an absolute path
 //! before the open, so the refusal of the kernel is a second guard.
@@ -138,6 +141,90 @@ const O_RESOLVE_BENEATH: OFlags = OFlags::from_bits_retain(0x0000_1000);
 #[cfg(target_os = "macos")]
 const O_EXEC: OFlags = OFlags::from_bits_retain(0x4000_0000);
 
+/// `ENOTCAPABLE`, the value in `sys/errno.h` on macOS. `rustix` does not name
+/// the errno on Apple targets.
+#[cfg(target_os = "macos")]
+const NOT_CAPABLE: Errno = Errno::from_raw_os_error(107);
+
+/// The errno of the read of an extended attribute that the file does not
+/// have. On Linux it is `ENODATA`.
+#[cfg(target_os = "linux")]
+pub(super) const NO_ATTR: Errno = Errno::NODATA;
+
+/// The errno of the read of an extended attribute that the file does not
+/// have. On macOS it is `ENOATTR`. `ENODATA` is a STREAMS errno on macOS.
+#[cfg(target_os = "macos")]
+pub(super) const NO_ATTR: Errno = Errno::NOATTR;
+
+/// Returns `true` if `errno` tells that the file system does not support the
+/// call. The errno is `ENOTSUP` or `EOPNOTSUPP`. The two names have one value
+/// on Linux, and two values on macOS.
+pub(super) fn is_unsupported(errno: Errno) -> bool {
+    errno == Errno::NOTSUP || errno == Errno::OPNOTSUPP
+}
+
+/// Returns `true` if `errno` of an open tells that the entry is of a type
+/// that the open cannot open. On Linux a socket and a device with no driver
+/// give `ENXIO` or `ENODEV`.
+#[cfg(target_os = "linux")]
+pub(super) fn not_openable(errno: Errno) -> bool {
+    matches!(errno, Errno::NXIO | Errno::NODEV)
+}
+
+/// Returns `true` if `errno` of an open tells that the entry is of a type
+/// that the open cannot open. On macOS a device with no driver gives `ENXIO`
+/// or `ENODEV`, and a socket gives `EOPNOTSUPP`.
+#[cfg(target_os = "macos")]
+pub(super) fn not_openable(errno: Errno) -> bool {
+    matches!(errno, Errno::NXIO | Errno::NODEV | Errno::OPNOTSUPP)
+}
+
+/// Returns `true` if `errno` of a rename with `RENAME_NOREPLACE` tells that
+/// the kernel or the file system does not support the flag. On Linux the
+/// errno is `EINVAL` or `ENOSYS`.
+#[cfg(target_os = "linux")]
+pub(super) fn noreplace_unsupported(errno: Errno) -> bool {
+    matches!(errno, Errno::INVAL | Errno::NOSYS)
+}
+
+/// Returns `true` if `errno` of a rename with `RENAME_NOREPLACE` tells that
+/// the kernel or the file system does not support the flag. On macOS the
+/// errno is `EINVAL` or `ENOSYS`. A file system without `RENAME_EXCL`, such
+/// as exFAT, gives `ENOTSUP`. `EOPNOTSUPP` is read as `ENOTSUP`.
+#[cfg(target_os = "macos")]
+pub(super) fn noreplace_unsupported(errno: Errno) -> bool {
+    matches!(
+        errno,
+        Errno::INVAL | Errno::NOSYS | Errno::NOTSUP | Errno::OPNOTSUPP
+    )
+}
+
+/// Unlinks the entry `name` of the directory open at `dir`. The entry is not
+/// a directory: a directory gives `EISDIR`.
+///
+/// On Linux it is one `unlinkat`.
+#[cfg(target_os = "linux")]
+pub(super) fn unlink_file(dir: BorrowedFd<'_>, name: &str) -> Result<(), Errno> {
+    rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty())
+}
+
+/// Unlinks the entry `name` of the directory open at `dir`. The entry is not
+/// a directory: a directory gives `EISDIR`.
+///
+/// On macOS it is one `unlinkat`. The unlink of a directory gives `EPERM`,
+/// so for `EPERM` one `fstatat` with `AT_SYMLINK_NOFOLLOW` reads the type of
+/// the entry. A directory gives `EISDIR`, and each other result keeps
+/// `EPERM`.
+#[cfg(target_os = "macos")]
+pub(super) fn unlink_file(dir: BorrowedFd<'_>, name: &str) -> Result<(), Errno> {
+    match rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty()) {
+        Err(Errno::PERM) if matches!(file_type_at(dir, name, false), Ok(FileType::Directory)) => {
+            Err(Errno::ISDIR)
+        }
+        other => other,
+    }
+}
+
 /// Opens `path` below `dir` with `flags` and the create mode `mode`. The open
 /// refuses a symlink at each component with `ELOOP`, also at the leaf, and a
 /// path that leaves `dir`.
@@ -162,6 +249,10 @@ pub(super) fn open_beneath<P: rustix::path::Arg>(
 /// with `O_NOFOLLOW_ANY|O_RESOLVE_BENEATH`. With `O_SYMLINK` in `flags`, as
 /// [`link_entry`] gives, a symlink at the leaf opens as the symlink itself,
 /// and the open does not refuse it.
+///
+/// A path that leaves `dir` gives `EXDEV` from macOS 26.0, where the kernel
+/// gives `ENOTCAPABLE`. On macOS 15.4 to 15.6 the kernel gives `EACCES`, and
+/// the open gives it as it is.
 #[cfg(target_os = "macos")]
 pub(super) fn open_beneath<P: rustix::path::Arg>(
     dir: BorrowedFd<'_>,
@@ -173,7 +264,10 @@ pub(super) fn open_beneath<P: rustix::path::Arg>(
         .difference(OFlags::NOFOLLOW)
         .union(OFlags::NOFOLLOW_ANY)
         .union(O_RESOLVE_BENEATH);
-    rustix::fs::openat(dir, path, flags, mode)
+    match rustix::fs::openat(dir, path, flags, mode) {
+        Err(NOT_CAPABLE) => Err(Errno::XDEV),
+        other => other,
+    }
 }
 
 /// The device that [`open_beneath_same_dev`] compares each opened entry
@@ -1051,12 +1145,10 @@ mod tests {
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
             );
-            // The errno is `EACCES` on macOS 15.4 to 15.6 and `ENOTCAPABLE`
-            // from macOS 26.0. `ENOTCAPABLE` is 107 in `sys/errno.h`, and
-            // `rustix` does not name it on Apple targets.
-            let not_capable = Errno::from_raw_os_error(107);
+            // The errno is `EACCES` on macOS 15.4 to 15.6, and `EXDEV` from
+            // macOS 26.0.
             assert!(
-                matches!(result, Err(e) if e == Errno::ACCESS || e == not_capable),
+                matches!(result, Err(e) if e == Errno::ACCESS || e == Errno::XDEV),
                 "{path}: {result:?}"
             );
         }

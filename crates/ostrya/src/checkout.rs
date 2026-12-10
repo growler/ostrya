@@ -1672,8 +1672,9 @@ fn finish_copy_blocking(mut plan: FinishCopy) -> Result<(u64, u64)> {
                 ) {
                     // On a kernel or file system without RENAME_NOREPLACE, the
                     // function uses a plain rename. That rename cannot guard
-                    // against a concurrent writer.
-                    Err(Errno::INVAL | Errno::NOSYS) => rustix::fs::renameat(
+                    // against a concurrent writer. A file system without the
+                    // flag, such as exFAT on macOS, can give ENOTSUP.
+                    Err(e) if noreplace_unsupported(e) => rustix::fs::renameat(
                         plan.dir.as_fd(),
                         tmp.name(),
                         plan.dir.as_fd(),
@@ -1696,6 +1697,26 @@ fn finish_copy_blocking(mut plan: FinishCopy) -> Result<(u64, u64)> {
     }
     let st = rustix::fs::statat(plan.dir.as_fd(), &plan.name, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok((raw_stat::dev_u64(st.st_dev), st.st_ino))
+}
+
+/// Returns `true` if `errno` of a rename with `RENAME_NOREPLACE` tells that
+/// the kernel or the file system does not support the flag. On Linux the
+/// errno is `EINVAL` or `ENOSYS`.
+#[cfg(target_os = "linux")]
+fn noreplace_unsupported(errno: Errno) -> bool {
+    matches!(errno, Errno::INVAL | Errno::NOSYS)
+}
+
+/// Returns `true` if `errno` of a rename with `RENAME_NOREPLACE` tells that
+/// the kernel or the file system does not support the flag. On macOS the
+/// errno is `EINVAL` or `ENOSYS`, or `ENOTSUP` or `EOPNOTSUPP` from a file
+/// system with no `RENAME_EXCL`, such as exFAT.
+#[cfg(target_os = "macos")]
+fn noreplace_unsupported(errno: Errno) -> bool {
+    matches!(
+        errno,
+        Errno::INVAL | Errno::NOSYS | Errno::NOTSUP | Errno::OPNOTSUPP
+    )
 }
 
 /// Links the anonymous temp inode `temp` to the name `name` of `dir` through

@@ -145,7 +145,9 @@ impl TempFile {
                 entry: TempName { home, name: None },
                 mode_set: false,
             }),
-            Err(Errno::OPNOTSUPP | Errno::ISDIR | Errno::INVAL) => TempFile::create_named_in(home),
+            Err(e) if os::is_unsupported(e) || matches!(e, Errno::ISDIR | Errno::INVAL) => {
+                TempFile::create_named_in(home)
+            }
             Err(e) => Err(io_error(e)),
         }
     }
@@ -563,7 +565,7 @@ pub(super) fn place_named(
             Ok(()) => Ok(true),
             // The file system refuses the flag. A link puts the entry in
             // place, and refuses an existing entry as the flag does.
-            Err(Errno::INVAL | Errno::NOSYS) => {
+            Err(e) if os::noreplace_unsupported(e) => {
                 rustix::fs::linkat(home, tmp, parent, leaf, AtFlags::empty()).map(|()| false)
             }
             Err(e) => Err(e),

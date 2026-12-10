@@ -34,6 +34,18 @@
 //! - `getdents` is `readdir`.
 //! - The `FICLONE` reflink is not available, so each reflink falls back to
 //!   the byte copy.
+//! - A missing xattr gives `ENOATTR`. The module reads it as an absent xattr,
+//!   as `ENODATA` on Linux.
+//! - An open of a socket gives `EOPNOTSUPP`. The module reads the type of
+//!   the entry, as for `ENXIO` on Linux.
+//! - `ENOTSUP` and `EOPNOTSUPP` have two values. The module reads each of
+//!   them as "not supported".
+//! - An `unlinkat` of a directory gives `EPERM`. The module gives `EISDIR`,
+//!   as on Linux.
+//! - A rename with `RENAME_EXCL` that gives `ENOTSUP` is read as a refusal of
+//!   the flag, as `EINVAL` on Linux.
+//! - The open below a handle gives `ENOTCAPABLE` for a path that leaves the
+//!   handle. The module gives it as `EXDEV`. `EACCES` stays as it is.
 
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};

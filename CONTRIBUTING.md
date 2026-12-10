@@ -69,6 +69,17 @@ sudo env OSTRYA_REQUIRE_MEDIA_FS=1 target/debug/deps/media_export-<hash> \
     exports_onto_vfat_and_exfat
 ```
 
+The test `a_copy_checkout_to_an_exfat_volume_puts_each_file_in_place` in
+`crates/ostrya/tests/checkout.rs` runs on macOS. It makes an exFAT disk
+image with `hdiutil`, attaches it, and does a copy checkout onto the volume.
+If `hdiutil` cannot create or attach the image, the test skips. If
+`OSTRYA_REQUIRE_HDIUTIL` is set, a failure of `hdiutil` fails it:
+
+```sh
+OSTRYA_REQUIRE_HDIUTIL=1 cargo test -p ostrya --test checkout \
+    a_copy_checkout_to_an_exfat_volume_puts_each_file_in_place
+```
+
 The tests of the bucket client in `ostrya-remote` need the `s3` feature. The
 tests in `crates/ostrya-remote/tests/s3_bucket.rs` run `rclone serve s3` on a
 scratch directory, with a key pair and a port that the server picks. They
@@ -736,6 +747,9 @@ test:
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").
+- `OSTRYA_REQUIRE_HDIUTIL` -- macOS with `hdiutil` that can create and
+  attach an exFAT disk image, for the copy checkout onto an exFAT volume
+  (see "Tests").
 - `OSTRYA_REQUIRE_S3` -- `rclone`, for the tests of the bucket client, of
   the pull from an `s3://` address, of the pull of collection refs, and of
   a bucket repository against `rclone serve s3`: the writer lock, the

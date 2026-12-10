@@ -22,7 +22,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use common::TmpDir;
+use common::{TmpDir, staging_prefix};
 use ostrya::config::repo;
 use ostrya::{CreateOptions, FileMeta, OpenOptions, Ref, RemotesDir, Repo, RepoMode};
 use ostrya_core::{ObjectType, loose_path};
@@ -314,8 +314,7 @@ fn shared_repo_reaps_a_stale_staging_dir() {
     // Make a leftover staging directory with an unheld sibling lock. A crashed
     // transaction of another group member leaves this state behind.
     let tmp = repo_path.join("tmp");
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let stale = format!("staging-{}-STALE1", boot.trim());
+    let stale = format!("{}STALE1", staging_prefix());
     let stale_dir = tmp.join(&stale);
     std::fs::create_dir_all(stale_dir.join("aa")).unwrap();
     std::fs::write(stale_dir.join("aa").join("leftover"), b"x").unwrap();

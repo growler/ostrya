@@ -219,10 +219,14 @@ struct DetachedQueue {
 ///
 /// # Staging directory
 ///
-/// A transaction stages its objects in `tmp/staging-<boot-id>-XXXXXX`. It
-/// creates the directory when it begins and removes it when it ends. While the
-/// transaction lives, it holds an exclusive record lock on the sibling file
-/// `staging-<boot-id>-XXXXXX-lock`. The lock file opens by the rules of
+/// A transaction stages its objects in a directory in `tmp/`. On Linux the
+/// name of the directory is `staging-<boot-id>-XXXXXX`, where `<boot-id>` is
+/// the content of `/proc/sys/kernel/random/boot_id`. On macOS the name is
+/// `staging-XXXXXX`. `XXXXXX` is six random letters and digits. The
+/// transaction creates the directory when it begins and removes it when it
+/// ends. While the transaction lives, it holds an exclusive record lock on the
+/// sibling file `<name>-lock`, where `<name>` is the name of the staging
+/// directory. The lock file opens by the rules of
 /// `.lock` ([`LockKind`](crate::LockKind)). A new lock file gets the mode
 /// `0600` in place of `0660`. In a `bare-user-shared` repository, ostrya sets
 /// the mode of a new lock file to `0660`, as for `.lock`.
@@ -231,9 +235,10 @@ struct DetachedQueue {
 /// follows no symlink at `tmp` or at `tmp/cache`: a symlink there, or an
 /// entry that is not a directory, fails the begin.
 ///
-/// The boot id separates the directories of the current boot from the
-/// directories of earlier boots. The owner of a directory of the current boot
-/// can still be alive. The owner of a directory of an earlier boot is gone.
+/// The reap does not read the boot id. Across processes, the lock tells a live
+/// staging directory from a stale one. The owner holds the lock while the
+/// transaction lives, and the system releases the lock when the owner process
+/// ends.
 ///
 /// When a transaction begins, it removes these stale entries at the top level
 /// of `tmp/`:

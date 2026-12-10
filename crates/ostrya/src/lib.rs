@@ -302,8 +302,8 @@ pub use verify::{PullTrust, TrustedKeys};
 ///
 /// A [`Transaction`] removes its staging directory when it commits, aborts, or
 /// drops. [`std::process::exit`] runs no destructor. If a process ends that way
-/// with a live transaction, its `tmp/staging-<boot-id>-XXXXXX` directory and
-/// the sibling lock file stay. The reaper of a later transaction removes them.
+/// with a live transaction, its staging directory in `tmp/` and the sibling
+/// lock file stay. The reaper of a later transaction removes them.
 ///
 /// A caller that ends the process with no unwind calls this function
 /// immediately before the end. `tmp/` is then in the state that a return with

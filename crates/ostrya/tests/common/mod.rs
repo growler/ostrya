@@ -1062,6 +1062,21 @@ pub fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo {} gives {status}", path.display());
 }
 
+/// Returns the prefix of the name of a staging directory on this platform. On
+/// Linux the prefix holds the boot id of the host.
+#[cfg(target_os = "linux")]
+pub fn staging_prefix() -> String {
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    format!("staging-{}-", boot_id.trim())
+}
+
+/// Returns the prefix of the name of a staging directory on this platform.
+/// macOS has no boot id, so the prefix is `staging-`.
+#[cfg(target_os = "macos")]
+pub fn staging_prefix() -> String {
+    "staging-".to_owned()
+}
+
 /// Returns the loose objects under `root/objects` that are regular files.
 pub fn regular_objects(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

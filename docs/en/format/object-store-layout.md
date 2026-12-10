@@ -579,6 +579,11 @@ modes that [bare-user-shared mode](extensions/bare-user-shared.md) states. These
 locks are advisory and cross-process, and the checksums and the object bytes do
 not depend on them.
 
+macOS has no `/proc/sys/kernel/random/boot_id`. On macOS, Ostrya names the
+staging directory `tmp/staging-XXXXXX` and its lock file
+`tmp/staging-XXXXXX-lock`. The reap of Ostrya does not read the boot id on any
+platform.
+
 Ostrya takes a classic `fcntl` record lock (`F_SETLK`) on `.lock` and on the
 staging lock sibling, in the same kinds. Record locks and OFD locks share one
 lock space, so Ostrya and the tool exclude each other on one repository. This

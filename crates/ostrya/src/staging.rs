@@ -59,6 +59,15 @@ impl Drop for Claim {
     }
 }
 
+/// Returns `true` if a name in the map `active` is equal to `name` with no
+/// regard to ASCII case.
+///
+/// A file system can fold case. On such a file system, two names that differ
+/// only in ASCII case are one entry.
+fn claimed<V>(active: &HashMap<String, V>, name: &str) -> bool {
+    active.keys().any(|key| key.eq_ignore_ascii_case(name))
+}
+
 /// Removes the staging directories that this process owns and their sibling
 /// lock files.
 ///
@@ -127,17 +136,20 @@ impl StagingDir {
 
         reap_stale(&tmp, expiry_secs);
 
-        let prefix = format!("staging-{}-", boot_id()?);
+        let prefix = staging_prefix()?;
         // The claim of a name in `active` comes before the `mkdirat` that
         // publishes the name, so each directory that a reaper of this process
         // can list already has a claim. In one process, the claim is the only
         // barrier that holds. The record locks are process-associated, so a
         // reaper of this process takes the sibling lock of a live directory
         // without conflict and removes the directory. A name that another
-        // live transaction of this process owns stays with its owner.
-        let (name, dir, claim) = tmp.make_temp_dir(&prefix, |name| {
+        // live transaction of this process owns stays with its owner. The
+        // claim compares the names with no regard to ASCII case, because a
+        // file system can fold case. Two names that differ only in ASCII case
+        // then share one directory entry and one sibling lock file.
+        let (name, dir, claim) = tmp.make_temp_dir(prefix, |name| {
             let mut active = active().lock().unwrap();
-            if active.contains_key(name) {
+            if claimed(&active, name) {
                 return None;
             }
             active.insert(name.to_owned(), tmp.clone());
@@ -207,7 +219,8 @@ impl Drop for StagingDir {
 /// staging directory that draws the same name opens that file.
 ///
 /// The open never reaches a lock file that this process holds. The claim of
-/// [`StagingDir::create`] skips a name in `active`, and the `mkdirat` of
+/// [`StagingDir::create`] skips a name that is in `active` in any ASCII case,
+/// and the `mkdirat` of
 /// [`RepoDir::make_temp_dir`] fails on a directory that exists. As a result,
 /// the name belongs to no live [`StagingDir`] of this process.
 ///
@@ -227,7 +240,32 @@ fn lock_staging(tmp: &RepoDir, lock_name: &str) -> Result<OwnedFd> {
     }
 }
 
+/// Returns the prefix of the name of a new staging directory.
+///
+/// On Linux the prefix is `staging-<boot id>-`, with the boot id of
+/// [`boot_id`]. The prefix is made once and cached for the process.
+#[cfg(target_os = "linux")]
+fn staging_prefix() -> io::Result<&'static str> {
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    if let Some(prefix) = PREFIX.get() {
+        return Ok(prefix);
+    }
+    let prefix = format!("staging-{}-", boot_id()?);
+    Ok(PREFIX.get_or_init(|| prefix))
+}
+
+/// Returns the prefix of the name of a new staging directory.
+///
+/// macOS has no `/proc/sys/kernel/random/boot_id`, so the prefix is
+/// `staging-`. The reaper does not read the boot id. Across processes, the
+/// sibling lock tells a live staging directory from a stale one.
+#[cfg(target_os = "macos")]
+fn staging_prefix() -> io::Result<&'static str> {
+    Ok("staging-")
+}
+
 /// Returns the current boot id, read once and cached for the process.
+#[cfg(target_os = "linux")]
 fn boot_id() -> io::Result<&'static str> {
     static BOOT_ID: OnceLock<String> = OnceLock::new();
     if let Some(id) = BOOT_ID.get() {
@@ -307,8 +345,11 @@ fn reap_aged(tmp: &RepoDir, name: &str, expiry_secs: i64) {
 fn reap_one(tmp: &RepoDir, name: &str, expiry_secs: i64) {
     // Never touch a directory that this process owns. Another descriptor holds
     // its sibling lock. The record locks are process-associated, so one open
-    // and one close of that lock file release the hold.
-    if active().lock().unwrap().contains_key(name) {
+    // and one close of that lock file release the hold. The compare ignores
+    // ASCII case, as the claim does: a stale directory whose name differs
+    // only in case from a claimed name shares the sibling lock file of the
+    // claimed name on a file system that folds case.
+    if claimed(&active().lock().unwrap(), name) {
         return;
     }
     let lock_name = format!("{name}-lock");
@@ -356,4 +397,19 @@ fn expired(mtime: i64, expiry_secs: i64) -> bool {
         return false;
     };
     (now.as_secs() as i64 - mtime) > expiry_secs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claimed_name_matches_with_no_regard_to_ascii_case() {
+        let mut active = HashMap::new();
+        active.insert(String::from("staging-abcDEF"), ());
+        assert!(claimed(&active, "staging-abcDEF"));
+        assert!(claimed(&active, "staging-ABCdef"));
+        assert!(!claimed(&active, "staging-abcDEG"));
+        assert!(!claimed(&active, "staging-abcDEF0"));
+    }
 }

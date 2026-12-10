@@ -14,12 +14,12 @@ mod common;
 
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use common::{TmpDir, mkfifo};
+use common::{TmpDir, mkfifo, staging_prefix};
 use ostrya::{
     Checksum, CreateOptions, DirMeta, Error, LockKind, ObjectType, Repo, RepoMode, Xattrs,
     loose_path,
@@ -71,6 +71,50 @@ fn transaction_allocates_and_removes_a_staging_dir() {
             "staging dir removed after commit"
         );
         assert!(!lock.exists(), "staging lock removed after commit");
+    });
+}
+
+#[test]
+fn a_staging_dir_name_is_the_platform_prefix_and_six_characters() {
+    let (_dir, repo_path) = new_repo("txn-name");
+    block_on(async {
+        let repo = Repo::open(&repo_path).await.unwrap();
+        let txn = repo.transaction().await.unwrap();
+
+        let dirs = staging_dirs(&repo_path);
+        assert_eq!(
+            dirs.len(),
+            1,
+            "one staging dir during the transaction: {dirs:?}"
+        );
+        let name = &dirs[0];
+        let prefix = staging_prefix();
+        let suffix = name
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("{name} starts with {prefix}"));
+        assert_eq!(suffix.len(), 6, "the suffix of {name} has six characters");
+        assert!(
+            suffix.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "the suffix of {name} holds letters and digits alone"
+        );
+        let tmp = repo_path.join("tmp");
+        let lock = tmp.join(format!("{name}-lock"));
+        let meta = std::fs::symlink_metadata(&lock).expect("the staging lock exists");
+        assert!(
+            meta.file_type().is_file(),
+            "the staging lock is a regular file"
+        );
+
+        txn.commit().await.unwrap();
+
+        assert!(
+            !tmp.join(name).exists(),
+            "the staging dir goes at the commit"
+        );
+        assert!(
+            std::fs::symlink_metadata(&lock).is_err(),
+            "the staging lock goes at the commit"
+        );
     });
 }
 
@@ -203,7 +247,7 @@ fn a_transaction_reaps_a_stale_staging_dir() {
     // Make a leftover staging directory with a sibling lock that no process
     // holds. A transaction that crashes leaves this pair. The directory is not
     // empty, so its reap tests the recursive removal.
-    let stale = format!("staging-{}-STALE0", boot_id());
+    let stale = format!("{}STALE0", staging_prefix());
     let stale_dir = tmp.join(&stale);
     std::fs::create_dir_all(stale_dir.join("aa")).unwrap();
     std::fs::write(stale_dir.join("aa").join("leftover"), b"x").unwrap();
@@ -230,14 +274,6 @@ fn a_transaction_reaps_a_stale_staging_dir() {
     });
     assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"k");
     assert_eq!(std::fs::read(&outside_file).unwrap(), b"f");
-}
-
-/// Returns the boot id of the host.
-fn boot_id() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .unwrap()
-        .trim()
-        .to_owned()
 }
 
 /// Runs `f` in a new thread and gives its result. A panic of `f` passes on.
@@ -355,7 +391,7 @@ fn a_stale_staging_dir_whose_lock_is_not_a_regular_file_stays() {
         let tmp = repo_path.join("tmp");
         let target = dir.path().join("outside");
         std::fs::write(&target, b"outside bytes").unwrap();
-        let stale = format!("staging-{}-STALE1", boot_id());
+        let stale = format!("{}STALE1", staging_prefix());
         let stale_dir = tmp.join(&stale);
         std::fs::create_dir(&stale_dir).unwrap();
         std::fs::write(stale_dir.join("leftover"), b"x").unwrap();
@@ -668,6 +704,128 @@ fn lock_holder_subprocess() {
         ostrya_rt::Timer::after(Duration::from_millis(hold_ms)).await;
         txn.commit().await.expect("release lock");
     });
+}
+
+/// Kills and waits for a child process when it drops, so a failed assertion of
+/// the parent leaves no child behind.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_lock_decides_the_reap_of_a_staging_dir_of_another_process() {
+    let (_dir, repo_path) = new_repo("txn-xproc-staging");
+    let tmp = repo_path.join("tmp");
+    let staged = repo_path.join(".staged");
+    let release = repo_path.join(".release");
+
+    // Run this test binary again as the owner of a staging directory.
+    let mut owner = KillOnDrop(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "staging_owner_subprocess",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OSTRYA_STAGING_REPO", &repo_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn staging owner"),
+    );
+
+    let mut ready = false;
+    for _ in 0..200 {
+        if staged.exists() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "the owner never began its transaction");
+
+    let dirs = staging_dirs(&repo_path);
+    assert_eq!(dirs.len(), 1, "the owner has one staging dir: {dirs:?}");
+    let leftover = tmp.join(&dirs[0]);
+    let leftover_lock = tmp.join(format!("{}-lock", dirs[0]));
+    assert!(leftover_lock.exists(), "the lock of the owner exists");
+
+    // The owner is alive and holds the lock, so the reap keeps its directory.
+    block_on(async {
+        let repo = Repo::open(&repo_path).await.unwrap();
+        let txn = repo.transaction().await.unwrap();
+        assert!(leftover.exists(), "the reap keeps the dir of a live owner");
+        assert!(
+            leftover_lock.exists(),
+            "the reap keeps the lock of a live owner"
+        );
+        txn.commit().await.unwrap();
+    });
+
+    // The owner ends with no destructor, so its directory and lock stay. The
+    // end of the process releases the lock.
+    std::fs::write(&release, b"1").unwrap();
+    let status = owner.0.wait().expect("owner exits");
+    assert!(status.success(), "the owner ends with success: {status}");
+    assert!(leftover.exists(), "the dir of the ended owner stays");
+    assert!(leftover_lock.exists(), "the lock of the ended owner stays");
+
+    // No process holds the lock now, so the reap removes the directory and the
+    // lock.
+    block_on(async {
+        let repo = Repo::open(&repo_path).await.unwrap();
+        let txn = repo.transaction().await.unwrap();
+        assert!(
+            !leftover.exists(),
+            "the reap removes the dir of an ended owner"
+        );
+        assert!(
+            std::fs::symlink_metadata(&leftover_lock).is_err(),
+            "the reap removes the lock of an ended owner"
+        );
+        let dirs = staging_dirs(&repo_path);
+        assert_eq!(dirs.len(), 1, "only the own staging dir is left: {dirs:?}");
+        txn.commit().await.unwrap();
+    });
+    assert!(staging_dirs(&repo_path).is_empty());
+}
+
+/// Owns a staging directory for
+/// [`the_lock_decides_the_reap_of_a_staging_dir_of_another_process`].
+///
+/// The test runs only when this test binary runs again with
+/// `OSTRYA_STAGING_REPO` set. It begins a transaction and writes the readiness
+/// marker `.staged`. Then it waits for the marker `.release`, at most 30
+/// seconds. It leaks the transaction, so that no destructor removes the
+/// staging directory, and ends.
+#[test]
+#[ignore = "helper process for the_lock_decides_the_reap_of_a_staging_dir_of_another_process"]
+fn staging_owner_subprocess() {
+    let Ok(repo_path) = std::env::var("OSTRYA_STAGING_REPO") else {
+        return;
+    };
+    let repo_path = PathBuf::from(repo_path);
+
+    let txn = block_on(async {
+        let repo = Repo::open(&repo_path).await.expect("open repo");
+        repo.transaction().await.expect("begin a transaction")
+    });
+    std::fs::write(repo_path.join(".staged"), b"1").expect("write readiness marker");
+
+    let release = repo_path.join(".release");
+    for _ in 0..1500 {
+        if release.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::mem::forget(txn);
 }
 
 /// Checks that `Transaction::write_dirmeta` and `loose_path` are public.

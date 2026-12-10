@@ -830,8 +830,10 @@ pub struct PullOptions {
     ///
     /// The pull syncs each file when it stages it, whatever
     /// `[core] per-object-fsync` says, and `false` leaves the key in control.
-    /// The pull does not sync a metadata object or a hardlinked object
-    /// separately.
+    /// On Linux the pull does not sync a metadata object or a hardlinked
+    /// object separately. On macOS the option has no effect: with fsync on,
+    /// the pull syncs each staged file when its write ends, a metadata object
+    /// too, and a hardlinked object gets no sync of its own.
     /// If fsync is off, from `[core] fsync` or from
     /// [`disable_fsync`](PullOptions::disable_fsync), the pull syncs nothing.
     /// [`Transaction::commit`] states the sync sequence.
@@ -3074,9 +3076,12 @@ impl Repo {
                 let temp = root.stage_root_file(&RootFile::SummarySig, &sig, fsync)?;
                 temp.publish(root, RootFile::SummarySig.name(), Publish::Replace, false)?;
             }
-            // One sync of the root directory makes both renames durable.
+            // One sync of the root directory makes both renames durable. On
+            // macOS a full fsync of the drive after it makes the syncs
+            // durable.
             if fsync {
                 root.sync()?;
+                root.flush_drive()?;
             }
             Ok(())
         })

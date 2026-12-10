@@ -577,9 +577,9 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// For each error, the keyring does not change. The one exception is a
-    /// failed sync of the repository directory, which comes after the rename
-    /// of the new keyring.
+    /// For each error, the keyring does not change. The exceptions are a
+    /// failed sync of the repository directory and a failed full fsync of the
+    /// drive, which come after the rename of the new keyring.
     ///
     /// - [`Error::InvalidInput`] if [`valid_remote_name`] refuses `remote`.
     ///   The call refuses the name before it parses `keys` and before it
@@ -613,8 +613,9 @@ impl Repo {
     /// - [`Error::InvalidFormat`] if `tmp` or `tmp/cache` is a symlink or is
     ///   not a directory. The write of the keyring makes its temp file in
     ///   `tmp/`.
-    /// - [`Error::Io`] if a lock file, the write of the keyring, or the sync
-    ///   of the repository directory fails.
+    /// - [`Error::Io`] if a lock file, the write of the keyring, the sync of
+    ///   the repository directory, or on macOS the full fsync of the drive
+    ///   fails.
     pub async fn gpg_import_keys(
         &self,
         remote: &str,
@@ -657,6 +658,9 @@ impl Repo {
                 Publish::Replace,
                 fsync,
             )?;
+            if fsync {
+                repo.root_dir().flush_drive()?;
+            }
             Ok(imported)
         })
         .await

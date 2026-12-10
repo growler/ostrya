@@ -556,9 +556,10 @@ impl RepoDir {
         fsync_dir(self.as_fd()).map_err(io_error)
     }
 
-    /// Syncs the file system that holds the directory, with `syncfs`.
-    pub(crate) fn syncfs(&self) -> Result<(), FsError> {
-        rustix::fs::syncfs(self).map_err(io_error)
+    /// Flushes the drive cache after the syncs of the file system that holds
+    /// the directory, with [`flush_drive`] on this handle.
+    pub(crate) fn flush_drive(&self) -> Result<(), FsError> {
+        flush_drive(self.as_fd())
     }
 
     /// Returns the fixed path of `kind`, after the check that this is the root
@@ -693,6 +694,17 @@ pub(crate) fn for_each_entry_fd(
     visit: impl FnMut(&CStr, FileType) -> ControlFlow<()>,
 ) -> Result<(), FsError> {
     reopen_and_visit(dir, visit).map_err(io_error)
+}
+
+/// Flushes the drive cache after the syncs of the file or the directory open
+/// at `fd`. An error gives [`FsError::Io`].
+///
+/// On macOS it is one full fsync (`F_FULLFSYNC`) of `fd`, which drains the
+/// drive cache and orders the writes before it. A file system that does not
+/// support the full fsync gets a plain `fsync` of `fd`. On Linux the call
+/// makes no syscall.
+pub(crate) fn flush_drive(fd: BorrowedFd<'_>) -> Result<(), FsError> {
+    os::flush_drive(fd).map_err(io_error)
 }
 
 /// Returns the entries of the directory open at `dir`, with no `.` and no
@@ -2287,9 +2299,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn syncfs_syncs_the_file_system_of_a_handle() {
         let dir = TestDir::new("syncfs");
         root(&dir).syncfs().unwrap();
+    }
+
+    #[test]
+    fn flush_drive_flushes_the_drive_of_a_handle() {
+        let dir = TestDir::new("flush-drive");
+        root(&dir).flush_drive().unwrap();
     }
 
     #[test]

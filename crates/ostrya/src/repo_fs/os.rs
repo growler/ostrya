@@ -2,7 +2,8 @@
 //! on macOS.
 //!
 //! Each function has one Linux body and one macOS body with the same
-//! contract. The other files of the module call these functions, and have no
+//! contract. A call that Linux alone has, such as `syncfs`, has a Linux body
+//! alone. The other files of the module call these functions, and have no
 //! platform code of their own.
 //!
 //! The open below a handle refuses a symlink at each component with `ELOOP`,
@@ -645,6 +646,41 @@ pub(super) fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Er
     Err(Errno::OPNOTSUPP)
 }
 
+/// Flushes the drive cache after the syncs of the file open at `fd`.
+///
+/// On Linux it makes no call: `fsync` and `syncfs` drain the drive cache
+/// there.
+#[cfg(target_os = "linux")]
+pub(super) fn flush_drive(fd: BorrowedFd<'_>) -> Result<(), Errno> {
+    let _ = fd;
+    Ok(())
+}
+
+/// Flushes the drive cache after the syncs of the file open at `fd`.
+///
+/// On macOS it is one `fcntl` with `F_FULLFSYNC`, which drains the drive
+/// cache to the device and orders the writes before it. A plain `fsync`
+/// leaves the data in the drive cache. A file system that does not support
+/// `F_FULLFSYNC` gives `ENOTSUP`, `EOPNOTSUPP`, `ENOTTY`, or `EINVAL`, and
+/// the function then calls `fsync` on `fd`. Each other errno is the result.
+#[cfg(target_os = "macos")]
+pub(super) fn flush_drive(fd: BorrowedFd<'_>) -> Result<(), Errno> {
+    match rustix::fs::fcntl_fullfsync(fd) {
+        Err(Errno::NOTSUP | Errno::OPNOTSUPP | Errno::NOTTY | Errno::INVAL) => {
+            rustix::fs::fsync(fd)
+        }
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl super::RepoDir {
+    /// Syncs the file system that holds the directory, with `syncfs`.
+    pub(crate) fn syncfs(&self) -> Result<(), super::FsError> {
+        rustix::fs::syncfs(self).map_err(super::dir::io_error)
+    }
+}
+
 /// The reason that the platform cannot seal a file with fs-verity, or `None`.
 #[cfg(target_os = "linux")]
 pub(super) const NO_VERITY: Option<&str> = None;
@@ -1065,5 +1101,15 @@ mod tests {
         // The removal of the test directory needs read permission on `x`.
         std::fs::set_permissions(&only_search, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(found.unwrap(), FileType::RegularFile);
+    }
+
+    #[test]
+    fn full_fsync_of_a_directory_succeeds() {
+        use super::super::TestDir;
+
+        // A full fsync works on the file system of the temp directory, so
+        // the fallback to `fsync` does not hide a lost flush there.
+        let dir = TestDir::new("os-fullfsync");
+        rustix::fs::fcntl_fullfsync(dir.fd()).unwrap();
     }
 }

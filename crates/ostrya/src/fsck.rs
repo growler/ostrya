@@ -14,6 +14,7 @@ use ostrya_core::{
 };
 
 use crate::config::repo;
+use crate::durability;
 use crate::error::{Error, Result, io_error};
 use crate::refs::CollectionRefEntry;
 use crate::related::{self, RelatedEntry, RelationField, RelationWarning};
@@ -117,6 +118,13 @@ pub struct FsckOptions {
     /// The unlink of a commit follows no symlink at `objects/<xx>`. If
     /// `[core] fsync` is `true`, the step syncs the `objects/<xx>` directory
     /// after the unlink of each commit.
+    ///
+    /// On Linux the step writes the tombstone and unlinks the commit for each
+    /// commit in turn. On macOS, with `[core] fsync` set to `true`, the step
+    /// first finds each commit to delete. It then writes all the tombstones,
+    /// each with the syncs of its file and of its fanout directory, runs one
+    /// full fsync (`F_FULLFSYNC`) of the drive, and then unlinks the commits.
+    /// Each tombstone is thus durable before the unlink of its commit.
     pub add_tombstones: bool,
     /// The switch that checks that the commit of each ref is bound to the ref.
     ///
@@ -1404,9 +1412,17 @@ impl Repo {
     /// The function reads the absence against the listing of the start of the
     /// run, so one run removes one generation. If this run removed the parent
     /// of a commit, the next run removes the commit.
+    ///
+    /// Where [`durability::FLUSHES_DRIVE`] is set and fsync is on, the
+    /// function first finds each such commit. It then writes all the
+    /// tombstones, flushes the drive cache one time, and unlinks the commits,
+    /// in one trip to the blocking pool. Else it writes the tombstone and
+    /// unlinks the commit for each commit in turn.
     async fn fsck_add_tombstones(&self, all: &[Checksum], ctx: &mut Ctx) -> Result<()> {
         let present: HashSet<Checksum> = all.iter().copied().collect();
         let fsync = self.config().get::<repo::Fsync>()?;
+        let batched = durability::FLUSHES_DRIVE && fsync;
+        let mut doomed = Vec::new();
         for commit in all.iter().copied() {
             let Ok(bytes) = self.load_object_bytes(ObjectType::Commit, &commit).await else {
                 continue;
@@ -1420,13 +1436,40 @@ impl Repo {
             if present.contains(&parent) {
                 continue;
             }
+            if batched {
+                doomed.push(commit);
+                continue;
+            }
             let mode = self.mode();
             let repo = self.clone();
-            ostrya_rt::unblock(move || write_tombstone(repo.objects(), &commit, mode, fsync))
-                .await?;
+            ostrya_rt::unblock(move || {
+                write_tombstone(repo.objects(), &commit, mode, fsync, fsync)
+            })
+            .await?;
             self.fsck_unlink_object(ObjectName::new(commit, ObjectType::Commit), fsync)
                 .await?;
             ctx.tombstoned.insert(commit);
+        }
+        if !doomed.is_empty() {
+            let repo = self.clone();
+            let commits = doomed.clone();
+            ostrya_rt::unblock(move || {
+                for commit in &commits {
+                    write_tombstone(repo.objects(), commit, repo.mode(), fsync, false)?;
+                }
+                // The tombstones are durable before the first commit unlink.
+                repo.objects().flush_drive()?;
+                for commit in &commits {
+                    unlink_object_blocking(
+                        &repo,
+                        ObjectName::new(*commit, ObjectType::Commit),
+                        fsync,
+                    )?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
+            ctx.tombstoned.extend(doomed);
         }
         Ok(())
     }
@@ -1439,14 +1482,7 @@ impl Repo {
     /// [`Error::InvalidFormat`], and the run stops.
     async fn fsck_unlink_object(&self, name: ObjectName, fsync: bool) -> Result<()> {
         let repo = self.clone();
-        let path = name.loose_path(repo.mode());
-        ostrya_rt::unblock(move || {
-            repo.objects()
-                .remove_file(&path, fsync)
-                .map(drop)
-                .map_err(|e| crate::read::object_path_error(e, &path).into())
-        })
-        .await
+        ostrya_rt::unblock(move || unlink_object_blocking(&repo, name, fsync)).await
     }
 
     /// Writes the `state/<commit>.commitpartial` marker of each of
@@ -1467,6 +1503,16 @@ impl Repo {
         self.create_partial_markers(commits, &[PARTIAL_STATE_BYTE], fsync)
             .await
     }
+}
+
+/// Unlinks one loose object of `repo` on the blocking pool, by the rules of
+/// [`Repo::fsck_unlink_object`].
+fn unlink_object_blocking(repo: &Repo, name: ObjectName, fsync: bool) -> Result<()> {
+    let path = name.loose_path(repo.mode());
+    repo.objects()
+        .remove_file(&path, fsync)
+        .map(drop)
+        .map_err(|e| crate::read::object_path_error(e, &path).into())
 }
 
 /// Returns the failure if the binding check of the ref phase refuses this

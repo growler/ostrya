@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use ostrya_core::{Checksum, Commit, ObjectType, RepoMode, Value};
 
 use crate::config::{RepoConfig, Tristate, archive, repo};
+use crate::durability;
 use crate::error::{Error, Result};
 use crate::jobs::{Jobs, Tracked};
 use crate::lock::{LockGuard, UpdateLockHeld};
@@ -136,7 +137,9 @@ struct Staged {
     /// The count is the objects that the last `sync_staged` made durable, plus
     /// each metadata object synced on its own after it. The publication step
     /// skips its `syncfs` while this count equals the number of staged objects.
-    /// So an object staged after the sync gets the `syncfs` that it needs.
+    /// So an object staged after the sync gets the `syncfs` that it needs. On
+    /// macOS an object synced after `sync_staged` does not add to the count,
+    /// because its `fsync` is not durable before a flush of the drive.
     presynced: Option<usize>,
 }
 
@@ -435,6 +438,10 @@ impl Transaction {
     /// changes the durability of the writes and no byte that the repository
     /// stores.
     /// [`commit`](Transaction::commit) states the sync sequence.
+    ///
+    /// On macOS each staged file takes the value at the time of its write, so
+    /// set the value before the first write. A file staged with fsync off is
+    /// not synced later.
     pub fn set_fsync(&mut self, enabled: bool) {
         self.fsync_override = Some(enabled);
     }
@@ -442,9 +449,12 @@ impl Transaction {
     /// Overrides the `[core] per-object-fsync` value for this transaction alone.
     ///
     /// If the value is `true`, the transaction syncs the file of each content
-    /// object when it stages the object, before publication. It never syncs a
-    /// metadata object on its own. It does not sync an object imported by
-    /// hardlink.
+    /// object when it stages the object, before publication. On Linux it
+    /// never syncs a metadata object on its own. It does not sync an object
+    /// imported by hardlink.
+    ///
+    /// On macOS the value has no effect. With fsync on, the transaction syncs
+    /// each staged file when its write ends, a metadata object too.
     ///
     /// The value has no effect while fsync is off, from the config or from
     /// [`set_fsync`](Transaction::set_fsync). It changes the durability of the
@@ -871,6 +881,8 @@ impl Transaction {
     /// publish and before the queued ref writes. With fsync on, the file is
     /// durable before the rename. The `syncfs` of the publication step covers
     /// it, and if that step runs no `syncfs`, the write runs one of its own.
+    /// On macOS the stage syncs the file, and a full fsync of the drive takes
+    /// the place of each `syncfs`.
     ///
     /// A transaction that does not commit leaves the stored file unchanged. A
     /// second stage for one checksum replaces the file. As
@@ -884,8 +896,11 @@ impl Transaction {
         let name = crate::write::flat_name(checksum, ObjectType::CommitMeta, self.repo.mode());
         let staging = self.staging_dir().clone();
         let staged = name.clone();
-        self.unblock(move || crate::commit::stage_detached_blocking(&staging, &staged, &bytes))
-            .await?;
+        let (fsync, _) = self.fsync_flags();
+        self.unblock(move || {
+            crate::commit::stage_detached_blocking(&staging, &staged, &bytes, fsync)
+        })
+        .await?;
         let mut queue = self.detached.lock().unwrap();
         let edit = Self::edit_for(&mut queue, checksum);
         edit.staged = Some(name);
@@ -1403,7 +1418,12 @@ impl Transaction {
                 dest: outcome.dest,
             },
         );
-        if synced && let Some(durable) = &mut staged.presynced {
+        // On macOS the `fsync` of an object is not durable before a flush of
+        // the drive, so the publication step still needs its flush.
+        if synced
+            && !durability::SYNC_EACH_STAGED
+            && let Some(durable) = &mut staged.presynced
+        {
             *durable += 1;
         }
         // In archive mode every staged object -- content and metadata alike --
@@ -1527,6 +1547,24 @@ impl Transaction {
     /// ref names them. Each ref is durable when the call returns. With fsync
     /// off, no step syncs.
     ///
+    /// On macOS a plain `fsync` leaves the data in the drive cache. A full
+    /// fsync (`F_FULLFSYNC`) drains the drive cache to the device and orders
+    /// the writes before it. So with fsync on, the sequence on macOS has these
+    /// changes:
+    ///
+    /// - No step runs `syncfs`. Each staged file gets `fsync` when its write
+    ///   ends, whatever `[core] per-object-fsync` says. A symlink object in
+    ///   `bare` and `bare-user-only` and an object imported by hardlink get
+    ///   no `fsync` of their own.
+    /// - Where Linux runs `syncfs`, the call runs one full fsync of the drive.
+    /// - After the syncs of the fanout directories and the detached-metadata
+    ///   writes, and before the first ref rename, the call runs one full
+    ///   fsync of the drive.
+    /// - After the last sync of a ref directory, the call runs one full fsync
+    ///   of the drive.
+    /// - A commit with no ref and no detached metadata runs one full fsync of
+    ///   the drive after the syncs of the publication.
+    ///
     /// # Locks
     ///
     /// The transaction holds the repository lock from its begin to the end of
@@ -1617,8 +1655,12 @@ impl Transaction {
     ) -> Result<(TransactionStats, Vec<RefChange>)> {
         let refs = self.resolve_ref_queue()?;
         self.check_queued_related()?;
-        let synced = self.publish().await?;
-        if refs.is_empty() && self.detached.lock().unwrap().edits.is_empty() {
+        let no_tail = refs.is_empty() && self.detached.lock().unwrap().edits.is_empty();
+        // With no ref and no detached edit, no later step flushes the drive,
+        // so the publication step flushes it after its syncs.
+        let (fsync, _) = self.fsync_flags();
+        let synced = self.publish(fsync && no_tail).await?;
+        if no_tail {
             let stats = self.staged.lock().unwrap().stats;
             self.reap_staging().await;
             return Ok((stats, Vec::new()));
@@ -1639,7 +1681,7 @@ impl Transaction {
         );
         let refs = self.resolve_ref_queue()?;
         self.check_queued_related()?;
-        let synced = self.publish().await?;
+        let synced = self.publish(false).await?;
         self.write_tail(refs, synced, None, false)
             .await
             .map(|(stats, _)| stats)
@@ -1707,6 +1749,14 @@ impl Transaction {
                 })
                 .and_then(|changed| detached.run().map(|()| changed))
                 .and_then(|changed| {
+                    // The commits and the detached metadata are durable
+                    // before the first ref rename.
+                    if fsync {
+                        root.flush_drive()?;
+                    }
+                    Ok(changed)
+                })
+                .and_then(|changed| {
                     crate::refs::write_resolved_refs_blocking(&root, &refs, fsync).map(|()| changed)
                 });
             drop(held);
@@ -1725,6 +1775,9 @@ impl Transaction {
     /// publication step of `commit` then runs no `syncfs` of its own, unless an
     /// object was staged after this call. With fsync off, the call does
     /// nothing.
+    ///
+    /// On macOS the call runs one full fsync of the drive in place of the
+    /// `syncfs`. Each staged file got its `fsync` when its write ended.
     #[cfg(feature = "receive")]
     pub(crate) async fn sync_staged(&self) -> Result<()> {
         let (fsync, _) = self.fsync_flags();
@@ -1735,7 +1788,7 @@ impl Transaction {
         // `syncfs` starts, because an object is recorded after its write.
         let count = self.staged.lock().unwrap().objects.len();
         let root = self.repo.root_dir().clone();
-        ostrya_rt::unblock(move || root.syncfs()).await?;
+        ostrya_rt::unblock(move || durability::sync_staged_files(&root)).await?;
         self.staged.lock().unwrap().presynced = Some(count);
         Ok(())
     }
@@ -1765,8 +1818,10 @@ impl Transaction {
 
     /// Renames each staged object into `objects/` on the blocking pool.
     ///
-    /// Returns `true` if the step ran its `syncfs`.
-    async fn publish(&self) -> Result<bool> {
+    /// If `flush` is `true`, the step flushes the drive after its directory
+    /// syncs, as [`publish_blocking`] states. Returns `true` if the step ran
+    /// its `syncfs`.
+    async fn publish(&self, flush: bool) -> Result<bool> {
         let objects = rename_pairs(self.staged.lock().unwrap().objects.values());
         if objects.is_empty() {
             return Ok(false);
@@ -1777,7 +1832,15 @@ impl Transaction {
         let objects_dir = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
         ostrya_rt::unblock(move || {
-            publish_blocking(&root, &objects_dir, &staging, &objects, syncfs, fsync)
+            publish_blocking(
+                &root,
+                &objects_dir,
+                &staging,
+                &objects,
+                syncfs,
+                fsync,
+                flush,
+            )
         })
         .await?;
         Ok(syncfs)
@@ -1822,7 +1885,8 @@ impl DetachedJob {
     /// The call installs the staged files first, in one step. The rest of the
     /// edit of each commit then applies to its installed file. With fsync on,
     /// if the publication step ran no `syncfs`, a `syncfs` makes the staged
-    /// files durable before the install.
+    /// files durable before the install. On macOS a full fsync of the drive
+    /// takes the place of the `syncfs`.
     ///
     /// The call writes each other edit before the next one starts, and with
     /// fsync on it makes the edit durable first. Each edit takes the
@@ -1838,7 +1902,7 @@ impl DetachedJob {
             .collect();
         if !staged.is_empty() {
             if self.fsync && !self.staged_durable {
-                self.staging.syncfs()?;
+                durability::sync_staged_files(&self.staging)?;
             }
             crate::commit::install_detached_blocking(
                 &self.root,
@@ -2061,7 +2125,10 @@ mod tests {
 
     /// Metadata objects staged after `sync_staged` are synced one by one and
     /// counted as durable. So the anchor commit that a receiving session stages
-    /// under its lock brings no `syncfs` back at publication.
+    /// under its lock brings no `syncfs` back at publication. On macOS the
+    /// `fsync` of an object is not durable before a flush of the drive, so
+    /// these objects do not count, and the publication step flushes the
+    /// drive.
     #[cfg(feature = "receive")]
     #[test]
     fn metadata_staged_after_sync_staged_needs_no_second_syncfs() {
@@ -2089,9 +2156,14 @@ mod tests {
                     4,
                     "the file, dirmeta, dirtree, commit"
                 );
-                assert_eq!(staged.presynced, Some(staged.objects.len()));
+                let durable = if durability::SYNC_EACH_STAGED {
+                    1
+                } else {
+                    staged.objects.len()
+                };
+                assert_eq!(staged.presynced, Some(durable));
             }
-            assert!(!txn.syncfs_at_publish(true));
+            assert_eq!(txn.syncfs_at_publish(true), durability::SYNC_EACH_STAGED);
             txn.commit().await.unwrap();
             assert_eq!(
                 repo.resolve_ref_tip(&Ref::local(crate::summary::OSTREE_METADATA_REF))

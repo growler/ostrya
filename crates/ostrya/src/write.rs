@@ -35,6 +35,7 @@ use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
 use crate::config::Tristate;
+use crate::durability;
 use crate::error::{Error, Result};
 use crate::read::object_path_error;
 use crate::repo_fs::{
@@ -1047,20 +1048,42 @@ pub(crate) struct StageCtx<'a> {
     pub(crate) fsync: bool,
     /// `true` if the file of each content object is synced at ingest.
     ///
-    /// If `sync_metadata` is not set, metadata objects are not synced.
+    /// If `sync_metadata` is not set, metadata objects are not synced. On
+    /// macOS the value has no effect, because each staged file is synced
+    /// at ingest with fsync on.
     pub(crate) per_object_fsync: bool,
     /// `true` if the file of a metadata object is synced at ingest, with fsync
     /// on.
     ///
     /// A transaction sets it for an object that it stages after a `syncfs`
     /// made the earlier objects durable. Then the publication step needs no
-    /// second `syncfs`.
+    /// second `syncfs`. On macOS the value has no effect, because each staged
+    /// file is synced at ingest with fsync on.
     pub(crate) sync_metadata: bool,
     /// The effective `[ex-integrity] fsverity` setting.
     ///
     /// If this is not [`Tristate::No`], each newly staged regular-file object
     /// is sealed with fs-verity.
     pub(crate) verity: Tristate,
+}
+
+impl StageCtx<'_> {
+    /// Returns `true` if the stage of a content object syncs its file.
+    ///
+    /// With fsync on, the stage syncs the file if `per_object_fsync` is set,
+    /// and on macOS always. A symlink object in `bare` and `bare-user-only`
+    /// and an object imported by hardlink get no sync of their own.
+    fn sync_content(&self) -> bool {
+        self.fsync && (self.per_object_fsync || durability::SYNC_EACH_STAGED)
+    }
+
+    /// Returns `true` if the stage of a metadata object syncs its file.
+    ///
+    /// With fsync on, the stage syncs the file if `sync_metadata` is set, and
+    /// on macOS always.
+    fn sync_metadata_file(&self) -> bool {
+        self.fsync && (self.sync_metadata || durability::SYNC_EACH_STAGED)
+    }
 }
 
 /// How the bytes of a staged object reached the staging directory.
@@ -1186,7 +1209,7 @@ fn stage_new_content(
     apply_content_pre_seal(&mut temp, ctx.mode, ctx.verity, create_mode, header)?;
     seal_temp(&mut temp, ctx.verity)?;
     apply_content_post_seal(&mut temp, ctx.mode, header)?;
-    if ctx.fsync && ctx.per_object_fsync {
+    if ctx.sync_content() {
         temp.sync()?;
     }
     temp.publish(ctx.staging, staging_name, Publish::KeepExisting, false)?;
@@ -1218,7 +1241,7 @@ pub(crate) fn stage_symlink_blocking(
     }
     let staging_name = flat_name(checksum, ObjectType::File, ctx.mode);
     let target = &header.symlink_target;
-    let do_fsync = ctx.fsync && ctx.per_object_fsync;
+    let do_fsync = ctx.sync_content();
 
     let on_disk_size = match ctx.mode {
         RepoMode::Bare => {
@@ -1326,8 +1349,9 @@ pub(crate) fn stage_metadata_blocking(
         // The `syncfs` at the start of publication makes a metadata object
         // durable. The per-object sync covers content objects only. If the
         // transaction ran that `syncfs` before it staged this object, the
-        // object is synced here.
-        ctx.fsync && ctx.sync_metadata,
+        // object is synced here. On macOS each metadata object is synced
+        // here.
+        ctx.sync_metadata_file(),
         ctx.verity,
     )?;
     Ok(StageOutcome {
@@ -1650,7 +1674,11 @@ fn clone_metadata(
     let blocks = clone_into(&opened.file, &mut temp)?;
     temp.set_mode(FIXED_MODE)?;
     // The `syncfs` at the start of publication makes a metadata object
-    // durable. The per-object sync covers content objects only.
+    // durable. The per-object sync covers content objects only. On macOS
+    // each metadata object is synced here.
+    if ctx.fsync && durability::SYNC_EACH_STAGED {
+        temp.sync()?;
+    }
     seal_temp(&mut temp, ctx.verity)?;
     temp.publish(ctx.staging, staging_name, Publish::KeepExisting, false)?;
     Ok((opened.stat.size, blocks))
@@ -1659,7 +1687,10 @@ fn clone_metadata(
 /// Publishes staged objects into `objects/`, in the order of the durability
 /// rules.
 ///
-/// 1. If `syncfs` is set, the function runs `syncfs` on the repository.
+/// 1. If `syncfs` is set, the function makes the staged files durable. On
+///    Linux it runs `syncfs` on the repository. On macOS it runs one full
+///    fsync of the drive, because each staged file got its `fsync` when its
+///    write ended.
 /// 2. It moves each object from `staging` into `objects/<xx>/` with
 ///    [`rename_into_fanout`] and [`Publish::KeepExisting`]. A missing fan-out
 ///    directory makes the move make it. An object that `objects/` holds
@@ -1668,10 +1699,13 @@ fn clone_metadata(
 ///    directory fail the publish.
 /// 3. If `fsync` is set, it runs `fsync` on each fan-out directory that got
 ///    a new entry. Then, if one or more fan-out directories got a new entry,
-///    it runs `fsync` one time on `objects/`.
+///    it runs `fsync` one time on `objects/`. After that sync, if `flush` is
+///    set, it flushes the drive cache with [`RepoDir::flush_drive`]. On Linux
+///    the flush makes no call.
 ///
 /// A caller clears `syncfs` with fsync on only if a `syncfs` after the staging
-/// of the last object already made the objects durable.
+/// of the last object already made the objects durable. A caller sets
+/// `flush` if no later step of the commit flushes the drive.
 pub(crate) fn publish_blocking(
     root: &RepoDir,
     objects: &RepoDir,
@@ -1679,9 +1713,10 @@ pub(crate) fn publish_blocking(
     staged: &[(String, String)],
     syncfs: bool,
     fsync: bool,
+    flush: bool,
 ) -> Result<()> {
     if syncfs {
-        root.syncfs()?;
+        durability::sync_staged_files(root)?;
     }
     // The fan-out directories that got a new entry, for the syncs.
     let mut fanouts: Vec<&str> = Vec::new();
@@ -1698,6 +1733,9 @@ pub(crate) fn publish_blocking(
             objects.sync_dir(fanout)?;
         }
         root.sync_dir("objects")?;
+        if flush {
+            root.flush_drive()?;
+        }
     }
     Ok(())
 }

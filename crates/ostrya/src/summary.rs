@@ -1180,9 +1180,17 @@ impl Repo {
                 .map_err(build)?;
             let signatures = sign(&bytes).await?;
             let repo = self.clone();
-            ostrya_rt::unblock(move || put_root_summary_blocking(&repo, &bytes, signatures, fsync))
-                .await
-                .map_err(write)?;
+            // With the root summary alone, this write is the last step.
+            let flush = fsync && opts.root_summary_only;
+            ostrya_rt::unblock(move || -> Result<()> {
+                put_root_summary_blocking(&repo, &bytes, signatures, fsync)?;
+                if flush {
+                    repo.root_dir().flush_drive()?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(write)?;
         }
         // The one open of the summary directory, for the write of each item
         // and for the removal of the files of the other items.
@@ -1213,16 +1221,22 @@ impl Repo {
         }
         if !opts.root_summary_only {
             let kept: HashSet<String> = items.iter().map(|(_, files)| files.stem.clone()).collect();
+            // The run wrote the root summary or the summary of an item.
+            let wrote = !opts.auth_items_only || !items.is_empty();
             let repo = self.clone();
             ostrya_rt::unblock(move || -> Result<()> {
                 let dir = match dir {
                     Some(dir) => Some(dir),
                     None => open_summary_dir(repo.root_dir())?,
                 };
-                match dir {
-                    Some(dir) => remove_other_summaries_blocking(&dir, &kept, fsync),
-                    None => Ok(()),
+                let removed = match dir {
+                    Some(dir) => remove_other_summaries_blocking(&dir, &kept, fsync)?,
+                    None => false,
+                };
+                if fsync && (wrote || removed) {
+                    repo.root_dir().flush_drive()?;
                 }
+                Ok(())
             })
             .await
             .map_err(write)?;
@@ -1945,6 +1959,9 @@ impl Repo {
                 let at = dir.as_ref().expect("each stem comes from the directory");
                 let name = format!("{stem}{SIG_SUFFIX}");
                 at.write_atomic(&name, bytes, Publish::Replace, fsync)?;
+            }
+            if fsync {
+                repo.root_dir().flush_drive()?;
             }
             Ok(())
         })
@@ -3109,12 +3126,12 @@ fn holds_blocking(dir: &RepoDir, name: &str, want: &[u8]) -> Result<Option<bool>
 /// `kept` holds the stem of each item with a summary. Under `dir`, the open
 /// `extensions/ostrya/summary`, the call removes each [`SummaryEntry`] of a
 /// stem outside `kept`, the `.access` files first, and each temp file of an
-/// older version of ostrya.
+/// older version of ostrya. Returns `true` if the call removed a file.
 fn remove_other_summaries_blocking(
     dir: &RepoDir,
     kept: &HashSet<String>,
     fsync: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut gone: Vec<String> = utf8_names(dir)?
         .into_iter()
         .filter(|name| match summary_entry(name) {
@@ -3132,7 +3149,7 @@ fn remove_other_summaries_blocking(
     if fsync && removed {
         dir.sync()?;
     }
-    Ok(())
+    Ok(removed)
 }
 
 /// Returns the commit of each ref of `selection`, each one time.

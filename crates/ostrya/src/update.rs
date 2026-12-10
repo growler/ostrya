@@ -923,6 +923,11 @@ impl UpdateGuard {
     /// fsync` is off, the guard records no directory, and the call runs no
     /// sync.
     ///
+    /// On macOS, after the last directory sync, the call runs one full fsync
+    /// (`F_FULLFSYNC`) of the drive, also after a sync that fails. A plain
+    /// `fsync` leaves the data in the drive cache, and the full fsync drains
+    /// it to the device.
+    ///
     /// The wait covers a write whose future was dropped while its work on the
     /// blocking pool still ran. That work ends before the syncs start, so the
     /// call syncs the directories of each write of the guard. Both locks are
@@ -934,8 +939,8 @@ impl UpdateGuard {
     ///
     /// # Errors
     ///
-    /// - [`Error::Io`] if a sync fails. The call returns the error of the
-    ///   first sync that fails.
+    /// - [`Error::Io`] if a sync or the full fsync of the drive fails. The
+    ///   call returns the error of the first sync that fails.
     pub async fn finish(self) -> Result<()> {
         let held = self.held;
         {

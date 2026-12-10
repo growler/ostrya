@@ -24,8 +24,8 @@ use crate::config::{RemoteFile, RepoConfig, ex_ostrya, remote_group, remote_grou
 use crate::error::{Error, Result, io_error};
 use crate::repo::{MAX_CONFIG_SIZE, RemotesDir};
 use crate::repo_fs::{
-    FsError, FsResultExt, Named, Publish, Published, Reason, ensure_named_dir, list_fd, open_named,
-    put_named, remove_named,
+    FsError, FsResultExt, Named, Publish, Published, Reason, ensure_named_dir, flush_drive,
+    list_fd, open_named, put_named, remove_named,
 };
 
 /// The name suffix of a file that the read takes.
@@ -369,8 +369,9 @@ impl DirWriter<'_> {
     /// [`InRepo`](RemotesDir::InRepo) value in a `bare-user-shared`
     /// repository gets the mode `02770`. With `[core] fsync` on, the call
     /// syncs the parent of each new directory, the file, and the directory,
-    /// each with `fsync`. An error names `file` or the directory, and the
-    /// call removes the temp file.
+    /// each with `fsync`, and on macOS ends with a full fsync of the drive.
+    /// An error names `file` or the directory, and the call removes the temp
+    /// file.
     pub(crate) fn put(&self, file: &str, bytes: &[u8], how: Publish) -> Result<()> {
         self.check_size(file, bytes)?;
         let created;
@@ -386,7 +387,7 @@ impl DirWriter<'_> {
         };
         let path = self.path(file);
         match put_named(dir_fd, file, bytes, how, self.fsync) {
-            Ok(Published::Created) => Ok(()),
+            Ok(Published::Created) => self.flush(dir_fd).map_err(|err| fs_error(&path, err)),
             Ok(Published::Existed) => Err(io_error(&path, Errno::EXIST)),
             Err(err) => Err(fs_error(&path, err)),
         }
@@ -394,15 +395,28 @@ impl DirWriter<'_> {
 
     /// Removes the entry `file` of the directory. For a symlink, the call
     /// removes the link, and the target stays. With `[core] fsync` on, the
-    /// call syncs the directory.
+    /// call syncs the directory, and on macOS ends with a full fsync of the
+    /// drive.
     pub(crate) fn remove(&self, file: &str) -> Result<()> {
         let removed = match &self.fd {
-            Some(fd) => remove_named(fd.as_fd(), file, self.fsync),
+            Some(fd) => {
+                remove_named(fd.as_fd(), file, self.fsync).and_then(|()| self.flush(fd.as_fd()))
+            }
             None => Err(FsError::Absent {
                 path: file.to_owned(),
             }),
         };
         removed.map_err(|err| fs_error(&self.path(file), err))
+    }
+
+    /// With `[core] fsync` on, flushes the drive cache with [`flush_drive`]
+    /// on the directory `dir_fd` after a write. On Linux the flush makes no
+    /// call.
+    fn flush(&self, dir_fd: BorrowedFd<'_>) -> std::result::Result<(), FsError> {
+        if self.fsync {
+            flush_drive(dir_fd)?;
+        }
+        Ok(())
     }
 }
 

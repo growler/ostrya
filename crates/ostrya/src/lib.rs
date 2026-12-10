@@ -82,6 +82,7 @@ pub mod config;
 mod delta;
 mod deltagen;
 pub mod diff;
+mod durability;
 pub mod endpoint;
 pub mod error;
 pub use ostrya_fetch as fetch;

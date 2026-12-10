@@ -445,7 +445,8 @@ pub(crate) fn nested_ref_paths(entries: &[(&str, bool)]) -> Option<(usize, usize
 /// before its rename. Each directory that a write makes is synced into its
 /// parent when the write makes it. After the last rename, each directory
 /// that gained or lost a ref name is `fsync`-ed once, deepest first, before
-/// the call returns.
+/// the call returns. On macOS a full fsync of the drive follows the last
+/// directory sync, as [`sync_ref_dirs`] states.
 ///
 /// Before the call, the caller made durable the objects and the detached
 /// metadata that the refs name. So no ref is durable before what it names. A
@@ -1553,6 +1554,12 @@ impl Repo {
     /// A removal and an alias write have no content of their own, so they sync
     /// directories only. A write that fails still syncs the directories that it
     /// changed before the failure.
+    ///
+    /// On macOS a plain `fsync` leaves the data in the drive cache. So with
+    /// fsync on, after the last directory sync, the call runs one full fsync
+    /// (`F_FULLFSYNC`) of the drive, which drains the drive cache to the
+    /// device and orders the writes before it. The ref is then durable when
+    /// the call returns. A removal and an alias write run the same full fsync.
     ///
     /// # Locks
     ///
@@ -3736,10 +3743,17 @@ fn sync_recorded_dir(root: &RepoDir, dir: &str) -> Result<()> {
 /// So a crash part way through leaves a prefix of each path recorded. It
 /// never leaves a directory entry that names a directory with unrecorded
 /// contents.
+///
+/// If `dirs` is not empty and each sync succeeds, the call then flushes the
+/// drive cache with [`RepoDir::flush_drive`], so the syncs are durable on
+/// macOS. On Linux the flush makes no call.
 fn sync_ref_dirs(root: &RepoDir, mut dirs: Vec<String>) -> Result<()> {
     sort_dirs_deepest_first(&mut dirs);
     for dir in &dirs {
         sync_recorded_dir(root, dir)?;
+    }
+    if !dirs.is_empty() {
+        root.flush_drive()?;
     }
     Ok(())
 }
@@ -3748,6 +3762,10 @@ fn sync_ref_dirs(root: &RepoDir, mut dirs: Vec<String>) -> Result<()> {
 /// [`sync_ref_dirs`], and returns the first error. A failed sync does not stop
 /// the syncs after it. `.` names the repository root, which the call syncs
 /// through its handle.
+///
+/// If `dirs` is not empty, the call then flushes the drive cache with
+/// [`RepoDir::flush_drive`], also after a failed sync. On Linux the flush
+/// makes no call.
 pub(crate) fn sync_dirs_all(root: &RepoDir, mut dirs: Vec<String>) -> Result<()> {
     sort_dirs_deepest_first(&mut dirs);
     let mut first = Ok(());
@@ -3757,6 +3775,12 @@ pub(crate) fn sync_dirs_all(root: &RepoDir, mut dirs: Vec<String>) -> Result<()>
         test_syncs::record(std::os::fd::AsFd::as_fd(root));
         if first.is_ok() {
             first = synced;
+        }
+    }
+    if !dirs.is_empty() {
+        let flushed = root.flush_drive().map_err(Error::from);
+        if first.is_ok() {
+            first = flushed;
         }
     }
     first
@@ -4002,10 +4026,11 @@ pub(crate) fn check_refs_to_delete_blocking<K: std::fmt::Display>(
 /// permissions refuse fails the call.
 ///
 /// Under `fsync`, after the last unlink, the call runs `fsync` once on each
-/// directory from which an unlink removed a name. So each removed name is
-/// durable. The call records a directory only if its own unlink reported
-/// success. A recorded directory that is gone when the pass reaches it holds
-/// no entry to make durable, so its absence is success as well.
+/// directory from which an unlink removed a name, and then flushes the drive
+/// cache with [`RepoDir::flush_drive`]. So each removed name is durable. The
+/// call records a directory only if its own unlink reported success. A
+/// recorded directory that is gone when the pass reaches it holds no entry to
+/// make durable, so its absence is success as well.
 ///
 /// A hash set holds the membership test. A vector holds the order of the
 /// `fsync` calls, which is the order of the first unlink in each directory. The
@@ -4045,6 +4070,9 @@ pub(crate) fn delete_matching_refs_blocking<K: std::fmt::Display>(
     }
     for parent in &parents {
         root.sync_dir(parent).optional()?;
+    }
+    if !parents.is_empty() {
+        root.flush_drive()?;
     }
     Ok(removed)
 }

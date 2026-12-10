@@ -1924,7 +1924,8 @@ impl Repo {
     ///    mode `0644`. It makes `tmp/` if it does not exist.
     /// 2. If `[core] fsync` is on, it syncs the file with `fsync`.
     /// 3. It renames the file over `config`.
-    /// 4. If `[core] fsync` is on, it syncs the repository directory.
+    /// 4. If `[core] fsync` is on, it syncs the repository directory. On
+    ///    macOS it then runs one full fsync (`F_FULLFSYNC`) of the drive.
     ///
     /// A reader sees the old document or the new one.
     ///
@@ -1994,6 +1995,9 @@ impl Repo {
             remotes_dir::check_config_remotes(repo.repo_fd(), repo.remotes_dir(), &names)?;
             repo.root_dir()
                 .write_root_file(RootFile::Config, &bytes, Publish::Replace, fsync)?;
+            if fsync {
+                repo.root_dir().flush_drive()?;
+            }
             Ok(())
         })
         .await

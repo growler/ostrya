@@ -1567,9 +1567,11 @@ fn materials_from_root(root: RepoDir) -> Result<Materials> {
 ///
 /// The call writes a temp file in `tmp/`, forces the mode `0644` on it
 /// whatever the umask, as the `ostree` command does, syncs it, and puts it at
-/// `config` only if no entry `config` exists. It then syncs the root. If an
-/// entry `config` exists, the call keeps it and gives [`Error::RepoExists`]
-/// with `path`, the path of the root as the caller gave it.
+/// `config` only if no entry `config` exists. It then syncs the root, and
+/// flushes the drive cache with [`RepoDir::flush_drive`]. On Linux the flush
+/// makes no call. If an entry `config` exists, the call keeps it and gives
+/// [`Error::RepoExists`] with `path`, the path of the root as the caller
+/// gave it.
 fn write_initial_config(root: &RepoDir, path: &Path, text: &str) -> Result<()> {
     match root.write_root_file(
         RootFile::Config,
@@ -1577,7 +1579,7 @@ fn write_initial_config(root: &RepoDir, path: &Path, text: &str) -> Result<()> {
         Publish::KeepExisting,
         true,
     )? {
-        Published::Created => Ok(()),
+        Published::Created => Ok(root.flush_drive()?),
         Published::Existed => Err(Error::RepoExists(path.to_owned())),
     }
 }

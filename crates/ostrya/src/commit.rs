@@ -825,7 +825,7 @@ impl Repo {
         let repo_mode = self.mode();
         let dest = loose_path(checksum, ObjectType::CommitMeta, repo_mode);
         self.write_locked(move |repo| {
-            write_detached_blocking(None, repo.objects(), &dest, &bytes, fsync)
+            write_detached_blocking(None, repo.objects(), &dest, &bytes, fsync, fsync)
         })
         .await
     }
@@ -1129,10 +1129,19 @@ pub(crate) fn prune_detached_signatures_blocking(
 /// transaction commit. The file gets the `0644` of each metadata object. The
 /// call writes a named temp file `.ostrya-tmp-<pid>-XXXXXX` in `staging` with
 /// [`TempFile::create_named`], and moves it to `name` with one `renameat`, so
-/// it replaces a file that exists at `name`. The call syncs nothing, because
-/// the transaction commit makes the file durable before the install.
-pub(crate) fn stage_detached_blocking(staging: &RepoDir, name: &str, bytes: &[u8]) -> Result<()> {
-    let temp = detached_temp(Some(staging), staging, bytes, false)?;
+/// it replaces a file that exists at `name`. On Linux the call syncs nothing,
+/// because the transaction commit makes the file durable before the install.
+/// On macOS, with `fsync` set, the call runs `fsync` on the temp file before
+/// the move, and the full fsync of the drive at the transaction commit makes
+/// it durable.
+pub(crate) fn stage_detached_blocking(
+    staging: &RepoDir,
+    name: &str,
+    bytes: &[u8],
+    fsync: bool,
+) -> Result<()> {
+    let sync = fsync && crate::durability::SYNC_EACH_STAGED;
+    let temp = detached_temp(Some(staging), staging, bytes, sync)?;
     temp.publish(staging, name, Publish::Replace, false)?;
     Ok(())
 }
@@ -1224,12 +1233,14 @@ fn edit_detached_blocking<T>(
     let ty = Type::parse(METADATA_SIGNATURE).map_err(ostrya_core::Error::from)?;
     let _guard = DETACHED_MERGE.lock().unwrap_or_else(|err| err.into_inner());
     let (write, value) = edit(&|| read_detached_blocking(objects, dest))?;
+    // A write at the commit of a transaction leaves the flush to the commit.
+    let flush = fsync && tmp.is_none();
     match write {
         DetachedWrite::Dict(dict) => {
             let bytes = to_bytes(&ty, &dict).map_err(ostrya_core::Error::from)?;
-            write_detached_blocking(tmp, objects, dest, &bytes, fsync)?;
+            write_detached_blocking(tmp, objects, dest, &bytes, fsync, flush)?;
         }
-        DetachedWrite::Marker => write_detached_blocking(tmp, objects, dest, &[], fsync)?,
+        DetachedWrite::Marker => write_detached_blocking(tmp, objects, dest, &[], fsync, flush)?,
         DetachedWrite::Keep => {}
     }
     Ok(value)
@@ -1280,6 +1291,12 @@ fn read_detached_blocking(objects: &RepoDir, dest: &str) -> Result<Option<Value>
 ///    directory. The call then does steps 1 and 2 one more time with a new
 ///    temp file.
 ///
+/// 4. If `flush` is set, the call flushes the drive cache with
+///    [`RepoDir::flush_drive`], so on macOS the write is durable when the
+///    call returns. A write at the commit of a transaction leaves the flush
+///    to the commit, and a write of one of many tombstones leaves it to the
+///    end of the batch. On Linux the step makes no call.
+///
 /// A symlink at `objects/<xx>`, and an entry there that is not a directory,
 /// fail the call with [`Error::InvalidFormat`]. A symlink at the target is
 /// replaced, and its target stays.
@@ -1291,6 +1308,7 @@ pub(crate) fn write_detached_blocking(
     dest: &str,
     bytes: &[u8],
     fsync: bool,
+    flush: bool,
 ) -> Result<()> {
     let fanout = &dest[..2];
     let temp = detached_temp(tmp, objects, bytes, fsync)?;
@@ -1303,6 +1321,9 @@ pub(crate) fn write_detached_blocking(
         other => {
             other?;
         }
+    }
+    if flush {
+        objects.flush_drive()?;
     }
     Ok(())
 }

@@ -53,7 +53,7 @@ mod read;
 mod temp;
 mod write;
 
-pub(crate) use dir::list_fd;
+pub(crate) use dir::{flush_drive, list_fd};
 pub(crate) use lock::{try_lock, unlock};
 pub(crate) use named::{Named, ensure_named_dir, open_named, put_named, remove_named};
 pub(crate) use read::{link_xattrs_at, verity_digest, xattr, xattrs};

@@ -153,8 +153,11 @@ fn existing_dir(root: &RepoDir, path: &str) -> Result<Option<RepoDir>> {
 /// of a CRL that the cache holds parses no CRL and creates no directory. Else
 /// it writes the file with an atomic link, and then removes each file of the
 /// issuer directory with a lower number. With `fsync`, the writes and the
-/// removals are synced.
+/// removals are synced, and if the call wrote a file, it then flushes the
+/// drive cache with [`RepoDir::flush_drive`]. On Linux the flush makes no
+/// call.
 pub(crate) fn write(root: &RepoDir, crls: &[X509KeptCrl], fsync: bool) -> Result<()> {
+    let mut wrote = false;
     for crl in crls {
         let Some((issuer, number)) = ostrya_sign::x509_crl_cache_name(crl) else {
             continue;
@@ -176,6 +179,7 @@ pub(crate) fn write(root: &RepoDir, crls: &[X509KeptCrl], fsync: bool) -> Result
                 .ensure_dir(&path, fsync)?,
         };
         dir.write_atomic(&number, &crl.der, Publish::KeepExisting, fsync)?;
+        wrote = true;
         let lower: Vec<String> = dir
             .list()?
             .iter()
@@ -186,6 +190,9 @@ pub(crate) fn write(root: &RepoDir, crls: &[X509KeptCrl], fsync: bool) -> Result
         for name in lower {
             dir.remove_file(&name, fsync)?;
         }
+    }
+    if wrote && fsync {
+        root.flush_drive()?;
     }
     Ok(())
 }

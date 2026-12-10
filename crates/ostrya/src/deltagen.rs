@@ -47,6 +47,7 @@ use crate::delta::{
     OP_CLOSE, OP_OPEN, OP_OPEN_SPLICE_CLOSE, OP_SET_READ_SOURCE, OP_UNSET_READ_SOURCE, OP_WRITE,
     SIGNED_MAGIC, SIGNED_SIG, SUPERBLOCK_SIG, read_capped, spill_to_blob,
 };
+use crate::durability;
 use crate::error::{Error, Result};
 use crate::file::{FileKind, FileObject};
 use crate::hashing::HashingWriter;
@@ -545,8 +546,10 @@ impl Repo {
                     if stat_fd(dir.as_fd())?.dev != stat_fd(tmp.as_fd())?.dev {
                         return Err(Error::Io(rustix::io::Errno::XDEV.into()));
                     }
-                    if remove {
-                        dir.remove_file(SUPERBLOCK_FILE, fsync)?;
+                    // On macOS the removal is durable before the first part
+                    // overwrites an old part.
+                    if remove && dir.remove_file(SUPERBLOCK_FILE, fsync)? && fsync {
+                        dir.flush_drive()?;
                     }
                     Ok(())
                 })
@@ -554,7 +557,7 @@ impl Repo {
             }
             DeltaDest::Dir(fd) => {
                 if opts.superblock_file.is_none() && !opts.inline {
-                    remove_superblock(fd).await?;
+                    remove_superblock(fd, fsync).await?;
                 }
             }
         }
@@ -614,16 +617,22 @@ impl Repo {
             let signers: Vec<&dyn Signer> = opts.signers.iter().map(|s| s.as_ref()).collect();
             superblock = sign_superblock(superblock, Value::Array(Vec::new()), &signers).await?;
         }
+        // On macOS the parts are durable before the superblock names them.
+        let flush_parts = fsync && part_files > 0;
         match &dest {
             DeltaDest::Repo(dir) => {
                 let dir = dir.clone();
-                ostrya_rt::unblock(move || {
-                    dir.write_atomic(SUPERBLOCK_FILE, &superblock, Publish::Replace, fsync)
+                ostrya_rt::unblock(move || -> Result<()> {
+                    if flush_parts {
+                        dir.flush_drive()?;
+                    }
+                    dir.write_atomic(SUPERBLOCK_FILE, &superblock, Publish::Replace, fsync)?;
+                    Ok(())
                 })
                 .await?;
             }
             DeltaDest::Dir(fd) => {
-                write_delta_file(fd, &superblock_name, &superblock, fsync).await?
+                write_delta_file(fd, &superblock_name, &superblock, fsync, flush_parts).await?
             }
         }
         // The sweep finds what it removes by name. This is safe only where
@@ -670,7 +679,7 @@ impl Repo {
 
         let dir_fd = open_dir_path(dir).await?;
         let fsync = self.config().get::<repo::Fsync>()?;
-        write_delta_file(&dir_fd, SUPERBLOCK_FILE, &encoded, fsync).await
+        write_delta_file(&dir_fd, SUPERBLOCK_FILE, &encoded, fsync, false).await
     }
 
     /// Rebuilds the `delta-indexes/` cache from the deltas under `deltas/`.
@@ -716,7 +725,13 @@ impl Repo {
     pub async fn reindex_static_deltas(&self) -> Result<()> {
         let fsync = self.config().get::<repo::Fsync>()?;
         let root = self.root_dir().clone();
-        ostrya_rt::unblock(move || reindex_blocking(&root, fsync)).await
+        ostrya_rt::unblock(move || {
+            if reindex_blocking(&root, fsync)? && fsync {
+                root.flush_drive()?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Rewrites the index file of the target commit `to` alone.
@@ -765,8 +780,11 @@ impl Repo {
                 .collect();
             let (fanout, name) = delta_index_parts(&to);
             if deltas.is_empty() {
-                if let Some(indexes) = root.open_layout(RepoLayout::DeltaIndexes).optional()? {
-                    indexes.remove_file(&format!("{fanout}/{name}"), fsync)?;
+                if let Some(indexes) = root.open_layout(RepoLayout::DeltaIndexes).optional()?
+                    && indexes.remove_file(&format!("{fanout}/{name}"), fsync)?
+                    && fsync
+                {
+                    root.flush_drive()?;
                 }
                 return Ok(());
             }
@@ -774,6 +792,9 @@ impl Repo {
             root.ensure_layout(RepoLayout::DeltaIndexes, fsync)?
                 .ensure_dir(&fanout, fsync)?
                 .write_atomic(&name, &index, Publish::Replace, fsync)?;
+            if fsync {
+                root.flush_drive()?;
+            }
             Ok(())
         })
         .await
@@ -1682,7 +1703,7 @@ async fn write_part(
     })
     .await?;
 
-    finish_file(dir_fd, temp.name(), &name, fsync).await?;
+    finish_file(dir_fd, temp.name(), &name, fsync, false, false).await?;
     temp.keep();
     Ok(PartEntry {
         checksum,
@@ -2200,7 +2221,19 @@ fn resolve_timestamp(explicit: Option<u64>) -> Result<u64> {
 }
 
 /// Writes a whole file into a delta directory atomically.
-async fn write_delta_file(dir_fd: &OwnedFd, name: &str, bytes: &[u8], fsync: bool) -> Result<()> {
+///
+/// Each caller writes a superblock, the last file of the write. So with
+/// `fsync`, the call ends with a flush of the drive cache, as
+/// [`finish_file`] states. If `flush_parts` is set, the call also flushes the
+/// drive cache before the rename, so the parts that the caller wrote before
+/// it are durable before the superblock names them.
+async fn write_delta_file(
+    dir_fd: &OwnedFd,
+    name: &str,
+    bytes: &[u8],
+    fsync: bool,
+    flush_parts: bool,
+) -> Result<()> {
     let temp = TempGuard::create(dir_fd, name);
     let fd = {
         let owned = dir_fd.try_clone()?;
@@ -2211,7 +2244,7 @@ async fn write_delta_file(dir_fd: &OwnedFd, name: &str, bytes: &[u8], fsync: boo
     file.write_all(bytes).await.map_err(Error::Io)?;
     file.flush().await.map_err(Error::Io)?;
     drop(file);
-    finish_file(dir_fd, temp.name(), name, fsync).await?;
+    finish_file(dir_fd, temp.name(), name, fsync, flush_parts, fsync).await?;
     temp.keep();
     Ok(())
 }
@@ -2263,7 +2296,20 @@ impl Drop for TempGuard<'_> {
 }
 
 /// Renames a new temp file to its final name, with a sync if `fsync` is set.
-async fn finish_file(dir_fd: &OwnedFd, temp: &str, name: &str, fsync: bool) -> Result<()> {
+///
+/// If `flush_before` is set, the call flushes the drive cache with
+/// [`durability::flush_drive`] on the directory after the sync of the temp
+/// file and before the rename. If `flush_after` is set, the call flushes the
+/// drive cache after the sync of the directory. On Linux a flush makes no
+/// call.
+async fn finish_file(
+    dir_fd: &OwnedFd,
+    temp: &str,
+    name: &str,
+    fsync: bool,
+    flush_before: bool,
+    flush_after: bool,
+) -> Result<()> {
     let owned = dir_fd.try_clone()?;
     let temp_owned = temp.to_owned();
     let name = name.to_owned();
@@ -2278,7 +2324,10 @@ async fn finish_file(dir_fd: &OwnedFd, temp: &str, name: &str, fsync: bool) -> R
                 Mode::empty(),
             )
             .map_err(|e| Error::Io(e.into()))?;
-            rustix::fs::fdatasync(fd.as_fd()).map_err(|e| Error::Io(e.into()))?;
+            durability::sync_data(fd.as_fd()).map_err(|e| Error::Io(e.into()))?;
+        }
+        if flush_before {
+            durability::flush_drive(owned.as_fd())?;
         }
         renameat(
             owned.as_fd(),
@@ -2289,6 +2338,9 @@ async fn finish_file(dir_fd: &OwnedFd, temp: &str, name: &str, fsync: bool) -> R
         .map_err(|e| Error::Io(e.into()))?;
         if fsync {
             rustix::fs::fsync(owned.as_fd()).map_err(|e| Error::Io(e.into()))?;
+        }
+        if flush_after {
+            durability::flush_drive(owned.as_fd())?;
         }
         Ok(())
     })
@@ -2302,10 +2354,16 @@ async fn finish_file(dir_fd: &OwnedFd, temp: &str, name: &str, fsync: bool) -> R
 /// superblock stayed while the parts change, an interrupted regeneration gives
 /// a delta that fails its own checksum test. With the superblock gone first,
 /// the directory reads as a delta that was never finished.
-async fn remove_superblock(dir_fd: &OwnedFd) -> Result<()> {
+///
+/// If the call removed a superblock and `fsync` is set, it then flushes the
+/// drive cache with [`durability::flush_drive`] on the directory, so on macOS
+/// the removal is durable before the first part. On Linux the flush makes no
+/// call.
+async fn remove_superblock(dir_fd: &OwnedFd, fsync: bool) -> Result<()> {
     let owned = dir_fd.try_clone()?;
     ostrya_rt::unblock(move || {
         match rustix::fs::unlinkat(owned.as_fd(), SUPERBLOCK_FILE, rustix::fs::AtFlags::empty()) {
+            Ok(()) if fsync => durability::flush_drive(owned.as_fd()),
             Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
             Err(e) => Err(Error::Io(e.into())),
         }
@@ -2334,7 +2392,9 @@ async fn remove_superblock(dir_fd: &OwnedFd) -> Result<()> {
 /// A generation of the repository writes its temp files in `tmp/`. The temp
 /// names in a delta directory are leftovers of the writes in place of older
 /// versions. A file whose status cannot be read stays. With `fsync`, the pass
-/// syncs the delta directory one time if it removed a file.
+/// syncs the delta directory one time if it removed a file. The sweep is the
+/// last step of a generation, so with `fsync` the pass then flushes the drive
+/// cache with [`RepoDir::flush_drive`].
 async fn clean_delta_dir(dir: &RepoDir, count: usize, fsync: bool) -> Result<()> {
     let dir = dir.clone();
     let now = unix_seconds()?;
@@ -2361,6 +2421,9 @@ async fn clean_delta_dir(dir: &RepoDir, count: usize, fsync: bool) -> Result<()>
         }
         if removed && fsync {
             dir.sync()?;
+        }
+        if fsync {
+            dir.flush_drive()?;
         }
         Ok(())
     })
@@ -2423,8 +2486,9 @@ fn check_table_size(len: usize) -> Result<()> {
 /// The pass opens `delta-indexes/` one time, and makes it only if a delta
 /// exists. For each target, it makes the fanout directory where it is absent
 /// and writes the index file in one atomic step. It then removes the index
-/// files that it did not write.
-fn reindex_blocking(root: &RepoDir, fsync: bool) -> Result<()> {
+/// files that it did not write. Returns `true` if the pass wrote or removed
+/// a file.
+fn reindex_blocking(root: &RepoDir, fsync: bool) -> Result<bool> {
     let mut by_target: BTreeMap<Checksum, BTreeMap<String, Checksum>> = BTreeMap::new();
     for entry in delta_digests_blocking(root, None)? {
         by_target
@@ -2438,7 +2502,7 @@ fn reindex_blocking(root: &RepoDir, fsync: bool) -> Result<()> {
         Some(root.ensure_layout(RepoLayout::DeltaIndexes, fsync)?)
     };
     let Some(indexes) = indexes else {
-        return Ok(());
+        return Ok(false);
     };
     let mut written: BTreeSet<String> = BTreeSet::new();
     for (to, deltas) in &by_target {
@@ -2449,7 +2513,8 @@ fn reindex_blocking(root: &RepoDir, fsync: bool) -> Result<()> {
             .write_atomic(&name, &index, Publish::Replace, fsync)?;
         written.insert(format!("{fanout}/{name}"));
     }
-    prune_delta_indexes(&indexes, &written, fsync)
+    let removed = prune_delta_indexes(&indexes, &written, fsync)?;
+    Ok(removed || !written.is_empty())
 }
 
 /// Returns each delta under `deltas/`, sorted by delta name, with the SHA-256
@@ -2562,8 +2627,9 @@ fn superblock_digest(fan: &RepoDir, path: &str) -> Result<Option<Checksum>> {
 /// is not a directory. An entry with an index name that is not a directory
 /// is unlinked, a symlink as the link, and a directory there fails the pass.
 /// With `fsync`, the pass syncs each fanout directory that it removed a file
-/// from, one time.
-fn prune_delta_indexes(indexes: &RepoDir, written: &BTreeSet<String>, fsync: bool) -> Result<()> {
+/// from, one time. Returns `true` if the pass removed a file.
+fn prune_delta_indexes(indexes: &RepoDir, written: &BTreeSet<String>, fsync: bool) -> Result<bool> {
+    let mut any = false;
     for entry in indexes.list()? {
         if !matches!(
             entry.file_type,
@@ -2588,8 +2654,9 @@ fn prune_delta_indexes(indexes: &RepoDir, written: &BTreeSet<String>, fsync: boo
         if removed && fsync {
             fan.sync()?;
         }
+        any |= removed;
     }
-    Ok(())
+    Ok(any)
 }
 
 /// Walks `delta-indexes/<fanout>/` and collects the target of each index file,

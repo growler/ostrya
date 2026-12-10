@@ -54,6 +54,8 @@
 //!   existing mount and stacks no new mount.
 //! - The daemon leaves no temp directory behind.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::io::Write;

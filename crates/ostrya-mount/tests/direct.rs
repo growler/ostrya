@@ -34,6 +34,8 @@
 //! - The image of an image commit that a hook labels mounts through the
 //!   lookup, and the mount shows the xattr that the hook adds to a file.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};

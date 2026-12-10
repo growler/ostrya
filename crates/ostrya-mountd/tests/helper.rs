@@ -31,6 +31,8 @@
 //! - mount(8) runs the helper from `/sbin`, as root and as user 0 of a user
 //!   namespace. With no `-o`, mount(8) gives `rw`, and the helper refuses it.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::ffi::{OsStr, OsString};

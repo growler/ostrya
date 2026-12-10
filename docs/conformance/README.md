@@ -135,10 +135,12 @@ tier at which the tree can be built.
 - `C10` names -- a name holding a non-UTF8 byte sequence, a 255-byte name, a
   name holding a newline, a name holding a quote and a backslash, and a path 40
   levels deep. Tier T0.
-- `C11` unsupported types, unprivileged -- a fifo and a unix socket. Tier T0.
+- `C11` unsupported types, unprivileged -- a fifo and a unix socket. Tier T0,
+  Linux alone.
   Both implementations refuse the commit.
 - `C12` unsupported types, privileged -- a character device and a block device.
-  Tier T3. The expected outcome is a refusal from both implementations.
+  Tier T3, Linux alone. The expected outcome is a refusal from both
+  implementations.
 - `C13` real ownership -- a tree whose files are owned by 0:0, 1:1, and
   65534:65534 on the filesystem, so the ingest path reads the ids from the
   inodes. Tier T2, and T3 for ids outside the namespace map. Paired with `C3`.

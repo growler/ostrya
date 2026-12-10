@@ -18,54 +18,78 @@
 //! The image is the image of the attachment `composefs` of the commit, else
 //! the image of its supplement `composefs`, else an image that is built in
 //! memory.
+//!
+//! The helper works on Linux alone. On other targets, the program writes a
+//! message to standard error and exits with status 1.
 
+#[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
 use clap::Parser;
+#[cfg(target_os = "linux")]
 use ostrya::{COMPOSEFS_RELATION, Checksum, ComposefsImageSource, Repo};
+#[cfg(target_os = "linux")]
 use ostrya_mount::sys::{Plan, mount_composefs, move_onto, open_dir};
+#[cfg(target_os = "linux")]
 use ostrya_mount::{Access, Direct, Helper, MountFlags, MountOptions, Verity};
+#[cfg(target_os = "linux")]
 use rustix::fs::{CWD, Mode, OFlags, openat};
+#[cfg(target_os = "linux")]
 use rustix::io::Errno;
+#[cfg(target_os = "linux")]
 use rustix::mount::MountAttrFlags;
+#[cfg(target_os = "linux")]
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 #[path = "man.rs"]
 mod man;
+#[cfg(target_os = "linux")]
 #[path = "repo.rs"]
 #[allow(dead_code)]
 mod repo;
 
+#[cfg(target_os = "linux")]
 use repo::{DEFAULT_MAX_IMAGE_SIZE, RepoPlan, build_image, find_image};
 
 /// The name of the helper in each message.
 const NAME: &str = "mount.ostrya";
 
 /// The file system type of the helper.
+#[cfg(target_os = "linux")]
 const FS_TYPE: &str = "ostrya";
 
 /// The exit status of a usage error or of a refused argument.
+#[cfg(target_os = "linux")]
 const USAGE_ERROR: u8 = 1;
 
 /// The exit status of a failure after the parse of the arguments.
+#[cfg(target_os = "linux")]
 const MOUNT_FAILURE: u8 = 32;
 
 /// The refusal of the option `rw`.
+#[cfg(target_os = "linux")]
 const RW_REFUSED: &str = "the option rw is refused: each mount of the helper is read-only. \
      mount(8) gives rw if no option is given, so give -o ro or -r";
 
 /// The refusal of a mount in the initial user namespace with no `-N`.
+#[cfg(target_os = "linux")]
 const INITIAL_USERNS_REFUSED: &str = "the mount daemon refuses the initial user namespace. \
      Run the mount in a user namespace of your own, for example with \
      `podman unshare mount -t ostrya -o ro <spec> <dir>`, or give the mount namespace of a \
      process in such a namespace with `mount.ostrya <spec> <dir> -N <pid>`";
 
 /// The command line of `mount.ostrya`, in the form that mount(8) gives.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Parser)]
 #[command(
     name = "mount.ostrya",
@@ -134,6 +158,7 @@ struct Cli {
 }
 
 /// The way the helper makes the mount.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
     /// The helper mounts in its own process.
@@ -142,6 +167,7 @@ enum Route {
     Daemon,
 }
 
+#[cfg(target_os = "linux")]
 impl Route {
     /// Returns the name of the path in the line of `-v`.
     fn name(self) -> &'static str {
@@ -153,6 +179,7 @@ impl Route {
 }
 
 /// How a run of the helper fails.
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 enum Fail {
     /// A usage error or a refused argument.
@@ -161,6 +188,7 @@ enum Fail {
     Mount(String),
 }
 
+#[cfg(target_os = "linux")]
 impl Fail {
     /// Returns the exit status of the failure.
     fn status(&self) -> u8 {
@@ -179,6 +207,7 @@ impl Fail {
 }
 
 /// The arguments of one mount, after their checks.
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct Args {
     /// The repository path, as the spec gives it.
@@ -193,6 +222,7 @@ struct Args {
     target: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl Args {
     /// Checks the arguments of `cli` for the path `route`.
     fn new(cli: &Cli, route: Route) -> Result<Args, Fail> {
@@ -218,6 +248,7 @@ impl Args {
 }
 
 /// The image of a mount, and where it comes from.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImageSource {
     /// The image of the image commit that a field of the commit names.
@@ -226,6 +257,7 @@ enum ImageSource {
     Built,
 }
 
+#[cfg(target_os = "linux")]
 impl std::fmt::Display for ImageSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -236,6 +268,7 @@ impl std::fmt::Display for ImageSource {
 }
 
 /// What the in-process path reads from the repository.
+#[cfg(target_os = "linux")]
 struct Opened {
     /// The commit of the revision.
     commit: Checksum,
@@ -249,6 +282,7 @@ struct Opened {
     source: ImageSource,
 }
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -270,7 +304,14 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("{NAME}: this program runs on Linux alone");
+    ExitCode::FAILURE
+}
+
 /// Selects the path, checks the arguments, and makes the mount.
+#[cfg(target_os = "linux")]
 fn run(cli: &Cli) -> Result<(), Fail> {
     let route = if ostrya_mount::is_privileged() {
         Route::InProcess
@@ -285,6 +326,7 @@ fn run(cli: &Cli) -> Result<(), Fail> {
 }
 
 /// Splits the spec `REPO:REV` at the first colon.
+#[cfg(target_os = "linux")]
 fn parse_spec(spec: &OsStr) -> Result<(PathBuf, String), String> {
     let bytes = spec.as_bytes();
     let Some(at) = bytes.iter().position(|b| *b == b':') else {
@@ -312,6 +354,7 @@ fn parse_spec(spec: &OsStr) -> Result<(PathBuf, String), String> {
 }
 
 /// Refuses each file system type other than `ostrya`.
+#[cfg(target_os = "linux")]
 fn check_type(fs_type: Option<&str>) -> Result<(), String> {
     match fs_type {
         None | Some(FS_TYPE) => Ok(()),
@@ -327,6 +370,7 @@ fn check_type(fs_type: Option<&str>) -> Result<(), String> {
 /// For a name that more than one option sets, the last option wins, as in
 /// the list that mount(8) merges. With `sloppy`, an option that the helper
 /// does not know is ignored.
+#[cfg(target_os = "linux")]
 fn parse_options(lists: &[String], sloppy: bool, route: Route) -> Result<MountFlags, String> {
     let mut flags = MountFlags::default();
     for opt in lists.iter().flat_map(|l| l.split(',')) {
@@ -358,6 +402,7 @@ fn parse_options(lists: &[String], sloppy: bool, route: Route) -> Result<MountFl
 }
 
 /// Returns the mount namespace file of the value of `-N`.
+#[cfg(target_os = "linux")]
 fn parse_namespace(value: &OsStr) -> Result<PathBuf, String> {
     if value.is_empty() {
         return Err("the value of -N is empty".to_owned());
@@ -371,6 +416,7 @@ fn parse_namespace(value: &OsStr) -> Result<PathBuf, String> {
 /// Refuses a relative repository path with `-N`. With `-N`, mount(8) runs
 /// the helper with its working directory at `/`, so a relative path resolves
 /// against `/`.
+#[cfg(target_os = "linux")]
 fn check_repo_path(repo: &Path, with_namespace: bool) -> Result<(), String> {
     if with_namespace && !repo.is_absolute() {
         return Err(format!(
@@ -385,6 +431,7 @@ fn check_repo_path(repo: &Path, with_namespace: bool) -> Result<(), String> {
 /// relative path is refused, because the helper resolves the path in the
 /// target namespace. Else a relative path is made absolute against the
 /// working directory.
+#[cfg(target_os = "linux")]
 fn target_path(dir: &Path, with_namespace: bool) -> Result<PathBuf, Fail> {
     if with_namespace {
         if !dir.is_absolute() {
@@ -402,6 +449,7 @@ fn target_path(dir: &Path, with_namespace: bool) -> Result<PathBuf, Fail> {
 /// Opens the mount namespace file `path`, and refuses a file that is not a
 /// mount namespace. The open does not block, so a FIFO with no writer gets
 /// the refusal.
+#[cfg(target_os = "linux")]
 fn open_mount_namespace(path: &Path) -> Result<OwnedFd, Fail> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd = openat(CWD, path, flags, Mode::empty())
@@ -424,6 +472,7 @@ fn open_mount_namespace(path: &Path) -> Result<OwnedFd, Fail> {
 }
 
 /// Resolves `rev` in `repo` to a commit checksum.
+#[cfg(target_os = "linux")]
 async fn resolve(repo: &Repo, rev: &str) -> Result<Checksum, Fail> {
     match repo.resolve_rev(rev, false).await {
         Ok(Some(commit)) => Ok(commit),
@@ -433,11 +482,13 @@ async fn resolve(repo: &Repo, rev: &str) -> Result<Checksum, Fail> {
 }
 
 /// Returns the failure of a read of the repository.
+#[cfg(target_os = "linux")]
 fn repo_failure(e: repo::Error) -> Fail {
     Fail::Mount(e.to_string())
 }
 
 /// Writes the line of `-v`.
+#[cfg(target_os = "linux")]
 fn report(commit: &Checksum, source: ImageSource, route: Route) {
     eprintln!(
         "{NAME}: commit {commit}, image {source}, path {}",
@@ -446,6 +497,7 @@ fn report(commit: &Checksum, source: ImageSource, route: Route) {
 }
 
 /// Returns the mount attributes of `flags`.
+#[cfg(target_os = "linux")]
 fn mount_attrs(flags: MountFlags) -> MountAttrFlags {
     let mut attrs = MountAttrFlags::empty();
     if flags.nosuid {
@@ -462,6 +514,7 @@ fn mount_attrs(flags: MountFlags) -> MountAttrFlags {
 
 /// The in-process path: opens the repository, finds or builds the image,
 /// and mounts it in the mount namespace of the helper or of `-N`.
+#[cfg(target_os = "linux")]
 fn in_process(cli: &Cli, args: &Args) -> Result<(), Fail> {
     let mntns = args
         .namespace
@@ -519,6 +572,7 @@ fn in_process(cli: &Cli, args: &Args) -> Result<(), Fail> {
 /// Opens the repository at `path`, resolves `rev`, checks the mode, reads
 /// the verity choice, and finds the image of the commit. With no image
 /// commit, builds the image, except with `fake`.
+#[cfg(target_os = "linux")]
 async fn open_in_process(path: &Path, rev: &str, fake: bool) -> Result<Opened, Fail> {
     let open_failure = |e: &dyn std::fmt::Display| {
         Fail::Mount(format!("open the repository {}: {e}", path.display()))
@@ -561,6 +615,7 @@ async fn open_in_process(path: &Path, rev: &str, fake: bool) -> Result<Opened, F
 /// The daemon path: refuses the initial user namespace with no `-N`,
 /// resolves the revision, selects the op from the relations of the commit,
 /// and asks the daemon for the mount.
+#[cfg(target_os = "linux")]
 fn through_daemon(cli: &Cli, args: &Args) -> Result<(), Fail> {
     if args.namespace.is_none() && ostrya_mount::in_initial_user_namespace() {
         return Err(Fail::Usage(INITIAL_USERNS_REFUSED.to_owned()));
@@ -604,6 +659,7 @@ fn through_daemon(cli: &Cli, args: &Args) -> Result<(), Fail> {
 /// commit and the source of its image: the image commit of the first entry
 /// [`COMPOSEFS_RELATION`] of the attachments, else of the supplements, else
 /// a built image.
+#[cfg(target_os = "linux")]
 async fn read_for_daemon(path: &Path, rev: &str) -> Result<(Checksum, ImageSource), Fail> {
     let repo = Repo::open(path)
         .await
@@ -624,6 +680,7 @@ async fn read_for_daemon(path: &Path, rev: &str) -> Result<(Checksum, ImageSourc
     Ok((commit, source))
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 mod tests {
     use super::*;

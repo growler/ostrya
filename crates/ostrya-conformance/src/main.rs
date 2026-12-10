@@ -14,6 +14,9 @@
 //! `OSTRYA_MATRIX_DIR` names the record directory. Only
 //! `check --verify-evidence` runs `cargo`, in the workspace of the build.
 //!
+//! The program works on Linux alone. On other targets, the program writes a
+//! message to standard error and exits with status 1.
+//!
 //! The exit statuses:
 //!
 //! - 0 if the subcommand succeeds.
@@ -21,12 +24,15 @@
 //!   severity `interop`, or a skip that a `--require` option promotes. With
 //!   `--strict-identity`, a failure with the severity `identity` also gates the
 //!   run.
+//! - 1 on a target other than Linux, for each command line.
 //! - 2 if `check` finds an error in the records, or on a usage error or another
 //!   error.
 
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
 use ostrya_conformance::{
     check, exec, json, observe, record,
     record::Tier,
@@ -34,6 +40,7 @@ use ostrya_conformance::{
     runner, tier,
 };
 
+#[cfg(target_os = "linux")]
 const USAGE: &str = "\
 usage: ostrya-conformance <check|run|observe|report> [options]
 
@@ -71,6 +78,7 @@ report:
   --output PATH        write here instead of standard output
 ";
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&arguments) {
@@ -82,7 +90,14 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("error: this program runs on Linux alone");
+    ExitCode::FAILURE
+}
+
 /// The options and operands that a subcommand can read from the command line.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Args {
     matrix: Option<PathBuf>,
@@ -106,6 +121,7 @@ struct Args {
     positional: Vec<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
     let Some(subcommand) = arguments.first() else {
         print!("{USAGE}");
@@ -131,6 +147,7 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn parse(arguments: &[String]) -> Result<Args, String> {
     let mut args = Args::default();
     let mut rest = arguments.iter().peekable();
@@ -184,6 +201,7 @@ fn parse(arguments: &[String]) -> Result<Args, String> {
     Ok(args)
 }
 
+#[cfg(target_os = "linux")]
 fn load(args: &Args) -> Result<record::Matrix, String> {
     let dir = args
         .matrix
@@ -192,6 +210,7 @@ fn load(args: &Args) -> Result<record::Matrix, String> {
     record::load(&dir)
 }
 
+#[cfg(target_os = "linux")]
 fn command_check(args: &Args, format: Format) -> Result<ExitCode, String> {
     let matrix = load(args)?;
     let mut report_data = check::check(&matrix);
@@ -209,6 +228,7 @@ fn command_check(args: &Args, format: Format) -> Result<ExitCode, String> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn command_run(args: &Args, format: Format) -> Result<ExitCode, String> {
     let matrix = load(args)?;
     let port = exec::resolve("port", args.ostrya.as_deref(), "OSTRYA_BIN", "ostrya")
@@ -288,6 +308,7 @@ fn command_run(args: &Args, format: Format) -> Result<ExitCode, String> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn command_observe(args: &Args) -> Result<ExitCode, String> {
     let matrix = load(args)?;
     let id = args
@@ -310,6 +331,7 @@ fn command_observe(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(target_os = "linux")]
 fn command_report(args: &Args) -> Result<ExitCode, String> {
     let source = args.positional.first().map(String::as_str).unwrap_or("-");
     let text = if source == "-" {

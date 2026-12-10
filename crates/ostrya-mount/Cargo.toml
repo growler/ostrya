@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 readme = "README.md"
 
-# The crate builds on Linux alone.
+# The crate has items on Linux alone.
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
 

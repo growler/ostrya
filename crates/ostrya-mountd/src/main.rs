@@ -22,42 +22,66 @@
 //! The hidden option `--worker` runs one request as the worker process of
 //! the daemon. The connection handler starts the worker with the channel on
 //! its standard input.
+//!
+//! The daemon works on Linux alone. On other targets, the program writes a
+//! message to standard error and exits with status 1.
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use clap::Parser;
+#[cfg(target_os = "linux")]
 use ostrya_mount::is_privileged;
+#[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+#[cfg(target_os = "linux")]
 use rustix::fs::{AtFlags, CWD, FileType, Mode, chmodat, statat, unlinkat};
+#[cfg(target_os = "linux")]
 use rustix::io::Errno;
+#[cfg(target_os = "linux")]
 use rustix::net::sockopt::{socket_acceptconn, socket_type};
+#[cfg(target_os = "linux")]
 use rustix::net::{
     AddressFamily, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind, listen, socket_with,
 };
+#[cfg(target_os = "linux")]
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 mod man;
+#[cfg(target_os = "linux")]
 mod repo;
+#[cfg(target_os = "linux")]
 mod server;
 
+#[cfg(target_os = "linux")]
 use repo::DEFAULT_MAX_IMAGE_SIZE;
+#[cfg(target_os = "linux")]
 use server::{Server, worker_main};
 
 /// The program of the worker process: this binary.
+#[cfg(target_os = "linux")]
 const WORKER_PROGRAM: &str = "/proc/self/exe";
 
 /// The option that runs the worker.
+#[cfg(target_os = "linux")]
 const WORKER_FLAG: &str = "--worker";
 
 /// The exit status of a usage error.
+#[cfg(target_os = "linux")]
 const USAGE_ERROR: u8 = 2;
 
 /// The command line of `ostrya-mountd`.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Parser)]
 #[command(
     name = "ostrya-mountd",
@@ -124,6 +148,7 @@ struct Cli {
 }
 
 /// The source of the connections of the daemon.
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
     /// The socket that systemd passes.
@@ -138,6 +163,7 @@ enum Source {
 }
 
 /// The values of the socket activation variables of systemd.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Default)]
 struct ListenEnv {
     /// `LISTEN_PID`.
@@ -146,6 +172,7 @@ struct ListenEnv {
     fds: Option<OsString>,
 }
 
+#[cfg(target_os = "linux")]
 impl ListenEnv {
     /// Reads the two variables from the environment of the process.
     fn from_env() -> ListenEnv {
@@ -158,6 +185,7 @@ impl ListenEnv {
 
 /// Selects the source of the connections from the options and the
 /// socket activation variables of the process `own_pid`.
+#[cfg(target_os = "linux")]
 fn select_source(
     listen: Option<&Path>,
     parent_pid: Option<i32>,
@@ -198,6 +226,7 @@ fn select_source(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // The daemon starts the worker after its own check. A worker that runs
@@ -246,7 +275,14 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("ostrya-mountd: this program runs on Linux alone");
+    ExitCode::FAILURE
+}
+
 /// Runs the worker on the channel on standard input.
+#[cfg(target_os = "linux")]
 fn worker() -> ExitCode {
     let channel = match std::io::stdin().as_fd().try_clone_to_owned() {
         Ok(fd) => fd,
@@ -266,6 +302,7 @@ fn worker() -> ExitCode {
 
 /// Serves the socket that systemd passes: an accept loop for a listening
 /// socket, or one connection.
+#[cfg(target_os = "linux")]
 fn systemd(server: &Server, idle: Duration) -> Result<(), String> {
     let fd = ostrya_sys::systemd_listen_fd()
         .map_err(|e| format!("take the socket of systemd: {e}"))?
@@ -285,6 +322,7 @@ fn systemd(server: &Server, idle: Duration) -> Result<(), String> {
 
 /// Creates the socket at `path` and serves it until the idle timeout or
 /// the exit of the process `parent_pid`. Removes the socket at the end.
+#[cfg(target_os = "linux")]
 fn standalone(
     server: &Server,
     path: &Path,
@@ -310,6 +348,7 @@ fn standalone(
 /// Creates a `SOCK_SEQPACKET` socket at `path` with the mode 0666 and a
 /// backlog of 1. An old socket at `path` is removed first. Another file at
 /// `path` is refused.
+#[cfg(target_os = "linux")]
 fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
     match statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Socket => {
@@ -336,6 +375,7 @@ fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
 }
 
 /// How an accept loop ends.
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 enum LoopEnd {
     /// No connection came in the idle time.
@@ -347,6 +387,7 @@ enum LoopEnd {
 /// Accepts the connections of `listener` and serves each one in turn. The
 /// loop ends when no connection comes for `idle`, or when `parent` becomes
 /// readable, which a pidfd does when its process exits.
+#[cfg(target_os = "linux")]
 fn accept_loop(
     server: &Server,
     listener: &OwnedFd,
@@ -388,6 +429,7 @@ fn accept_loop(
 }
 
 /// Serves the one request of the connection `conn` and logs the result.
+#[cfg(target_os = "linux")]
 fn serve_one(server: &Server, conn: OwnedFd) -> Result<(), String> {
     match ostrya_rt::block_on(server.serve(conn)) {
         Ok(()) => {
@@ -401,6 +443,7 @@ fn serve_one(server: &Server, conn: OwnedFd) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 mod tests {
     use super::*;

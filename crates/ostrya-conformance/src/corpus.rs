@@ -8,7 +8,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{CWD, FileType, Mode, XattrFlags};
+use rustix::fs::{CWD, XattrFlags};
+#[cfg(target_os = "linux")]
+use rustix::fs::{FileType, Mode};
 
 use crate::record::Tier;
 
@@ -38,8 +40,10 @@ use crate::record::Tier;
 /// - `C10`: names that the command line cannot carry. The tree has a name
 ///   that is not UTF-8, a 255-byte name, and a name with a newline. It also
 ///   has a name with a quote and a backslash, and a path 40 directories deep.
-/// - `C11`: a fifo and a Unix socket, which the repository format excludes.
-/// - `C12` (T3): a character device and a block device, which need real root.
+/// - `C11` (Linux alone): a fifo and a Unix socket, which the repository
+///   format excludes.
+/// - `C12` (T3, Linux alone): a character device and a block device, which
+///   need real root.
 /// - `C13` (T2): files that the file system records as owned by 0:0, 1:1, and
 ///   65534:65534.
 ///
@@ -106,6 +110,7 @@ pub fn tier(name: &str) -> Option<Tier> {
 ///
 /// - An error if `name` is not a registered corpus.
 /// - An error for `C5` and `C7`, which have no builder.
+/// - An error for `C11` and `C12` on a target other than Linux.
 /// - An error if `root` or an entry of the tree cannot be created.
 /// - An error if a mode, an owner, or an xattr cannot be set.
 pub fn materialize(name: &str, root: &Path) -> Result<(), String> {
@@ -257,6 +262,7 @@ fn names(root: &Path) -> Result<(), String> {
 }
 
 /// `C11`: a fifo and a Unix socket, which the repository format excludes.
+#[cfg(target_os = "linux")]
 fn unsupported_unprivileged(root: &Path) -> Result<(), String> {
     let fifo = root.join("fifo");
     rustix::fs::mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o644), 0)
@@ -266,7 +272,15 @@ fn unsupported_unprivileged(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `C11` on a target other than Linux: the function makes no entry and
+/// returns an error.
+#[cfg(not(target_os = "linux"))]
+fn unsupported_unprivileged(_root: &Path) -> Result<(), String> {
+    Err("corpus C11 needs Linux".to_owned())
+}
+
 /// `C12`: a character device and a block device, which need real root.
+#[cfg(target_os = "linux")]
 fn unsupported_privileged(root: &Path) -> Result<(), String> {
     let character = root.join("chardev");
     rustix::fs::mknodat(
@@ -286,6 +300,13 @@ fn unsupported_privileged(root: &Path) -> Result<(), String> {
         rustix::fs::makedev(7, 0),
     )
     .map_err(|err| fail(&block, err))
+}
+
+/// `C12` on a target other than Linux: the function makes no entry and
+/// returns an error.
+#[cfg(not(target_os = "linux"))]
+fn unsupported_privileged(_root: &Path) -> Result<(), String> {
+    Err("corpus C12 needs Linux".to_owned())
 }
 
 /// `C13`: files that the file system records as owned by 0:0, 1:1, and

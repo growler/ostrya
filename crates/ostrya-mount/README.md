@@ -12,7 +12,8 @@ the metadata, and the symlinks of the tree, and names the backing object
 of each regular file. The object store of the repository holds the
 content. overlayfs stacks the two: the EROFS image is the metadata layer,
 and `objects/` is the data layer. The mount reads the objects in place and
-copies no file. The crate builds on Linux alone.
+copies no file. The crate works on Linux alone. On other targets, the
+crate has no items.
 
 API documentation: <https://docs.rs/ostrya-mount>
 

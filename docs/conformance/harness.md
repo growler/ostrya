@@ -457,6 +457,7 @@ Binary exit status:
 
 - 0 -- no `interop` failure.
 - 1 -- at least one `interop` failure, or a skip a `--require` flag promoted.
+- 1 -- a target other than Linux, for each command line.
 - 2 -- a static error: an unparsable record, an unknown field, an unbound
   placeholder, an unregistered probe or oracle, or a usage error.
 

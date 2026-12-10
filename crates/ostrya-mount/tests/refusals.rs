@@ -9,6 +9,8 @@
 //!
 //! Each refusal leaves the target empty.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::os::fd::AsFd;

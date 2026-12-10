@@ -7,7 +7,8 @@
 //! of each regular file. The object store of the repository holds the
 //! content. overlayfs stacks the two: the EROFS image is the metadata layer,
 //! and `objects/` is the data layer. The mount reads the objects in place and
-//! copies no file. The crate builds on Linux alone.
+//! copies no file. The crate works on Linux alone. On other targets, the
+//! crate has no items.
 //!
 //! # Requirements
 //!
@@ -239,7 +240,9 @@
 //! use std::os::fd::AsFd;
 //! use std::path::Path;
 //!
+//! # #[cfg(target_os = "linux")]
 //! use ostrya_mount::{Direct, MountOptions, Verity};
+//! # #[cfg(target_os = "linux")]
 //! # fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let image = File::open("/srv/images/os.cfs")?;
 //! let objects = File::open("/srv/repo/objects")?;
@@ -260,6 +263,9 @@
 //! # Ok(())
 //! # }
 //! ```
+
+#![cfg_attr(not(target_os = "linux"), allow(rustdoc::broken_intra_doc_links))]
+#![cfg(target_os = "linux")]
 
 mod direct;
 mod error;

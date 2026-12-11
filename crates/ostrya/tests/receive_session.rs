@@ -975,8 +975,7 @@ fn bare_user_only_refuses_content_it_cannot_store() {
 
 #[test]
 fn bare_refuses_privileged_content_unless_the_policy_allows_it() {
-    if !is_root() {
-        eprintln!("skipping: a session on a bare repository needs a server that runs as root");
+    if !common::running_as_root() {
         return;
     }
     let setuid = header(0, 0, 0o104755);
@@ -1030,8 +1029,7 @@ fn bare_refuses_privileged_content_unless_the_policy_allows_it() {
 /// setuid file, and the session under the other group refuses it.
 #[test]
 fn privileged_content_follows_the_client_group() {
-    if !is_root() {
-        eprintln!("skipping: a session on a bare repository needs a server that runs as root");
+    if !common::running_as_root() {
         return;
     }
     let tmp = TmpDir::new("recv-priv-group");

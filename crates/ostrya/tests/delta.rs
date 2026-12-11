@@ -26,27 +26,38 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
-use common::{TmpDir, ostree_available, ostree_supports_ed25519};
+use common::TmpDir;
+#[cfg(target_os = "linux")]
+use common::{ostree_available, ostree_supports_ed25519};
+#[cfg(target_os = "linux")]
 use futures_lite::AsyncReadExt;
+use ostrya::{Checksum, CreateOptions, Error, Repo, RepoMode, static_delta_relative_dir};
+#[cfg(target_os = "linux")]
 use ostrya::{
-    Checksum, CommitState, CreateOptions, DeltaEndianness, DeltaSuperblock, Ed25519Verifier, Error,
-    FileKind, Ref, Repo, RepoMode, TreeEntry, base64, static_delta_relative_dir,
+    CommitState, DeltaEndianness, DeltaSuperblock, Ed25519Verifier, FileKind, Ref, TreeEntry,
+    base64,
 };
 use ostrya_rt::block_on;
 
 /// The fixed ed25519 key pair that the other signing tests also use.
+#[cfg(target_os = "linux")]
 const SECRET_B64: &str =
     "o74ME/dmhvDeYf64dDJQY8kX2piK0M/nyIRWVi30i6DCOzRsHVcvgYToz6zOb5OvK/v8nH6KfLR3dfdsn6ZSyQ==";
+#[cfg(target_os = "linux")]
 const PUBLIC_B64: &str = "wjs0bB1XL4GE6M+szm+Tryv7/Jx+iny0d3X3bJ+mUsk=";
 
 /// The v1 and v2 contents of the small file that changes between the commits.
+#[cfg(target_os = "linux")]
 const APP_V1: &[u8] = b"hello world version one\n";
+#[cfg(target_os = "linux")]
 const APP_V2: &[u8] = b"hello world version two changed\n";
 
 /// Runs the `ostree` command, asserts that it succeeds, and returns its
 /// standard output.
+#[cfg(target_os = "linux")]
 fn ostree(args: &[&str]) -> Vec<u8> {
     let out = Command::new("ostree")
         .args(args)
@@ -67,6 +78,7 @@ fn ostree(args: &[&str]) -> Vec<u8> {
 /// from-scratch delta splices its object from a mapped part payload. The file
 /// does not change between the commits, so the from-to delta does not deliver
 /// it again.
+#[cfg(target_os = "linux")]
 fn data_bin() -> Vec<u8> {
     (0..512u32 * 1024)
         .map(|i| ((i * 7 + 3) % 256) as u8)
@@ -77,6 +89,7 @@ fn data_bin() -> Vec<u8> {
 ///
 /// The size makes the `ostree` command write the from-to delta as a compact
 /// bspatch. If `edit` is `true`, three bytes near the middle change.
+#[cfg(target_os = "linux")]
 fn patch_bin(edit: bool) -> Vec<u8> {
     let mut v: Vec<u8> = (0..20_000u32).map(|i| ((i * 7 + 3) % 256) as u8).collect();
     if edit {
@@ -88,6 +101,7 @@ fn patch_bin(edit: bool) -> Vec<u8> {
 }
 
 /// Builds the v1 and v2 source trees under `base` and returns their paths.
+#[cfg(target_os = "linux")]
 fn build_trees(base: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -121,6 +135,7 @@ fn build_trees(base: &Path) -> (PathBuf, PathBuf) {
 
 /// Creates an archive repository, commits both trees, and generates both
 /// deltas. Returns the repository path and the two commit checksums in hex.
+#[cfg(target_os = "linux")]
 fn build_source_repo(base: &Path) -> (PathBuf, String, String) {
     let (v1, v2) = build_trees(base);
     let repo = base.join("srcrepo");
@@ -177,6 +192,7 @@ fn build_source_repo(base: &Path) -> (PathBuf, String, String) {
 /// Returns the from-scratch and the from-to delta directories under
 /// `repo/deltas`. A leaf name with a `-` is a from-to delta, and a leaf name
 /// with no `-` is a from-scratch delta.
+#[cfg(target_os = "linux")]
 fn find_delta_dirs(repo: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let mut scratch = None;
     let mut fromto = None;
@@ -200,6 +216,7 @@ fn find_delta_dirs(repo: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 /// Returns the content of the file at `path` in the tree of `rev`.
+#[cfg(target_os = "linux")]
 async fn read_file(repo: &Repo, rev: &str, path: &str) -> Vec<u8> {
     let (tree, _) = repo.read_commit(rev).await.unwrap();
     let entry = tree
@@ -219,6 +236,7 @@ async fn read_file(repo: &Repo, rev: &str, path: &str) -> Vec<u8> {
 }
 
 /// Returns the target of the symlink at `path` in the tree of `rev`.
+#[cfg(target_os = "linux")]
 async fn read_symlink(repo: &Repo, rev: &str, path: &str) -> String {
     let (tree, _) = repo.read_commit(rev).await.unwrap();
     let entry = tree.lookup(Path::new(path)).await.unwrap().unwrap();
@@ -232,6 +250,7 @@ async fn read_symlink(repo: &Repo, rev: &str, path: &str) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn applies_from_scratch_delta() {
     if !ostree_available() {
@@ -273,6 +292,7 @@ fn applies_from_scratch_delta() {
     ostree(&[&format!("--repo={}", dst.display()), "fsck"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn applies_from_to_delta_with_bspatch() {
     if !ostree_available() {
@@ -325,6 +345,7 @@ fn applies_from_to_delta_with_bspatch() {
     ostree(&[&dst_arg, "fsck"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn verifies_signed_delta() {
     if !ostree_supports_ed25519() {
@@ -385,6 +406,7 @@ fn verifies_signed_delta() {
 /// window near the middle is inverted. Much more than half of the
 /// content-defined chunks stay the same, so the delta generator of the
 /// `ostree` command uses rollsum `write` ops.
+#[cfg(target_os = "linux")]
 fn rollsum_bin(edit: bool) -> Vec<u8> {
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut v: Vec<u8> = (0..2 * 1024 * 1024)
@@ -405,6 +427,7 @@ fn rollsum_bin(edit: bool) -> Vec<u8> {
 
 /// Returns the count for `key` (for example `"write="`) in the output of
 /// `static-delta show`, or zero if the key is absent.
+#[cfg(target_os = "linux")]
 fn op_count(show: &str, key: &str) -> u64 {
     show.split_whitespace()
         .find_map(|tok| tok.strip_prefix(key).and_then(|n| n.parse().ok()))
@@ -414,6 +437,7 @@ fn op_count(show: &str, key: &str) -> u64 {
 /// Asserts that the output of `ostree static-delta show` for the delta in
 /// `dir` agrees with the superblock accessors and with
 /// `DeltaSuperblock::part_stats` over the same files.
+#[cfg(target_os = "linux")]
 fn assert_part_stats_match_the_tool(repo_arg: &str, name: &str, dir: &Path) {
     let show = String::from_utf8(ostree(&[repo_arg, "static-delta", "show", name])).unwrap();
     let lines: Vec<&str> = show.lines().collect();
@@ -461,6 +485,7 @@ fn assert_part_stats_match_the_tool(repo_arg: &str, name: &str, dir: &Path) {
 /// The part statistics that ostrya reads agree with the output of
 /// `ostree static-delta show`, for a from-scratch delta and for a from-to delta
 /// with a bspatch object.
+#[cfg(target_os = "linux")]
 #[test]
 fn part_stats_match_the_tool_show() {
     if !ostree_available() {
@@ -490,6 +515,7 @@ fn part_stats_match_the_tool_show() {
 /// The `ostree` command keeps the part files of an earlier delta in place, so
 /// the function first removes the `deltas/` tree. If a part file stays there,
 /// a reader that ignores the inline parts can pass the test.
+#[cfg(target_os = "linux")]
 fn tool_inline_delta(src_repo: &Path, args: &[&str]) -> PathBuf {
     let _ = std::fs::remove_dir_all(src_repo.join("deltas"));
     let repo_arg = format!("--repo={}", src_repo.display());
@@ -513,6 +539,7 @@ fn tool_inline_delta(src_repo: &Path, args: &[&str]) -> PathBuf {
 /// each part, to `archive` and `bare-user` repositories that the command
 /// created. The commit and the file contents agree, and `ostree fsck` passes
 /// over the objects that ostrya wrote.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_port_applies_the_tools_inline_delta() {
     if !ostree_available() {
@@ -566,6 +593,7 @@ fn the_port_applies_the_tools_inline_delta() {
 /// ostrya applies an inline from-to delta that the `ostree` command writes with
 /// `--set-endianness=B`. The sizes in the meta entries of this delta are
 /// big-endian.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_port_applies_the_tools_big_endian_inline_delta() {
     if !ostree_available() {
@@ -603,6 +631,7 @@ fn the_port_applies_the_tools_big_endian_inline_delta() {
 /// ostrya does not read a part file next to an inline superblock. It applies
 /// the inline part, as the `ostree` command does, so a garbage part file `0`
 /// changes nothing.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_inline_part_wins_over_a_part_file() {
     if !ostree_available() {
@@ -694,6 +723,7 @@ fn static_delta_indexes_skip_what_is_not_an_index() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn applies_from_to_delta_with_rollsum() {
     use std::os::unix::fs::PermissionsExt;
@@ -809,6 +839,7 @@ fn applies_from_to_delta_with_rollsum() {
 /// Each edited window splits the rollsum match into one more contiguous run.
 /// The `ostree` command writes one `r`/`R` pair for each run, so the op stream
 /// names the same source object `edits` + 1 times.
+#[cfg(target_os = "linux")]
 fn scattered_bin(edits: usize) -> Vec<u8> {
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut v: Vec<u8> = (0..4 * 1024 * 1024)
@@ -840,6 +871,7 @@ fn scattered_bin(edits: usize) -> Vec<u8> {
 /// Forty scattered edits make the `ostree` command write forty-one `r` ops for
 /// one 4 MiB source object. Without the reuse, a load for each op reads and
 /// spills the full object forty-one times.
+#[cfg(target_os = "linux")]
 #[test]
 fn applies_delta_naming_one_read_source_many_times() {
     use std::os::unix::fs::PermissionsExt;
@@ -942,6 +974,7 @@ fn applies_delta_naming_one_read_source_many_times() {
 ///
 /// A large fixture made this way uses little memory and compresses to a small
 /// size on disk. Inside a delta part, it decompresses to its full size.
+#[cfg(target_os = "linux")]
 fn write_pattern(path: &Path, size: usize) {
     use std::io::Write;
 
@@ -971,6 +1004,7 @@ fn write_pattern(path: &Path, size: usize) {
 /// The test is ignored by default. It commits and applies more than half a
 /// gigabyte, which takes too much time and disk space for the normal test run.
 /// To run it, use `cargo test -p ostrya --test delta -- --ignored`.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "creates a >512 MiB object; run with --ignored"]
 fn applies_delta_with_object_over_half_gib_packed() {

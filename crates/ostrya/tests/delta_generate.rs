@@ -3288,6 +3288,7 @@ fn a_big_endian_superblock_swaps_the_four_size_fields_only() {
 /// The from-scratch delta carries only splices, so the `ostree` command also
 /// applies it into an `archive` repository that ostrya created. The `fsck` of
 /// the `ostree` command passes each time.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_applies_a_port_inline_big_endian_delta() {
     tool_applies_port_deltas("gen-inline-tool-apply", true, DeltaEndianness::Big);
@@ -3298,6 +3299,7 @@ fn the_tool_applies_a_port_inline_big_endian_delta() {
 /// delta is from-scratch, and one is from a source commit. The `ostree`
 /// command also applies the from-scratch delta into an `archive` repository
 /// that ostrya created. The `fsck` of the `ostree` command passes each time.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_applies_a_port_file_part_little_endian_delta() {
     tool_applies_port_deltas("gen-file-tool-apply", false, DeltaEndianness::Little);
@@ -3307,6 +3309,7 @@ fn the_tool_applies_a_port_file_part_little_endian_delta() {
 /// ostrya, with the parts inline or in files and under `endianness`. Then the
 /// `ostree` command applies them into `bare-user` and `archive` repositories
 /// that ostrya created.
+#[cfg(target_os = "linux")]
 fn tool_applies_port_deltas(tag: &str, inline: bool, endianness: DeltaEndianness) {
     if !ostree_available() {
         eprintln!("skipping: ostree not available");
@@ -3398,6 +3401,7 @@ fn tool_applies_port_deltas(tag: &str, inline: bool, endianness: DeltaEndianness
 /// The delta directory holds only the superblock, so the `ostree` command
 /// applies the inline parts. The remote is `file://`, so the test does not see
 /// the requests of the `ostree` command.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_a_port_inline_delta() {
     if !ostree_available() {
@@ -3461,6 +3465,7 @@ fn the_tool_pulls_a_port_inline_delta() {
 /// - ostrya verifies the delta of the `ostree` command
 /// - ostrya reads the part statistics of the signed inline superblock of the
 ///   `ostree` command
+#[cfg(target_os = "linux")]
 #[test]
 fn a_signed_inline_delta_verifies_in_both() {
     if !ostree_supports_ed25519() {
@@ -3700,9 +3705,11 @@ fn a_delta_of_commits_without_an_image_keeps_its_bytes() {
 /// The environment variable that marks the child of
 /// [`generate_on_another_file_system_fails_before_it_removes_a_file`]. Its
 /// value is the scratch directory of the parent.
+#[cfg(target_os = "linux")]
 const XDEV_CHILD: &str = "OSTRYA_DELTA_XDEV_CHILD";
 
 /// Returns each file of the delta directory `dir`, sorted, with its bytes.
+#[cfg(target_os = "linux")]
 fn delta_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
         .unwrap()
@@ -3723,6 +3730,7 @@ fn delta_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// The child half runs in a new user and mount namespace, with a `tmpfs` on
 /// `deltas/` that holds a copy of the previous delta. The test skips if the
 /// host grants no such namespace or no `tmpfs` mount.
+#[cfg(target_os = "linux")]
 #[test]
 fn generate_on_another_file_system_fails_before_it_removes_a_file() {
     if let Some(base) = std::env::var_os(XDEV_CHILD) {

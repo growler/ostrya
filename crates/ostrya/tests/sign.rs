@@ -18,10 +18,13 @@ mod common;
 
 use std::os::fd::AsFd;
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::Arc;
 
-use common::{ThreadRecorder, TmpDir, ostree_available};
+#[cfg(target_os = "linux")]
+use common::ostree_available;
+use common::{ThreadRecorder, TmpDir};
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, DummySigner,
     DummyVerifier, MutableTree, Ref, Repo, RepoMode, Type, Value,
@@ -77,6 +80,7 @@ async fn build_committed_repo(base: &Path) -> (Repo, Checksum) {
 }
 
 /// Runs `ostree` with the dummy engine enabled and returns its captured output.
+#[cfg(target_os = "linux")]
 fn run_ostree_dummy(args: &[&str]) -> std::process::Output {
     Command::new("ostree")
         .env("OSTREE_DUMMY_SIGN_ENABLED", "1")
@@ -85,6 +89,7 @@ fn run_ostree_dummy(args: &[&str]) -> std::process::Output {
         .expect("run ostree")
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn port_dummy_signature_is_verified_by_the_tool() {
     if !ostree_available() {
@@ -134,6 +139,7 @@ fn port_dummy_signature_is_verified_by_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn port_verifies_a_dummy_signature_the_tool_wrote() {
     if !ostree_available() {
@@ -183,6 +189,7 @@ fn port_verifies_a_dummy_signature_the_tool_wrote() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn dummy_commitmeta_is_byte_identical_to_the_tool() {
     if !ostree_available() {

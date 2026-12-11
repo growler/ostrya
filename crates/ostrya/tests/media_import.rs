@@ -11,6 +11,7 @@ mod common;
 
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
 use common::{TmpDir, file_inventory};
@@ -27,6 +28,7 @@ const X: &str = "org.example.X";
 const Y: &str = "org.example.Y";
 /// The variable that names the scratch directory of the child of
 /// [`the_import_reads_media_on_a_read_only_mount`].
+#[cfg(target_os = "linux")]
 const READ_ONLY_CHILD: &str = "OSTRYA_MEDIA_IMPORT_CHILD";
 
 /// The ed25519 key that signs the commits of the media.
@@ -1179,6 +1181,7 @@ fn a_commit_with_a_wrong_collection_binding_is_refused() {
 /// The import reads media on a read-only `tmpfs`. The test runs the child
 /// half in a new mount namespace, in a user namespace when it does not run
 /// as root.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_import_reads_media_on_a_read_only_mount() {
     let tmp = TmpDir::new("media-import-read-only");
@@ -1239,6 +1242,7 @@ fn the_import_reads_media_on_a_read_only_mount() {
 /// Runs `mount` with `args`, and prints the line that the parent of
 /// [`read_only_media_subprocess`] reads as a skip if the mount fails.
 /// Returns `true` if the mount succeeds.
+#[cfg(target_os = "linux")]
 fn run_mount(args: &[&str], point: &Path) -> bool {
     match Command::new("mount").args(args).arg(point).output() {
         Ok(out) if out.status.success() => true,
@@ -1257,6 +1261,7 @@ fn run_mount(args: &[&str], point: &Path) -> bool {
 /// The half of [`the_import_reads_media_on_a_read_only_mount`] that mounts
 /// a `tmpfs`, exports onto it, makes it read-only, and imports from it. It
 /// runs only if this test binary runs again with the environment set.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "helper process for the_import_reads_media_on_a_read_only_mount"]
 fn read_only_media_subprocess() {

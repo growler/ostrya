@@ -10,6 +10,7 @@ mod common;
 
 use std::os::fd::AsFd;
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
 use common::{CHAIN_C, TmpDir, file_inventory, write_chain};
@@ -28,6 +29,7 @@ const OTHER: &str = "org.example.Other";
 const REF: &str = "os/stable";
 /// The variable that turns the skip of the vfat and exFAT test into a
 /// failure.
+#[cfg(target_os = "linux")]
 const REQUIRE_MEDIA_FS: &str = "OSTRYA_REQUIRE_MEDIA_FS";
 
 /// The bindings of a test commit.
@@ -845,6 +847,7 @@ fn a_commit_bound_to_another_ref_is_refused() {
 
 /// Returns `true` if `program` with `args` runs and exits 0. The output is
 /// dropped.
+#[cfg(target_os = "linux")]
 fn runs(program: &str, args: &[&std::ffi::OsStr]) -> bool {
     Command::new(program)
         .args(args)
@@ -857,6 +860,7 @@ fn runs(program: &str, args: &[&std::ffi::OsStr]) -> bool {
 
 /// Skips the test for `reason`. If [`REQUIRE_MEDIA_FS`] is set, the skip
 /// fails the test.
+#[cfg(target_os = "linux")]
 fn skip(reason: &str) {
     assert!(
         std::env::var_os(REQUIRE_MEDIA_FS).is_none(),
@@ -866,8 +870,10 @@ fn skip(reason: &str) {
 }
 
 /// Unmounts the directory when the value drops.
+#[cfg(target_os = "linux")]
 struct Unmount(std::path::PathBuf);
 
+#[cfg(target_os = "linux")]
 impl Drop for Unmount {
     fn drop(&mut self) {
         let _ = Command::new("umount").arg(&self.0).status();
@@ -879,6 +885,7 @@ impl Drop for Unmount {
 ///
 /// The test needs root, loop devices, `mkfs.vfat`, and `mkfs.exfat`. Without
 /// them it skips with a reason.
+#[cfg(target_os = "linux")]
 #[test]
 fn exports_onto_vfat_and_exfat() {
     if !rustix::process::geteuid().is_root() {

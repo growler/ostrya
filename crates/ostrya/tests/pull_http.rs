@@ -31,10 +31,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{
-    CHAIN_D, Chain, DIAMOND_D, TmpDir, attachment_error, file_inventory, ostree_available,
-    ostree_supports_ed25519, store_with_field2, wait_for_commit_under_guard, within, write_chain,
-    write_diamond, writer_child_main, writer_child_with,
+    CHAIN_D, Chain, DIAMOND_D, TmpDir, attachment_error, file_inventory, store_with_field2,
+    wait_for_commit_under_guard, within, write_chain, write_diamond, writer_child_main,
+    writer_child_with,
 };
+#[cfg(target_os = "linux")]
+use common::{ostree_available, ostree_supports_ed25519};
 use futures_lite::future::poll_once;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use ostrya::RefSelector;
@@ -536,8 +538,7 @@ fn pulls_an_archive_remote_into_every_destination_mode() {
         ] {
             // A bare destination writes the uid and gid of each object. For a
             // remote with canonical commits, both are root.
-            if mode == RepoMode::Bare && !rustix::process::geteuid().is_root() {
-                eprintln!("skipping the bare destination: not running as root");
+            if mode == RepoMode::Bare && !common::running_as_root() {
                 continue;
             }
             let dir = TmpDir::new(&format!("pull-http-mode-{}", mode.as_mode_str()));
@@ -587,6 +588,7 @@ fn pulls_an_archive_remote_into_every_destination_mode() {
 
 /// The `ostree` command reads what an HTTP pull wrote. It resolves the ref,
 /// passes its own fsck, and reads the tree back.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_reads_what_an_http_pull_wrote() {
     if !ostree_available() {
@@ -629,6 +631,7 @@ fn the_tool_reads_what_an_http_pull_wrote() {
 /// The end-of-stream check meets the framing that the `ostree` command wrote.
 /// The `ostree` command verifies the checksum of each object and reads the
 /// payload.
+#[cfg(target_os = "linux")]
 #[test]
 fn pulls_a_multi_read_payload_from_a_tool_built_remote() {
     if !ostree_available() {
@@ -766,6 +769,7 @@ fn an_archive_pull_reproduces_filez_bytes_at_a_different_zlib_level() {
 /// different implementations. If the bytes match, the destination stored the
 /// fetched bytes without change. It did not inflate them and compress them
 /// again.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_archive_pull_reproduces_filez_bytes_from_a_tool_built_remote() {
     if !ostree_available() {
@@ -3944,6 +3948,7 @@ fn part_requests(seen: &[String]) -> Vec<String> {
 /// second is a from-to delta that the command writes under
 /// `--set-endianness=B`. Each time, the superblock is the one delta request,
 /// and the pull fetches no content object as a loose object.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tool_inline_delta_is_pulled_without_a_part_request() {
     if !ostree_available() {
@@ -5034,6 +5039,7 @@ fn a_delta_with_more_than_64_signatures_of_one_engine_is_refused() {
 /// writes. The command builds the remote and signs its commit and its summary
 /// with ed25519. ostrya pulls the remote under a policy that names that key. It
 /// refuses the same remote under another key.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pull_verifies_what_the_tool_signed() {
     if !ostree_supports_ed25519() {

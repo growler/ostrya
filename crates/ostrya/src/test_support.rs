@@ -32,6 +32,31 @@ pub(crate) fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo {} gives {status}", path.display());
 }
 
+/// The environment variable that turns the skip of a test that needs root
+/// into a failure.
+///
+/// A harness that sets it declares that the test runs as root. If the test
+/// runs as another user in such a run, the harness is broken, so the test
+/// fails.
+const REQUIRE_ROOT: &str = "OSTRYA_REQUIRE_ROOT";
+
+/// Returns `true` if the effective user id of the test is 0.
+///
+/// If the test does not run as root and [`REQUIRE_ROOT`] is set, the
+/// function fails the test. If it is not set, the function writes a message
+/// about the skip, and the caller skips the test.
+pub(crate) fn running_as_root() -> bool {
+    if rustix::process::geteuid().is_root() {
+        return true;
+    }
+    assert!(
+        std::env::var_os(REQUIRE_ROOT).is_none(),
+        "{REQUIRE_ROOT} is set and the test does not run as root"
+    );
+    eprintln!("skipped: the test needs root");
+    false
+}
+
 /// A file flag of a file, such as `uchg`, that the drop clears.
 #[cfg(target_os = "macos")]
 pub(crate) struct FileFlag {

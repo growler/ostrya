@@ -65,9 +65,9 @@ use ostrya::{
 };
 use ostrya_rt::block_on;
 
-use common::composefs::{
-    DIGEST_KEY, build_owned_source, commit_owned, dict, key_dict, new_repo, verity_supported,
-};
+#[cfg(target_os = "linux")]
+use common::composefs::verity_supported;
+use common::composefs::{DIGEST_KEY, build_owned_source, commit_owned, dict, key_dict, new_repo};
 use common::{TmpDir, mark_partial};
 
 /// The subject of each image commit.
@@ -1247,6 +1247,7 @@ fn a_defective_supplement_of_another_name_is_refused() {
 /// In a sealing repository, a supplement of a commit whose key is the kernel
 /// digest of the sealed image gives the image. A key that is not the kernel
 /// digest gives `DigestMismatch` with the actual digest.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_wrong_key_of_a_sealed_supplement_is_refused() {
     let scratch = TmpDir::new("cfs-commit-sealed-wrong");
@@ -1747,6 +1748,7 @@ fn the_add_refuses_an_unsealed_supplement_under_fsverity_yes() {
 
 /// Under `[ex-integrity] fsverity=yes`, the add writes a sealed image
 /// commit, and a second call finds the supplement valid and writes nothing.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_add_finds_a_sealed_supplement_valid_under_fsverity_yes() {
     let scratch = TmpDir::new("cfs-add-sealed");
@@ -1785,6 +1787,7 @@ fn the_add_finds_a_sealed_supplement_valid_under_fsverity_yes() {
 /// `[ex-integrity] fsverity=yes`, the add hashes the file, finds a digest
 /// other than the key, and replaces the entry with the sealed image commit
 /// of the tree. The lookup then gives the new image.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_add_replaces_an_unsealed_supplement_of_another_image_under_fsverity_yes() {
     let scratch = TmpDir::new("cfs-add-unsealed-other");
@@ -1831,6 +1834,7 @@ fn the_add_replaces_an_unsealed_supplement_of_another_image_under_fsverity_yes()
 /// same image commit. The transaction does not write the held object again,
 /// so the add refuses the built image commit with `NotSealed` and writes no
 /// object and no supplement.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_add_refuses_a_built_image_with_no_seal_under_fsverity_yes() {
     let scratch = TmpDir::new("cfs-add-built-not-sealed");

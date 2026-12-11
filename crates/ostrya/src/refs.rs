@@ -5224,6 +5224,7 @@ mod tests {
     /// not open it. During the listings, a writer waits in a blocking open of
     /// each FIFO. An open of the FIFO by a reader ends the wait of its writer,
     /// so a writer that stops its wait shows an open by a listing.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_ref_listings_do_not_open_a_fifo_entry() {
         let root = Root::new("listing-fifo");

@@ -20,7 +20,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{fixture_repo, ostree_available};
+use common::fixture_repo;
+#[cfg(target_os = "linux")]
+use common::ostree_available;
 use futures_lite::future::poll_once;
 use ostrya::config::{remote, repo};
 use ostrya::{CreateOptions, Error, OpenOptions, RemotesDir, Repo, RepoMode};
@@ -480,6 +482,7 @@ fn open_missing_repo_is_io_error() {
     assert!(matches!(err, ostrya::Error::Io(_)));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn tool_operates_on_created_repo() {
     if !ostree_available() {

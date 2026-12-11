@@ -734,6 +734,7 @@ fn metadata_reader_refuses_an_object_that_grows_past_the_cap() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn matches_the_tool_cat_and_ls() {
     // If the `ostree` command is on `PATH`, the test compares ostrya with it

@@ -427,6 +427,7 @@ fn required_other_group(own: u32) -> Option<u32> {
 
 /// Returns the path of a loose object from the flattened `<64>.<ext>` name that
 /// [`object_names`] returns.
+#[cfg(target_os = "linux")]
 fn flat_object_path(repo_dir: &Path, flat: &str) -> PathBuf {
     repo_dir.join("objects").join(&flat[..2]).join(&flat[2..])
 }
@@ -448,12 +449,14 @@ async fn verity_repo(base: &Path, name: &str, mode: RepoMode, fsverity: &str) ->
 /// Returns `true` if a loose object is sealed with fs-verity. A sealed regular
 /// file refuses an open for writing. Each examined object is writable by its
 /// owner, so the permissions do not cause a refused open.
+#[cfg(target_os = "linux")]
 fn is_sealed(path: &Path) -> bool {
     std::fs::OpenOptions::new().write(true).open(path).is_err()
 }
 
 /// Returns `true` if the file system of `base` can seal a file with fs-verity.
 /// The probe commits into a `maybe` repository, which succeeds in both cases.
+#[cfg(target_os = "linux")]
 async fn fs_supports_verity(base: &Path) -> bool {
     build_tree(&base.join("verity-probe"), b"probe\n");
     let (path, repo) = verity_repo(base, "verity-probe-repo", RepoMode::BareUser, "maybe").await;
@@ -1734,6 +1737,7 @@ fn a_cross_mode_pull_applies_the_destination_mode_in_each_direction() {
 /// for writing to an owner without privilege. So the test measures the digest
 /// of such an object on a read-only descriptor, and checks each other object
 /// as [`is_sealed`] does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_verity_destination_seals_every_imported_object() {
     use RepoMode::{BareUser, BareUserPrivate};
@@ -2240,8 +2244,7 @@ fn a_pull_unlinks_a_symlink_or_a_fifo_at_a_marker_name() {
             if case == "symlink" {
                 symlink(&target, &marker).unwrap();
             } else {
-                let status = Command::new("mkfifo").arg(&marker).status().unwrap();
-                assert!(status.success());
+                common::mkfifo(&marker);
             }
 
             dst.pull_local(
@@ -3204,6 +3207,7 @@ fn a_localcache_supplied_dirtree_is_descended_into() {
 
 // --- interop with the ostree command ------------------------------------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn pulls_from_a_tool_built_repository_and_the_tool_reads_the_result() {
     if !ostree_available() {
@@ -3260,6 +3264,7 @@ fn pulls_from_a_tool_built_repository_and_the_tool_reads_the_result() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_validates_a_bare_family_cross_mode_clone() {
     if !ostree_available() {
@@ -3301,6 +3306,7 @@ fn the_tool_validates_a_bare_family_cross_mode_clone() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_from_a_repository_the_port_wrote() {
     if !ostree_available() {
@@ -5722,11 +5728,7 @@ fn a_required_delta_pull_refuses_a_summary_that_is_not_a_regular_file() {
     block_on(async {
         let base = tmp.path();
         let (src_dir, src, _c1, c2) = source_repo(base, RepoMode::Archive).await;
-        let status = Command::new("mkfifo")
-            .arg(src_dir.join("summary"))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        common::mkfifo(&src_dir.join("summary"));
         let (dst_dir, dst) = make_repo(base, "dst", RepoMode::BareUser).await;
         let err = dst
             .pull_local(&src, required(PullFlags::empty()))
@@ -5764,8 +5766,7 @@ fn a_required_delta_pull_refuses_a_fifo_or_a_symlink_in_the_source() {
             for special in ["fifo", "symlink"] {
                 match special {
                     "fifo" => {
-                        let status = Command::new("mkfifo").arg(file).status().unwrap();
-                        assert!(status.success());
+                        common::mkfifo(file);
                     }
                     _ => std::os::unix::fs::symlink(&saved, file).unwrap(),
                 }
@@ -12248,8 +12249,7 @@ fn a_local_pull_of_a_ref_refuses_a_bad_summary() {
         for case in ["fifo", "symlink", "oversize", "malformed"] {
             match case {
                 "fifo" => {
-                    let status = Command::new("mkfifo").arg(&summary).status().unwrap();
-                    assert!(status.success());
+                    common::mkfifo(&summary);
                 }
                 "symlink" => symlink(&target, &summary).unwrap(),
                 "oversize" => {

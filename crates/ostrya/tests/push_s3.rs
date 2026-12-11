@@ -2662,14 +2662,17 @@ fn a_bucket_config_with_a_value_that_is_no_boolean_refuses_the_push() {
 // ---------------------------------------------------------------------------
 
 /// The public key of [`SECRET_B64`].
+#[cfg(target_os = "linux")]
 const PUBLIC_B64: &str = "wjs0bB1XL4GE6M+szm+Tryv7/Jx+iny0d3X3bJ+mUsk=";
 
 /// A public key of no signer of the tests.
+#[cfg(target_os = "linux")]
 const OTHER_PUBLIC_B64: &str = "5WYA48XDLt1Tw6UD6mF5sMzJRCXqpaUjPPrO2C37pto=";
 
 /// Returns `true` if the `ostree` command runs. Else the function writes the
 /// reason of the skip of `test` to standard error. With
 /// `OSTRYA_REQUIRE_OSTREE` set, an absent command fails the test.
+#[cfg(target_os = "linux")]
 fn tool_available(test: &str) -> bool {
     let found = common::ostree_available();
     if !found {
@@ -2680,6 +2683,7 @@ fn tool_available(test: &str) -> bool {
 
 /// Runs the `ostree` command with `args`, and returns its output with no
 /// check of the exit status.
+#[cfg(target_os = "linux")]
 fn tool(args: &[&str]) -> std::process::Output {
     std::process::Command::new("ostree")
         .args(args)
@@ -2689,6 +2693,7 @@ fn tool(args: &[&str]) -> std::process::Output {
 
 /// Runs the `ostree` command with `args`, asserts that it succeeds, and
 /// returns its standard output.
+#[cfg(target_os = "linux")]
 fn tool_ok(args: &[&str]) -> String {
     let out = tool(args);
     assert!(
@@ -2702,6 +2707,7 @@ fn tool_ok(args: &[&str]) -> String {
 /// Creates a repository of the `ostree` command at `path` with `mode`, with
 /// the remote `w` at `url` and the remote keys `keys`, and returns its
 /// `--repo` option. The remote verifies no GPG signature.
+#[cfg(target_os = "linux")]
 fn tool_client(path: &Path, mode: &str, url: &str, keys: &[&str]) -> String {
     let repo = format!("--repo={}", path.display());
     tool_ok(&[&repo, "init", &format!("--mode={mode}")]);
@@ -2717,6 +2723,7 @@ fn tool_client(path: &Path, mode: &str, url: &str, keys: &[&str]) -> String {
 
 /// Returns the commit that the ref `w:main` of the client `repo` names, or
 /// `None`.
+#[cfg(target_os = "linux")]
 fn tool_tip(repo: &str) -> Option<Checksum> {
     let out = tool(&[repo, "rev-parse", "w:main"]);
     out.status
@@ -2726,6 +2733,7 @@ fn tool_tip(repo: &str) -> Option<Checksum> {
 
 /// Returns the options of a summary update with the signer of
 /// [`SECRET_B64`].
+#[cfg(target_os = "linux")]
 fn signed_summary() -> ostrya::bucket::BucketSummaryOptions {
     let mut opts = ostrya::bucket::BucketSummaryOptions::default();
     opts.summary_signers = vec![signer()];
@@ -2734,6 +2742,7 @@ fn signed_summary() -> ostrya::bucket::BucketSummaryOptions {
 
 /// Returns the key of the delta index of `to`, relative to the prefix of the
 /// repository.
+#[cfg(target_os = "linux")]
 fn delta_index(to: &Checksum) -> String {
     let b64 = to.to_base64_modified();
     format!("delta-indexes/{}/{}.index", &b64[..2], &b64[2..])
@@ -2741,6 +2750,7 @@ fn delta_index(to: &Checksum) -> String {
 
 /// Returns the key of the superblock of the delta from scratch to `to`,
 /// relative to the prefix of the repository.
+#[cfg(target_os = "linux")]
 fn scratch_superblock(to: &Checksum) -> String {
     let b64 = to.to_base64_modified();
     format!("deltas/{}/{}/superblock", &b64[..2], &b64[2..])
@@ -2749,6 +2759,7 @@ fn scratch_superblock(to: &Checksum) -> String {
 /// Returns the keys that `server` got a request for, relative to the
 /// prefix of the repository. Asserts that each request is a `GET` with no
 /// `Authorization` header.
+#[cfg(target_os = "linux")]
 fn unsigned_reads(server: &StandIn) -> Vec<String> {
     let state = server.state();
     state
@@ -2767,6 +2778,7 @@ fn unsigned_reads(server: &StandIn) -> Vec<String> {
 /// `main` from a new repository in `scratch`, and returns the commit. With
 /// `summary` set, a summary update follows the push. The requests of the
 /// setup are then cleared.
+#[cfg(target_os = "linux")]
 async fn pushed(scratch: &Path, server: &StandIn, content: &str, summary: bool) -> Checksum {
     init(&server.endpoint(), None).await;
     let repo = archive(&scratch.join(format!("src-{content}"))).await;
@@ -2792,6 +2804,7 @@ async fn pushed(scratch: &Path, server: &StandIn, content: &str, summary: bool) 
 /// and the pull goes on. A 403 for `config` after a summary fails the pull.
 /// So a pull over the anonymous policy of a bucket needs no
 /// `s3:ListBucket`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_ostree_command_reads_a_403_as_an_absent_key_and_fails_on_config_alone() {
     if !tool_available("the_ostree_command_reads_a_403_as_an_absent_key_and_fails_on_config_alone")
@@ -2895,6 +2908,7 @@ fn the_ostree_command_reads_a_403_as_an_absent_key_and_fails_on_config_alone() {
 
 /// The lock of a writer is in the bucket. The `ostree` command pulls with
 /// no signature on a request, and reads no key under `extensions/`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_ostree_command_pulls_from_the_stand_in_with_no_signature_and_reads_no_extensions_key() {
     if !tool_available(
@@ -2923,6 +2937,7 @@ fn the_ostree_command_pulls_from_the_stand_in_with_no_signature_and_reads_no_ext
 
 /// The `ostree` command verifies the ed25519 signature of a summary that
 /// the port writes, and refuses the summary under another key.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_ostree_command_verifies_an_ed25519_summary_that_the_port_signs() {
     let test = "the_ostree_command_verifies_an_ed25519_summary_that_the_port_signs";
@@ -2971,6 +2986,7 @@ fn the_ostree_command_verifies_an_ed25519_summary_that_the_port_signs() {
 /// `ostree` command checks a dump of each prefix, and pulls each one with no
 /// signature over the S3 port, with no summary. After a summary update with
 /// an ed25519 signer, it pulls the second prefix with the summary verified.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_ostree_command_checks_and_pulls_a_push_on_seaweedfs() {
     let test = "the_ostree_command_checks_and_pulls_a_push_on_seaweedfs";
@@ -3108,6 +3124,7 @@ async fn push_delta_with_a_plus(repo: &Repo, url: &str, first: Checksum) -> (Che
 /// `--require-static-deltas` into a `bare-user` repository, and the port
 /// pulls it over `s3://` with
 /// [`require_static_deltas`](PullOptions::require_static_deltas).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_delta_whose_key_holds_a_plus_pulls_with_the_ostree_command_and_the_port_on_seaweedfs() {
     let test =

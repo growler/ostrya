@@ -609,6 +609,7 @@ fn the_findings_on_the_objects_are_those_of_the_local_fsck() {
 
 /// One finding on an object: the object name, the kind, and the commits
 /// that reach the object, sorted.
+#[cfg(target_os = "linux")]
 type ObjectFinding = (String, &'static str, Vec<Checksum>);
 
 /// Returns the finding of each line that `ostree fsck -a` writes to standard
@@ -620,6 +621,7 @@ type ObjectFinding = (String, &'static str, Vec<Checksum>);
 /// commit itself is not in the commits of the finding, and the two lines
 /// give one finding. The fsck of a bucket names no commit for a commit
 /// object.
+#[cfg(target_os = "linux")]
 fn tool_findings(stderr: &str) -> BTreeSet<ObjectFinding> {
     let mut findings = BTreeSet::new();
     for line in stderr.lines() {
@@ -663,6 +665,7 @@ fn tool_findings(stderr: &str) -> BTreeSet<ObjectFinding> {
 }
 
 /// Returns the commits of a list `<c>, <c>`, sorted.
+#[cfg(target_os = "linux")]
 fn parse_commits(list: &str) -> Vec<Checksum> {
     let commits: Vec<Checksum> = list
         .split(", ")
@@ -675,6 +678,7 @@ fn parse_commits(list: &str) -> Vec<Checksum> {
 /// Asserts that `ostree fsck -a` on a dump of the bucket of `f` to `dump`
 /// gives the same `count` findings on the objects as the fsck of the
 /// bucket, and exits 0 only if the fsck of the bucket finds no error.
+#[cfg(target_os = "linux")]
 async fn assert_tool_agrees(f: &Fixture, dump: &str, count: usize) {
     let dir = f.tmp.path().join(dump);
     f.server.dump("repo", &dir);
@@ -709,6 +713,7 @@ async fn assert_tool_agrees(f: &Fixture, dump: &str, count: usize) {
 /// that keep the walk: a filez with the bytes of another file, a changed
 /// dirmeta, and a removed file. A changed dirtree and a changed commit
 /// change the walk, so each gets a fixture of its own.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_findings_agree_with_ostree_fsck_on_a_dump_of_the_bucket() {
     if !common::ostree_available() {

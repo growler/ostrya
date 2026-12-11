@@ -466,11 +466,7 @@ fn a_transaction_reaps_aged_tmp_entries() {
     }
     std::fs::write(tmp.join("staging-not-a-dir"), b"o").unwrap();
     stamp(&tmp.join("staging-not-a-dir"), OLD);
-    let fifo = Command::new("mkfifo")
-        .arg(tmp.join("oldfifo"))
-        .status()
-        .unwrap();
-    assert!(fifo.success(), "mkfifo failed");
+    mkfifo(&tmp.join("oldfifo"));
     stamp(&tmp.join("oldfifo"), OLD);
     // The reap checks a directory by its own mtime alone. A new child in an
     // old directory does not keep the directory.

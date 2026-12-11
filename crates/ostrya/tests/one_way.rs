@@ -2057,10 +2057,11 @@ mod export {
     use std::ops::Range;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(target_os = "linux")]
     use common::receive::is_root;
-    use common::{
-        Untouchable, attachment_error, is_sealed, mark_partial, regular_objects, store_with_field2,
-    };
+    use common::{Untouchable, attachment_error, mark_partial, store_with_field2};
+    #[cfg(target_os = "linux")]
+    use common::{is_sealed, regular_objects};
     use futures_lite::future::zip;
     use ostrya::remote::proto::ABANDON;
     use ostrya::remote::{Compression, PushStats};
@@ -2361,6 +2362,7 @@ mod export {
     /// `[ex-integrity] fsverity=yes` also seals each regular-file object,
     /// and stores the detached metadata. The test runs only as root on a file
     /// system with fs-verity.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_export_into_a_bare_repository_seals_each_object_as_root() {
         if !is_root() {

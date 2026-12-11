@@ -875,6 +875,7 @@ mod tests {
         matches!(result, Err(FsError::Io(e)) if e.raw_os_error() == Some(errno.raw_os_error()))
     }
 
+    #[cfg(target_os = "linux")]
     fn is_root() -> bool {
         rustix::process::geteuid().is_root()
     }
@@ -1466,8 +1467,7 @@ mod tests {
 
     #[test]
     fn set_owner_sets_the_owner_of_a_temp_file_and_a_temp_link() {
-        if !is_root() {
-            eprintln!("skipping: a change of the owner needs root");
+        if !crate::test_support::running_as_root() {
             return;
         }
         let dir = TestDir::new("temp-owner");

@@ -22,9 +22,12 @@ mod common;
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
-use common::{TmpDir, ostree_available};
+use common::TmpDir;
+#[cfg(target_os = "linux")]
+use common::ostree_available;
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, Error,
     FsckOptions, MutableTree, Ref, Repo, RepoMode,
@@ -131,6 +134,7 @@ async fn fs_supports_verity(tmp: &TmpDir) -> bool {
     regulars.iter().any(|p| is_sealed(p))
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn seals_every_regular_object_when_supported() {
     block_on(async {
@@ -163,6 +167,7 @@ fn seals_every_regular_object_when_supported() {
 }
 
 /// The environment variable that names the marker file of the umask child.
+#[cfg(target_os = "linux")]
 const UMASK_ENV: &str = "OSTRYA_FSVERITY_UMASK_CHILD";
 
 /// A `bare-user-private` repository seals each content object before it sets
@@ -170,6 +175,7 @@ const UMASK_ENV: &str = "OSTRYA_FSVERITY_UMASK_CHILD";
 /// 0400 file, so the commit fails if the mode goes on first. Root skips that
 /// check. The umask is a property of the process, so the check runs in a
 /// child process. The child is this test binary, which runs this test alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_user_private_seals_before_mode_0400() {
     use std::os::unix::fs::PermissionsExt;
@@ -244,6 +250,7 @@ fn bare_user_private_seals_before_mode_0400() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn skips_real_symlink_objects_under_yes() {
     block_on(async {
@@ -295,6 +302,7 @@ fn maybe_commits_regardless_of_support() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn yes_fails_without_filesystem_support() {
     // On a file system without fs-verity, `yes` fails the commit. tmpfs (at
@@ -395,6 +403,7 @@ fn maybe_and_bare_user_private_write_no_seal_on_macos() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn tool_reads_a_port_written_verity_repo() {
     if !ostree_available() {
@@ -480,6 +489,7 @@ fn seals_objects_follows_the_setting() {
 
 /// `seals_objects` gives `false` for `maybe` on tmpfs, which has no fs-verity.
 /// The test skips if `/dev/shm` is absent or seals a file.
+#[cfg(target_os = "linux")]
 #[test]
 fn seals_objects_is_false_for_maybe_without_support() {
     let shm = PathBuf::from("/dev/shm");

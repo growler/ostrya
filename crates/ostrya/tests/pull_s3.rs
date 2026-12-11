@@ -24,11 +24,14 @@ mod common;
 #[path = "common/pull.rs"]
 mod pull;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::Command;
 
 use common::TmpDir;
 use common::s3::{ACCESS_KEY, Rclone, SECRET_KEY, StandIn, rclone_available};
+#[cfg(target_os = "linux")]
 use ostrya::endpoint::EndpointOverrides;
 use ostrya::remote::s3::{Address, Credentials, Location, S3Endpoint};
 use ostrya::remote::{Endpoint, PullSession, StreamSessionOptions};
@@ -40,14 +43,18 @@ use ostrya_rt::block_on;
 use pull::{FIXED_TS, ID_X, build_tree, commit_bound, commit_tree, commit_tree_related};
 
 /// The variable that names the case of the child process.
+#[cfg(target_os = "linux")]
 const CASE: &str = "OSTRYA_TEST_S3_CASE";
 /// The variable that names the scratch directory of the parent test.
+#[cfg(target_os = "linux")]
 const SCRATCH: &str = "OSTRYA_TEST_S3_SCRATCH";
 /// The variable that holds the endpoint URL of the server.
+#[cfg(target_os = "linux")]
 const ENDPOINT: &str = "OSTRYA_TEST_S3_ENDPOINT";
 
 /// The proxy variables that the fetcher reads. The child process gets none
 /// of them, so it connects to the server directly.
+#[cfg(target_os = "linux")]
 const PROXY_VARIABLES: [&str; 7] = [
     "http_proxy",
     "HTTP_PROXY",
@@ -62,10 +69,12 @@ const PROXY_VARIABLES: [&str; 7] = [
 ///
 /// The key has no passphrase. A drop of the fixture stops the GnuPG daemons
 /// of the directory and removes their socket directory.
+#[cfg(target_os = "linux")]
 struct GpgHome {
     dir: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl GpgHome {
     /// Generates a signing key for `uid` in the new home directory `dir`.
     fn create(dir: PathBuf, uid: &str) -> GpgHome {
@@ -114,6 +123,7 @@ impl GpgHome {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for GpgHome {
     fn drop(&mut self) {
         common::remove_gnupg_sockets(&self.dir);
@@ -153,6 +163,7 @@ fn object_names(repo: &Path) -> Vec<String> {
 /// changed byte of the summary fails the pull, and a wrong secret key gives
 /// the S3 error `SignatureDoesNotMatch`. Neither failure writes a ref or an
 /// object.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_port_pulls_a_signed_archive_fixture_over_s3() {
     let test = "the_port_pulls_a_signed_archive_fixture_over_s3";
@@ -233,6 +244,7 @@ fn the_port_pulls_a_signed_archive_fixture_over_s3() {
 ///
 /// This test does its work only when the parent test runs this binary again
 /// with the variables set.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "helper process for the_port_pulls_a_signed_archive_fixture_over_s3"]
 fn pull_s3_subprocess() {
@@ -253,6 +265,7 @@ fn pull_s3_subprocess() {
 /// Creates the repository `scratch/<name>` with `min-free-space-percent=0`
 /// and the remotes `origin` and `tampered` of the server at `endpoint`. Each
 /// remote trusts the exported key of the parent test.
+#[cfg(target_os = "linux")]
 async fn dest(scratch: &Path, name: &str, endpoint: &str) -> (PathBuf, Repo) {
     let path = scratch.join(name);
     let repo = Repo::create(&path, CreateOptions::new(RepoMode::Archive))
@@ -282,6 +295,7 @@ async fn dest(scratch: &Path, name: &str, endpoint: &str) -> (PathBuf, Repo) {
 }
 
 /// Returns the options of a pull of [`REF`] over cleartext HTTP.
+#[cfg(target_os = "linux")]
 fn options() -> PullOptions {
     PullOptions {
         refs: vec![REF.to_owned()],
@@ -296,6 +310,7 @@ fn options() -> PullOptions {
 /// The pull from `origin` writes the ref and the objects of the fixture,
 /// after the check of the summary signature. The pull from `tampered` fails
 /// the check and writes nothing.
+#[cfg(target_os = "linux")]
 async fn pull_and_verify(scratch: &Path, endpoint: &str) {
     let bucket = scratch.join("root").join("bkt").join("repo");
     let (path, repo) = dest(scratch, "dest", endpoint).await;
@@ -324,6 +339,7 @@ async fn pull_and_verify(scratch: &Path, endpoint: &str) {
 
 /// A wrong secret key gives the S3 error `SignatureDoesNotMatch`, and the
 /// pull writes no ref and no object.
+#[cfg(target_os = "linux")]
 async fn pull_with_a_wrong_secret(scratch: &Path, endpoint: &str) {
     let (path, repo) = dest(scratch, "dest-wrong-secret", endpoint).await;
     let error = repo.pull("origin", options()).await.unwrap_err();

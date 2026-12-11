@@ -519,6 +519,7 @@ mod tests {
     const ID: &str = "org.example.Os";
     /// The variable that names the scratch directory of the child of
     /// [`the_finder_finds_media_on_a_tmpfs_in_a_user_namespace`].
+    #[cfg(target_os = "linux")]
     const NAMESPACE_CHILD: &str = "OSTRYA_MEDIA_FIND_CHILD";
 
     /// A scratch directory that the value removes when it drops.
@@ -998,6 +999,7 @@ mod tests {
     /// The finder reads the mount table of the process and finds media on
     /// a `tmpfs`. The test runs the child half in a new mount namespace, in
     /// a user namespace when it does not run as root.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_finder_finds_media_on_a_tmpfs_in_a_user_namespace() {
         let scratch = Scratch::new(&std::env::temp_dir());
@@ -1059,6 +1061,7 @@ mod tests {
     /// The half of [`the_finder_finds_media_on_a_tmpfs_in_a_user_namespace`]
     /// that mounts a `tmpfs` with media and scans the mount table. It runs
     /// only if this test binary runs again with the environment set.
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "helper process for the_finder_finds_media_on_a_tmpfs_in_a_user_namespace"]
     fn tmpfs_media_subprocess() {

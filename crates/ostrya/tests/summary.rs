@@ -19,10 +19,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use common::modes::{ALL_MODES, build_tree, repo_of};
-use common::{
-    ThreadRecorder, TmpDir, anyone, fixture_root, ostree_available, ostree_supports_ed25519,
-    read_access,
-};
+use common::{ThreadRecorder, TmpDir, anyone, fixture_root, read_access};
+#[cfg(target_os = "linux")]
+use common::{ostree_available, ostree_supports_ed25519};
 use ostrya::base64;
 use ostrya::{
     AdvertisedDelta, Checksum, DeltaOptions, Ed25519Signer, Ed25519Verifier, Ref, RefSelector,
@@ -283,6 +282,7 @@ fn verify_summary_runs_the_verifiers_on_the_blocking_pool() {
 /// `verify_summary` of ostrya. The `ostree` command keeps a summary cache. A
 /// second verification under a different key in the same test is then not
 /// reliable, so this test does not assert it.
+#[cfg(target_os = "linux")]
 #[test]
 fn tool_verifies_a_port_signed_summary() {
     if !ostree_supports_ed25519() {
@@ -454,6 +454,7 @@ fn the_summary_advertises_the_deltas_the_repository_holds() {
 ///
 /// This interoperability is the purpose of the advertisement: a fetcher finds
 /// the deltas through the map.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_reads_the_port_written_delta_map() {
     if !ostree_available() {

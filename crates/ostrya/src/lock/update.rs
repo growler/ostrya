@@ -791,6 +791,7 @@ mod tests {
 
     #[test]
     fn a_lock_file_linked_to_the_repository_lock_is_refused() {
+        #[cfg(target_os = "linux")]
         use std::os::fd::AsRawFd;
 
         let scratch = Scratch::new("linked");
@@ -808,22 +809,27 @@ mod tests {
             // that set the lock. It lists only the locks that this process set
             // through that descriptor. It is a consistent snapshot, and
             // `/proc/locks` gives no consistent snapshot.
-            let (lock, _) = guard.hold.as_ref().unwrap();
-            let path = format!("/proc/self/fdinfo/{}", lock.fd().as_raw_fd());
-            let info = std::fs::read_to_string(path).unwrap();
-            let held = info.lines().any(|line| {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                fields.len() > 4
-                    && fields[0] == "lock:"
-                    && fields[2] == "POSIX"
-                    && fields[4] == "READ"
-            });
-            assert!(held, "the repository lock was dropped:\n{info}");
+            #[cfg(target_os = "linux")]
+            {
+                let (lock, _) = guard.hold.as_ref().unwrap();
+                let path = format!("/proc/self/fdinfo/{}", lock.fd().as_raw_fd());
+                let info = std::fs::read_to_string(path).unwrap();
+                let held = info.lines().any(|line| {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    fields.len() > 4
+                        && fields[0] == "lock:"
+                        && fields[2] == "POSIX"
+                        && fields[4] == "READ"
+                });
+                assert!(held, "the repository lock was dropped:\n{info}");
+            }
+            drop(guard);
         });
     }
 
     #[test]
     fn a_lock_file_that_is_a_symlink_to_the_repository_lock_is_refused() {
+        #[cfg(target_os = "linux")]
         use std::os::fd::AsRawFd;
 
         let scratch = Scratch::new("symlinked");
@@ -845,17 +851,21 @@ mod tests {
             // The kernel still records the shared lock of this process on the
             // inode of `.lock`. The fdinfo of the descriptor that set the lock
             // is a consistent snapshot of the locks set through it.
-            let (lock, _) = guard.hold.as_ref().unwrap();
-            let path = format!("/proc/self/fdinfo/{}", lock.fd().as_raw_fd());
-            let info = std::fs::read_to_string(path).unwrap();
-            let held = info.lines().any(|line| {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                fields.len() > 4
-                    && fields[0] == "lock:"
-                    && fields[2] == "POSIX"
-                    && fields[4] == "READ"
-            });
-            assert!(held, "the repository lock was dropped:\n{info}");
+            #[cfg(target_os = "linux")]
+            {
+                let (lock, _) = guard.hold.as_ref().unwrap();
+                let path = format!("/proc/self/fdinfo/{}", lock.fd().as_raw_fd());
+                let info = std::fs::read_to_string(path).unwrap();
+                let held = info.lines().any(|line| {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    fields.len() > 4
+                        && fields[0] == "lock:"
+                        && fields[2] == "POSIX"
+                        && fields[4] == "READ"
+                });
+                assert!(held, "the repository lock was dropped:\n{info}");
+            }
+            drop(guard);
         });
     }
 }

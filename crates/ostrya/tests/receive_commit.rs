@@ -284,10 +284,8 @@ fn the_fixture_commit_lands_in_each_mode() {
         (RepoMode::BareUserShared, Encoding::Raw),
         (RepoMode::BareUserPrivate, Encoding::Deflate),
     ];
-    if common::receive::is_root() {
+    if common::running_as_root() {
         modes.push((RepoMode::Bare, Encoding::Deflate));
-    } else {
-        eprintln!("skipping the bare mode: the test does not run as root");
     }
     for (mode, encoding) in modes {
         let tmp = TmpDir::new("recv-commit-mode");

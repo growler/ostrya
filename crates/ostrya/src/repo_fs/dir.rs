@@ -2163,12 +2163,14 @@ mod tests {
     /// The variable that holds the base directory of
     /// `remove_tree_stops_at_a_mount_point_and_keeps_it` in its child
     /// process.
+    #[cfg(target_os = "linux")]
     const MOUNT_BASE_VAR: &str = "OSTRYA_TEST_REMOVE_TREE_MOUNT_BASE";
 
     /// Mounts a tmpfs at `below/mnt` and at `top` of a base directory, and
     /// runs the removal in a child process in a new user and mount
     /// namespace. The test skips when the child cannot make the namespace or
     /// the mounts.
+    #[cfg(target_os = "linux")]
     #[test]
     fn remove_tree_stops_at_a_mount_point_and_keeps_it() {
         if let Some(base) = std::env::var_os(MOUNT_BASE_VAR) {

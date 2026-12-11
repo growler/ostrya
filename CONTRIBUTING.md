@@ -810,8 +810,11 @@ test:
   attach exFAT, HFS+, and APFS disk images, for the copy checkout onto an
   exFAT volume, for the create on it, and for the clone tests on APFS and
   HFS+ volumes (see "Tests").
-- `OSTRYA_REQUIRE_ROOT` -- root, for the macOS tests that need root (see
-  "Tests").
+- `OSTRYA_REQUIRE_ROOT` -- root, for the tests that need root and call the
+  helper `running_as_root()` in `crates/ostrya/tests/common/mod.rs` or in
+  `crates/ostrya/src/test_support.rs`. These tests run on Linux and on
+  macOS (see "Tests"). If the process does not run as root, such a test
+  skips. If the switch is set, the test fails.
 - `OSTRYA_REQUIRE_S3` -- `rclone`, for the tests of the bucket client, of
   the pull from an `s3://` address, of the pull of collection refs, and of
   a bucket repository against `rclone serve s3`: the writer lock, the

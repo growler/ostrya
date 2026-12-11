@@ -4601,6 +4601,7 @@ fn a_query_refuses_bad_arguments_before_the_first_request() {
 /// a repository whose collection id is the pulled id, and the collection map
 /// of a repository with another id. The tool then lists the pulled
 /// collection refs and passes fsck on the destination.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_pull_reads_the_summaries_of_the_tool() {
     if !common::ostree_available() {

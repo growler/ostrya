@@ -17,8 +17,8 @@ use std::task::{Context, Poll};
 
 use common::receive::{
     PIPE_CAP, PipeReader, PipeWriter, SECRET_B64, SERVER_SECRET_B64, collections_policy,
-    ed25519_signature, ed25519_signatures, is_root, new_repo, pipe, policy_allowing, secret,
-    server_signer, trust,
+    ed25519_signature, ed25519_signatures, new_repo, pipe, policy_allowing, secret, server_signer,
+    trust,
 };
 use common::{
     CHAIN_D, Chain, Counting, TmpDir, attachment_error, mark_partial, store_with_field2,
@@ -1858,8 +1858,7 @@ fn the_content_bytes_end_at_the_byte_total() {
         ("total-bare", RepoMode::Bare, deflate),
     ] {
         // A `bare` commit writes the owner 0:0 of its files.
-        if mode == RepoMode::Bare && !is_root() {
-            eprintln!("skipping {tag}: the commit needs root");
+        if mode == RepoMode::Bare && !common::running_as_root() {
             continue;
         }
         let pair = Pair::new(tag, mode, RepoMode::Archive, "");

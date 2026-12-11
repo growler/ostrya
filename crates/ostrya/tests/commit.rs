@@ -19,13 +19,15 @@
 mod common;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
-use common::{
-    COMMIT, CONTENT, ROOT_DIRMETA, ROOT_DIRTREE, SIZES_COMMIT, TmpDir, fixture_repo,
-    ostree_available,
-};
+#[cfg(target_os = "linux")]
+use common::ostree_available;
+use common::{COMMIT, CONTENT, ROOT_DIRMETA, ROOT_DIRTREE, SIZES_COMMIT, TmpDir, fixture_repo};
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, DirMeta, Error,
     FileMeta, MutableTree, ObjectType, Ref, Repo, RepoMode, RepoTree, Transaction, TreeEntry, Type,
@@ -1121,6 +1123,7 @@ fn two_transactions_commit_concurrently() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_user_only_commit_matches_the_tool() {
     if !ostree_available() {
@@ -1189,6 +1192,7 @@ fn bare_user_only_commit_matches_the_tool() {
 /// with an xattr, a setuid file, a world-writable directory, and a symlink.
 /// The process owns each entry, so a commit reads a non-zero uid and gid for
 /// each.
+#[cfg(target_os = "linux")]
 fn build_noncanonical_source(base: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let set_mode = |p: &Path, m: u32| {
@@ -1217,6 +1221,7 @@ fn build_noncanonical_source(base: &Path) {
 /// Returns the loose-object names of the dirtree, dirmeta, and content
 /// objects in a repository, as `<fanout>/<rest>` strings. The set excludes
 /// commit objects.
+#[cfg(target_os = "linux")]
 fn tree_object_names(root: &Path) -> HashSet<String> {
     let objects = root.join("objects");
     let mut out = HashSet::new();
@@ -1233,6 +1238,7 @@ fn tree_object_names(root: &Path) -> HashSet<String> {
     out
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn tool_accepts_a_port_created_commit() {
     if !ostree_available() {
@@ -1360,6 +1366,7 @@ fn multi_commit_sizes_are_scoped_to_each_root() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn multi_commit_sizes_match_separate_tool_commits() {
     // A cross-check of the reachable scope with the `ostree` command. The
@@ -1468,6 +1475,7 @@ fn incremental_commit_sizes_cover_deduplicated_objects() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn incremental_commit_sizes_match_a_tool_incremental_commit() {
     // A cross-check of the incremental scope with the `ostree` command. ostrya
@@ -1555,6 +1563,7 @@ fn build_incremental_source(dir: &Path, x: &[u8]) {
 /// Commits `v1` and then `v2` into one new archive repository with the
 /// `ostree` command under `--generate-sizes`. Returns the decoded
 /// `ostree.sizes` entries of the second commit.
+#[cfg(target_os = "linux")]
 fn tool_incremental_v2_sizes(
     repo_dir: &Path,
     v1: &Path,
@@ -1698,6 +1707,7 @@ async fn walk_reachable(repo: &Repo, rev: &str) -> HashSet<Checksum> {
 /// Commits `src` alone into a new archive repository with the `ostree`
 /// command under `--generate-sizes`. Returns the set of sized-object
 /// checksums of that commit.
+#[cfg(target_os = "linux")]
 fn tool_commit_sizes(repo_dir: &Path, src: &Path, branch: &str) -> HashSet<Checksum> {
     let repo_arg = format!("--repo={}", repo_dir.display());
     run_ostree(&[&repo_arg, "init", "--mode=archive-z2"]);
@@ -1721,6 +1731,7 @@ fn tool_commit_sizes(repo_dir: &Path, src: &Path, branch: &str) -> HashSet<Check
     })
 }
 
+#[cfg(target_os = "linux")]
 fn run_ostree(args: &[&str]) {
     let output = Command::new("ostree")
         .args(args)

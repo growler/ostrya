@@ -1033,6 +1033,7 @@ fn an_unnamed_key_group_is_built() {
 }
 
 /// Runs the `ostree` command on the repository `repo`.
+#[cfg(target_os = "linux")]
 fn ostree(repo: &Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new("ostree")
         .arg(format!("--repo={}", repo.display()))
@@ -1045,6 +1046,7 @@ fn ostree(repo: &Path, args: &[&str]) -> std::process::Output {
 /// groups, the server group, a trust group, and a key group. Its `refs`,
 /// `fsck`, and `summary -u` commands exit 0 and write nothing to standard
 /// error.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_tolerates_the_client_groups() {
     if !common::ostree_available() {
@@ -1099,6 +1101,7 @@ fn the_tool_tolerates_the_client_groups() {
 /// The tool writes a key of a client group with `config set`, keeps the group
 /// and the value verbatim in the config, and still runs its commands. The
 /// policies read the group and the value.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_keeps_a_client_group_verbatim() {
     if !common::ostree_available() {

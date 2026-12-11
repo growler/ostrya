@@ -12,9 +12,9 @@
 
 mod common;
 
-use common::{
-    COMMIT, ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo, fixture_root, ostree_available,
-};
+#[cfg(target_os = "linux")]
+use common::{COMMIT, ostree_available};
+use common::{ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo, fixture_root};
 use futures_lite::StreamExt;
 use futures_lite::io::Cursor;
 use ostrya::{
@@ -24,6 +24,7 @@ use ostrya::{
 use ostrya_rt::block_on;
 use smol_tar::{TarDevice, TarDirectory, TarEntry, TarFifo, TarReader, TarRegularFile, TarWriter};
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -408,6 +409,7 @@ fn import_futures_are_send() {
 /// into a tree that is identical to the fixture. This test checks the direction
 /// from ostrya to the `ostree` command. If the command is not available, the
 /// test skips.
+#[cfg(target_os = "linux")]
 #[test]
 fn tool_reimports_port_export() {
     if !ostree_available() {

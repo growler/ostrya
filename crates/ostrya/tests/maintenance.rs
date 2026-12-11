@@ -18,11 +18,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{TmpDir, ostree_available};
+use common::TmpDir;
+#[cfg(target_os = "linux")]
+use common::ostree_available;
 use ostrya::{
-    Checksum, CreateOptions, DiffChange, DiffEntry, FsckOptions, LockKind, ObjectName, ObjectType,
-    Ref, Repo, RepoMode,
+    Checksum, CreateOptions, DiffChange, FsckOptions, ObjectName, ObjectType, Ref, Repo, RepoMode,
 };
+#[cfg(target_os = "linux")]
+use ostrya::{DiffEntry, LockKind};
 use ostrya_rt::block_on;
 
 // ---------------------------------------------------------------------------
@@ -31,6 +34,7 @@ use ostrya_rt::block_on;
 
 /// Runs the `ostree` command, asserts that it succeeds, and returns the trimmed
 /// standard output.
+#[cfg(target_os = "linux")]
 fn ostree(args: &[&str]) -> String {
     let output = Command::new("ostree")
         .args(args)
@@ -46,6 +50,7 @@ fn ostree(args: &[&str]) -> String {
 
 /// Runs the `ostree` command and returns its standard output and standard error
 /// together, whatever the exit status.
+#[cfg(target_os = "linux")]
 fn ostree_output(args: &[&str]) -> String {
     let output = Command::new("ostree")
         .args(args)
@@ -70,6 +75,7 @@ fn write_tree(dir: &Path, name: &str, content: &[u8]) {
 /// `ostree` command, and returns the new commit checksum.
 ///
 /// The commit sets the owner to 0:0 and records no xattrs.
+#[cfg(target_os = "linux")]
 fn tool_commit(repo: &Path, branch: &str, src: &Path) -> Checksum {
     let repo_arg = format!("--repo={}", repo.display());
     let hex = ostree(&[
@@ -89,6 +95,7 @@ fn tool_commit(repo: &Path, branch: &str, src: &Path) -> Checksum {
 }
 
 /// Creates an archive repository at `repo` with the `ostree` command.
+#[cfg(target_os = "linux")]
 fn tool_init(repo: &Path) {
     ostree(&[
         &format!("--repo={}", repo.display()),
@@ -98,6 +105,7 @@ fn tool_init(repo: &Path) {
 }
 
 /// Copies a directory tree recursively and keeps its attributes.
+#[cfg(target_os = "linux")]
 fn copy_tree(from: &Path, to: &Path) {
     let status = Command::new("cp")
         .args(["-a"])
@@ -109,6 +117,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Returns the set of loose objects on disk, as paths relative to `objects/`.
+#[cfg(target_os = "linux")]
 fn disk_object_paths(repo: &Path) -> HashSet<String> {
     let mut out = HashSet::new();
     let objects = repo.join("objects");
@@ -131,6 +140,7 @@ fn disk_object_paths(repo: &Path) -> HashSet<String> {
 ///
 /// Each commit changes the same top-level file, so the history holds distinct
 /// objects.
+#[cfg(target_os = "linux")]
 fn build_three_commit_repo(base: &Path, repo: &Path) -> [Checksum; 3] {
     tool_init(repo);
     let mut commits = Vec::new();
@@ -147,6 +157,7 @@ fn build_three_commit_repo(base: &Path, repo: &Path) -> [Checksum; 3] {
 // Object listing and traversal.
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn list_objects_matches_the_disk() {
     if !ostree_available() {
@@ -172,6 +183,7 @@ fn list_objects_matches_the_disk() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn traverse_commit_honors_depth() {
     if !ostree_available() {
@@ -263,6 +275,7 @@ fn traverse_reachable_depth_is_order_independent() {
 /// The deletion line is "Deleted N objects, S bytes freed" or "Would delete: N
 /// objects, freeing S bytes". The function reads that line alone, so it ignores
 /// the "Total objects:" line.
+#[cfg(target_os = "linux")]
 fn parse_prune_counts(output: &str) -> (usize, u64) {
     let line = output
         .lines()
@@ -282,6 +295,7 @@ fn parse_prune_counts(output: &str) -> (usize, u64) {
     (objects, bytes)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_matches_the_tool_refs_only_depth_zero() {
     if !ostree_available() {
@@ -338,6 +352,7 @@ fn prune_matches_the_tool_refs_only_depth_zero() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_default_keeps_everything() {
     if !ostree_available() {
@@ -358,6 +373,7 @@ fn prune_default_keeps_everything() {
     assert_eq!(disk_object_paths(&repo), before, "no objects removed");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_no_prune_is_a_dry_run() {
     if !ostree_available() {
@@ -390,6 +406,7 @@ fn prune_no_prune_is_a_dry_run() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_delete_commit_removes_it_and_orphans() {
     if !ostree_available() {
@@ -424,6 +441,7 @@ fn prune_delete_commit_removes_it_and_orphans() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_refuses_to_delete_a_referenced_commit() {
     if !ostree_available() {
@@ -503,6 +521,7 @@ fn wait_for_marker(marker: &Path) -> bool {
 /// shows that the `ostree` command holds its lock. Observed with ostree 2026.1:
 /// a probe of `<repo>/.lock` reports the lock as held at every point where the
 /// entry exists.
+#[cfg(target_os = "linux")]
 fn wait_for_tool_staging(repo: &Path) -> bool {
     wait_until(|| {
         let Ok(entries) = std::fs::read_dir(repo.join("tmp")) else {
@@ -519,6 +538,7 @@ fn wait_for_tool_staging(repo: &Path) -> bool {
 
 /// The prefix of the staging directory that the `ostree` command creates under
 /// `tmp/`.
+#[cfg(target_os = "linux")]
 const TOOL_STAGING_PREFIX: &str = "staging-";
 
 /// Polls `ready` until it returns `true` or [`READY_TIMEOUT`] elapses.
@@ -546,6 +566,7 @@ fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
 /// The wording of the diagnostic of the `ostree` command is outside the scope
 /// of this project. The other assertions cover the exit status and the object
 /// inventory alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_prune_waits_on_a_lock_the_port_holds() {
     if !ostree_available() {
@@ -604,6 +625,7 @@ fn the_tool_prune_waits_on_a_lock_the_port_holds() {
 /// input. It takes the repository lock and creates its staging directory before
 /// it reads the first byte. While its standard input stays open and silent, the
 /// child holds the repository for as long as the test needs.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_waits_while_the_tool_holds_the_repository() {
     if !ostree_available() {
@@ -2520,6 +2542,7 @@ fn find_object(repo: &Path, ext: &str) -> Option<std::path::PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Parses the output of `ostree diff` into a set of `(code, path)` pairs.
+#[cfg(target_os = "linux")]
 fn parse_tool_diff(output: &str) -> HashSet<(char, String)> {
     output
         .lines()
@@ -2536,6 +2559,7 @@ fn parse_tool_diff(output: &str) -> HashSet<(char, String)> {
 }
 
 /// Returns the diff of ostrya as a set of `(code, path)` pairs.
+#[cfg(target_os = "linux")]
 fn port_diff_set(entries: &[DiffEntry]) -> HashSet<(char, String)> {
     entries
         .iter()
@@ -2550,6 +2574,7 @@ fn port_diff_set(entries: &[DiffEntry]) -> HashSet<(char, String)> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_matches_the_tool() {
     if !ostree_available() {
@@ -2687,6 +2712,7 @@ fn diff_print_order_is_the_walk_order() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_of_identical_commits_is_empty() {
     if !ostree_available() {

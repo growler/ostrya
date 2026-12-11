@@ -21,7 +21,9 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{TmpDir, fixture_repo, ostree_available};
+#[cfg(target_os = "linux")]
+use common::ostree_available;
+use common::{TmpDir, fixture_repo};
 use futures_lite::AsyncReadExt;
 use futures_lite::io::Cursor;
 use ostrya::{
@@ -895,6 +897,7 @@ fn a_read_only_mode_with_an_xattr_is_stored_in_bare() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_objects_match_the_tool() {
     if !ostree_available() {
@@ -1325,6 +1328,7 @@ fn a_second_stage_of_an_object_keeps_the_staged_entry() {
     assert_eq!(std::fs::read_link(&published).unwrap(), Path::new("target"));
 }
 
+#[cfg(target_os = "linux")]
 fn run_ostree(args: &[&str]) {
     let status = Command::new("ostree")
         .args(args)

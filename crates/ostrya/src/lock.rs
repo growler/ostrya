@@ -540,6 +540,7 @@ pub(crate) async fn acquire(
 mod tests {
     use super::*;
     use ostrya_core::RepoMode;
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
 
     /// A repository root handle over a throwaway directory, for lock unit
@@ -732,6 +733,7 @@ mod tests {
     /// through that descriptor. The kernel builds it in one pass, so it is a
     /// consistent snapshot. A read of `/proc/locks` takes several calls. If
     /// other locks change between two of them, a line goes missing.
+    #[cfg(target_os = "linux")]
     fn holds_write_lock(lock: &RepoLock) -> bool {
         let path = format!("/proc/self/fdinfo/{}", lock.fd().as_raw_fd());
         let info = std::fs::read_to_string(path).unwrap();
@@ -744,6 +746,7 @@ mod tests {
     /// A lock dropped on another thread closes its descriptor before the
     /// process creates a new lock on the same inode. As a result, the close
     /// does not drop the record lock of the new lock.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_new_lock_survives_the_close_of_a_dropped_one() {
         for _ in 0..20 {

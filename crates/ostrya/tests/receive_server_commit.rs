@@ -16,13 +16,16 @@ mod common;
 
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+use common::receive::commit_objects;
 use common::receive::{
-    Obj, build_commit, collections_policy, commit_objects, connect, fixture_objects, new_repo,
-    outcomes, policy_allowing, returned_code, session, staging_entries,
+    Obj, build_commit, collections_policy, connect, fixture_objects, new_repo, outcomes,
+    policy_allowing, returned_code, session, staging_entries,
 };
+#[cfg(target_os = "linux")]
+use common::tool_fsck;
 use common::{
-    ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, file_inventory, tool_fsck, writer_child_main,
-    writer_child_with,
+    ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, file_inventory, writer_child_main, writer_child_with,
 };
 use ostrya::remote::proto::{CommitRequest, ErrorMessage, Message, ServerCommit};
 use ostrya::remote::{Encoding, ErrorCode, Expected, RefOutcome, RefUpdate};
@@ -2184,6 +2187,7 @@ fn an_orphan_commit_that_comes_second_is_non_fast_forward() {
 /// repository. A session sends the tree objects and a server commit with the
 /// fields of the commit: its subject, body, timestamp, and metadata without
 /// the two binding keys. The reply must give the checksum of the tool.
+#[cfg(target_os = "linux")]
 mod tool {
     use super::*;
     use std::path::{Path, PathBuf};

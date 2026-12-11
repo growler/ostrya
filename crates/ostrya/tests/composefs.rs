@@ -74,9 +74,11 @@ use ostrya_composefs::FsVerityHasher;
 use ostrya_core::{ObjectType, Xattrs, loose_path};
 use ostrya_rt::block_on;
 
+#[cfg(target_os = "linux")]
+use common::composefs::verity_supported;
 use common::composefs::{
     DIGEST_KEY, build_owned_source, commit_owned, composefs_dir, dict, key_dict, manifest_digest,
-    new_repo, scratch_fixture_repo, verity_supported,
+    new_repo, scratch_fixture_repo,
 };
 use common::{COMMIT, HELLO_TXT, TmpDir, fixture_repo};
 
@@ -333,6 +335,7 @@ fn seal_file_objects(repo_dir: &Path) -> Option<usize> {
 /// `src/file.rs` shows that each sealed fixture object gives that digest.
 ///
 /// Skips if the fixture is absent or if the file system has no fs-verity.
+#[cfg(target_os = "linux")]
 #[test]
 fn sealed_repository_digest_matches_recorded_digest() {
     let Some(digest) = manifest_digest("composefs_digest") else {
@@ -538,6 +541,7 @@ fn bare_and_bare_user_export_the_same_image() {
 /// another test forks holds a copy of each open descriptor until its `exec`, so
 /// the refusal stops when that window closes. If the refusal lasts for all
 /// attempts, the function returns it.
+#[cfg(target_os = "linux")]
 fn enable_verity_retrying(fd: std::os::fd::BorrowedFd<'_>) -> rustix::io::Result<()> {
     let mut attempts = 0;
     loop {
@@ -554,6 +558,7 @@ fn enable_verity_retrying(fd: std::os::fd::BorrowedFd<'_>) -> rustix::io::Result
 /// A `bare` repository seals its objects and exports an image with
 /// [`ComposefsOptions::RECORDED`]. The kernel measures this image and gets the
 /// digest that the commit records. Skips if the file system has no fs-verity.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_sealed_bare_export_measures_the_recorded_digest() {
     let scratch = TmpDir::new("composefs-sealed-bare");
@@ -1211,6 +1216,7 @@ async fn store_with_metadata(repo: &Repo, commit: &Checksum, metadata: Value) ->
 
 /// Removes each file object of the repository at `repo_dir`, and returns the
 /// number of objects that it removed.
+#[cfg(target_os = "linux")]
 fn remove_file_objects(repo_dir: &Path) -> usize {
     let mut removed = 0;
     for fanout in std::fs::read_dir(repo_dir.join("objects")).unwrap() {
@@ -1252,6 +1258,7 @@ async fn mount_export(
 /// write and before the walk of the tree: with no file object in the
 /// repository, the export fails with `InvalidFormat`. Skips if the file system
 /// has no fs-verity.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_mount_export_compares_the_key_under_computed() {
     let scratch = TmpDir::new("composefs-mount-key");

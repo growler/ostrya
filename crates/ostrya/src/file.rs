@@ -1197,9 +1197,12 @@ mod sealed_verity_tests {
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
 
+    #[cfg(target_os = "linux")]
     use super::FileKind;
+    #[cfg(target_os = "linux")]
     use crate::repo_fs::verity_digest;
     use crate::{CreateOptions, FileMeta, Repo, Transaction};
+    #[cfg(target_os = "linux")]
     use ostrya_composefs::FsVerityHasher;
     use ostrya_core::{Checksum, ObjectType, RepoMode, loose_path};
     use ostrya_rt::block_on;
@@ -1278,6 +1281,7 @@ mod sealed_verity_tests {
 
     /// Returns `true` if `statx` reports the content object of `checksum` as
     /// sealed.
+    #[cfg(target_os = "linux")]
     fn sealed(repo: &Repo, checksum: &Checksum) -> bool {
         let path = loose_path(checksum, ObjectType::File, repo.mode());
         repo.objects().lstat(&path).unwrap().verity
@@ -1285,6 +1289,7 @@ mod sealed_verity_tests {
 
     /// Check that a `mode` object the write path sealed yields the kernel's
     /// digest on a measuring load, and none on a plain load.
+    #[cfg(target_os = "linux")]
     fn check_sealed_object_yields_the_kernel_digest(tag: &str, mode: RepoMode) {
         let dir = scratch(tag);
         if !verity_supported(&dir) {
@@ -1308,6 +1313,7 @@ mod sealed_verity_tests {
 
     /// A bare-user object sealed by the write path yields the kernel's digest,
     /// which equals the digest that ostrya computes from the payload.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_bare_user_object_yields_the_kernel_digest() {
         check_sealed_object_yields_the_kernel_digest("bare-user", RepoMode::BareUser);
@@ -1315,6 +1321,7 @@ mod sealed_verity_tests {
 
     /// A bare-user-only object, which the loader reaches by path alone, yields
     /// the kernel's digest.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_bare_user_only_object_yields_the_kernel_digest() {
         check_sealed_object_yields_the_kernel_digest("bare-user-only", RepoMode::BareUserOnly);
@@ -1322,6 +1329,7 @@ mod sealed_verity_tests {
 
     /// A bare-user-private object, sealed before the write path sets the inode
     /// mode 0400, yields the kernel's digest.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_bare_user_private_object_yields_the_kernel_digest() {
         check_sealed_object_yields_the_kernel_digest(
@@ -1331,6 +1339,7 @@ mod sealed_verity_tests {
     }
 
     /// A bare object, owned by the running user, yields the kernel's digest.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_bare_object_yields_the_kernel_digest() {
         check_sealed_object_yields_the_kernel_digest("bare", RepoMode::Bare);
@@ -1338,6 +1347,7 @@ mod sealed_verity_tests {
 
     /// An object staged in an open transaction of a sealing repository yields
     /// the kernel's digest from the staging directory, before the commit.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_staged_object_yields_the_kernel_digest() {
         let dir = scratch("staged");
@@ -1368,6 +1378,7 @@ mod sealed_verity_tests {
     /// `statx` reports a sealed object as sealed and an unsealed one as
     /// unsealed. An object reported as unsealed is never probed. The kernel
     /// read of a sealed object gives its digest for its own size alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn statx_gates_the_kernel_read() {
         let dir = scratch("gate");
@@ -1410,6 +1421,7 @@ mod sealed_verity_tests {
     /// The bare-user fixture repository, unpacked under `dir` with its
     /// `user.*` xattrs, or `None` when the published package carries no
     /// fixture.
+    #[cfg(target_os = "linux")]
     fn unpack_bare_user_fixture(dir: &Path) -> Option<PathBuf> {
         let tar = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/generated/bare-user.tar");
@@ -1433,6 +1445,7 @@ mod sealed_verity_tests {
     /// proof that the sealed-repository export test in `tests/composefs.rs`
     /// takes the kernel path. The test skips if the fixture is absent or the
     /// file system lacks fs-verity.
+    #[cfg(target_os = "linux")]
     #[test]
     fn every_sealed_fixture_object_yields_the_kernel_digest() {
         use futures_lite::AsyncReadExt;
@@ -1499,6 +1512,7 @@ mod sealed_verity_tests {
 
     /// An archive object is sealed as a whole `.filez` file, whose digest is not
     /// the digest of its content, so it yields none.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_sealed_archive_object_yields_none() {
         let dir = scratch("archive");
@@ -1557,6 +1571,7 @@ mod sealed_verity_tests {
 
     /// An object sealed with a salt carries a digest that ostree does not use,
     /// so it yields none.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_salted_object_yields_none() {
         let dir = scratch("salted");
@@ -1612,6 +1627,7 @@ mod sealed_verity_tests {
         sealed: bool,
         /// The `user.ostreemeta` value, or `None` when the object has none or
         /// the owner cannot open it.
+        #[cfg(target_os = "linux")]
         ostreemeta: Option<Vec<u8>>,
         /// The [`SEAL_XATTR`] value, read the same way.
         seal_xattr: Option<Vec<u8>>,
@@ -1639,6 +1655,7 @@ mod sealed_verity_tests {
             uid: stat.uid,
             gid: stat.gid,
             sealed: stat.verity,
+            #[cfg(target_os = "linux")]
             ostreemeta: xattr("user.ostreemeta"),
             seal_xattr: xattr(SEAL_XATTR),
         }
@@ -1655,6 +1672,7 @@ mod sealed_verity_tests {
     ///
     /// Returns the inodes of the sealed side, or `None` if the file system
     /// lacks fs-verity.
+    #[cfg(target_os = "linux")]
     fn check_like_unsealed(
         tag: &str,
         mode: RepoMode,
@@ -1723,6 +1741,7 @@ mod sealed_verity_tests {
     }
 
     /// Regular-file metadata owned by root for each of `perms`.
+    #[cfg(target_os = "linux")]
     fn metas(perms: &[u32]) -> Vec<FileMeta> {
         perms.iter().map(|&p| FileMeta::regular(0, 0, p)).collect()
     }
@@ -1730,6 +1749,7 @@ mod sealed_verity_tests {
     /// A bare-user object whose logical mode has no owner-write bit is sealed
     /// in a repository with `fsverity=yes`. In all other ways it is the object
     /// that the same write stores with verity off.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_bare_user_object_without_owner_write_is_sealed() {
         check_like_unsealed(
@@ -1743,6 +1763,7 @@ mod sealed_verity_tests {
     /// A bare-user-only object whose logical mode has no owner-write bit is
     /// sealed. An object with no owner-read bit (0200) is also sealed, and the
     /// owner cannot open its stored inode.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_bare_user_only_object_without_owner_write_is_sealed() {
         check_like_unsealed(
@@ -1755,6 +1776,7 @@ mod sealed_verity_tests {
 
     /// With `fsverity=maybe`, a bare-user object whose logical mode has no
     /// owner-write bit is sealed and not left unsealed without a report.
+    #[cfg(target_os = "linux")]
     #[test]
     fn maybe_seals_a_bare_user_object_without_owner_write() {
         check_like_unsealed("bu-maybe", RepoMode::BareUser, "maybe", &metas(&[0o444]));
@@ -1766,6 +1788,7 @@ mod sealed_verity_tests {
     /// - in bare-user, the logical mode with the owner-read bit and the
     ///   logical `user.ostreemeta`
     /// - in archive, the mode 0644
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_owner_writable_object_is_sealed_with_an_unchanged_inode() {
         let perms = [0o644, 0o755];
@@ -1790,6 +1813,7 @@ mod sealed_verity_tests {
     /// without owner write, and a logical xattr is sealed. It carries the
     /// logical owner, mode, and xattr. A set-user-ID mode survives the owner
     /// change. A change of the owner of a file needs root.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_bare_object_with_a_foreign_owner_is_sealed_as_root() {
         if !rustix::process::geteuid().is_root() {
@@ -1821,6 +1845,7 @@ mod sealed_verity_tests {
     /// A bare object owned by the writer, with a logical mode without owner
     /// write and a logical `user.*` xattr, is sealed. It carries the logical
     /// mode and xattr. The writer needs no privilege for this owner.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_bare_object_owned_by_the_writer_without_owner_write_is_sealed() {
         let uid = rustix::process::geteuid().as_raw();
@@ -1858,8 +1883,7 @@ mod sealed_verity_tests {
     fn a_bare_object_keeps_its_file_capability_as_root() {
         use rustix::fs::{Mode, OFlags};
 
-        if !rustix::process::geteuid().is_root() {
-            eprintln!("skipping bare file-capability check: not running as root");
+        if !crate::test_support::running_as_root() {
             return;
         }
         // A VFS_CAP_REVISION_2 value: the revision with the effective bit,
@@ -1949,6 +1973,7 @@ mod sealed_verity_tests {
     /// Marks the re-executed child of
     /// [`an_object_written_under_a_umask_without_owner_write_is_sealed`], and
     /// names the file the child writes to record that the write ran.
+    #[cfg(target_os = "linux")]
     const SEAL_UMASK_CHILD: &str = "OSTRYA_SEAL_UMASK_CHILD";
 
     /// An object written while the process umask clears the owner-write bit is
@@ -1959,6 +1984,7 @@ mod sealed_verity_tests {
     /// test binary, re-executed for this test alone. The child sets the umask
     /// only around the write, because the staging and fanout directories that
     /// the transaction creates need owner write.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_object_written_under_a_umask_without_owner_write_is_sealed() {
         if let Some(marker) = std::env::var_os(SEAL_UMASK_CHILD) {
@@ -2001,6 +2027,7 @@ mod sealed_verity_tests {
     /// The child half of
     /// [`an_object_written_under_a_umask_without_owner_write_is_sealed`],
     /// which writes under `dir`.
+    #[cfg(target_os = "linux")]
     fn write_under_umask(dir: &Path) {
         use rustix::fs::Mode;
         use std::os::unix::fs::PermissionsExt;

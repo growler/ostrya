@@ -1008,13 +1008,7 @@ pub(crate) mod tests {
             std::fs::write(dir.join(name), b"").unwrap();
         }
         symlink(dir.join("b.gpg"), dir.join("link.gpg")).unwrap();
-        match std::process::Command::new("mkfifo")
-            .arg(dir.join("fifo.gpg"))
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            other => eprintln!("skipping the fifo arm: mkfifo did not create a fifo: {other:?}"),
-        }
+        crate::test_support::mkfifo(&dir.join("fifo.gpg"));
         let files = keyring_files_in(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         let names: Vec<String> = files

@@ -19,7 +19,9 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo, ostree_available};
+#[cfg(target_os = "linux")]
+use common::ostree_available;
+use common::{ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo};
 use futures_lite::AsyncReadExt;
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CreateOptions, DevInoCache, FileKind, FileMeta,
@@ -302,6 +304,7 @@ fn canonical_permissions_records_no_xattrs() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn canonical_permissions_match_the_tool_over_xattrs() {
     if !ostree_available() {
@@ -373,6 +376,7 @@ fn canonical_permissions_match_the_tool_over_xattrs() {
     });
 }
 
+#[cfg(target_os = "linux")]
 fn run_ostree(args: &[&str]) {
     let status = std::process::Command::new("ostree")
         .args(args)
@@ -1842,20 +1846,25 @@ fn devino_hit_skips_the_xattr_callback() {
 /// The environment variable that marks the re-executed child of
 /// [`deep_source_tree_ingests_under_a_low_descriptor_limit`]. Its value names
 /// the file that the child writes to record that the ingest ran.
+#[cfg(target_os = "linux")]
 const DEEP_INGEST_CHILD: &str = "OSTRYA_DEEP_INGEST_CHILD";
 /// The soft descriptor limit of the child. It is much higher than the number
 /// of descriptors that the repository, the runtime, and the blocking pool open
 /// for themselves.
+#[cfg(target_os = "linux")]
 const DEEP_INGEST_NOFILE: usize = 256;
 /// The depth of the source tree that the child ingests. It is much higher than
 /// [`DEEP_INGEST_NOFILE`], so a walk that holds one descriptor for each level
 /// runs out.
+#[cfg(target_os = "linux")]
 const DEEP_INGEST_DEPTH: usize = 1024;
 /// The thread stack size of the child. Each level of the walk costs one
 /// future, and the tree is deep. The stack has room for the full descent, so
 /// the walk meets the descriptor limit first.
+#[cfg(target_os = "linux")]
 const DEEP_INGEST_STACK: usize = 512 * 1024 * 1024;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn deep_source_tree_ingests_under_a_low_descriptor_limit() {
     // The walk holds at most two directory descriptors at a time, for any
@@ -1900,6 +1909,7 @@ fn deep_source_tree_ingests_under_a_low_descriptor_limit() {
 }
 
 /// Returns the soft `RLIMIT_NOFILE` of the running process, read from `/proc`.
+#[cfg(target_os = "linux")]
 fn soft_nofile_limit() -> usize {
     let limits = std::fs::read_to_string("/proc/self/limits").expect("read /proc/self/limits");
     let line = limits
@@ -1914,6 +1924,7 @@ fn soft_nofile_limit() -> usize {
 
 /// Ingests a source tree [`DEEP_INGEST_DEPTH`] directories deep and consumes
 /// it. Runs in the child process, under the lowered descriptor limit.
+#[cfg(target_os = "linux")]
 fn ingest_a_deep_tree() {
     assert_eq!(
         soft_nofile_limit(),
@@ -1971,14 +1982,18 @@ fn ingest_a_deep_tree() {
 /// [`remove_source_tree_removes_a_deep_tree_under_a_low_descriptor_limit`].
 /// Its value names the file that the child writes to record that the removal
 /// ran.
+#[cfg(target_os = "linux")]
 const REMOVE_DEEP_CHILD: &str = "OSTRYA_REMOVE_DEEP_CHILD";
 /// The soft descriptor limit of the child.
+#[cfg(target_os = "linux")]
 const REMOVE_DEEP_NOFILE: usize = 128;
 /// The depth of the tree that the child removes. It is much higher than
 /// [`REMOVE_DEEP_NOFILE`], so a removal that holds one descriptor for each
 /// level runs out.
+#[cfg(target_os = "linux")]
 const REMOVE_DEEP_DEPTH: usize = 512;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn remove_source_tree_removes_a_deep_tree_under_a_low_descriptor_limit() {
     // The limit applies to the whole process, and the tests of this binary
@@ -2017,6 +2032,7 @@ fn remove_source_tree_removes_a_deep_tree_under_a_low_descriptor_limit() {
 /// Removes a tree [`REMOVE_DEEP_DEPTH`] directories deep with
 /// `remove_source_tree`. Runs in the child process, under the lowered
 /// descriptor limit.
+#[cfg(target_os = "linux")]
 fn remove_a_deep_tree() {
     assert_eq!(
         soft_nofile_limit(),

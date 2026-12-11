@@ -26,10 +26,13 @@ use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use common::{TmpDir, ostree_available};
+use common::TmpDir;
+#[cfg(target_os = "linux")]
+use common::ostree_available;
 use ostrya::{
     CheckoutMode, CheckoutOptions, Checksum, CommitModifier, CommitModifierFlags, CommitOptions,
     CreateOptions, DevInoCache, DirMeta, FileMeta, FilterResult, MutableTree, ObjectType, Repo,
@@ -48,6 +51,7 @@ const FIXED_TS: u64 = 1_700_000_000;
 
 // --- helpers -------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
 fn run_ostree(args: &[&str]) {
     let output = Command::new("ostree")
         .args(args)
@@ -211,6 +215,7 @@ async fn file_checksum(repo: &Repo, rev: &str, name: &str) -> Checksum {
 /// Compares the checkout of ostrya with the checkout of the `ostree` command.
 /// The `ostree` command commits the tree. The comparison uses one repository
 /// mode and one checkout mode.
+#[cfg(target_os = "linux")]
 fn cross_check(repo_mode: &str, port_mode: CheckoutMode, user_flag: bool) {
     if !ostree_available() {
         eprintln!("skipping checkout cross-check for {repo_mode}: the ostree tool is unavailable");
@@ -298,16 +303,19 @@ fn cross_check(repo_mode: &str, port_mode: CheckoutMode, user_flag: bool) {
 
 // --- comparisons with the `ostree` command --------------------------------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_none_matches_tool() {
     cross_check("bare", CheckoutMode::None, false);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_user_user_matches_tool() {
     cross_check("bare-user", CheckoutMode::User, true);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn archive_none_matches_tool() {
     cross_check("archive-z2", CheckoutMode::None, false);
@@ -316,11 +324,13 @@ fn archive_none_matches_tool() {
 // Because bare-user-only stores no ownership and keeps the canonical mode on
 // the object inode, a faithful and an unprivileged checkout both hardlink the
 // object. Both give the same tree as the `ostree` command.
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_user_only_none_matches_tool() {
     cross_check("bare-user-only", CheckoutMode::None, false);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn bare_user_only_user_matches_tool() {
     cross_check("bare-user-only", CheckoutMode::User, true);
@@ -932,8 +942,7 @@ fn checkout_applies_symlink_xattrs_to_the_symlink_itself() {
 /// `force_copy`. The xattr and the change of owner need root.
 #[test]
 fn a_faithful_checkout_keeps_a_file_capability_as_root() {
-    if !rustix::process::geteuid().is_root() {
-        eprintln!("skipping faithful file-capability checkout: not running as root");
+    if !common::running_as_root() {
         return;
     }
     // A VFS_CAP_REVISION_2 value: the revision with the effective bit, then the

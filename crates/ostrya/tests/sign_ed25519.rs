@@ -92,6 +92,7 @@ async fn build_committed_repo(base: &Path) -> (Repo, Checksum) {
 }
 
 /// Returns the `.commitmeta` bytes of `commit` in the repository under `base`.
+#[cfg(target_os = "linux")]
 fn commitmeta_bytes(base: &Path, commit: &Checksum) -> Vec<u8> {
     let hex = commit.to_hex();
     let (a, b) = hex.split_at(2);
@@ -108,6 +109,7 @@ fn public_key() -> Vec<u8> {
     base64::decode(PUBLIC_B64).unwrap()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn port_ed25519_signature_is_verified_by_the_tool() {
     if !ostree_supports_ed25519() {
@@ -163,6 +165,7 @@ fn port_ed25519_signature_is_verified_by_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn port_verifies_an_ed25519_signature_the_tool_wrote() {
     if !ostree_supports_ed25519() {
@@ -294,6 +297,7 @@ fn delete_by_key_removes_the_ed25519_signature() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn ed25519_commitmeta_is_byte_identical_to_the_tool() {
     if !ostree_supports_ed25519() {
@@ -338,6 +342,7 @@ fn ed25519_commitmeta_is_byte_identical_to_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn ed25519_trusted_revoked_directory_convention() {
     if !ostree_supports_ed25519() {

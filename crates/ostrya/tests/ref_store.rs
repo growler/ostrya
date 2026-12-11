@@ -408,11 +408,7 @@ fn ref_path_has_entry_reads_each_state_of_a_ref_path() {
         assert!(has(Ref::local("dir")).await);
         assert!(!has(Ref::local("dir/absent")).await);
 
-        let fifo = std::process::Command::new("mkfifo")
-            .arg(heads.join("fifo"))
-            .status()
-            .unwrap();
-        assert!(fifo.success(), "mkfifo failed");
+        common::mkfifo(&heads.join("fifo"));
         assert!(has(Ref::local("fifo")).await);
         assert!(has(Ref::local("fifo/below")).await);
 

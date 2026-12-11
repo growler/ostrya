@@ -139,6 +139,21 @@ sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
     a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry
 ```
 
+The test `receive_one_way_allow_privileged_as_root` in
+`crates/ostrya-cli/tests/cli.rs` needs root and the features `send`, `push`,
+and `receive`. It receives a commit with a setuid file into a `bare`
+repository. The repository refuses the file, and takes it with
+`--allow-privileged`. As another user the test skips. If
+`OSTRYA_REQUIRE_ROOT` is set, a run as another user fails it. Build the test
+binary as your user, and run it under `sudo -E` with the switch set:
+
+```sh
+bin=$(cargo test -p ostrya-cli --all-features --test cli --no-run 2>&1 |
+    sed -n 's/.*Executable .*(\(.*\))$/\1/p')
+sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
+    receive_one_way_allow_privileged_as_root
+```
+
 The tests of the bucket client in `ostrya-remote` need the `s3` feature. The
 tests in `crates/ostrya-remote/tests/s3_bucket.rs` run `rclone serve s3` on a
 scratch directory, with a key pair and a port that the server picks. They
@@ -811,9 +826,10 @@ test:
   exFAT volume, for the create on it, and for the clone tests on APFS and
   HFS+ volumes (see "Tests").
 - `OSTRYA_REQUIRE_ROOT` -- root, for the tests that need root and call the
-  helper `running_as_root()` in `crates/ostrya/tests/common/mod.rs` or in
-  `crates/ostrya/src/test_support.rs`. These tests run on Linux and on
-  macOS (see "Tests"). If the process does not run as root, such a test
+  helper `running_as_root()` in `crates/ostrya/tests/common/mod.rs`, in
+  `crates/ostrya/src/test_support.rs`, or in
+  `crates/ostrya-cli/tests/cli.rs`. These tests run on Linux and on macOS
+  (see "Tests"). If the process does not run as root, such a test
   skips. If the switch is set, the test fails.
 - `OSTRYA_REQUIRE_S3` -- `rclone`, for the tests of the bucket client, of
   the pull from an `s3://` address, of the pull of collection refs, and of

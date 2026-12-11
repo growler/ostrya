@@ -3061,6 +3061,7 @@ mod cli {
         /// Returns `true` if the test process runs with the effective user
         /// id 0. The value is the second field of the `Uid:` line of
         /// `/proc/self/status`.
+        #[cfg(target_os = "linux")]
         fn is_root() -> bool {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
             status
@@ -3068,6 +3069,16 @@ mod cli {
                 .find_map(|line| line.strip_prefix("Uid:"))
                 .and_then(|ids| ids.split_whitespace().nth(1))
                 .is_some_and(|euid| euid == "0")
+        }
+
+        /// Returns `true` if the test process runs with the effective user
+        /// id 0. The function makes a temporary directory and compares the
+        /// user id of its owner with 0. A new directory takes the effective
+        /// user id of the process as its owner.
+        #[cfg(target_os = "macos")]
+        fn is_root() -> bool {
+            let tmp = TmpDir::new("is-root");
+            std::fs::metadata(&tmp.0).unwrap().uid() == 0
         }
 
         /// Asserts that `tree` holds the files of [`tree`].

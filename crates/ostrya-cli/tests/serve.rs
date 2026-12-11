@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(target_os = "linux")]
 const REQUIRE_OSTREE: &str = "OSTRYA_REQUIRE_OSTREE";
 
 fn fixture(name: &str) -> PathBuf {
@@ -55,6 +56,7 @@ impl Drop for TmpDir {
 /// Returns `true` if the `ostree` command is installed. If `REQUIRE_OSTREE`
 /// is set and `ostree` is absent, the test fails. If `REQUIRE_OSTREE` is not
 /// set, the test skips and prints a message.
+#[cfg(target_os = "linux")]
 fn ostree_available() -> bool {
     let found = Command::new("ostree")
         .arg("--version")
@@ -154,6 +156,7 @@ impl Serving {
         rest
     }
 
+    #[cfg(target_os = "linux")]
     fn tls(repo: &Path, pki: &Pki) -> Serving {
         Serving::start(
             repo,
@@ -170,6 +173,7 @@ impl Serving {
 /// the HTTPS pulls of the `ostree` command. The TLS fixtures name one subject
 /// for the CA and the server certificate. An OpenSSL client reads that server
 /// certificate as a self-signed leaf, so `ostree` needs a pair of its own.
+#[cfg(target_os = "linux")]
 struct Pki {
     ca: PathBuf,
     cert: PathBuf,
@@ -181,6 +185,7 @@ struct Pki {
 /// Generate a `Pki` under `dir` with `openssl`. Each certificate takes a
 /// config file of its own, and `OPENSSL_CONF` names no file. As a result, no
 /// distinguished-name section of a host config replaces the subject.
+#[cfg(target_os = "linux")]
 fn make_pki(dir: &Path) -> Pki {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
@@ -363,6 +368,7 @@ fn server_repo(path: &Path, mode: &str, src: &Path, extra: &[&str]) -> String {
 
 /// A client repository of `mode` with the remote `origin` at `url`. If `pki`
 /// is set, the remote trusts the CA of `pki` for HTTPS.
+#[cfg(target_os = "linux")]
 fn client(path: &Path, mode: &str, url: &str, pki: Option<&Pki>) -> String {
     let repo = format!("--repo={}", path.display());
     ok("ostree", &[&repo, "init", &format!("--mode={mode}")]);
@@ -376,6 +382,7 @@ fn client(path: &Path, mode: &str, url: &str, pki: Option<&Pki>) -> String {
 
 /// Pull `rev` from `url` into a new client of `mode` under `path`, check the
 /// client with `ostree fsck`, and return the commit of `origin:<rev>`.
+#[cfg(target_os = "linux")]
 fn pull(path: &Path, mode: &str, url: &str, pki: Option<&Pki>, rev: &str) -> String {
     let repo = client(path, mode, url, pki);
     ok("ostree", &[&repo, "pull", "origin", rev]);
@@ -393,6 +400,7 @@ fn pull(path: &Path, mode: &str, url: &str, pki: Option<&Pki>, rev: &str) -> Str
 /// `bare-user-shared` or a `bare-user-private` repository reads the summary
 /// too. The root summary of these two modes states the mode string of the
 /// port.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_from_every_mode() {
     if !ostree_available() {
@@ -433,6 +441,7 @@ fn the_tool_pulls_from_every_mode() {
 /// names. The commit carries no ref binding, because the test commits with
 /// `--no-bindings`. With a binding, `ostree` holds the commit to the bound
 /// name `main`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_an_alias_with_no_summary() {
     if !ostree_available() {
@@ -460,6 +469,7 @@ fn the_tool_pulls_an_alias_with_no_summary() {
 /// command requests `refs/heads/<ref>`. It pulls a ref that the group of
 /// `anonymous` reads. A ref that the group does not read gets 404, so the
 /// pull of that ref fails.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_a_readable_ref_with_no_summary() {
     if !ostree_available() {
@@ -518,6 +528,7 @@ fn the_tool_pulls_a_readable_ref_with_no_summary() {
 
 /// Returns the names of the refs that `ostree remote refs` lists for the
 /// remote `origin` of the client `repo`, each with the remote prefix.
+#[cfg(target_os = "linux")]
 fn remote_refs(repo: &str) -> Vec<String> {
     let mut names: Vec<String> = ok("ostree", &[repo, "remote", "refs", "origin"])
         .lines()
@@ -530,6 +541,7 @@ fn remote_refs(repo: &str) -> Vec<String> {
 /// The `ostree` command pulls through the summary of the `anonymous` item,
 /// whose group has a deny item. The summary lists the refs that the
 /// group reads, and a pull of a denied ref fails.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_through_the_summary_of_the_anonymous_item() {
     if !ostree_available() {
@@ -577,6 +589,7 @@ fn the_tool_pulls_through_the_summary_of_the_anonymous_item() {
 /// the `ostree` command reads it. `ostree summary --view` shows what it
 /// shows for the summary that `ostree summary -u` writes, apart from the
 /// time of the write.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_reads_the_root_summary_of_each_ref() {
     if !ostree_available() {
@@ -630,6 +643,7 @@ fn the_tool_reads_the_root_summary_of_each_ref() {
 /// the client certificate of `tls-client-cert-path` and
 /// `tls-client-key-path`. A client with no certificate gets 401 for the
 /// summary, and its pull fails.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_tool_pulls_through_the_summary_of_a_tls_item() {
     if !ostree_available() {
@@ -702,6 +716,7 @@ fn the_tool_pulls_through_the_summary_of_a_tls_item() {
 
 /// A client repository with the remote `origin` at `url`, which trusts the
 /// CA of `pki` and has no client certificate.
+#[cfg(target_os = "linux")]
 fn client_without_cert(path: &Path, url: &str, pki: &Pki) -> String {
     client(path, "archive", url, Some(pki))
 }
@@ -713,6 +728,7 @@ fn client_without_cert(path: &Path, url: &str, pki: &Pki) -> String {
 /// alone. This is a divergence. Both keep the other collections in the
 /// collection map, and neither has the own id there. The anchor commit
 /// differs in each run, so the test compares each other ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_summary_leaves_out_the_own_mirrors_that_the_tool_merges() {
     if !ostree_available() {
@@ -816,6 +832,7 @@ fn the_summary_leaves_out_the_own_mirrors_that_the_tool_merges() {
 /// a `bare-user` client of the `ostree` command fetches the objects loose.
 /// With `--require-static-deltas`, the pull fails. The client is `bare-user`
 /// because an `archive` client of `ostree` uses no delta.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_served_summary_of_a_bare_repository_names_no_delta() {
     if !ostree_available() {
@@ -1480,6 +1497,7 @@ fn serve_warns_one_time_for_each_invalid_collection_dir() {
 
 /// Returns `true` if the process runs as root. The function reads the user
 /// id from `/proc/self/status`.
+#[cfg(target_os = "linux")]
 fn is_root() -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     status
@@ -1487,6 +1505,17 @@ fn is_root() -> bool {
         .find_map(|line| line.strip_prefix("Uid:"))
         .and_then(|ids| ids.split_whitespace().nth(1))
         == Some("0")
+}
+
+/// Returns `true` if the process runs as root. The function makes a
+/// temporary directory and compares the user id of its owner with 0. A new
+/// directory takes the effective user id of the process as its owner.
+#[cfg(target_os = "macos")]
+fn is_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TmpDir::new("is-root");
+    std::fs::metadata(tmp.path()).unwrap().uid() == 0
 }
 
 /// A `GET` of the `.filez` of a content object of mode 0000 gets 500, and

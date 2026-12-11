@@ -544,6 +544,7 @@ fn send_warns_one_time_for_each_invalid_collection_dir() {
 /// The anonymous resident memory of process `pid`, `RssAnon` of
 /// `/proc/PID/status`, in bytes. It does not count the mapped pages of the
 /// binary, which `RssFile` counts.
+#[cfg(target_os = "linux")]
 fn anon_resident(pid: u32) -> u64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status
@@ -574,7 +575,8 @@ fn poll_body<R: ostrya::remote::ObjectReader>(
 /// `ostrya send` streams an object of 256 MiB to a stream session over its
 /// pipes, and its anonymous resident memory stays less than 16 MiB. The test
 /// reads the memory after each 16 MiB of the body and at its end, before the
-/// standard input of the server closes. It keeps the largest value.
+/// standard input of the server closes. It keeps the largest value. The
+/// memory check reads `/proc` and runs on Linux alone.
 ///
 /// The test is ignored by default because it writes and deflates 256 MiB.
 /// The command `cargo test -p ostrya-cli --test send -- --ignored` runs it.
@@ -650,17 +652,19 @@ fn send_streams_a_large_object_in_bounded_memory() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    #[cfg(target_os = "linux")]
     let pid = child.id();
+    #[cfg(target_os = "linux")]
+    let mut peak = 0;
     let input = ostrya_rt::File::from(OwnedFd::from(child.stdout.take().unwrap()));
     let output = ostrya_rt::File::from(OwnedFd::from(child.stdin.take().unwrap()));
-    let (received, peak) = block_on(async {
+    let received = block_on(async {
         let session = StreamSession::over_stream(input, output, StreamSessionOptions::default())
             .await
             .unwrap();
         let mut body = session.get(&path, u64::MAX).await.unwrap().unwrap();
         let mut buf = vec![0u8; 64 * 1024];
         let mut received = 0u64;
-        let mut peak = 0;
         loop {
             let n = std::future::poll_fn(|cx| poll_body(&mut body, cx, &mut buf))
                 .await
@@ -668,18 +672,23 @@ fn send_streams_a_large_object_in_bounded_memory() {
             if n == 0 {
                 break;
             }
+            #[cfg(target_os = "linux")]
             if (received + n as u64) >> 24 != received >> 24 {
                 peak = peak.max(anon_resident(pid));
             }
             received += n as u64;
         }
         drop(body);
-        peak = peak.max(anon_resident(pid));
+        #[cfg(target_os = "linux")]
+        {
+            peak = peak.max(anon_resident(pid));
+        }
         session.finish().await.unwrap();
-        (received, peak)
+        received
     });
     let status = child.wait().unwrap();
     assert!(status.success(), "{status}");
     assert_eq!(received, stored);
+    #[cfg(target_os = "linux")]
     assert!(peak < 16 << 20, "RssAnon of ostrya send is {peak} bytes");
 }

@@ -87,6 +87,7 @@ fn write_files(dir: &Path, count: u64, size: u64) -> io::Result<()> {
 
 /// Returns the peak resident set size of the process, as `/proc/self/status`
 /// gives it.
+#[cfg(target_os = "linux")]
 fn peak_rss() -> Option<String> {
     let status = fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
@@ -169,6 +170,7 @@ fn run(dir: &Path, count: u64, size: u64, compression: Compression) -> io::Resul
             elapsed.as_secs_f64() * 1e6 / files,
             elapsed.as_secs_f64()
         );
+        #[cfg(target_os = "linux")]
         if let Some(peak) = peak_rss() {
             println!("VmHWM: {peak}");
         }

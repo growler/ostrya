@@ -38,6 +38,7 @@ const ED25519_SECRET_B64: &str =
 const ED25519_PUBLIC_B64: &str = "wjs0bB1XL4GE6M+szm+Tryv7/Jx+iny0d3X3bJ+mUsk=";
 
 /// The instant of the faked clock of a GnuPG home: 2025-01-01T00:00:00Z.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 const FAKED_CLOCK: &str = "20250101T000000!";
 
@@ -85,6 +86,7 @@ impl GpgHome {
     /// drives. As a result, this home makes each signature while the key is
     /// live. Verification in ostrya and in the `ostree` command reads the real
     /// clock, and against that clock an expired key is expired.
+    #[cfg(target_os = "linux")]
     fn expiring(base: &Path, uid: &str, expiry: &str) -> GpgHome {
         let dir = base.join("gnupghome");
         std::fs::create_dir(&dir).unwrap();
@@ -111,6 +113,7 @@ impl GpgHome {
     /// at the instant that the replaced self-signature carries. The clock
     /// option stated last takes effect. A run at a later instant then writes
     /// the signature that a run at the instant of the home cannot write.
+    #[cfg(target_os = "linux")]
     fn set_expire_at(&self, when: &str, expiry: &str) {
         let primary = self.fingerprint();
         let status = self
@@ -127,6 +130,7 @@ impl GpgHome {
     /// `gpg` 2.4.9 signs with a signing subkey if the certificate carries one.
     /// As a result, a signature made after this call is a signature of the
     /// subkey. It names two keys: the subkey and the primary key that binds it.
+    #[cfg(target_os = "linux")]
     fn add_signing_subkey(&self) -> String {
         let status = self
             .gpg()
@@ -217,6 +221,7 @@ impl GpgHome {
     /// Designate the key that `revoker` names as a revoker of the key that
     /// `key` names. `gpg` writes a new direct-key self-signature that carries
     /// signature subpacket 12, so this home must hold both certificates.
+    #[cfg(target_os = "linux")]
     fn add_revoker(&self, key: &str, revoker: &str) {
         let mut cmd = self.gpg_interactive();
         cmd.arg("--edit-key").arg(key);
@@ -232,6 +237,7 @@ impl GpgHome {
     /// the revoked key with the class 0x20 signature. This home must hold the
     /// secret key of the revoker and a certificate of the revoked key that
     /// designates it.
+    #[cfg(target_os = "linux")]
     fn desig_revoke(&self, key: &str, path: &Path) {
         let mut cmd = self.gpg_interactive();
         cmd.arg("--armor")
@@ -244,6 +250,7 @@ impl GpgHome {
 
     /// A `gpg` command bound to this home that reads its answers from standard
     /// input, for the commands that take no batch form.
+    #[cfg(target_os = "linux")]
     fn gpg_interactive(&self) -> Command {
         let mut cmd = Command::new("gpg");
         cmd.arg("--homedir").arg(&self.dir).args([
@@ -288,6 +295,7 @@ impl GpgHome {
 /// The import of the stream from `gpg --desig-revoke` exits 2. The import
 /// merges the class 0x20 signature into the certificate in both cases, so this
 /// function does not read the exit status of an import.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn merged_export(dir: &Path, key: &str, streams: &[&Path], out: &Path) {
     std::fs::create_dir_all(dir).unwrap();
@@ -325,6 +333,7 @@ fn remove_gnupg_sockets(dir: &Path) {
 
 /// Run `cmd` with `answers` on its standard input, and assert that it reported
 /// success. `what` names the command in the assertion message.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn answer(mut cmd: Command, answers: &[u8], what: &str) {
     use std::io::Write;
@@ -550,6 +559,7 @@ fn ostree_supports_ed25519() -> bool {
 /// build without the engine refuses every spki invocation with `Requested
 /// signature type is not implemented`. A test that runs on both builds asserts
 /// the behavior of the build at hand.
+#[cfg(target_os = "linux")]
 fn ostree_has_spki() -> bool {
     Command::new("ostree")
         .arg("--version")
@@ -785,6 +795,7 @@ fn commit_flags_reproduce_the_fixture_id() {
 /// the same tree with the same options, and the printed checksums must agree.
 /// Equal checksums state that the recorded ownership, mode, xattr set, and
 /// timestamp are byte-identical.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_ownership_and_timestamp_flags_match_the_tool() {
     if !ostree_available() {
@@ -1209,6 +1220,7 @@ fn commit_refuses_a_symlink_at_the_repository_lock() {
 /// in the second position, the counters of ostrya and `ostree` differ. This is
 /// a recorded divergence. The last part of the test pins each command at the
 /// value that it prints.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_table_output_matches_the_tool() {
     if !ostree_available() {
@@ -1654,6 +1666,7 @@ fn commit_refuses_a_bad_configured_fsync_under_every_override() {
 /// process with the options of the two syscall tests. These options include
 /// `-y`, because both tests read the path behind a descriptor. The syscall
 /// tests make their claims only where `strace` can measure them.
+#[cfg(target_os = "linux")]
 fn strace_available() -> bool {
     std::process::Command::new("strace")
         .args(["-y", "-f", "-e", "trace=fsync", "-o", "/dev/null", "true"])
@@ -1665,6 +1678,7 @@ fn strace_available() -> bool {
 /// Returns `true` if the `strace` line `line` is an open of a file for a
 /// read: an `open`, `openat`, or `openat2` call with no `O_PATH`. An open
 /// with `O_PATH` checks for an entry and reads no byte.
+#[cfg(target_os = "linux")]
 fn is_read_open(line: &str) -> bool {
     ["open(", "openat(", "openat2("]
         .iter()
@@ -1681,6 +1695,7 @@ fn is_read_open(line: &str) -> bool {
 /// The tracer can split a call across an `<unfinished ...>` line and a
 /// `resumed` line. The function reads such a call from the entry line, which
 /// carries the descriptor, so it reads each call once.
+#[cfg(target_os = "linux")]
 fn sync_calls(
     binary: &str,
     repo: &std::path::Path,
@@ -1767,6 +1782,7 @@ fn object_fanouts(repo: &std::path::Path) -> Vec<String> {
 /// that carry `/`, where the ref write creates directories. It holds the
 /// created directories and their call order. The test runs where `strace` is
 /// installed.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_fsync_policy_controls_the_syscalls() {
     if !strace_available() {
@@ -1954,6 +1970,7 @@ fn commit_fsync_policy_controls_the_syscalls() {
 /// `commit_fsync_policy_controls_the_syscalls`. The totals are 15, 15, and 14
 /// for `ostree`, and 16, 16, and 15 for ostrya. The test runs where `strace`
 /// is installed.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_per_object_fsync_syncs_content_objects_alone() {
     if !strace_available() {
@@ -2008,6 +2025,7 @@ fn commit_per_object_fsync_syncs_content_objects_alone() {
 /// The directories under `refs/` that one traced run passes to `fsync`, in
 /// call order, relative to the repository. `strace -y` prints the path behind
 /// a descriptor, so the target of each call is readable.
+#[cfg(target_os = "linux")]
 fn ref_dir_fsyncs(
     binary: &str,
     repo: &std::path::Path,
@@ -2054,6 +2072,7 @@ fn ref_dir_fsyncs(
 /// reads only the `fsync` targets under `refs/`, and only for ostrya.
 /// `commit_fsync_policy_controls_the_syscalls` holds the full call inventory
 /// of one commit for both binaries. The test runs where `strace` is installed.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_syncs_every_created_ref_directory() {
     if !strace_available() {
@@ -2249,6 +2268,7 @@ fn tar_roundtrip_via_stdin_reproduces_tree() {
 /// One member of a tar stream, with only the fields that the `export`
 /// comparison reads. The struct holds the full payload, because every member
 /// of the corpus is small.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TarMember {
     name: String,
@@ -2265,6 +2285,7 @@ struct TarMember {
 
 /// The `key=value` records that a PAX extended header holds. Each record is
 /// `LENGTH SPACE key=value NEWLINE`, and `LENGTH` counts the whole record.
+#[cfg(target_os = "linux")]
 fn pax_records(body: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -2297,6 +2318,7 @@ fn pax_records(body: &[u8]) -> Vec<(String, Vec<u8>)> {
 /// `SCHILY.xattr.*` record gives the extended attributes of that member. The
 /// stream ends at the first header block whose name field starts with a NUL.
 /// This rule covers the tar dialects of both ostrya and the `ostree` command.
+#[cfg(target_os = "linux")]
 fn tar_members(bytes: &[u8]) -> Vec<TarMember> {
     let octal = |field: &[u8]| -> u64 {
         let digits: Vec<u8> = field
@@ -2357,6 +2379,7 @@ fn tar_members(bytes: &[u8]) -> Vec<TarMember> {
 }
 
 /// The member names of a stream, in stream order.
+#[cfg(target_os = "linux")]
 fn tar_names(members: &[TarMember]) -> Vec<String> {
     members.iter().map(|member| member.name.clone()).collect()
 }
@@ -2367,6 +2390,7 @@ fn tar_names(members: &[TarMember]) -> Vec<String> {
 /// that a command writes in full. The function normalizes the trailing slash
 /// of a directory and the name of the root member. The two dialects agree on
 /// the content of a tree and differ in the spelling of a name.
+#[cfg(target_os = "linux")]
 fn tar_extracted(members: &[TarMember]) -> Vec<String> {
     let mut out = Vec::new();
     for member in members {
@@ -2411,6 +2435,7 @@ fn tar_extracted(members: &[TarMember]) -> Vec<String> {
 /// separator. If the value does not end in a slash, the root member gets one
 /// trailing slash. The function keeps the order of the plain export, because
 /// the claim is that neither option reorders a stream.
+#[cfg(target_os = "linux")]
 fn transformed_names(base: &[String], subpath: Option<&str>, prefix: Option<&str>) -> Vec<String> {
     let under = subpath
         .map(|path| path.trim_matches('/').to_owned())
@@ -2440,6 +2465,7 @@ fn transformed_names(base: &[String], subpath: Option<&str>, prefix: Option<&str
 /// each command selects which member of a content-sharing group becomes the
 /// hardlink. As a result, the metadata claim covers the members written in
 /// full, and `tar_extracted` covers the hardlinks.
+#[cfg(target_os = "linux")]
 fn tar_metadata(members: &[TarMember]) -> Vec<String> {
     let mut out: Vec<String> = members
         .iter()
@@ -2466,10 +2492,12 @@ fn tar_metadata(members: &[TarMember]) -> Vec<String> {
 /// One `export` case: its name, its options, and the `--subpath` and
 /// `--prefix` values of those options. [`transformed_names`] reads these
 /// values to give the member names that the case must produce.
+#[cfg(target_os = "linux")]
 type ExportCase<'a> = (&'a str, &'a [&'a str], Option<&'a str>, Option<&'a str>);
 
 /// Run `export` with ostrya and with the `ostree` command over one repository,
 /// and return the two tar streams.
+#[cfg(target_os = "linux")]
 fn export_both(repo: &Path, options: &[&str], rev: &str) -> (Vec<u8>, Vec<u8>) {
     let mut args = vec!["export", "--repo", repo.to_str().unwrap()];
     args.extend(options.iter().copied());
@@ -2488,6 +2516,7 @@ fn export_both(repo: &Path, options: &[&str], rev: &str) -> (Vec<u8>, Vec<u8>) {
 /// the member list, the member metadata, and the extracted tree, and not the
 /// bytes. The member order of each command must be the order of its plain
 /// export, so the test states that no option reorders a stream.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_options_match_the_tool() {
     if !ostree_available() {
@@ -2632,6 +2661,7 @@ fn export_options_match_the_tool() {
 /// a dialect that ostrya and the `ostree` command agree on. As a result, the
 /// import by `ostree` of the archive of each command is a checksum oracle. The
 /// commit checksum that the import prints states the tree of the archive.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_no_xattrs_imports_to_one_commit() {
     if !ostree_available() {
@@ -2725,6 +2755,7 @@ fn export_no_xattrs_imports_to_one_commit() {
 /// `export -o PATH` and `export --output=PATH`: the archive in the
 /// destination, the mode of a new destination, and what an existing
 /// destination keeps.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_output_switch_matches_the_tool() {
     if !ostree_available() {
@@ -2932,6 +2963,7 @@ fn export_output_switch_matches_the_tool() {
 /// `ostree` reads a trailing slash as part of a name, and it dies on a subpath
 /// that names a file or a symlink. Both commands agree on a `..` component
 /// inside a value. This test states the differences and the agreement.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_subpath_refusals_match_the_tool() {
     if !ostree_available() {
@@ -3080,6 +3112,7 @@ fn export_subpath_refusals_match_the_tool() {
 
 /// A repeated `--subpath`, `--prefix`, or `-o` takes the last occurrence in
 /// ostrya and in the `ostree` command.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_repeated_options_take_the_last_value() {
     if !ostree_available() {
@@ -3166,6 +3199,7 @@ fn export_repeated_options_take_the_last_value() {
 /// The walk order of each command selects the path of a content-sharing group
 /// that the command writes in full. As a result, a group with paths in two
 /// directories coalesces in opposite directions.
+#[cfg(target_os = "linux")]
 #[test]
 fn export_hardlink_direction_parts_from_the_tool() {
     if !ostree_available() {
@@ -3323,6 +3357,7 @@ fn checkout_roundtrips_and_matches_tool() {
 /// directory, a nested directory, and a symlink. The test runs the modes whose
 /// checkout path differs: `archive` copies, `bare-user` hardlinks under `-U`,
 /// and `bare` copies under `-U` and hardlinks without it.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_user_mode_and_subpath_match_the_tool() {
     if !ostree_available() {
@@ -3549,6 +3584,7 @@ fn composefs_checkout_matches_library() {
 /// `ostree` command gives the image mode 0644 for any umask. This is an
 /// observed fact. ostrya gets the same mode with `fchmod` on the open
 /// descriptor, which ignores the umask.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_composefs_switches_match_the_tool() {
     if !ostree_available() {
@@ -3569,6 +3605,7 @@ fn checkout_composefs_switches_match_the_tool() {
 
 /// [`checkout_composefs_switches_match_the_tool`] over a repository pair in
 /// `mode` under `base`.
+#[cfg(target_os = "linux")]
 fn composefs_switches_match_the_tool(base: &Path, mode: RepoMode) {
     let (port_repo, tool_repo, tree) = commit_pair(base, mode);
     assert_agrees(
@@ -3695,6 +3732,7 @@ fn composefs_switches_match_the_tool(base: &Path, mode: RepoMode) {
 /// both commands refuse each form at exit 1 and write no image, no commit, and
 /// no ref. The two refusals have different words, so the test compares only the
 /// exit status and standard output.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_composefs_child_name_bound_matches_the_tool() {
     if !ostree_available() {
@@ -4164,6 +4202,7 @@ fn show_refuses_more_than_64_gpg_signature_blobs() {
 /// With fsync on, it syncs the temp file with `fsync`, and then the fan-out
 /// directory that holds the `.commitmeta` file. It makes no `fdatasync` call.
 /// With `[core] fsync=false`, it makes no sync call.
+#[cfg(target_os = "linux")]
 #[test]
 fn sign_syncs_the_commitmeta_with_fsync() {
     if !strace_available() {
@@ -4211,6 +4250,7 @@ fn sign_syncs_the_commitmeta_with_fsync() {
 /// directory from which it removed a content object, in order, and then
 /// `state/` after the unlink of the marker. Each call is an `fsync`. With
 /// `[core] fsync=false`, it makes no sync call.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_syncs_the_fanouts_and_state_with_fsync() {
     if !strace_available() {
@@ -4269,6 +4309,7 @@ fn prune_syncs_the_fanouts_and_state_with_fsync() {
 /// fsync on, it syncs `state/` after the create of the marker, and then the
 /// `objects/<xx>` directory of the object after its unlink. Each call is an
 /// `fsync`. With `[core] fsync=false`, it makes no sync call.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_delete_syncs_state_and_the_fanout_with_fsync() {
     if !strace_available() {
@@ -4331,6 +4372,7 @@ fn fsck_delete_syncs_state_and_the_fanout_with_fsync() {
 /// directory and each `.access` file in place, syncs the temp file of
 /// `summary`, the repository root, the temp file of the summary of the
 /// `anonymous` item, and `extensions/ostrya/summary`, in this order.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_update_syncs_each_file_with_fsync() {
     if !strace_available() {
@@ -5011,6 +5053,7 @@ fn keys_of_two_engines_sign_and_verify_in_one_run() {
 /// `sign --verify` with keys of two engines reads the commit object one time
 /// and the `.commitmeta` one time. Each engine verifies the same bytes.
 #[cfg(feature = "spki")]
+#[cfg(target_os = "linux")]
 #[test]
 fn sign_verify_with_two_engines_reads_the_commit_once() {
     const SPKI_SECRET: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg2L708EsnnzHER0SYasMNIUcGv63QapC/3kVsoPerzKGhRANCAATxfzfHKUPeJtyLTGMUoxHhvBS1NT9guWhUQPGiZRLZIcB8Wc3csdVU1iOiTRmbZGKJTtekOdEAbVRrx5HxIpst";
@@ -7821,6 +7864,7 @@ fn static_delta_apply_offline_refuses_a_missing_attachment() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_list_and_apply_offline() {
     if !ostree_available() {
@@ -7888,6 +7932,7 @@ fn static_delta_list_and_apply_offline() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_signs_and_indexes() {
     if !ostree_supports_ed25519() {
@@ -10152,6 +10197,7 @@ fn pull_low_speed_options_match_the_tool() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_low_speed_values_are_read_as_the_tool_reads_them() {
     if !ostree_available() {
@@ -10237,6 +10283,7 @@ fn pull_stops_at_the_first_exhausted_object() {
 /// holds a tag, a line for the `[core]` section of the destination, and the
 /// switches. It also holds `true` if a sync call is expected, and `true` if
 /// the per-object sync is expected.
+#[cfg(target_os = "linux")]
 type DurabilityRow = (
     &'static str,
     Option<&'static str>,
@@ -10245,6 +10292,7 @@ type DurabilityRow = (
     bool,
 );
 
+#[cfg(target_os = "linux")]
 const PULL_DURABILITY_ROWS: [DurabilityRow; 6] = [
     ("default", None, &[], true, false),
     ("disable", None, &["--disable-fsync"], false, false),
@@ -10280,6 +10328,7 @@ fn set_core_key(repo: &Path, line: &str) {
 /// The number of content objects that a repository stores as regular files:
 /// the objects that the per-object sync covers. A `bare` symlink object is a
 /// symlink inode and is not counted.
+#[cfg(target_os = "linux")]
 fn regular_content_objects(repo: &Path) -> usize {
     files_under(&repo.join("objects"))
         .into_iter()
@@ -10324,6 +10373,7 @@ fn stored_bytes(repo: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 ///   other `fdatasync`
 /// - one `syncfs` of the repository
 /// - `total` calls in all
+#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn assert_durability_syncs(
     label: &str,
@@ -10422,6 +10472,7 @@ fn build_c0_remote_with(base: &Path, extra: &[&str]) -> PathBuf {
 
 /// The binaries that a durability test measures: ostrya always, and the
 /// `ostree` command where it is installed.
+#[cfg(target_os = "linux")]
 fn durability_binaries() -> Vec<(&'static str, String)> {
     let mut binaries = vec![("port", env!("CARGO_BIN_EXE_ostrya").to_owned())];
     if ostree_available() {
@@ -10444,6 +10495,7 @@ fn durability_binaries() -> Vec<(&'static str, String)> {
 /// after the create of the `.commitpartial` marker and again after its
 /// removal. `ostree` does not sync these directories. Every row of both
 /// binaries exits 0 and stores the same bytes.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_fsync_switches_control_the_syscalls() {
     if !strace_available() {
@@ -10518,6 +10570,7 @@ fn pull_fsync_switches_control_the_syscalls() {
 /// `state/` for the `.commitpartial` marker). Under
 /// `--disable-fsync`, neither command makes a sync call, and both copy the
 /// same summary.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_mirror_disable_fsync_syncs_nothing() {
     if !strace_available() {
@@ -10599,6 +10652,7 @@ fn pull_mirror_disable_fsync_syncs_nothing() {
 /// one more `fsync`, of the fanout directory of the file after the rename into
 /// `objects/`, and two of `state/` for the `.commitpartial` marker (15, 16, and
 /// 17 calls).
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_disable_fsync_syncs_no_detached_metadata() {
     if !strace_available() {
@@ -10674,6 +10728,7 @@ fn pull_disable_fsync_syncs_no_detached_metadata() {
 /// removal of the `.commitpartial` marker. `ostree` does not. One row for ostrya
 /// alone copies into `archive` under `--force-copy --per-object-fsync`. In that
 /// row, the content objects are synced and the copied metadata objects are not.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_fsync_switches_control_the_syscalls() {
     if !strace_available() {
@@ -11836,12 +11891,14 @@ fn assert_runs_agree(port: &Run, tool: &Run, label: &str) {
 /// word the same. Both runs must exit 1, standard output must agree, and
 /// standard error must hold `message`, the `error: ` line after the usage
 /// block.
+#[cfg(target_os = "linux")]
 fn assert_agrees_on_error(port_repo: &Path, tool_repo: &Path, args: &[&str], message: &str) {
     let (port, tool) = run_both(port_repo, tool_repo, args);
     assert_runs_agree_on_error(&port, &tool, &args.join(" "), message);
 }
 
 /// Assert that two finished runs both failed and both carry `message`.
+#[cfg(target_os = "linux")]
 fn assert_runs_agree_on_error(port: &Run, tool: &Run, label: &str, message: &str) {
     for (who, run) in [("port", port), ("tool", tool)] {
         assert_eq!(
@@ -11952,6 +12009,7 @@ fn build_multi_ref_repo(base: &Path) -> PathBuf {
     repo
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_listing_matches_the_tool() {
     if !ostree_available() {
@@ -12009,6 +12067,7 @@ fn refs_listing_matches_the_tool() {
 /// refspec rule. This is a recorded divergence. The test asserts the wording
 /// of each command separately, and compares the exit status, standard output,
 /// and refs tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_refuses_an_invalid_prefix() {
     if !ostree_available() {
@@ -12123,6 +12182,7 @@ fn refs_refuses_an_invalid_prefix() {
 /// message that it gives for this condition. This is a recorded divergence.
 /// The test asserts the wording of each command separately, and compares the
 /// exit status, standard output, and refs tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_refuses_a_prefix_through_a_ref_file() {
     if !ostree_available() {
@@ -12316,6 +12376,7 @@ fn refs_refuses_a_prefix_through_a_ref_file() {
 /// ostrya prints the refspec, and its refusal of the delete names the prefix as
 /// given. This is a recorded divergence. Both commands refuse the delete,
 /// remove nothing, and exit 1.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_whole_remote_prefix_matches_the_tool() {
     if !ostree_available() {
@@ -12459,6 +12520,7 @@ fn refs_whole_remote_prefix_matches_the_tool() {
     assert!(port.join("refs/remotes/origin/rr/x").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_alias_matches_the_tool() {
     if !ostree_available() {
@@ -12707,6 +12769,7 @@ fn refs_alias_matches_the_tool() {
 ///   (`test/al2`)
 /// - two aliases that name a remote ref, in the body form of ostrya (`ral`)
 ///   and in the body form of the `ostree` command (`ral2`)
+#[cfg(target_os = "linux")]
 fn build_alias_guard_repo(base: &Path) -> PathBuf {
     build_fixture_source(base);
     let repo = create_repo(base, RepoMode::Archive);
@@ -12728,6 +12791,7 @@ fn build_alias_guard_repo(base: &Path) -> PathBuf {
     repo
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_delete_alias_guard_matches_the_tool() {
     if !ostree_available() {
@@ -13039,6 +13103,7 @@ fn refs_delete_alias_guard_matches_the_tool() {
 ///   matches (`topal -> test/other`)
 /// - an alias under `refs/remotes` (`origin:rr/remal`)
 /// - refs that no alias names
+#[cfg(target_os = "linux")]
 fn build_alias_delete_repo(base: &Path) -> PathBuf {
     build_fixture_source(base);
     let repo = create_repo(base, RepoMode::Archive);
@@ -13062,6 +13127,7 @@ fn build_alias_delete_repo(base: &Path) -> PathBuf {
 /// for it: the ref that the prefix names exactly, or the aliases nested under
 /// it. The plain form removes every ref that the prefix matches, so the two
 /// forms select different files for the same prefix.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_delete_aliases_matches_the_tool() {
     if !ostree_available() {
@@ -13370,6 +13436,7 @@ fn refs_delete_aliases_matches_the_tool() {
 /// own id: the local refs that its `collection-id` qualifies, an alias among
 /// them, and mirror refs with that same id. It also holds the mirror ref of a
 /// foreign id.
+#[cfg(target_os = "linux")]
 fn build_own_collection_repo(base: &Path) -> PathBuf {
     build_fixture_source(base);
     let repo = base.join("own-coll");
@@ -13404,6 +13471,7 @@ fn build_own_collection_repo(base: &Path) -> PathBuf {
 /// of the port leaves them out. The other rows of the listing agree. The tool
 /// also removes the aliases under `refs/heads`, and the port refuses an alias
 /// and removes no ref. Each other removal agrees.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_delete_collection_own_id_matches_the_tool() {
     if !ostree_available() {
@@ -13850,6 +13918,7 @@ fn refs_delete_prefix_refuses_an_invalid_name_before_it_removes_a_ref() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_create_ancestry_suffix_matches_the_tool() {
     if !ostree_available() {
@@ -13946,6 +14015,7 @@ fn refs_create_ancestry_suffix_matches_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_collections_match_the_tool() {
     if !ostree_available() {
@@ -14017,6 +14087,7 @@ fn refs_collections_match_the_tool() {
 /// `refs -c` lists the refs of a remote under the `collection-id` of the
 /// remote. A remote with no `collection-id`, with an invalid one, or with no
 /// config group gives no row. `-c --delete ID` removes no remote ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_collections_of_a_remote_match_the_tool() {
     if !ostree_available() {
@@ -14128,6 +14199,7 @@ fn refs_collections_of_a_remote_match_the_tool() {
 /// `refs -c` gives no row for a remote whose `collection-id` holds a
 /// malformed escape sequence, and lists the other rows. `-c --delete ID`
 /// keeps the refs of that remote.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_collections_skip_a_remote_with_a_malformed_collection_id_like_the_tool() {
     if !ostree_available() {
@@ -14187,6 +14259,7 @@ fn refs_collections_skip_a_remote_with_a_malformed_collection_id_like_the_tool()
 /// existence check reads NEWREF as a refspec, so in both commands a NEWREF
 /// whose `refs/heads/REF` exists passes the check, and the write replaces the
 /// ref with no --force.
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_create_collection_own_id_matches_the_tool() {
     if !ostree_available() {
@@ -14249,6 +14322,7 @@ fn refs_create_collection_own_id_matches_the_tool() {
     assert_eq!(resolve(&port, "x"), Some(other));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn refs_create_collection_matches_the_tool() {
     if !ostree_available() {
@@ -14430,6 +14504,7 @@ fn refs_create_collection_matches_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn invalid_refspec_matches_the_tool() {
     if !ostree_available() {
@@ -14807,6 +14882,7 @@ fn a_non_utf8_ref_name_is_refused() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn rev_parse_ancestry_matches_the_tool() {
     if !ostree_available() {
@@ -14869,6 +14945,7 @@ fn rev_parse_ancestry_matches_the_tool() {
 /// A revision that names a commit that the store does not hold. Each site that
 /// reads the commit refuses it, in the words of each command. Each site that
 /// takes the checksum without a read accepts it.
+#[cfg(target_os = "linux")]
 #[test]
 fn absent_commit_object_matches_the_tool() {
     if !ostree_available() {
@@ -14950,6 +15027,7 @@ fn absent_commit_object_matches_the_tool() {
 /// A 64-character revision names a commit only in lowercase hex. An uppercase
 /// or mixed-case name of that length is a ref name at each place that takes a
 /// revision or a NEWREF.
+#[cfg(target_os = "linux")]
 #[test]
 fn checksum_case_matches_the_tool() {
     if !ostree_available() {
@@ -15168,6 +15246,7 @@ fn checksum_case_matches_the_tool() {
 ///
 /// Both commands commit under one `SOURCE_DATE_EPOCH`, so each printed checksum
 /// states the whole commit object, the `parent` field included.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_parenting_matches_the_tool() {
     if !ostree_available() {
@@ -15410,6 +15489,7 @@ fn commit_parenting_matches_the_tool() {
 /// `commit -b` refuses a branch name of 64 lowercase hex characters, and takes
 /// every other name of that length. Resolution reads that shape as a checksum,
 /// so no revision can reach a ref with that name.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_checksum_branch_name_matches_the_tool() {
     if !ostree_available() {
@@ -15541,6 +15621,7 @@ fn commit_checksum_branch_name_matches_the_tool() {
 /// the revision syntax shadows: each place that takes a revision reads it as
 /// ancestry. The `ostree` command differs in three ways, by the base that the
 /// suffix names. This is a recorded divergence.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_ancestry_branch_name_matches_the_tool() {
     if !ostree_available() {
@@ -15747,6 +15828,7 @@ fn commit_ancestry_branch_name_matches_the_tool() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn cat_path_resolution_matches_the_tool() {
     if !ostree_available() {
@@ -16057,6 +16139,7 @@ fn show_and_ls_report_the_fixture() {
 /// recorded sizes. The tests compare the read subcommands of ostrya and
 /// `ostree` over it. This also covers one interop direction: ostrya reads what
 /// `ostree` wrote.
+#[cfg(target_os = "linux")]
 #[cfg(unix)]
 fn tool_read_fixture(base: &Path) -> PathBuf {
     let repo = base.join("toolrepo");
@@ -16203,6 +16286,7 @@ fn tool_read_fixture(base: &Path) -> PathBuf {
 /// - the metadata and detached-metadata modes
 /// - the sizes
 /// - the refusals
+#[cfg(target_os = "linux")]
 #[test]
 fn show_forms_match_the_tool() {
     if !ostree_available() {
@@ -16627,6 +16711,7 @@ fn commit_related_refuses_a_malformed_or_absent_attachment() {
 /// commit object of the attachment one time and looks up its partial marker
 /// one time. The attachment is on another branch, so no other step of the
 /// command reads it.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_related_checks_each_attachment_once() {
     if !strace_available() {
@@ -16870,6 +16955,7 @@ fn commit_refuses_a_string_supplement_value() {
 /// `log` over the repository that the `ostree` command built. The forms are
 /// the walk, the raw form, an ancestry suffix, and the note that `log` prints
 /// for a parent with no commit object.
+#[cfg(target_os = "linux")]
 #[test]
 fn log_forms_match_the_tool() {
     if !ostree_available() {
@@ -16954,6 +17040,7 @@ fn log_verifies_signatures_against_the_repo_not_the_cwd() {
 /// commit object and the `.commitmeta`. `log` over two signed commits opens
 /// the keyring one time.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn show_and_log_open_each_file_once() {
     if !gpg_available() {
@@ -17074,6 +17161,7 @@ fn show_and_log_open_each_file_once() {
 /// - a symlink
 /// - a relative path
 /// - a path that names nothing
+#[cfg(target_os = "linux")]
 #[test]
 fn ls_forms_match_the_tool() {
     if !ostree_available() {
@@ -17202,6 +17290,7 @@ fn ls_recursive_visits_each_subtree_before_its_next_sibling() {
 /// `config get` over each key class of the repository config and over the
 /// value forms that GKeyFile escapes. The test also covers every refusal that
 /// ostrya and the `ostree` command word the same way.
+#[cfg(target_os = "linux")]
 #[test]
 fn config_get_matches_the_tool() {
     if !ostree_available() {
@@ -17749,6 +17838,7 @@ fn config_text(repo: &Path) -> String {
 /// Run `args` against the repository of each command. Assert that the two runs
 /// agree on the exit status and both streams. Assert also that the two
 /// `config` files hold the same bytes after the runs.
+#[cfg(target_os = "linux")]
 fn assert_config_agrees(port_repo: &Path, tool_repo: &Path, args: &[&str]) {
     assert_agrees(port_repo, tool_repo, args);
     assert_eq!(
@@ -17792,6 +17882,7 @@ fn run_remote_both(
 
 /// Run one `remote` invocation in both commands. Assert that the two runs agree
 /// and that the two `config` files still hold the same bytes.
+#[cfg(target_os = "linux")]
 fn assert_remote_config_agrees(port_repo: &Path, tool_repo: &Path, args: &[&str]) {
     let (port, tool) = run_remote_both(port_repo, tool_repo, args, &[]);
     assert_runs_agree(&port, &tool, &args.join(" "));
@@ -17805,6 +17896,7 @@ fn assert_remote_config_agrees(port_repo: &Path, tool_repo: &Path, args: &[&str]
 
 /// The same for a `remote` invocation for which each command prints its own
 /// usage text before the error.
+#[cfg(target_os = "linux")]
 fn assert_remote_config_agrees_on_error(
     port_repo: &Path,
     tool_repo: &Path,
@@ -17824,6 +17916,7 @@ fn assert_remote_config_agrees_on_error(
 /// The same for an invocation for which each command prints its own usage text
 /// before the error. This compares the exit status, standard output, and the
 /// `error: ` line. The two `config` files must still hold the same bytes.
+#[cfg(target_os = "linux")]
 fn assert_config_agrees_on_error(port_repo: &Path, tool_repo: &Path, args: &[&str], message: &str) {
     assert_agrees_on_error(port_repo, tool_repo, args, message);
     assert_eq!(
@@ -17837,6 +17930,7 @@ fn assert_config_agrees_on_error(port_repo: &Path, tool_repo: &Path, args: &[&st
 /// `config set` and `config unset` write the `config` document as the `ostree`
 /// command writes it. Both commands write the same bytes and give the same
 /// refusals, and a value reads back whole.
+#[cfg(target_os = "linux")]
 #[test]
 fn config_set_and_unset_match_the_tool() {
     if !ostree_available() {
@@ -18897,6 +18991,7 @@ fn config_get_effective_prints_trust_gpgkeypath_with_no_decode() {
 /// `ostree` command, and both commands agree on every refusal. The one
 /// divergence is the blank line that `ostree` keeps in its file after it
 /// deletes the last group.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_add_and_delete_match_the_tool() {
     if !ostree_available() {
@@ -19122,6 +19217,7 @@ impl Drop for KillOnDrop {
 
 /// Wait until `child` has `file` open, as `/proc/<pid>/fd` shows it. Panic if
 /// the child ends first, or if `GUARD_WAIT` passes.
+#[cfg(target_os = "linux")]
 fn wait_for_open_file(child: &mut std::process::Child, file: &Path, shown: &str) {
     use std::time::Instant;
 
@@ -19155,6 +19251,7 @@ fn wait_for_open_file(child: &mut std::process::Child, file: &Path, shown: &str)
 /// `config` at the open of the repository. The guard then adds the remote
 /// `r0` and finishes, and the child runs to its end. The repository must
 /// state `lock-timeout-secs=-1`, so the wait of the child has no limit.
+#[cfg(target_os = "linux")]
 fn run_under_held_guard(repo: &Path, args: &[&str]) -> Run {
     use std::time::Instant;
 
@@ -19213,6 +19310,7 @@ fn create_unlimited_wait_repo(base: &Path) -> PathBuf {
 
 /// Assert that the run succeeded with no output on stdout, and that `config`
 /// holds the remote `r0` the guard added while the command waited.
+#[cfg(target_os = "linux")]
 fn assert_keeps_guard_remote(repo: &Path, run: &Run) {
     run.ok();
     assert!(
@@ -19229,6 +19327,7 @@ fn assert_keeps_guard_remote(repo: &Path, run: &Run) {
 
 /// `remote add` reads `config` after it takes the update lock, so it keeps a
 /// remote another writer added while the command waited for the lock.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_add_keeps_a_remote_added_under_a_held_guard() {
     let tmp = TmpDir::new("remote-add-guard");
@@ -19247,6 +19346,7 @@ fn remote_add_keeps_a_remote_added_under_a_held_guard() {
 
 /// `remote delete` reads `config` after it takes the update lock, so it keeps
 /// a remote another writer added while the command waited for the lock.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_delete_keeps_a_remote_added_under_a_held_guard() {
     let tmp = TmpDir::new("remote-delete-guard");
@@ -19275,6 +19375,7 @@ fn remote_delete_keeps_a_remote_added_under_a_held_guard() {
 
 /// `config set` reads `config` after it takes the update lock, so it keeps a
 /// remote another writer added while the command waited for the lock.
+#[cfg(target_os = "linux")]
 #[test]
 fn config_set_keeps_a_remote_added_under_a_held_guard() {
     let tmp = TmpDir::new("config-set-guard");
@@ -19290,6 +19391,7 @@ fn config_set_keeps_a_remote_added_under_a_held_guard() {
 
 /// `config unset` reads `config` after it takes the update lock, so it keeps a
 /// remote another writer added while the command waited for the lock.
+#[cfg(target_os = "linux")]
 #[test]
 fn config_unset_keeps_a_remote_added_under_a_held_guard() {
     let tmp = TmpDir::new("config-unset-guard");
@@ -19459,6 +19561,7 @@ fn remote_add_if_not_exists_imports_no_keyring_for_an_existing_remote() {
 /// `remote add --if-not-exists` checks again under the update lock. The command
 /// keeps a remote that another writer added while the command waited, and
 /// imports no keyring.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_add_if_not_exists_keeps_a_remote_added_under_a_held_guard() {
     let tmp = TmpDir::new("remote-add-if-not-exists-guard");
@@ -20085,6 +20188,7 @@ fn the_remotes_config_dir_option_comes_before_the_key() {
 /// is an `fsync`. With `[core] fsync=false`, neither command makes a sync
 /// call. `config` sets `add-remotes-config-dir=true`, so the add writes into
 /// the directory.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_add_into_the_remotes_dir_syncs_with_fsync() {
     if !strace_available() {
@@ -20496,6 +20600,7 @@ fn config_set_and_unset_refuse_a_remote_of_the_remotes_dir() {
 
 /// `remote refs` and `remote summary` read a live remote over HTTP: the ref
 /// listing, the report, the raw variant, and the metadata forms.
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_refs_and_summary_match_the_tool() {
     if !ostree_available() {
@@ -21587,6 +21692,7 @@ fn remote_summary_refuses_a_malformed_file_address() {
 /// counts them. The key that it imports verifies a commit signed with that key.
 /// `gpg-list-keys` reports the keys that each command imported.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_gpg_keyring_round_trips_with_the_tool() {
     if !ostree_available() || !gpg_available() {
@@ -21921,6 +22027,7 @@ fn remote_add_refuses_an_endless_gpg_import_file() {
 /// certificate in the place of the held one. `ostree` merges the offered
 /// packets into the held one. This is a recorded divergence.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_gpg_import_carries_a_key_expiry_extension() {
     if !ostree_available() || !gpg_available() {
@@ -22064,6 +22171,7 @@ fn remote_gpg_import_carries_a_key_expiry_extension() {
 /// writes the offered certificate in the place of the held one. `ostree` merges
 /// the offered packets into the held one. Both are recorded divergences.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_gpg_import_carries_a_designated_revokers_revocation() {
     if !ostree_available() || !gpg_available() {
@@ -22165,6 +22273,7 @@ fn remote_gpg_import_carries_a_designated_revokers_revocation() {
 /// Both states follow from this import rule of ostrya. Both are recorded
 /// divergences.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn remote_gpg_import_leaves_an_unverifiable_revocation_out() {
     if !ostree_available() || !gpg_available() {
@@ -22275,6 +22384,7 @@ fn remote_gpg_import_leaves_an_unverifiable_revocation_out() {
 /// A signing key K that designates a revoker R, and the certificate streams of
 /// the tests that state a revocation of K by R. Each stream is a file, because
 /// an import names its stream with `--keyring`.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 struct RevokedKey {
     /// The home with both secret keys. It signs each commit.
@@ -22293,6 +22403,7 @@ struct RevokedKey {
     revoked_pair: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 impl RevokedKey {
     /// Build the keys and the streams under `base`. The home still signs with
@@ -22465,6 +22576,7 @@ impl RevokedKey {
 ///
 /// The return value is the repository and the checksums of the commits on
 /// `bad/two` and `bad/three`, with one refused signature each.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn bad_signature_repo(base: &Path, home: &GpgHome, keyring: &Path) -> (PathBuf, String, String) {
     build_fixture_source(base);
@@ -22538,6 +22650,7 @@ fn bad_signature_repo(base: &Path, home: &GpgHome, keyring: &Path) -> (PathBuf, 
 
 /// The one `Signature made` line of a signature report, with the leading
 /// indent removed.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn signature_made_line(report: &str) -> &str {
     report
@@ -22548,6 +22661,7 @@ fn signature_made_line(report: &str) -> &str {
 }
 
 /// The `key ID` field of that line.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn reported_key_id(report: &str) -> &str {
     let line = signature_made_line(report);
@@ -22577,6 +22691,7 @@ fn reported_key_id(report: &str) -> &str {
 /// The host time zone and locale decide how `ostree` shows the instant, so the
 /// test checks only the year of the epoch. `TZ=UTC` keeps the run inside 1970.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn show_reports_a_bad_signature_like_the_tool() {
     if !ostree_available() || !gpg_available() {
@@ -23512,6 +23627,7 @@ fn show_gpg_verify_remote_refuses_the_repository_keyring_first() {
 /// `show --print-variant-type` reads a file as a value of a named type. This
 /// makes the `ostree` command a byte-exact oracle for the GVariant text form.
 /// Each case is a hand-written serialized value for one rule of the form.
+#[cfg(target_os = "linux")]
 #[test]
 fn variant_text_matches_the_tool() {
     if !ostree_available() {
@@ -23665,6 +23781,7 @@ const FIXED_TIMESTAMP: &str = "--timestamp=@1700000000";
 /// `commit -m/--body` and `-F/--body-file` set the body field of the commit.
 /// `-F` wins over `-m` in either order. If neither command can read a body
 /// file, both refuse it with the same words.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_body_forms_match_the_tool() {
     if !ostree_available() {
@@ -23750,6 +23867,7 @@ fn write_script(path: &Path, body: &str) -> PathBuf {
 /// temporary file. It runs the editor that the environment names as a shell
 /// command line. Then it reads the subject and the body from the file that the
 /// editor left.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_editor_matches_the_tool() {
     if !ostree_available() {
@@ -24209,6 +24327,7 @@ fn ostrya_no_editor(args: &[&str], env: &[(&str, &str)]) -> Run {
 
 /// Run the `ostree` command with the editor variables cleared and `env`
 /// applied over them.
+#[cfg(target_os = "linux")]
 fn ostree_no_editor(args: &[&str], env: &[(&str, &str)]) -> Run {
     run_cleared("ostree", args, env)
 }
@@ -24235,6 +24354,7 @@ fn run_cleared(program: &str, args: &[&str], env: &[(&str, &str)]) -> Run {
 /// Run `args` against the repository of each command with the editor
 /// environment cleared. The repository goes in a `--repo` after the
 /// subcommand name.
+#[cfg(target_os = "linux")]
 fn run_both_no_editor(
     port_repo: &Path,
     tool_repo: &Path,
@@ -24262,6 +24382,7 @@ fn run_both_no_editor(
 
 /// The same run with the temporary-file name of the editor masked, because
 /// each command gives that file its own name.
+#[cfg(target_os = "linux")]
 fn mask_temp(run: &Run) -> Run {
     fn mask(bytes: &[u8]) -> Vec<u8> {
         let text = String::from_utf8_lossy(bytes);
@@ -24294,6 +24415,7 @@ fn mask_temp(run: &Run) -> Run {
 /// `commit --add-metadata-string` and `--add-metadata` write the commit
 /// metadata dict in the entry order that the commit checksum states. Both
 /// commands refuse the same arguments with the same words.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -24927,6 +25049,7 @@ fn commit_metadata_matches_the_tool() {
 /// `commit --keep-metadata` copies a key from the resolved parent. If
 /// `--parent` is given, the resolved parent is that commit. If not, it is the
 /// branch tip.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_keep_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -25059,6 +25182,7 @@ fn commit_keep_metadata_matches_the_tool() {
 /// A commit metadata dict has several keys in an order that is not the
 /// command-line order and not sorted. The dict gets one checksum in ostrya and
 /// the `ostree` command. Every key of the dict reads back by name.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_metadata_reads_back_in_any_key_order() {
     if !ostree_available() {
@@ -25110,6 +25234,7 @@ fn commit_metadata_reads_back_in_any_key_order() {
 
 /// A metadata key given twice is in the dict twice. In ostrya and in the
 /// `ostree` command, a read-back by that name gets the first entry.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_duplicate_metadata_key_reads_back_the_first() {
     if !ostree_available() {
@@ -25152,6 +25277,7 @@ fn commit_duplicate_metadata_key_reads_back_the_first() {
 
 /// `commit --add-detached-metadata-string` writes the `.commitmeta` file next
 /// to the commit and does not change the commit checksum.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_detached_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -25222,6 +25348,7 @@ fn commit_detached_metadata_matches_the_tool() {
 
 /// `commit --bind-ref` and `--no-bindings` control `ostree.ref-binding` and
 /// `ostree.collection-binding`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_ref_bindings_match_the_tool() {
     if !ostree_available() {
@@ -26003,6 +26130,7 @@ fn commit_tag_refuses_nested_names_and_writes_nothing() {
 
 /// `ostrya commit -b X --tag=T` writes the commit that
 /// `ostree commit -b X --bind-ref=T` writes.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tag_binds_as_the_bind_ref_of_the_tool() {
     if !ostree_available() {
@@ -26047,6 +26175,7 @@ fn commit_tag_binds_as_the_bind_ref_of_the_tool() {
 /// types `ms` and `mi`, with the types that the on-disk format does not use.
 /// Each case is one file in normal form that `show` reads with one signature.
 /// The test compares the GVariant text form with the `ostree` command.
+#[cfg(target_os = "linux")]
 #[test]
 fn show_prints_every_variant_type_the_tool_prints() {
     if !ostree_available() {
@@ -26097,6 +26226,7 @@ fn show_prints_every_variant_type_the_tool_prints() {
 /// Builds the walk-modifier source tree: two directories, a symlink, and
 /// regular files for the execute-bit and special-bit cases that
 /// `--mode-ro-executables` tells apart.
+#[cfg(target_os = "linux")]
 fn build_walk_source(base: &Path) -> PathBuf {
     let src = base.join("walk");
     std::fs::create_dir_all(src.join("dir1/sub")).unwrap();
@@ -26133,6 +26263,7 @@ fn build_walk_source(base: &Path) -> PathBuf {
 /// The `ostree` command prints those lines in a hash order, and ostrya prints
 /// them in the file order. The two commands agree on the set of lines and not
 /// on the sequence. This is a recorded divergence.
+#[cfg(target_os = "linux")]
 fn assert_agrees_unordered(port_repo: &Path, tool_repo: &Path, args: &[&str]) {
     let (port, tool) = run_both(port_repo, tool_repo, args);
     let sorted = |run: &Run| {
@@ -26157,6 +26288,7 @@ fn assert_agrees_unordered(port_repo: &Path, tool_repo: &Path, args: &[&str]) {
 /// `commit --statoverride=PATH` reads its file the same way in ostrya and the
 /// `ostree` command. The test covers the entry syntax, the mode arithmetic,
 /// the entries that the file applies to, and the three refusals.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_statoverride_matches_the_tool() {
     if !ostree_available() {
@@ -26536,6 +26668,7 @@ fn commit_statoverride_matches_the_tool() {
 /// the walk root spends the entry and takes no value from it. The exception
 /// is an archive member, where the OR value applies to a directory too. The
 /// `=` form is not spent and applies in each source.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_statoverride_spends_one_entry_per_run() {
     if !ostree_available() {
@@ -26752,6 +26885,7 @@ fn commit_statoverride_spends_one_entry_per_run() {
 ///
 /// Each cell of this test is a recorded divergence. The test asserts that each
 /// command behaves in the recorded way, so the test holds the behavior of both.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_statoverride_divergences_stand_as_recorded() {
     if !ostree_available() {
@@ -26960,6 +27094,7 @@ fn commit_statoverride_divergences_stand_as_recorded() {
 
 /// `commit --skip-list=PATH` prunes the same entries in ostrya and the `ostree`
 /// command, checks each entry of the file, and refuses in the same three ways.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_skip_list_matches_the_tool() {
     if !ostree_available() {
@@ -27112,6 +27247,7 @@ impl Drop for RestoreModes {
 /// it. Without the skip list, both refuse the entry at exit 1, with different
 /// wording. A directory at mode 0644 opens, and its first entry fails
 /// `fstatat`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_skip_list_of_an_entry_that_does_not_open_matches_the_tool() {
     if !ostree_available() {
@@ -27199,6 +27335,7 @@ fn commit_skip_list_of_an_entry_that_does_not_open_matches_the_tool() {
 
 /// `commit --mode-ro-executables` clears the write bits of each regular file
 /// with an execute bit, and runs before `--statoverride`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_mode_ro_executables_matches_the_tool() {
     if !ostree_available() {
@@ -27243,6 +27380,7 @@ fn commit_mode_ro_executables_matches_the_tool() {
 /// If the walked tree matches the resolved parent, `commit --skip-if-unchanged`
 /// writes nothing. It prints the checksum of the parent on standard output,
 /// exits 0, and does not move the ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_skip_if_unchanged_matches_the_tool() {
     if !ostree_available() {
@@ -27378,6 +27516,7 @@ fn commit_skip_if_unchanged_matches_the_tool() {
 /// `i/o error: Operation not permitted (os error 1)`. This is a recorded
 /// divergence. Each other line must match, so if both commands fail in a cell,
 /// they must fail for the same reason.
+#[cfg(target_os = "linux")]
 fn refusal_reason(run: &Run) -> String {
     let text = String::from_utf8_lossy(&run.stderr).into_owned();
     let mut lines: Vec<String> = text
@@ -27398,6 +27537,7 @@ fn refusal_reason(run: &Run) -> String {
 /// source file that is a hardlink to an object of the repository. They get
 /// the commit checksum of the `ostree` command in each repository mode, and in
 /// both checkout forms where `ostree` makes hardlinks.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_checkout_speedup_matches_the_tool() {
     if !ostree_available() {
@@ -27826,6 +27966,7 @@ fn build_kernel_tree(root: &Path) {
 /// Returns the metadata dict of one commit, as the `show --raw` of the command
 /// that wrote it prints it. The `port` flag selects the reader, so the command
 /// that wrote the commit reads the stored key order.
+#[cfg(target_os = "linux")]
 fn raw_commit(repo: &Path, rev: &str, port: bool) -> String {
     let repo_arg = format!("--repo={}", repo.display());
     let args = ["show", &repo_arg, "--raw", rev];
@@ -27846,6 +27987,7 @@ fn raw_commit(repo: &Path, rev: &str, port: bool) -> String {
 /// Returns the `ostree.sizes` value of `rev` in `repo`, as the printer of the
 /// `ostree` command shows it. `ostree` reads both repositories, so the test
 /// compares the packed records, in addition to the commit checksum.
+#[cfg(target_os = "linux")]
 fn printed_sizes(repo: &Path, rev: &str) -> String {
     let run = ostree(&[
         "show",
@@ -27868,6 +28010,7 @@ fn printed_sizes(repo: &Path, rev: &str) -> String {
 /// - several trees
 /// - a second commit that reaches deduplicated objects
 /// - the tar stream
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_generate_sizes_matches_the_tool() {
     if !ostree_available() {
@@ -28129,6 +28272,7 @@ fn commit_generate_sizes_matches_the_tool() {
 
 /// Returns the stored size of one loose object, named by its checksum, in an
 /// archive repository.
+#[cfg(target_os = "linux")]
 fn filez_size(repo: &Path, checksum: &str) -> u64 {
     let (prefix, rest) = checksum.split_at(2);
     let path = repo
@@ -28142,6 +28286,7 @@ fn filez_size(repo: &Path, checksum: &str) -> u64 {
 
 /// Returns the content checksum that the `ostree` command reads for `path` in
 /// `rev`, from the repository of either command.
+#[cfg(target_os = "linux")]
 fn content_checksum(repo: &Path, rev: &str, path: &str) -> String {
     let run = ostree(&["ls", "-C", &format!("--repo={}", repo.display()), rev, path]);
     let line = run.ok().stdout_trimmed();
@@ -28157,6 +28302,7 @@ fn content_checksum(repo: &Path, rev: &str, path: &str) -> String {
 /// change in the encoder or the archive compression level of ostrya changes
 /// the numbers of ostrya. A change in the encoder of `ostree` changes the
 /// numbers of `ostree`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_generate_sizes_deflate_divergence_stands_as_recorded() {
     if !ostree_available() {
@@ -28239,6 +28385,7 @@ fn commit_generate_sizes_deflate_divergence_stands_as_recorded() {
 /// `commit --bootable` derives `ostree.linux` and `ostree.bootable` from the one
 /// kernel directory in the committed tree. If the tree holds no kernel or more
 /// than one, ostrya refuses with the words of the `ostree` command.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_bootable_matches_the_tool() {
     if !ostree_available() {
@@ -28595,6 +28742,7 @@ fn commit_bootable_matches_the_tool() {
 /// `commit --generate-composefs-metadata` stores the fs-verity digest of the
 /// composefs image of the tree. The digest is the same value in each repository
 /// mode that holds the same tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_generate_composefs_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -28674,6 +28822,7 @@ fn commit_generate_composefs_metadata_matches_the_tool() {
 /// three routes into the metadata dict. A key that the dict does not hold yet
 /// goes after the bindings, so the given value moves the derived entry before
 /// `ostree.ref-binding`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_generate_composefs_metadata_over_a_supplied_value() {
     if !ostree_available() {
@@ -29684,6 +29833,7 @@ fn a_named_delta_refuses_a_symlink_in_the_repository() {
 /// Builds the two overlay sources of the composition cases. `t1` and `t2`
 /// share `f.txt` and `common/`, and each one has a directory that the other
 /// does not have. Returns the parent directory of both.
+#[cfg(target_os = "linux")]
 fn build_overlay_sources(base: &Path) -> PathBuf {
     let root = base.join("sources");
     // `create_dir_all` and `fs::write` reduce 0777 and 0666 by the process
@@ -29752,6 +29902,7 @@ fn pack_tar(dir: &Path, archive: &Path) {
 /// old-GNU magic and version (`ustar` plus two spaces and a NUL). If not, it
 /// has the ustar pair (`ustar`, NUL, `00`). The name is bytes, so the block can
 /// hold a pathname that is not valid UTF-8.
+#[cfg(target_os = "linux")]
 fn tar_header(
     name: &[u8],
     mode: u32,
@@ -29791,6 +29942,7 @@ fn tar_header(
 /// writes the field directly. The last two names hold a full `st_mode` in the
 /// octal field, which states what happens to the bits higher than the low
 /// twelve.
+#[cfg(target_os = "linux")]
 fn pack_symlink_modes(archive: &Path, gnu: bool) {
     let modes: &[(&str, u32)] = &[
         ("l0000", 0o0),
@@ -29831,6 +29983,7 @@ fn pack_symlink_modes(archive: &Path, gnu: bool) {
 /// Packs an archive with a `./` root member and one regular file whose name
 /// holds the byte `0xFF`. No pathname that the `run:` grammar writes can hold
 /// this byte.
+#[cfg(target_os = "linux")]
 fn pack_invalid_pathname(archive: &Path) {
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(&tar_header(b"./", 0o755, b'5', "", 0, false));
@@ -29854,6 +30007,7 @@ fn pack_invalid_pathname(archive: &Path) {
 /// Packs an archive with a `./` root member and one regular file whose name
 /// is `len` bytes. The name goes in a pax `path` record, because the name
 /// field of a header holds 100 bytes.
+#[cfg(target_os = "linux")]
 fn pack_long_name(archive: &Path, len: usize) {
     let path = format!("./{}", "n".repeat(len));
     // A record states its own length in decimal. The length includes its own
@@ -29895,6 +30049,7 @@ fn pack_long_name(archive: &Path, len: usize) {
 ///
 /// The test compares each accepted form by the commit checksum, so it compares
 /// the tree that ostrya and the `ostree` command wrote.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tree_sources_match_the_tool() {
     if !ostree_available() {
@@ -30048,6 +30203,7 @@ fn commit_tree_sources_match_the_tool() {
 /// `commit --base=REV` is the bottom layer in each position on the command
 /// line, and the last value wins. No commit modifier applies to an entry that
 /// stays from the base.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_base_matches_the_tool() {
     if !ostree_available() {
@@ -30239,6 +30395,7 @@ fn commit_base_matches_the_tool() {
 /// `commit --tree=tar=PATH` reads an archive into the same overlay as a
 /// filesystem source. `--tar-autocreate-parents` supplies the directories that
 /// the archive never names.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tar_source_matches_the_tool() {
     if !ostree_available() {
@@ -30466,6 +30623,7 @@ fn commit_tar_source_matches_the_tool() {
 /// ostrya and the `ostree` command refuse it. Both exit 1, with standard
 /// output empty and no ref written. The `run:` grammar writes no archive, so
 /// the cell `commit/tree-tar-pathname-not-utf8` cites this test.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tar_pathname_not_utf8_is_refused() {
     if !ostree_available() {
@@ -30508,6 +30666,7 @@ fn commit_tar_pathname_not_utf8_is_refused() {
 /// `--statoverride` path with the replacement character does not apply to such
 /// an entry. The `run:` grammar writes no such name, so the cell
 /// `commit/tree-dir-name-not-utf8` cites this test.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tree_name_not_utf8_is_refused() {
     if !ostree_available() {
@@ -30575,6 +30734,7 @@ fn commit_tree_name_not_utf8_is_refused() {
 
 /// `commit --tar-pathname-filter=REGEX,REPLACEMENT` renames each member of an
 /// archive before the member goes into the tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_tar_pathname_filter_matches_the_tool() {
     if !ostree_available() {
@@ -31305,6 +31465,7 @@ fn commit_tar_pathname_filter_matches_the_tool() {
 /// directory is gone. The port removes the sources after the commit, and the
 /// tool removes each entry during the walk. Each case here writes the
 /// commit, so the two orders give the same result.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_consume_matches_the_tool() {
     if !ostree_available() {
@@ -32107,6 +32268,7 @@ const ED25519_SECRET2_B64: &str =
 /// `commit --sign` and `--sign-from-file` write to the same
 /// `ostree.sign.ed25519` key, with one signature for each occurrence in a fixed
 /// order. ostrya and the `ostree` command write the same `.commitmeta` bytes.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_sign_ed25519_matches_the_tool() {
     if !ostree_supports_ed25519() {
@@ -32340,6 +32502,7 @@ fn signature_elements(repo: &Path, rev: &str, key: &str) -> Vec<usize> {
 }
 
 /// Asserts that the `.commitmeta` bytes of `rev` agree in both repositories.
+#[cfg(target_os = "linux")]
 fn assert_commitmeta_agrees(port_repo: &Path, tool_repo: &Path, rev: &str, label: &str) {
     let checksum = ostrya(
         &["rev-parse", "--repo", port_repo.to_str().unwrap(), rev],
@@ -32359,6 +32522,7 @@ fn assert_commitmeta_agrees(port_repo: &Path, tool_repo: &Path, rev: &str, label
 /// The signature refusals of `commit`. The causes are a key of the wrong
 /// length, a `--sign-type` name that no engine has, and a `--sign-from-file`
 /// path that does not open.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_sign_refusals_match_the_tool() {
     if !ostree_supports_ed25519() {
@@ -32527,6 +32691,7 @@ fn commit_sign_refusals_match_the_tool() {
 
 /// Returns the first loose object under `dir` with a name that ends in
 /// `extension`.
+#[cfg(target_os = "linux")]
 fn find_extension(dir: &Path, extension: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.map(Result::unwrap) {
@@ -32548,6 +32713,7 @@ fn find_extension(dir: &Path, extension: &str) -> Option<PathBuf> {
 /// The command makes the signature before the ref moves. A key that cannot
 /// sign leaves the ref where it was and publishes nothing. If the ref write
 /// cannot occur, the commit and its `.commitmeta` stay durable with no ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_sign_precedes_the_ref_write() {
     if !ostree_supports_ed25519() {
@@ -32683,6 +32849,7 @@ fn commit_sign_precedes_the_ref_write() {
 /// metadata, and a signing option appends to it. The stored keys keep the
 /// insertion order: the user keys, then `ostree.sign.<type>`, then
 /// `ostree.gpgsigs`.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_sign_replace_and_append_match_the_tool() {
     if !ostree_supports_ed25519() {
@@ -32778,6 +32945,7 @@ fn commit_sign_replace_and_append_match_the_tool() {
 /// element for each occurrence in command-line order. The signature of each
 /// command verifies through `show --gpg-verify-remote` of both commands.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_gpg_sign_matches_the_tool() {
     if !ostree_available() {
@@ -33119,6 +33287,7 @@ fn commit_gpg_sign_matches_the_tool() {
 /// A GVariant `a{sv}` holds the key of each entry as a NUL-terminated string in
 /// stored order. The first byte offset of each name then gives that order.
 /// `wanted` names the keys to find. Each of these keys must be present.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn detached_key_order(repo: &Path, rev: &str, wanted: &[&str]) -> Vec<String> {
     let checksum = ostrya(
@@ -33379,6 +33548,7 @@ fn loose_objects(repo: &Path) -> Vec<(String, String)> {
 
 /// Returns the checksum of one loose object that is not a commit, for the
 /// prefix that must match nothing.
+#[cfg(target_os = "linux")]
 fn a_non_commit_object(repo: &Path) -> String {
     loose_objects(repo)
         .into_iter()
@@ -33390,6 +33560,7 @@ fn a_non_commit_object(repo: &Path) -> String {
 /// Commits corpus `C0` into both repositories on `branch` under the fixed
 /// timestamp. Asserts that the two runs agree, and returns the printed
 /// checksum.
+#[cfg(target_os = "linux")]
 fn commit_both(port_repo: &Path, tool_repo: &Path, tree: &Path, branch: &str) -> String {
     let args = [
         "commit",
@@ -33406,6 +33577,7 @@ fn commit_both(port_repo: &Path, tool_repo: &Path, tree: &Path, branch: &str) ->
 /// A prefix of each tested length resolves to the commit that it names. A
 /// prefix cannot reach an object that is not a commit. The case rule and the
 /// ancestry suffix apply to an abbreviated name as to a full checksum.
+#[cfg(target_os = "linux")]
 #[test]
 fn abbreviated_checksum_resolves_like_the_tool() {
     if !ostree_available() {
@@ -33521,6 +33693,7 @@ fn abbreviated_checksum_resolves_like_the_tool() {
 /// `commit -b NAME` makes that commit the parent of the new commit. The
 /// checksum that ostrya and the `ostree` command print is the oracle, because
 /// a different parent gives a different commit object.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_branch_name_as_abbreviated_checksum_matches_the_tool() {
     if !ostree_available() {
@@ -33580,6 +33753,7 @@ fn commit_branch_name_as_abbreviated_checksum_matches_the_tool() {
 /// takes a revision, ostrya and the `ostree` command report
 /// `Refspec <prefix> not unique` at exit 1. `commit -b <prefix>` writes no
 /// object and no ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn ambiguous_abbreviated_checksum_is_refused_like_the_tool() {
     if !ostree_available() {
@@ -33880,6 +34054,7 @@ fn build_prune_repo(base: &Path, mode: RepoMode) -> PathBuf {
 /// Creates a repository with `main` at five commits and a second ref `mid` at
 /// the third commit. The two branches share their history, so a bound of one
 /// branch is on the walk of the other.
+#[cfg(target_os = "linux")]
 fn build_shared_history_prune_repo(base: &Path, mode: RepoMode) -> PathBuf {
     let repo = create_repo(base, mode);
     let tree = base.join("shared-tree");
@@ -33906,6 +34081,7 @@ fn build_shared_history_prune_repo(base: &Path, mode: RepoMode) -> PathBuf {
 /// Runs `prune` with `args` against a copy of `repo` for each command. Asserts
 /// the same exit status, standard output, and inventory, and returns the
 /// standard output of ostrya.
+#[cfg(target_os = "linux")]
 fn assert_prune_agrees(base: &Path, repo: &Path, tag: &str, args: &[&str]) -> String {
     let port_repo = clone_repo(base, repo, &format!("{tag}-port"));
     let tool_repo = clone_repo(base, repo, &format!("{tag}-tool"));
@@ -33944,6 +34120,7 @@ fn assert_prune_agrees(base: &Path, repo: &Path, tag: &str, args: &[&str]) -> St
 /// the count that the run examined, and the result. The test carries
 /// `prune/totals-nothing-to-delete`, `prune/totals-deleted-line`, and
 /// `prune/totals-would-delete-line`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_totals_match_the_tool() {
     if !ostree_available() {
@@ -34042,6 +34219,7 @@ fn prune_totals_match_the_tool() {
 /// a decimal (SI) quantity for a larger size. The test carries
 /// `prune/totals-size-below-1000`, `prune/totals-size-si-rendering`, and
 /// `prune/totals-size-unit-boundary`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_totals_size_rendering_matches_the_tool() {
     if !ostree_available() {
@@ -34092,6 +34270,7 @@ fn prune_totals_size_rendering_matches_the_tool() {
 /// objects, and keeps the trees that a deleted commit reached. The test carries
 /// `prune/totals-commit-only`, `prune/commit-only-count`, and
 /// `prune/commit-only-leaves-the-tree`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_commit_only_matches_the_tool() {
     if !ostree_available() {
@@ -34129,6 +34308,7 @@ fn prune_commit_only_matches_the_tool() {
 /// `prune/keep-younger-than-implies-refs-only`,
 /// `prune/keep-younger-than-keeps-every-ref-head`, and
 /// `prune/keep-younger-than-replaces-depth`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_keep_younger_than_matches_the_tool() {
     if !ostree_available() {
@@ -34235,6 +34415,7 @@ fn prune_keep_younger_than_matches_the_tool() {
 /// divergence. The test carries `prune/keep-younger-than-unparseable`,
 /// `prune/keep-younger-than-local-time`, `prune/keep-younger-than-relative`,
 /// and `prune/keep-younger-than-empty`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_keep_younger_than_dialect_parts_from_the_tool() {
     if !ostree_available() {
@@ -34305,6 +34486,7 @@ fn prune_keep_younger_than_dialect_parts_from_the_tool() {
 /// `prune/only-branch-names-the-branch`,
 /// `prune/only-branch-retains-the-others`, `prune/only-branch-repeated`,
 /// `prune/only-branch-implies-refs-only`, and `prune/only-branch-unknown`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_only_branch_matches_the_tool() {
     if !ostree_available() {
@@ -34414,6 +34596,7 @@ fn prune_only_branch_refuses_a_revision() {
 /// `prune/retain-branch-depth-last-wins`,
 /// `prune/retain-branch-depth-unknown-branch`, and
 /// `prune/retain-branch-depth-suppresses-only-branch-retention`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_retain_branch_depth_matches_the_tool() {
     if !ostree_available() {
@@ -34508,6 +34691,7 @@ fn prune_retain_branch_depth_matches_the_tool() {
 /// `prune/only-branch-cuts-shared-history`,
 /// `prune/keep-younger-than-cuts-shared-history`, and
 /// `prune/retain-branch-depth-implies-refs-only`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_bounds_stand_at_every_ref_target_matching_the_tool() {
     if !ostree_available() {
@@ -34574,6 +34758,7 @@ fn prune_bounds_stand_at_every_ref_target_matching_the_tool() {
 /// `prune/retain-branch-depth-no-equals`,
 /// `prune/retain-branch-depth-nonnumeric`, and
 /// `prune/retain-branch-depth-trailing-text`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_retain_branch_depth_value_dialect_parts_from_the_tool() {
     if !ostree_available() {
@@ -34680,6 +34865,7 @@ fn prune_retain_branch_depth_value_dialect_parts_from_the_tool() {
 /// `--depth` values other than `-1`. Only `-1` keeps the whole ancestry, and
 /// each other negative value keeps only the head. The test carries
 /// `prune/depth-minus-two`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_depth_outside_minus_one_matches_the_tool() {
     if !ostree_available() {
@@ -34699,6 +34885,7 @@ fn prune_depth_outside_minus_one_matches_the_tool() {
 /// delta whose source commit it deletes, with the whole delta directory and its
 /// fanout parent. The test carries `prune/static-delta-swept-with-its-target`
 /// and `prune/static-delta-source-is-kept`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_sweeps_the_static_delta_of_a_pruned_commit() {
     if !ostree_available() {
@@ -34774,6 +34961,7 @@ fn prune_sweeps_the_static_delta_of_a_pruned_commit() {
 /// removes the static deltas that target the named commit, and no loose
 /// object. The test carries `prune/static-deltas-only-needs-delete-commit` and
 /// `prune/static-deltas-only-deletes-the-delta-alone`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_static_deltas_only_matches_the_tool() {
     if !ostree_available() {
@@ -34865,6 +35053,7 @@ fn prune_static_deltas_only_matches_the_tool() {
 /// writes a `.tombstone-commit` for each commit that it removes. Neither total
 /// counts the markers. The test carries `prune/tombstone-on-delete-commit` and
 /// `prune/tombstone-on-config-key`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_writes_a_tombstone_for_every_commit_it_removes() {
     if !ostree_available() {
@@ -34988,6 +35177,7 @@ fn prune_warns_where_locking_is_disabled() {
 /// commit of that ref as unreachable and deletes it. ostrya enumerates the name
 /// and keeps the commit. This is a recorded divergence. The test carries
 /// `prune/refs-only-deletes-a-shadowed-ref-commit`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_refs_only_parts_on_a_shadowed_ref_name() {
     if !ostree_available() {
@@ -35053,6 +35243,7 @@ fn prune_refs_only_parts_on_a_shadowed_ref_name() {
 /// `prune`, and the `ostree` command accepts it. ostrya refuses each repeated
 /// boolean flag in its whole CLI. This is a recorded divergence. The test
 /// carries `prune/commit-only-repeated` and `prune/refs-only-repeated`.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_repeated_boolean_flags_part_from_the_tool() {
     if !ostree_available() {
@@ -35180,6 +35371,7 @@ fn fsck_inventory(repo: &Path) -> Vec<String> {
 ///
 /// The `ostree` command writes a progress line and ostrya writes none, so no
 /// comparison includes the block. This is a recorded divergence.
+#[cfg(target_os = "linux")]
 fn fsck_normalize_stdout(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
@@ -35198,6 +35390,7 @@ fn fsck_normalize_stdout(text: &str) -> String {
 /// The `ostree` command writes its findings, and the commits in one finding, in
 /// the iteration order of its hash containers. ostrya writes both in sorted
 /// order. This is a recorded divergence.
+#[cfg(target_os = "linux")]
 fn fsck_normalize_stderr(text: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(fsck_sort_commit_list).collect();
     lines.sort();
@@ -35206,6 +35399,7 @@ fn fsck_normalize_stderr(text: &str) -> String {
 
 /// Returns one line with the commit list after `In commits ` or `in commits `
 /// sorted.
+#[cfg(target_os = "linux")]
 fn fsck_sort_commit_list(line: &str) -> String {
     for marker in ["In commits ", "in commits "] {
         let Some(head) = line.find(marker) else {
@@ -35231,6 +35425,7 @@ fn fsck_sort_commit_list(line: &str) -> String {
 /// of `repo`. Asserts the same exit status, the same normalized standard output
 /// and standard error, and the same object and `state/` inventory. Returns the
 /// standard output of ostrya.
+#[cfg(target_os = "linux")]
 fn assert_fsck_agrees(base: &Path, repo: &Path, tag: &str, args: &[&str]) -> String {
     let port_repo = clone_repo(base, repo, &format!("{tag}-port"));
     let tool_repo = clone_repo(base, repo, &format!("{tag}-tool"));
@@ -35275,6 +35470,7 @@ fn assert_fsck_agrees(base: &Path, repo: &Path, tag: &str, args: &[&str]) -> Str
 /// Runs `fsck` of ostrya alone over a copy of `repo` and returns its standard
 /// error. `assert_fsck_agrees` compares the two commands. This function shows
 /// what ostrya writes where the two commands differ.
+#[cfg(target_os = "linux")]
 fn fsck_port_stderr(base: &Path, repo: &Path, tag: &str, args: &[&str]) -> String {
     let port_repo = clone_repo(base, repo, &format!("{tag}-port-only"));
     let repo_arg = format!("--repo={}", port_repo.display());
@@ -35306,6 +35502,7 @@ fn fsck_corrupt_object(path: &Path) {
 /// moves the framing that the trailing offsets give. The `ostree` command then
 /// refuses the object before it computes the checksum. `branch` is the name in
 /// the commit. The function changes the first byte of that name to uppercase.
+#[cfg(target_os = "linux")]
 fn fsck_corrupt_commit(path: &Path, branch: &str) {
     let mut bytes = std::fs::read(path).unwrap();
     let needle = branch.as_bytes();
@@ -35341,6 +35538,7 @@ fn fsck_reachable_object(repo: &Path, rev: &str, ty: ObjectType) -> String {
 /// `fsck/clean-default`, `fsck/clean-quiet`, `fsck/clean-quiet-long`,
 /// `fsck/clean-all`, `fsck/clean-delete`, `fsck/clean-add-tombstones`,
 /// `fsck/clean-verify-bindings`, and `fsck/clean-verify-back-refs`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_clean_output_matches_the_tool() {
     if !ostree_available() {
@@ -35399,6 +35597,7 @@ fn fsck_clean_output_matches_the_tool() {
 /// A checksum mismatch in a content object, a dirtree, and a commit object,
 /// with and without `-a`. The test carries `fsck/corrupt-no-switch-continues`,
 /// `fsck/corrupt-all-continues`, and `fsck/corrupt-metadata-wording`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_corruption_matches_the_tool() {
     if !ostree_available() {
@@ -35456,6 +35655,7 @@ fn fsck_corruption_matches_the_tool() {
 /// reaches such an object as partial. The run continues to the end of the walk.
 /// The test carries `fsck/delete-removes-and-marks` and
 /// `fsck/delete-inventory`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_delete_matches_the_tool() {
     if !ostree_available() {
@@ -35584,6 +35784,7 @@ fn pull_local_names_an_unreadable_source_object() {
 /// object as partial. An absent dirtree is the exception: it ends the run.
 /// The test carries `fsck/missing-content-marks-partial` and
 /// `fsck/missing-dirtree-aborts`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_missing_object_matches_the_tool() {
     if !ostree_available() {
@@ -35621,6 +35822,7 @@ fn fsck_missing_object_matches_the_tool() {
 /// standard output.
 /// The test carries `fsck/partial-commit-skipped` and
 /// `fsck/partial-line-suppressed-by-tombstones`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_partial_commit_matches_the_tool() {
     if !ostree_available() {
@@ -35655,6 +35857,7 @@ fn fsck_partial_commit_matches_the_tool() {
 /// and writes the marker that names it. Each run removes one generation.
 /// The test carries `fsck/add-tombstones-writes-and-deletes` and
 /// `fsck/add-tombstones-cascade`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_add_tombstones_matches_the_tool() {
     if !ostree_available() {
@@ -35754,6 +35957,7 @@ fn fsck_add_tombstones_matches_the_tool() {
 ///
 /// The test carries `fsck/verify-bindings-extra-ref` and
 /// `fsck/verify-bindings-collection`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_verify_bindings_matches_the_tool() {
     if !ostree_available() {
@@ -35894,6 +36098,7 @@ fn fsck_verify_bindings_matches_the_tool() {
 /// The test carries `fsck/verify-back-refs-non-tip`,
 /// `fsck/verify-back-refs-absent-ref`, and
 /// `fsck/verify-back-refs-does-not-imply-bindings`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_verify_back_refs_matches_the_tool() {
     if !ostree_available() {
@@ -35993,6 +36198,7 @@ fn fsck_verify_back_refs_matches_the_tool() {
 /// the ref. The message names a remote ref by its bare name and a mirror ref
 /// by its collection pair. The test carries `fsck/dangling-ref-ends-run` and
 /// `fsck/dangling-mirror-ref-ends-run`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_dangling_ref_matches_the_tool() {
     if !ostree_available() {
@@ -36021,6 +36227,7 @@ fn fsck_dangling_ref_matches_the_tool() {
 /// a positional argument. The `ostree` command accepts each one, and ostrya
 /// refuses it.
 /// The test carries `fsck/repeated-flag-refused` and `fsck/positional-ignored`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_argument_handling_parts_from_the_tool() {
     if !ostree_available() {
@@ -36056,12 +36263,14 @@ fn fsck_argument_handling_parts_from_the_tool() {
 }
 
 /// The exit status of one run and the inventory that it left.
+#[cfg(target_os = "linux")]
 type FsckOutcome = (Option<i32>, Vec<String>);
 
 /// Runs one `fsck` command line with both commands over byte-identical copies
 /// of `repo`. Returns the two exit statuses and the two inventories. The caller
 /// checks the text. A case where the two commands use different words for one
 /// condition can still assert the same repository.
+#[cfg(target_os = "linux")]
 fn fsck_repository_outcome(
     base: &Path,
     repo: &Path,
@@ -36088,6 +36297,7 @@ fn fsck_repository_outcome(
 }
 
 /// Returns `true` if an inventory has the loose object `checksum` of type `ty`.
+#[cfg(target_os = "linux")]
 fn fsck_holds(inventory: &[String], checksum: &str, ty: ObjectType, mode: RepoMode) -> bool {
     let name = ObjectName::new(Checksum::from_hex(checksum).unwrap(), ty);
     let path = format!("objects/{}", name.loose_path(mode));
@@ -36097,6 +36307,7 @@ fn fsck_holds(inventory: &[String], checksum: &str, ty: ObjectType, mode: RepoMo
 /// Returns the checksum of the largest dirtree object that the commit at `rev`
 /// reaches. If the root of the tree has more entries than each directory under
 /// it, this is the root.
+#[cfg(target_os = "linux")]
 fn fsck_widest_dirtree(repo: &Path, rev: &str, mode: RepoMode) -> String {
     block_on(async {
         let handle = Repo::open(repo).await.unwrap();
@@ -36121,6 +36332,7 @@ fn fsck_widest_dirtree(repo: &Path, rev: &str, mode: RepoMode) -> String {
 /// Creates a repository at `base/name` with one independent branch for each
 /// name. The tree of each branch has one file with different content, so the
 /// branches share only the dirmeta object.
+#[cfg(target_os = "linux")]
 fn build_branch_fsck_repo(base: &Path, name: &str, mode: RepoMode, branches: &[&str]) -> PathBuf {
     let repo = base.join(name);
     block_on(async {
@@ -36138,6 +36350,7 @@ fn build_branch_fsck_repo(base: &Path, name: &str, mode: RepoMode, branches: &[&
 /// An absent object does not end the walk. A run over two branches, each with
 /// one absent content object, reports both and marks both commits as partial.
 /// The test carries `fsck/missing-continues-the-walk`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_missing_object_does_not_end_the_walk() {
     if !ostree_available() {
@@ -36225,6 +36438,7 @@ fn fsck_missing_object_does_not_end_the_walk() {
 /// both commits that an absent object leaves incomplete. The run of the
 /// `ostree` command ends in its ref phase and marks no commit. The test carries
 /// `fsck/reports-every-fault`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_reports_every_fault_the_tool_ends_at() {
     if !ostree_available() {
@@ -36307,6 +36521,7 @@ fn fsck_reports_every_fault_the_tool_ends_at() {
 /// tombstone step runs only under `-a` or under `--delete`. `--delete` needs
 /// no `-a`. Both commands leave the same repository in each arm. The test
 /// carries `fsck/add-tombstones-under-all` and `fsck/delete-needs-no-all`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_add_tombstones_follows_the_all_switch() {
     if !ostree_available() {
@@ -36421,6 +36636,7 @@ fn fsck_add_tombstones_follows_the_all_switch() {
 /// unlinks nothing, and no commit gets a partial marker. The test carries
 /// `fsck/broken-framing-dirtree-untouched` and
 /// `fsck/broken-framing-dirtree-kept`.
+#[cfg(target_os = "linux")]
 #[test]
 fn fsck_leaves_a_broken_framing_dirtree_alone() {
     if !ostree_available() {
@@ -36635,6 +36851,7 @@ fn chmod_to(path: &Path, mode: u32) {
 /// the attribute is set. On a host without `setfattr`, or on a filesystem that
 /// refuses user attributes, it returns `false`. The caller then checks nothing
 /// about attributes.
+#[cfg(target_os = "linux")]
 fn set_user_xattr(path: &Path, name: &str, value: &str) -> bool {
     Command::new("setfattr")
         .args(["-n", name, "-v", value])
@@ -36739,6 +36956,7 @@ fn describe_tree_with_content(root: &Path) -> Vec<String> {
 /// - a directory `d` with one file
 /// - a directory `xd` at mode 0750, with one `user.*` extended attribute if
 ///   the host accepts it
+#[cfg(target_os = "linux")]
 fn build_union_tree(dir: &Path) {
     std::fs::create_dir_all(dir.join("d")).unwrap();
     std::fs::create_dir_all(dir.join("xd")).unwrap();
@@ -36756,6 +36974,7 @@ fn build_union_tree(dir: &Path) {
 /// Creates a repository of `mode` at `base/name` with one commit of `tree`.
 /// Returns the repository path and the checksum of the commit. The timestamp
 /// is fixed, so both commands read one checksum.
+#[cfg(target_os = "linux")]
 fn union_repo(base: &Path, mode: RepoMode, name: &str, tree: &Path) -> (PathBuf, String) {
     let repo = base.join(name);
     block_on(async {
@@ -36782,6 +37001,7 @@ fn union_repo(base: &Path, mode: RepoMode, name: &str, tree: &Path) -> (PathBuf,
 
 /// Runs `checkout` with the same options in both commands, over one
 /// repository. Each command writes into its own destination.
+#[cfg(target_os = "linux")]
 fn checkout_pair(
     repo: &Path,
     options: &[&str],
@@ -36827,13 +37047,16 @@ fn assert_checkout_pair(port: &Run, tool: &Run, port_dest: &Path, tool_dest: &Pa
 
 /// A destination pre-state for the union modes. A `None` builder leaves the
 /// destination absent.
+#[cfg(target_os = "linux")]
 type UnionPrestate = (&'static str, Option<fn(&Path)>);
 
 /// One named destination that the caller builds before a checkout runs over
 /// it.
+#[cfg(target_os = "linux")]
 type DestBuilder = (&'static str, fn(&Path));
 
 /// The twelve destination pre-states of the union sweep.
+#[cfg(target_os = "linux")]
 const UNION_PRESTATES: &[UnionPrestate] = &[
     ("absent", None),
     (
@@ -36929,6 +37152,7 @@ const UNION_PRESTATES: &[UnionPrestate] = &[
 /// `--union-identical` needs a hardlink checkout. It runs with `-U -H` in
 /// `bare-user` and with `-H` in `bare`. The test does not run it in `archive`.
 /// The cell `checkout/union-identical-in-archive` holds that refusal.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_modes_match_the_tool() {
     if !ostree_available() {
@@ -37010,6 +37234,7 @@ fn checkout_union_modes_match_the_tool() {
 /// - `checkout/require-hardlinks-given-twice`
 /// - `checkout/bareuseronly-dirs-given-twice`
 /// - `checkout/disable-cache-given-twice`
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_options_are_mutually_exclusive() {
     if !ostree_available() {
@@ -37122,6 +37347,7 @@ fn checkout_union_options_are_mutually_exclusive() {
 ///
 /// The test carries `checkout/union-identical-without-require-hardlinks` and
 /// `checkout/union-identical-in-archive`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_identical_requires_require_hardlinks() {
     if !ostree_available() {
@@ -37213,6 +37439,7 @@ fn checkout_union_identical_requires_require_hardlinks() {
 /// and what it does not suppress.
 ///
 /// The test carries `checkout/allow-noent-leaves-the-destination-alone`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_allow_noent_matches_the_tool() {
     if !ostree_available() {
@@ -37363,6 +37590,7 @@ fn checkout_allow_noent_matches_the_tool() {
 /// overlayfs whiteout. Its creation needs no capability, so this function runs
 /// with no privileges. The function runs `mknod` because the test crate links
 /// no syscall wrapper.
+#[cfg(target_os = "linux")]
 fn mknod_whiteout(path: &Path) {
     let status = Command::new("mknod")
         .arg(path)
@@ -37408,6 +37636,7 @@ fn mkfifo_at(path: &Path) {
 /// The setuid and setgid passthrough markers show the mode that a checkout
 /// without `-U` gives the device. A chown on a device node clears both bits,
 /// so the checkout must apply the recorded mode after the ownership.
+#[cfg(target_os = "linux")]
 fn build_whiteout_tree(dir: &Path) {
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::create_dir_all(dir.join("targetdir")).unwrap();
@@ -37453,6 +37682,7 @@ fn build_whiteout_tree(dir: &Path) {
 
 /// The names that the per-name and passthrough markers of `build_whiteout_tree`
 /// act on.
+#[cfg(target_os = "linux")]
 const WHITEOUT_TARGETS: &[&str] = &[
     "present",
     "absent",
@@ -37474,6 +37704,7 @@ const WHITEOUT_TARGETS: &[&str] = &[
 /// passthrough marker. The test
 /// `checkout_passthrough_whiteout_dispositions_match_the_tool` checks that
 /// refusal.
+#[cfg(target_os = "linux")]
 const WHITEOUT_PRESTATES: &[UnionPrestate] = &[
     ("absent", None),
     (
@@ -37558,6 +37789,7 @@ const WHITEOUT_PRESTATES: &[UnionPrestate] = &[
 /// compared. `checkout_passthrough_whiteout_dispositions_match_the_tool` checks
 /// the disposition of the switch under `--union-identical` over a tree with
 /// one marker.
+#[cfg(target_os = "linux")]
 const WHITEOUT_ARMS: &[(&str, &[&str])] = &[
     ("plain", &["-U"]),
     ("union", &["-U", "--union"]),
@@ -37568,6 +37800,7 @@ const WHITEOUT_ARMS: &[(&str, &[&str])] = &[
 
 /// Runs one whiteout sweep over each repository mode, each union arm, and each
 /// destination pre-state. It adds `switches` to each arm.
+#[cfg(target_os = "linux")]
 fn whiteout_sweep(label: &str, switches: &[&str]) {
     let tmp = TmpDir::new(label);
     let base = tmp.path();
@@ -37606,6 +37839,7 @@ fn whiteout_sweep(label: &str, switches: &[&str]) {
 /// `checkout/whiteouts-remove-a-directory-subtree`,
 /// `checkout/whiteouts-opaque-marker-clears-the-directory`, and
 /// `checkout/whiteouts-are-union-mode-independent`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteouts_match_the_tool() {
     if !ostree_available() {
@@ -37621,6 +37855,7 @@ fn checkout_whiteouts_match_the_tool() {
 /// `checkout/passthrough-whiteouts-keep-the-marker-mode`,
 /// `checkout/passthrough-whiteouts-over-an-existing-entry`, and
 /// `checkout/whiteouts-and-passthrough-together`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_passthrough_whiteouts_match_the_tool() {
     if !ostree_available() {
@@ -37750,6 +37985,7 @@ fn checkout_passthrough_whiteouts_match_the_tool() {
 /// that name does not.
 ///
 /// The test carries `checkout/whiteout-markers-are-regular-files-only`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteout_markers_act_on_regular_files_only() {
     if !ostree_available() {
@@ -37842,6 +38078,7 @@ fn checkout_whiteout_markers_act_on_regular_files_only() {
 /// removed.
 ///
 /// The test carries `checkout/whiteouts-off-materialize-the-markers`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteouts_off_materialize_the_markers() {
     if !ostree_available() {
@@ -37901,6 +38138,7 @@ fn checkout_whiteouts_off_materialize_the_markers() {
 /// The test carries `checkout/whiteout-empty-name-refused` and
 /// `checkout/passthrough-whiteout-empty-name-refused`. The words differ, so the
 /// test checks each command against its own message.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteout_empty_names_are_refused() {
     if !ostree_available() {
@@ -38038,6 +38276,7 @@ fn checkout_whiteout_empty_names_are_refused() {
 /// clears nothing.
 ///
 /// The test carries `checkout/whiteouts-under-a-subpath-naming-a-marker`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteouts_under_a_subpath_match_the_tool() {
     if !ostree_available() {
@@ -38107,6 +38346,7 @@ fn checkout_whiteouts_under_a_subpath_match_the_tool() {
 /// fifo then shows in full.
 ///
 /// The test carries `checkout/whiteouts-widen-a-union-type-conflict`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_whiteouts_widen_a_union_type_conflict() {
     if !ostree_available() {
@@ -38326,6 +38566,7 @@ fn checkout_whiteouts_widen_a_union_type_conflict() {
 /// `checkout/passthrough-whiteouts-over-a-directory`, and
 /// `checkout/whiteouts-are-union-mode-independent`. The words of the refusal
 /// differ, so the test checks each command against its own message.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_passthrough_whiteout_dispositions_match_the_tool() {
     if !ostree_available() {
@@ -38447,6 +38688,7 @@ fn checkout_passthrough_whiteout_dispositions_match_the_tool() {
 /// case.
 ///
 /// The test carries `checkout/allow-noent-under-require-hardlinks`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_allow_noent_reach_diverges_from_the_tool() {
     if !ostree_available() {
@@ -38538,6 +38780,7 @@ fn checkout_allow_noent_reach_diverges_from_the_tool() {
 /// - the symlink that a union mode follows at a directory name of the tree
 ///
 /// The test carries `checkout/union-type-conflicts`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_type_conflicts_match_the_tool() {
     if !ostree_available() {
@@ -38604,6 +38847,7 @@ fn checkout_union_type_conflicts_match_the_tool() {
 /// the `ostree` command.
 ///
 /// The test carries `checkout/union-creates-or-reuses-the-destination`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_destination_forms_match_the_tool() {
     if !ostree_available() {
@@ -38762,6 +39006,7 @@ fn checkout_union_destination_forms_match_the_tool() {
 /// The test checks the ownership clause through `bare-user`, which records the
 /// ids in the metadata attribute, and through `bare-user-only`, which discards
 /// them.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_union_identical_identity_matches_the_tool() {
     if !ostree_available() {
@@ -38990,6 +39235,7 @@ fn checkout_union_identical_identity_matches_the_tool() {
 /// standard input. The helper `ostree()` sets standard input to `/dev/null`.
 /// The streams of the batch tests are a few bytes each, so the write completes
 /// before the output of `ostree` can fill a pipe.
+#[cfg(target_os = "linux")]
 fn ostree_stdin(cwd: Option<&Path>, args: &[&str], stdin: &[u8]) -> Run {
     let mut command = Command::new("ostree");
     if let Some(dir) = cwd {
@@ -39019,6 +39265,7 @@ fn ostree_stdin(cwd: Option<&Path>, args: &[&str], stdin: &[u8]) -> Run {
 /// Runs one batch `checkout` in ostrya and in the `ostree` command over one
 /// repository, each into its own destination. A batch invocation names its
 /// destination in the COMMIT slot, so the destination is the only positional.
+#[cfg(target_os = "linux")]
 fn checkout_batch_pair(
     repo: &Path,
     options: &[&str],
@@ -39052,6 +39299,7 @@ fn checkout_batch_pair(
 ///
 /// Each directory holds one regular file. A list entry can then name a file, a
 /// symlink, a directory at each depth, and a path that matches nothing.
+#[cfg(target_os = "linux")]
 fn build_skip_tree(dir: &Path) {
     std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
     std::fs::create_dir_all(dir.join("d")).unwrap();
@@ -39074,6 +39322,7 @@ fn build_skip_tree(dir: &Path) {
 
 /// Writes `content` to `base/name` and returns the `--skip-list=` option that
 /// names the file.
+#[cfg(target_os = "linux")]
 fn skip_list_option(base: &Path, name: &str, content: &[u8]) -> String {
     let path = base.join(name);
     std::fs::write(&path, content).unwrap();
@@ -39087,6 +39336,7 @@ fn skip_list_option(base: &Path, name: &str, content: &[u8]) -> String {
 /// `checkout/skip-list-prunes-a-directory-under-a-trailing-slash`,
 /// `checkout/skip-list-ignores-a-directory-without-a-trailing-slash`, and
 /// `checkout/skip-list-prunes-the-root`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_matches_the_tool() {
     if !ostree_available() {
@@ -39181,6 +39431,7 @@ fn checkout_skip_list_matches_the_tool() {
 /// - the absence of a comment syntax
 ///
 /// The test carries `checkout/skip-list-line-syntax`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_line_syntax_matches_the_tool() {
     if !ostree_available() {
@@ -39224,6 +39475,7 @@ fn checkout_skip_list_line_syntax_matches_the_tool() {
 ///
 /// The test carries `checkout/skip-list-invalid-utf8`,
 /// `checkout/skip-list-unreadable`, and `checkout/skip-list-last-value-wins`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_refusals_match_the_tool() {
     if !ostree_available() {
@@ -39295,6 +39547,7 @@ fn checkout_skip_list_refusals_match_the_tool() {
 ///
 /// The test carries `checkout/skip-list-under-a-subpath` and
 /// `checkout/skip-list-does-not-reach-a-file-subpath`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_under_a_subpath_matches_the_tool() {
     if !ostree_available() {
@@ -39338,6 +39591,7 @@ fn checkout_skip_list_under_a_subpath_matches_the_tool() {
 ///
 /// The test carries `checkout/skip-list-precedes-a-whiteout-marker` and
 /// `checkout/skip-list-does-not-reach-the-opaque-clear`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_precedes_the_whiteout_decision() {
     if !ostree_available() {
@@ -39403,6 +39657,7 @@ fn checkout_skip_list_precedes_the_whiteout_decision() {
 /// switch.
 ///
 /// The test carries `checkout/skip-list-drops-allow-noent`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_drops_allow_noent_in_the_tool() {
     if !ostree_available() {
@@ -39476,6 +39731,7 @@ fn checkout_skip_list_drops_allow_noent_in_the_tool() {
 /// `checkout/batch-odd-trailing-refspec`,
 /// `checkout/batch-empty-record-ends-the-stream`, and
 /// `checkout/batch-refspec-newline-strip`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_pairs_match_the_tool() {
     if !ostree_available() {
@@ -39542,6 +39798,7 @@ fn checkout_batch_pairs_match_the_tool() {
 /// The test carries `checkout/batch-destination-is-the-first-positional`,
 /// `checkout/batch-pairs-share-one-destination`, and
 /// `checkout/batch-stops-at-the-first-failing-pair`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_destination_matches_the_tool() {
     if !ostree_available() {
@@ -39616,6 +39873,7 @@ fn checkout_batch_destination_matches_the_tool() {
 ///
 /// The test carries `checkout/from-stdin-wins-over-from-file` and
 /// `checkout/from-file-last-value-wins`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_sources_and_precedence_match_the_tool() {
     if !ostree_available() {
@@ -39707,6 +39965,7 @@ fn checkout_batch_sources_and_precedence_match_the_tool() {
 ///
 /// The test carries `checkout/from-file-open-failures` and
 /// `checkout/batch-allow-noent-skips-a-pair`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_refusals_match_the_tool() {
     if !ostree_available() {
@@ -39805,6 +40064,7 @@ fn checkout_batch_refusals_match_the_tool() {
 /// own revision.
 ///
 /// The test carries `checkout/batch-ignores-subpath`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_ignores_subpath_and_takes_composefs() {
     if !ostree_available() {
@@ -39960,6 +40220,7 @@ fn checkout_batch_stream_holds_no_more_than_the_stream() {
 ///
 /// The test carries `checkout/batch-refusals-stand-inside-the-pair-scope` and
 /// `checkout/batch-empty-destination`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_refusals_stand_inside_the_pair_scope() {
     if !ostree_available() {
@@ -40063,6 +40324,7 @@ fn checkout_batch_refusals_stand_inside_the_pair_scope() {
 /// 0.
 ///
 /// The test carries `checkout/skip-list-root-needs-no-destination-parent`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_skip_list_root_needs_no_destination_parent() {
     if !ostree_available() {
@@ -40117,6 +40379,7 @@ fn checkout_skip_list_root_needs_no_destination_parent() {
 /// This is a recorded divergence.
 ///
 /// The test carries `checkout/batch-empty-subpath-record`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_empty_subpath_record_diverges_from_the_tool() {
     if !ostree_available() {
@@ -40178,6 +40441,7 @@ const HARDLINK_MODES: [(&str, RepoMode); 4] = [
 /// Returns `true` if `-H` refuses a regular file of non-zero length in this
 /// repository mode and checkout mode. The table is measured on the `ostree`
 /// command.
+#[cfg(target_os = "linux")]
 fn refuses_regular(mode: RepoMode, user_mode: bool) -> bool {
     !matches!(
         (mode, user_mode),
@@ -40188,6 +40452,7 @@ fn refuses_regular(mode: RepoMode, user_mode: bool) -> bool {
 /// Returns `true` if `-H` refuses a symlink in this repository mode and
 /// checkout mode. The table is measured on the `ostree` command. It differs
 /// from the table of `refuses_regular`.
+#[cfg(target_os = "linux")]
 fn refuses_symlink(mode: RepoMode, user_mode: bool) -> bool {
     matches!(
         (mode, user_mode),
@@ -40244,6 +40509,7 @@ fn build_hardlink_tree(dir: &Path) {
 
 /// Builds the four single-shape trees of the per-entry sweep, under
 /// `base/shape-<name>`. Each tree holds one entry of one shape.
+#[cfg(target_os = "linux")]
 fn build_shape_trees(base: &Path) {
     std::fs::create_dir_all(base.join("shape-dir/d")).unwrap();
     chmod_to(&base.join("shape-dir/d"), 0o755);
@@ -40262,6 +40528,7 @@ fn build_shape_trees(base: &Path) {
 
 /// Returns the inode numbers of each loose object of `repo`. A test can then
 /// find if a destination entry is the inode of an object, with no checksum.
+#[cfg(target_os = "linux")]
 fn object_inodes(repo: &Path) -> std::collections::HashSet<u64> {
     let mut out = std::collections::HashSet::new();
     let objects = repo.join("objects");
@@ -40286,6 +40553,7 @@ fn object_inodes(repo: &Path) -> std::collections::HashSet<u64> {
 ///
 /// The lines show a hardlink with no checksum. Each command gets its own copy
 /// of the repository, so each command has its own link counts.
+#[cfg(target_os = "linux")]
 fn describe_tree_with_links(root: &Path, repo: &Path) -> Vec<String> {
     fn walk(
         dir: &Path,
@@ -40364,6 +40632,7 @@ fn checkout_tool(repo: &Path, options: &[&str], rev: &str, dest: &Path) -> Run {
 /// `checkout/require-hardlinks-in-bare-user-under-user-mode`,
 /// `checkout/require-hardlinks-in-bare-user-only`, and
 /// `checkout/require-hardlinks-in-bare-user-only-under-user-mode`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_refusals_match_the_tool() {
     if !ostree_available() {
@@ -40435,6 +40704,7 @@ fn checkout_require_hardlinks_refusals_match_the_tool() {
 /// modes.
 ///
 /// The test carries `checkout/require-hardlinks-refuses-at-the-entry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_refuses_at_the_entry() {
     if !ostree_available() {
@@ -40488,6 +40758,7 @@ fn checkout_require_hardlinks_refuses_at_the_entry() {
 /// leave the same partial destination.
 ///
 /// The test carries `checkout/require-hardlinks-leaves-a-partial-destination`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_leaves_the_same_destination_on_a_refusal() {
     if !ostree_available() {
@@ -40530,6 +40801,7 @@ fn checkout_require_hardlinks_leaves_the_same_destination_on_a_refusal() {
 /// The test carries `checkout/require-hardlinks-in-bare`,
 /// `checkout/require-hardlinks-in-bare-user-under-user-mode`, and
 /// `checkout/require-hardlinks-in-bare-user-only`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_hardlinks_the_same_objects() {
     if !ostree_available() {
@@ -40587,6 +40859,7 @@ fn checkout_require_hardlinks_hardlinks_the_same_objects() {
 /// then written at exit 0.
 ///
 /// The test carries `checkout/require-hardlinks-across-devices`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_refuses_across_devices() {
     if !ostree_available() {
@@ -40731,6 +41004,7 @@ fn checkout_require_hardlinks_refuses_across_devices() {
 /// follows a `--subpath` into the subtree that it selects.
 ///
 /// The test carries `checkout/require-hardlinks-refuses-at-the-entry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_require_hardlinks_and_skip_list_and_subpath_match_the_tool() {
     if !ostree_available() {
@@ -40813,6 +41087,7 @@ fn checkout_require_hardlinks_and_skip_list_and_subpath_match_the_tool() {
 
 /// Builds the tree that the `-M` sweep checks out: twelve directory modes, one
 /// regular file with bits outside the mask (0666), and one symlink.
+#[cfg(target_os = "linux")]
 fn build_dir_mode_tree(dir: &Path) {
     // Each mode has the owner-execute bit. The walk of a source tree needs this
     // bit to enter a directory.
@@ -40839,6 +41114,7 @@ fn build_dir_mode_tree(dir: &Path) {
 ///
 /// The test carries `checkout/bareuseronly-dirs-accepted` and
 /// `checkout/bareuseronly-dirs-masks-created-directories-only`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_bareuseronly_dirs_matches_the_tool() {
     if !ostree_available() {
@@ -40989,6 +41265,7 @@ fn checkout_bareuseronly_dirs_matches_the_tool() {
 ///
 /// The test carries `checkout/disable-cache-accepted` and
 /// `checkout/disable-cache-writes-no-cache-directory`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_disable_cache_matches_the_tool() {
     if !ostree_available() {
@@ -41103,6 +41380,7 @@ fn checkout_disable_cache_matches_the_tool() {
 /// `checkout/force-copy-with-composefs`,
 /// `checkout/bareuseronly-dirs-with-composefs`, and
 /// `checkout/disable-cache-with-composefs`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_materialization_switches_refuse_composefs_in_both() {
     if !ostree_available() {
@@ -41549,6 +41827,7 @@ fn checkout_refuses_a_bad_configured_fsync_under_every_override() {
 /// `ostree` also need `ostree`.
 ///
 /// The test carries `checkout/fsync-syscalls` and `checkout/fsync-given-twice`.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_fsync_policy_controls_the_syscalls() {
     if !strace_available() {
@@ -42014,6 +42293,7 @@ fn shared_repo_partial_marker_mode_does_not_follow_the_umask() {
 /// them. The `ostree` command uses the same mechanism. Two copies of one tree
 /// can return different orders, so the test compares a run with a directory
 /// side on its set of lines.
+#[cfg(target_os = "linux")]
 fn assert_diff_agrees_sorted(port_repo: &Path, tool_repo: &Path, args: &[&str]) {
     let (port, tool) = run_both(port_repo, tool_repo, args);
     let label = args.join(" ");
@@ -42039,6 +42319,7 @@ fn assert_diff_agrees_sorted(port_repo: &Path, tool_repo: &Path, args: &[&str]) 
 /// Makes a named pipe at `path` with `mkfifo`. Returns `true` if `mkfifo`
 /// succeeds. If the host has no `mkfifo`, or the filesystem accepts no fifo,
 /// it returns `false`. The caller then makes no claim about the kind.
+#[cfg(target_os = "linux")]
 fn make_fifo(path: &Path) -> bool {
     Command::new("mkfifo")
         .arg(path)
@@ -42064,6 +42345,7 @@ fn write_at(path: &Path, content: &[u8]) {
 /// - a symlink target change
 /// - an added directory
 /// - a deleted directory
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_change_classes_match_the_tool() {
     if !ostree_available() {
@@ -42111,6 +42393,7 @@ fn diff_change_classes_match_the_tool() {
 /// that side. The walk enters a directory that is on both sides at its place
 /// in that order. Then come the entries of the second side, in their own
 /// order.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_print_order_matches_the_tool() {
     if !ostree_available() {
@@ -42161,6 +42444,7 @@ fn diff_print_order_matches_the_tool() {
 
 /// An added directory lists itself and each descendant. A removed directory is
 /// one entry, with no lines for its children.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_directory_expansion_matches_the_tool() {
     if !ostree_available() {
@@ -42185,6 +42469,7 @@ fn diff_directory_expansion_matches_the_tool() {
 
 /// A name that is a file on one side and a directory on the other is one
 /// modification. The comparison does not descend into it.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_type_change_matches_the_tool() {
     if !ostree_available() {
@@ -42209,6 +42494,7 @@ fn diff_type_change_matches_the_tool() {
 }
 
 /// The metadata of the root directory is outside the comparison.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_root_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -42234,6 +42520,7 @@ fn diff_root_metadata_matches_the_tool() {
 /// With one argument, the first side is that argument with `^` added.
 /// `diff REV` compares the parent of the commit with the commit. `diff REV^`
 /// compares the grandparent with the parent.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_parent_form_matches_the_tool() {
     if !ostree_available() {
@@ -42267,6 +42554,7 @@ fn diff_parent_form_matches_the_tool() {
 
 /// The four lines that `--stats` writes for two different commits, and the
 /// output of each flag combination.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_stats_match_the_tool() {
     if !ostree_available() {
@@ -42301,6 +42589,7 @@ fn diff_stats_match_the_tool() {
 
 /// The stats of a commit count only its own objects. Its parents and its
 /// detached metadata object are outside the set.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_stats_object_set_matches_the_tool() {
     if !ostree_available() {
@@ -42345,6 +42634,7 @@ fn diff_stats_object_set_matches_the_tool() {
 
 /// `diff` writes the block of paths before the stats block, in each order of
 /// the two flags.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_stats_block_order_matches_the_tool() {
     if !ostree_available() {
@@ -42378,6 +42668,7 @@ fn diff_stats_block_order_matches_the_tool() {
 /// `diff` names an `M` or a `D` path as the first side names it, and an `A`
 /// path as the second side names it. A directory side names a path with no
 /// leading separator.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_path_rendering_matches_the_tool() {
     if !ostree_available() {
@@ -42434,6 +42725,7 @@ fn diff_path_rendering_matches_the_tool() {
 /// Both commands name the entries of a directory side in the order that the
 /// directory returns them. Two copies of one tree can return different orders,
 /// so this test compares the sets of lines.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_directory_order_matches_the_tool() {
     if !ostree_available() {
@@ -42487,6 +42779,7 @@ fn diff_directory_order_matches_the_tool() {
 /// A device, a fifo, and a socket have no prefix of their own. Such an entry is
 /// `A` if it is on one side only. It is `M` if the other side holds a regular
 /// file of the same name, or if its own metadata differs.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_special_files_match_the_tool() {
     if !ostree_available() {
@@ -42537,6 +42830,7 @@ fn diff_special_files_match_the_tool() {
 
 /// `--no-xattrs` reads no extended attribute from a directory side. It applies
 /// to both directory sides and to neither commit side.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_no_xattrs_reaches_both_sides() {
     if !ostree_available() {
@@ -42587,6 +42881,7 @@ fn diff_no_xattrs_reaches_both_sides() {
 
 /// `--owner-uid` and `--owner-gid` apply only to the second argument, and only
 /// if that argument is a directory.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_owner_override_side_matches_the_tool() {
     if !ostree_available() {
@@ -42662,6 +42957,7 @@ fn diff_owner_override_side_matches_the_tool() {
 /// gives the order in which the directories return their entries, and the
 /// `M`, `D`, `A` grouping. The two runs read the same two directories. The
 /// order is not a choice of ostrya, so the comparison can be exact.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_directory_side_order_is_exact() {
     if !ostree_available() {
@@ -42714,6 +43010,7 @@ fn diff_directory_side_order_is_exact() {
 /// If the two sides hold one name as two kinds of entry, the listing alone
 /// gives one modification. The command opens neither side, so an entry that no
 /// read can reach does not end the run.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_type_change_over_an_unreadable_entry_matches_the_tool() {
     if !ostree_available() {
@@ -42778,6 +43075,7 @@ fn diff_type_change_over_an_unreadable_entry_matches_the_tool() {
 /// UTF-8. It descends into such a directory and continues to the end of the
 /// run. ostrya renders an invalid byte as U+FFFD. This is a recorded
 /// divergence.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_non_utf8_names_do_not_end_the_run() {
     if !ostree_available() {
@@ -42859,6 +43157,7 @@ fn diff_non_utf8_names_do_not_end_the_run() {
 }
 
 /// Modification time is outside the comparison.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_mtime_is_not_compared() {
     if !ostree_available() {
@@ -42906,6 +43205,7 @@ fn diff_mtime_is_not_compared() {
 /// It runs `init` with `init_extra`, commits `tree` on each branch of
 /// `branches` at the fixed timestamp, then regenerates the summary with
 /// `summary_extra`.
+#[cfg(target_os = "linux")]
 fn summary_fixture(
     base: &Path,
     name: &str,
@@ -42939,6 +43239,7 @@ fn summary_fixture(
 /// The four reading options report what the `ostree` command reports for one
 /// summary. The precedence among them is the same as in `ostree`: `--raw`, then
 /// `--view`, then `--list-metadata-keys`, then `--print-metadata-key`.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_reading_options_match_the_tool() {
     if !ostree_available() {
@@ -43425,6 +43726,7 @@ fn summary_client_groups_write_the_summaries_of_the_auth_items_alone() {
 /// - a repeated switch
 ///
 /// Each of the four cases is a recorded divergence.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_argument_handling_parts_from_the_tool() {
     if !ostree_available() {
@@ -43745,6 +44047,7 @@ fn show_metadata_key_into_a_full_device_exits_1() {
 
 /// Returns the `ostree.summary.last-modified` value that the `ostree` command
 /// reads from `repo`, as seconds since the Unix epoch.
+#[cfg(target_os = "linux")]
 fn summary_last_modified(repo: &Path) -> String {
     let printed = ostree(&[
         &format!("--repo={}", repo.display()),
@@ -43762,6 +44065,7 @@ fn summary_last_modified(repo: &Path) -> String {
 /// Runs `summary -u` with `extra` in the `ostree` command on `tool_repo`, then
 /// in ostrya on `port_repo`. If the run of `ostree` succeeds, ostrya gets the
 /// instant that `ostree` wrote.
+#[cfg(target_os = "linux")]
 fn summary_update_both(
     port_repo: &Path,
     tool_repo: &Path,
@@ -43821,6 +44125,7 @@ fn summary_signatures(repo: &Path) -> Vec<(String, Vec<Vec<u8>>)> {
 
 /// Returns the keys of the global metadata dict of the summary in `repo`, in
 /// stored order.
+#[cfg(target_os = "linux")]
 fn summary_metadata_keys(repo: &Path) -> Vec<String> {
     let bytes = std::fs::read(repo.join("summary")).unwrap();
     ostrya::Summary::parse(&bytes)
@@ -43834,6 +44139,7 @@ fn summary_metadata_keys(repo: &Path) -> Vec<String> {
 }
 
 /// Returns the first line of the standard error of a run.
+#[cfg(target_os = "linux")]
 fn first_stderr_line(run: &Run) -> String {
     String::from_utf8_lossy(&run.stderr)
         .lines()
@@ -43844,6 +44150,7 @@ fn first_stderr_line(run: &Run) -> String {
 
 /// Builds an archive repository with the `ostree` command, with two refs and a
 /// summary. Returns a copy for ostrya and the original, in this order.
+#[cfg(target_os = "linux")]
 fn summary_writing_pair(base: &Path, name: &str) -> (PathBuf, PathBuf) {
     let tree = base.join(format!("{name}-tree"));
     write_at(&tree.join("hello.txt"), b"hello\n");
@@ -43862,6 +44169,7 @@ fn summary_writing_pair(base: &Path, name: &str) -> (PathBuf, PathBuf) {
 
 /// A plain `summary -u` writes the same bytes as the `ostree` command, if it
 /// gets the instant that `ostree` wrote.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_update_matches_the_tool_byte_for_byte() {
     if !ostree_available() {
@@ -43882,6 +44190,7 @@ fn summary_update_matches_the_tool_byte_for_byte() {
 /// `summary -u --sign` writes the same `summary.sig` as the `ostree` command,
 /// with one signature for each occurrence, in command-line order. The command
 /// reads `--sign` only with `-u`.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_sign_matches_the_tool() {
     if !ostree_supports_ed25519() {
@@ -43989,6 +44298,7 @@ fn summary_sign_matches_the_tool() {
 /// `summary.sig` do not change, and the summary does not list a new ref. The
 /// checks run in the order of the `ostree` command: `-m`, then `--sign-type`,
 /// then the `--sign` keys.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_sign_refusals_keep_files() {
     if !ostree_supports_ed25519() {
@@ -44147,6 +44457,7 @@ fn summary_sign_refusals_keep_files() {
 
 /// `summary -u -m` stores each value given in the GVariant text form, in host
 /// byte order. It merges the keys of the caller with the keys of the writer.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_add_metadata_matches_the_tool() {
     if !ostree_available() {
@@ -44291,6 +44602,7 @@ fn summary_add_metadata_matches_the_tool() {
 }
 
 /// `--gpg-homedir` with no `--gpg-sign` has no effect with `-u`.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_gpg_homedir_alone_is_inert() {
     if !ostree_available() {
@@ -44307,6 +44619,7 @@ fn summary_gpg_homedir_alone_is_inert() {
 
 /// Returns the key id that `gpg --list-packets` reports for one signature
 /// blob.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn signature_key_id(home: &GpgHome, dir: &Path, blob: &[u8]) -> String {
     let path = dir.join("blob.sig");
@@ -44329,6 +44642,7 @@ fn signature_key_id(home: &GpgHome, dir: &Path, blob: &[u8]) -> String {
 /// Returns `true` if the `ostree` command verifies the summary of `server`.
 /// `ostree` uses a client repository of its own, with the certificate at
 /// `keyring` imported for the remote.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn tool_verifies_summary(base: &Path, name: &str, server: &Path, keyring: &Path) -> bool {
     let client = base.join(name);
@@ -44356,6 +44670,7 @@ fn tool_verifies_summary(base: &Path, name: &str, server: &Path, keyring: &Path)
 /// order. The command resolves each selector before the regeneration. Each
 /// command verifies what the other command signed.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_gpg_sign_matches_the_tool() {
     if !ostree_supports_ed25519() || !gpg_available() {
@@ -44539,6 +44854,7 @@ fn summary_gpg_sign_matches_the_tool() {
 /// with -c too. The `ostree` command puts the caller keys into the
 /// `ostree-metadata` anchor commit. The refusal does not change `summary`,
 /// `summary.sig`, the anchor ref, or `extensions/`.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_add_metadata_in_a_collection_repository_is_refused() {
     if !ostree_supports_ed25519() {
@@ -44607,6 +44923,7 @@ fn summary_add_metadata_in_a_collection_repository_is_refused() {
 /// `summary`, `summary.sig`, and the ref list do not change. A key that the
 /// home directory holds signs.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_gpg_engine_key_refusal_keeps_files() {
     if !ostree_supports_ed25519() || !gpg_available() {
@@ -46171,6 +46488,7 @@ fn refs_delete_prints_both_errors_when_the_auto_summary_fails() {
 /// - a value of any other type lists no refs
 ///
 /// `--print-metadata-key` and `--list-metadata-keys` also agree.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_report_reads_a_collection_map_of_any_shape() {
     if !ostree_available() {
@@ -46236,6 +46554,7 @@ fn summary_report_reads_a_collection_map_of_any_shape() {
 
 /// Returns `len` bytes of xorshift64 output from `seed`, so two different seeds
 /// give two different objects.
+#[cfg(target_os = "linux")]
 fn delta_noise(len: usize, seed: u64) -> Vec<u8> {
     let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     (0..len)
@@ -46268,6 +46587,7 @@ fn ostree_ok(repo: &Path, args: &[&str]) -> String {
 /// 300,000-byte file, and a symlink. The second commit edits the small file
 /// and appends 1,000 bytes to the large file. Returns the path and both
 /// commits.
+#[cfg(target_os = "linux")]
 fn delta_show_repo(base: &Path, name: &str) -> (PathBuf, String, String) {
     let repo = base.join(name);
     ostree_ok(&repo, &["init", "--mode=archive"]);
@@ -46314,6 +46634,7 @@ fn delta_show_repo(base: &Path, name: &str) -> (PathBuf, String, String) {
 /// with one commit of a 5,000,000-byte file. If `parts` is `true`, the commit
 /// also holds three 1,200,000-byte files. A 1-byte chunk size puts each of
 /// them in a part of its own. Returns the path and the commit.
+#[cfg(target_os = "linux")]
 fn delta_fallback_repo(base: &Path, name: &str, parts: bool) -> (PathBuf, String) {
     let repo = base.join(name);
     ostree_ok(&repo, &["init", "--mode=archive"]);
@@ -46341,6 +46662,7 @@ fn delta_fallback_repo(base: &Path, name: &str, parts: bool) -> (PathBuf, String
 
 /// Asserts that `static-delta show ARG` agrees between both commands on
 /// `repo`, run from `cwd`. Returns the run of ostrya.
+#[cfg(target_os = "linux")]
 fn assert_show_agrees_in(cwd: &Path, repo: &Path, arg: &str) -> Run {
     let repo_arg = format!("--repo={}", repo.display());
     let args = ["static-delta", &repo_arg, "show", arg];
@@ -46352,12 +46674,14 @@ fn assert_show_agrees_in(cwd: &Path, repo: &Path, arg: &str) -> Run {
 
 /// Does the same as `assert_show_agrees_in`, from the parent directory of the
 /// repository.
+#[cfg(target_os = "linux")]
 fn assert_show_agrees(repo: &Path, arg: &str) -> Run {
     assert_show_agrees_in(repo.parent().unwrap(), repo, arg)
 }
 
 /// Returns the sum over the parts of a count on a `show` line. `key` is the
 /// prefix of the count, for example `"bspatch="`.
+#[cfg(target_os = "linux")]
 fn show_count(run: &Run, key: &str) -> u64 {
     String::from_utf8_lossy(&run.stdout)
         .split_whitespace()
@@ -46374,6 +46698,7 @@ fn show_count(run: &Run, key: &str) -> u64 {
 ///
 /// The test carries
 /// `static-delta/show-{scratch,from-to,fallback,multipart,bspatch,signed}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_matches_the_tool_over_the_tools_deltas() {
     if !ostree_available() {
@@ -46438,6 +46763,7 @@ fn static_delta_show_matches_the_tool_over_the_tools_deltas() {
 /// that the `--timestamp` option of ostrya sets. The test carries the same six
 /// cells as `static_delta_show_matches_the_tool_over_the_tools_deltas`, with
 /// ostrya as the producer.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_matches_the_tool_over_the_ports_deltas() {
     if !ostree_available() {
@@ -46483,6 +46809,7 @@ fn static_delta_show_matches_the_tool_over_the_ports_deltas() {
 /// Both commands read a delta that the `ostree` command writes with
 /// `--set-endianness=B` in the same way: `Endianness: big`, with each size
 /// field swapped. The test carries `static-delta/show-big-endian`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_reads_a_big_endian_delta() {
     if !ostree_available() {
@@ -46518,6 +46845,7 @@ fn static_delta_show_reads_a_big_endian_delta() {
 /// This is the recorded divergence. The part lines of ostrya are the same as
 /// the part lines of `ostree` for the same delta with its part written as a
 /// file. The test carries `static-delta/show-inline`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_reads_an_inline_delta() {
     if !ostree_available() {
@@ -46587,6 +46915,7 @@ fn static_delta_show_reads_an_inline_delta() {
 /// divergence. The `ostree` command reads the parts in the repository for the
 /// delta that the superblock names, and ostrya reads the parts next to the
 /// file. The test carries `static-delta/show-path-arg`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_takes_a_superblock_path() {
     if !ostree_available() {
@@ -46647,6 +46976,7 @@ fn static_delta_show_takes_a_superblock_path() {
 /// checksum `hex`, in unsigned superblock bytes. The element `(yaytt)` starts
 /// one byte before the checksum. Its two `t` fields are at 40 and 48 in the
 /// element.
+#[cfg(target_os = "linux")]
 fn fallback_size_offsets(bytes: &[u8], hex: &str) -> (usize, usize) {
     let checksum = Checksum::from_hex(hex).unwrap();
     let at = bytes
@@ -46666,6 +46996,7 @@ fn fallback_size_offsets(bytes: &[u8], hex: &str) -> (usize, usize) {
 /// The superblocks are those of the `ostree` command, with the two sizes of
 /// the fallback entry patched in place. They are next to the parts of the
 /// delta, so both commands read one set of parts.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_size_format_matches_the_tool() {
     if !ostree_available() {
@@ -46722,6 +47053,7 @@ fn static_delta_show_size_format_matches_the_tool() {
 /// at the framing offsets at the end of the tuple. It lays them out again with
 /// their alignments, and writes the framing at the width that the new length
 /// needs.
+#[cfg(target_os = "linux")]
 fn superblock_with_recursion(bytes: &[u8], recursion: &[u8]) -> Vec<u8> {
     // `(a{sv}tayay(a{sv}aya(say)sstayay)aya(uayttay)a(yaytt))`: the alignment of
     // each member, and the members with an end that a framing offset states.
@@ -46776,6 +47108,7 @@ fn superblock_with_recursion(bytes: &[u8], recursion: &[u8]) -> Vec<u8> {
 
 /// In both commands, `Number of parents` is the byte length of field 5 divided
 /// by 64, rounded down.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_parent_count_matches_the_tool() {
     if !ostree_available() {
@@ -46810,6 +47143,7 @@ fn static_delta_show_parent_count_matches_the_tool() {
 /// The name parser and the refusals agree: exit status, standard output, and
 /// standard error. The test carries `static-delta/show-invalid-name` and
 /// `static-delta/show-absent`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_refusals_match_the_tool() {
     if !ostree_available() {
@@ -46867,6 +47201,7 @@ fn static_delta_show_refusals_match_the_tool() {
 
 /// Returns an uncompressed part payload with empty tables, a 64-byte blob, and
 /// `ops`, framed at a one-byte offset width.
+#[cfg(target_os = "linux")]
 fn crafted_part(ops: &[u8]) -> Vec<u8> {
     let blob = [0u8; 64];
     let mut part = vec![0u8];
@@ -46888,6 +47223,7 @@ fn crafted_part(ops: &[u8]) -> Vec<u8> {
 /// index outside the empty mode table aborts `ostree` (signal 6), and ostrya
 /// counts it. This is the recorded exit split. Each crafted part replaces the
 /// part of `ostree`, with the checksum and the size in its meta entry patched.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_show_counts_unchecked_operands_as_the_tool_does() {
     if !ostree_available() {
@@ -46960,6 +47296,7 @@ fn static_delta_show_counts_unchecked_operands_as_the_tool_does() {
 /// A `delta-indexes` that is a file fails in both commands. The test carries
 /// `static-delta/indexes-empty`, `static-delta/indexes-after-reindex`, and
 /// `static-delta/indexes-skips-invalid`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_indexes_matches_the_tool() {
     if !ostree_available() {
@@ -47052,6 +47389,7 @@ fn static_delta_indexes_matches_the_tool() {
 /// symlink. The test carries `static-delta/list-empty`,
 /// `static-delta/list-skips-dir-without-superblock`, and
 /// `static-delta/list-order`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_list_matches_the_tool() {
     if !ostree_available() {
@@ -47134,6 +47472,7 @@ fn static_delta_list_matches_the_tool() {
 /// an entry with a name that does not decode and that holds a superblock.
 /// ostrya refuses it. `ostree` ignores an extra operand, and the parser of
 /// ostrya refuses it.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_list_divergences_stand_as_recorded() {
     if !ostree_available() {
@@ -47166,6 +47505,7 @@ fn static_delta_list_divergences_stand_as_recorded() {
 }
 
 /// What `lay_delta_tree` places in a `deltas/` tree.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 enum DeltaTreeCase {
     /// The delta from a source commit moves out, and a symlink at its delta
@@ -47196,6 +47536,7 @@ enum DeltaTreeCase {
 /// to `c2` under one fanout. The target of each symlink moves to
 /// `base/<tag>/outside`. Each symlink names its target relative to itself, so
 /// `describe_tree` gives the same lines for two copies.
+#[cfg(target_os = "linux")]
 fn lay_delta_tree(
     base: &Path,
     repo: &Path,
@@ -47250,6 +47591,7 @@ fn lay_delta_tree(
 /// `summary --view` of the `ostree` command on `repo`. The list is sorted,
 /// because `ostree` writes the map in the order of a hash table. The list is
 /// empty if the summary holds no delta.
+#[cfg(target_os = "linux")]
 fn summary_delta_entries(repo: &Path) -> Vec<String> {
     let run = ostree(&["summary", &format!("--repo={}", repo.display()), "--view"]);
     assert!(
@@ -47287,6 +47629,7 @@ fn summary_delta_entries(repo: &Path) -> Vec<String> {
 /// symlink at `deltas` with all three commands at exit 1.
 ///
 /// The test carries `static-delta/list-skips-dir-without-superblock`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_scan_follows_no_symlink_like_the_tool() {
     if !ostree_available() {
@@ -47402,6 +47745,7 @@ fn static_delta_scan_follows_no_symlink_like_the_tool() {
 /// it and removes the delta behind it, and a dangling symlink there holds no
 /// delta. ostrya refuses each symlink at `deltas` at exit 1, and the target
 /// stays.
+#[cfg(target_os = "linux")]
 #[test]
 fn prune_static_delta_sweep_follows_no_symlink_like_the_tool() {
     if !ostree_available() {
@@ -47464,6 +47808,7 @@ fn prune_static_delta_sweep_follows_no_symlink_like_the_tool() {
 }
 
 /// Returns the path of the delta from scratch to `to`, relative to `deltas/`.
+#[cfg(target_os = "linux")]
 fn scratch_dir(to: &str) -> PathBuf {
     let to = Checksum::from_hex(to).unwrap();
     let dir = ostrya::static_delta_relative_dir(None, &to);
@@ -47471,6 +47816,7 @@ fn scratch_dir(to: &str) -> PathBuf {
 }
 
 /// Returns the path of the delta from `from` to `to`, relative to `deltas/`.
+#[cfg(target_os = "linux")]
 fn pair_dir(from: &str, to: &str) -> PathBuf {
     let from = Checksum::from_hex(from).unwrap();
     let to = Checksum::from_hex(to).unwrap();
@@ -47482,6 +47828,7 @@ fn pair_dir(from: &str, to: &str) -> PathBuf {
 /// follows it, removes the delta behind it, and keeps the link. A dangling
 /// symlink at `deltas` holds no delta, and it refuses at exit 1. ostrya
 /// refuses each symlink at `deltas` at exit 1, and the target stays.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_delete_refuses_a_deltas_symlink() {
     if !ostree_available() {
@@ -47525,6 +47872,7 @@ fn static_delta_delete_refuses_a_deltas_symlink() {
 /// Runs `static-delta delete` with `args` in each command on its own
 /// repository. The repository is given in the `=` form that the `ostree`
 /// command reads.
+#[cfg(target_os = "linux")]
 fn run_delta_delete(port_repo: &Path, tool_repo: &Path, args: &[&str]) -> (Run, Run) {
     let run = |repo: &Path, tool: bool| {
         let repo_arg = format!("--repo={}", repo.display());
@@ -47549,6 +47897,7 @@ fn run_delta_delete(port_repo: &Path, tool_repo: &Path, args: &[&str]) -> (Run, 
 ///
 /// The test carries `static-delta/delete-ok` and
 /// `static-delta/delete-leaves-index`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_delete_matches_the_tool() {
     if !ostree_available() {
@@ -47662,6 +48011,7 @@ fn static_delta_delete_matches_the_tool() {
 /// An extra positional, a dangling symlink, and a symlink loop at the delta
 /// path are the recorded divergences: ostrya removes the symlink and exits 0.
 /// The test carries `static-delta/delete-absent`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_delete_refusals_match_the_tool() {
     if !ostree_available() {
@@ -48444,6 +48794,7 @@ fn static_delta_verify_does_not_parse_as_the_tool_does() {
 /// Runs `static-delta verify ARGS` against `repo` from `cwd` with ostrya and
 /// with the `ostree` command. Asserts that the exit status and both streams
 /// agree, and returns the run of ostrya.
+#[cfg(target_os = "linux")]
 fn assert_verify_agrees(cwd: &Path, repo: &Path, args: &[&str]) -> Run {
     let repo_arg = format!("--repo={}", repo.display());
     let all = [&["static-delta", repo_arg.as_str(), "verify"][..], args].concat();
@@ -48462,6 +48813,7 @@ fn assert_verify_agrees(cwd: &Path, repo: &Path, args: &[&str]) -> Run {
 ///
 /// The key files, the key stores, and the copied superblock are in `base`,
 /// the working directory of each run.
+#[cfg(target_os = "linux")]
 fn assert_verify_cases_agree(base: &Path, repo: &Path, c1: &str, c2: &str) {
     std::fs::write(base.join("k1"), format!("{ED25519_PUBLIC_B64}\n")).unwrap();
     std::fs::write(base.join("k2"), format!("{ED25519_PUBLIC2_B64}\n")).unwrap();
@@ -48532,6 +48884,7 @@ fn assert_verify_cases_agree(base: &Path, repo: &Path, c1: &str, c2: &str) {
 /// `static-delta/verify-{ok,wrong-key,unsigned,keys-file-last-wins,path-arg}`,
 /// and the runs of `static-delta/verify-keys-file-overrides-keys-dir` with a
 /// `--keys-dir` and no key, with `ostree` as the producer.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_verify_matches_the_tool_over_the_tools_deltas() {
     if !ostree_supports_ed25519() {
@@ -48574,6 +48927,7 @@ fn static_delta_verify_matches_the_tool_over_the_tools_deltas() {
 /// The test carries the same cells and runs as
 /// `static_delta_verify_matches_the_tool_over_the_tools_deltas`, with ostrya as
 /// the producer.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_verify_matches_the_tool_over_the_ports_deltas() {
     if !ostree_supports_ed25519() {
@@ -48609,6 +48963,7 @@ fn static_delta_verify_matches_the_tool_over_the_ports_deltas() {
 /// - a missing keys file
 ///
 /// The test carries `static-delta/verify-no-keys`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_verify_refusals_match_the_tool() {
     if !ostree_supports_ed25519() {
@@ -48686,6 +49041,7 @@ fn static_delta_verify_refusals_match_the_tool() {
 // --- static-delta generate ----------------------------------------------------
 
 /// Returns the standard output of a `generate` run that starts the generation.
+#[cfg(target_os = "linux")]
 fn generate_block(from: Option<&str>, to: &str) -> String {
     format!(
         "Generating static delta:\n  From: {}\n  To:   {to}\n",
@@ -48696,6 +49052,7 @@ fn generate_block(from: Option<&str>, to: &str) -> String {
 /// Runs `static-delta generate ARGS` from `cwd` against `repo` with one
 /// command. If `port` is `true`, the command is ostrya. Otherwise it is the
 /// `ostree` command.
+#[cfg(target_os = "linux")]
 fn run_generate(port: bool, cwd: &Path, repo: &Path, args: &[&str]) -> Run {
     let repo_arg = format!("--repo={}", repo.display());
     let all = [&["static-delta", repo_arg.as_str(), "generate"][..], args].concat();
@@ -48709,6 +49066,7 @@ fn run_generate(port: bool, cwd: &Path, repo: &Path, args: &[&str]) -> Run {
 /// Runs `static-delta generate ARGS` with ostrya and with the `ostree`
 /// command. Each command runs against its own repository and from its own
 /// working directory. Returns the run of ostrya and the run of `ostree`.
+#[cfg(target_os = "linux")]
 fn generate_both(port: (&Path, &Path), tool: (&Path, &Path), args: &[&str]) -> (Run, Run) {
     (
         run_generate(true, port.0, port.1, args),
@@ -48718,6 +49076,7 @@ fn generate_both(port: (&Path, &Path), tool: (&Path, &Path), args: &[&str]) -> (
 
 /// Returns the `static-delta list` output of `repo` from the `ostree` command,
 /// sorted.
+#[cfg(target_os = "linux")]
 fn listed_deltas(repo: &Path) -> Vec<String> {
     let run = ostree(&[
         &format!("--repo={}", repo.display()),
@@ -48735,6 +49094,7 @@ fn listed_deltas(repo: &Path) -> Vec<String> {
 }
 
 /// Returns each `superblock` file in the leaf directories of `repo/deltas`.
+#[cfg(target_os = "linux")]
 fn delta_superblocks(repo: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(fanouts) = std::fs::read_dir(repo.join("deltas")) else {
@@ -48777,6 +49137,7 @@ fn entry_names(dir: &Path) -> Vec<String> {
 /// If the default parent is absent from the repository, both commands fail
 /// after the block and list no delta. The test carries
 /// `static-delta/generate-{default-parent,no-parent-refused,empty-and-from-refused,positional-to}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_defaults_match_the_tool() {
     if !ostree_available() {
@@ -48876,6 +49237,7 @@ fn static_delta_generate_defaults_match_the_tool() {
 /// `Delta <name> already exists.` and writes nothing. This is also true with
 /// `--filename`. If the delta directory has only a part, `-n` generates the
 /// delta again. The test carries `static-delta/generate-if-not-exists`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_if_not_exists_matches_the_tool() {
     if !ostree_available() {
@@ -48954,6 +49316,7 @@ fn static_delta_generate_if_not_exists_matches_the_tool() {
 /// For a refused target, ostrya and the `ostree` command exit 1. `verify` of
 /// `ostree` reads a superblock that ostrya signed with `--filename`. The test
 /// carries `static-delta/generate-filename-{file,dir-refused}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_filename_matches_the_tool() {
     if !ostree_available() {
@@ -49112,6 +49475,7 @@ fn static_delta_generate_filename_matches_the_tool() {
 /// block. Both write the same last line on standard error and no superblock.
 /// `ostree` leaves part 0. ostrya reads the key before it writes a part. The
 /// test carries `static-delta/generate-bad-sign-key-no-superblock`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_bad_sign_key_writes_no_superblock() {
     if !ostree_supports_ed25519() {
@@ -49173,6 +49537,7 @@ fn static_delta_generate_bad_sign_key_writes_no_superblock() {
 /// `ostree` accepts the first two kinds. The test carries
 /// `static-delta/generate-units-megabytes` and
 /// `static-delta/generate-size-junk-refused`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_sizes_are_megabytes() {
     if !ostree_available() {
@@ -49285,10 +49650,12 @@ fn static_delta_generate_sizes_are_megabytes() {
 
 /// The GVariant type string of a superblock. The test helpers use it to read
 /// the metadata dict of a superblock file.
+#[cfg(target_os = "linux")]
 const DELTA_SUPERBLOCK_SIG: &str = "(a{sv}tayay(a{sv}aya(say)sstayay)aya(uayttay)a(yaytt))";
 
 /// Returns the metadata dict keys of an unsigned superblock file, in dict
 /// order.
+#[cfg(target_os = "linux")]
 fn superblock_keys(path: &Path) -> Vec<String> {
     let bytes = std::fs::read(path).unwrap();
     let value = ostrya::from_bytes(&Type::parse(DELTA_SUPERBLOCK_SIG).unwrap(), &bytes).unwrap();
@@ -49302,6 +49669,7 @@ fn superblock_keys(path: &Path) -> Vec<String> {
 
 /// Returns the `ostree.endianness` byte of a superblock file, and the parsed
 /// superblock.
+#[cfg(target_os = "linux")]
 fn superblock_endianness(path: &Path) -> (u8, ostrya::DeltaSuperblock) {
     let bytes = std::fs::read(path).unwrap();
     let value = ostrya::from_bytes(&Type::parse(DELTA_SUPERBLOCK_SIG).unwrap(), &bytes).unwrap();
@@ -49314,6 +49682,7 @@ fn superblock_endianness(path: &Path) -> (u8, ostrya::DeltaSuperblock) {
 }
 
 /// Returns the `PartPayload` lines that `show` of ostrya prints for a delta.
+#[cfg(target_os = "linux")]
 fn port_part_payloads(repo: &Path, arg: &str) -> Vec<String> {
     let repo_arg = format!("--repo={}", repo.display());
     let run = ostrya(&["static-delta", &repo_arg, "show", arg], None, &[]);
@@ -49327,6 +49696,7 @@ fn port_part_payloads(repo: &Path, arg: &str) -> Vec<String> {
 
 /// Returns the `ls -R -C` output of a commit in `repo` from the `ostree`
 /// command.
+#[cfg(target_os = "linux")]
 fn tool_listing(repo: &Path, commit: &str) -> String {
     ostree_ok(repo, &["ls", "-R", "-C", commit])
 }
@@ -49342,6 +49712,7 @@ fn tool_listing(repo: &Path, commit: &str) -> String {
 /// agree. With `--filename`, the key stays relative to the repository and no
 /// command writes a part file next to PATH. The test carries
 /// `static-delta/generate-inline`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_inline_matches_the_tool() {
     if !ostree_available() {
@@ -49449,6 +49820,7 @@ fn static_delta_generate_inline_matches_the_tool() {
 }
 
 /// Asserts that both runs succeed with the same standard output.
+#[cfg(target_os = "linux")]
 fn assert_runs_agree_on_stdout(port: &Run, tool: &Run, args: &[&str]) {
     for (who, run) in [("port", port), ("tool", tool)] {
         assert!(
@@ -49471,6 +49843,7 @@ fn assert_runs_agree_on_stdout(port: &Run, tool: &Run, args: &[&str]) {
 /// repeated `--swap-endianness` swaps one time. The test carries
 /// `static-delta/generate-set-endianness-big` and
 /// `static-delta/generate-swap-endianness`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_endianness_matches_the_tool() {
     if !ostree_available() {
@@ -49536,6 +49909,7 @@ fn static_delta_generate_endianness_matches_the_tool() {
 /// the repository. Both commands check the value after `-n` and after the
 /// default parent, and before the `--filename` directory. The test carries
 /// `static-delta/generate-invalid-endianness-refused`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_invalid_endianness_is_refused() {
     if !ostree_available() {
@@ -49613,6 +49987,7 @@ fn static_delta_generate_invalid_endianness_is_refused() {
 /// The delta is in the delta directory, or in a superblock file that
 /// `--filename` writes. The objects agree with the apply of `ostree`. Both
 /// commands print nothing.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_apply_offline_reads_an_inline_delta() {
     if !ostree_available() {
@@ -50060,6 +50435,7 @@ fn static_delta_apply_offline_path_forms() {
 }
 
 /// Returns the arguments of a command line as `&str`.
+#[cfg(target_os = "linux")]
 fn str_args(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
@@ -50072,6 +50448,7 @@ fn str_args(args: &[String]) -> Vec<&str> {
 /// - The exit status and both streams agree.
 /// - Both repositories have the same objects.
 /// - Neither repository has a ref.
+#[cfg(target_os = "linux")]
 fn assert_apply_agrees(cwd: &Path, name: &str, mode: &str, prep: Option<&str>, args: &[&str]) {
     let port_dst = cwd.join(format!("{name}-port"));
     let tool_dst = cwd.join(format!("{name}-tool"));
@@ -50120,6 +50497,7 @@ fn assert_apply_agrees(cwd: &Path, name: &str, mode: &str, prep: Option<&str>, a
 /// - an unsigned delta to `c1`
 /// - a delta to `c2`, signed with the shared key
 /// - a delta from `c1` to `c2`, signed with the shared key
+#[cfg(target_os = "linux")]
 fn assert_apply_cases_agree(base: &Path, c1: &str, c2: &str) {
     std::fs::write(base.join("k1"), format!("{ED25519_PUBLIC_B64}\n")).unwrap();
     std::fs::write(base.join("k2"), format!("{ED25519_PUBLIC2_B64}\n")).unwrap();
@@ -50225,6 +50603,7 @@ fn assert_apply_cases_agree(base: &Path, c1: &str, c2: &str) {
 /// test carries
 /// `static-delta/apply-offline-{superblock-file,verify-wrong-key-no-objects,unsigned-with-keys,positional-key}`
 /// with `ostree` as the producer.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_apply_offline_matches_the_tool_over_the_tools_deltas() {
     if !ostree_supports_ed25519() {
@@ -50250,6 +50629,7 @@ fn static_delta_apply_offline_matches_the_tool_over_the_tools_deltas() {
 /// `static_delta_apply_offline_matches_the_tool_over_the_tools_deltas` over
 /// the deltas of ostrya. The test carries the same cells, with ostrya as the
 /// producer.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_apply_offline_matches_the_tool_over_the_ports_deltas() {
     if !ostree_supports_ed25519() {
@@ -50287,6 +50667,7 @@ fn static_delta_apply_offline_matches_the_tool_over_the_ports_deltas() {
 /// For an unknown sign type, the exit status, standard output, and the last
 /// line of standard error agree. `ostree` writes a GLib warning before this
 /// line.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_apply_offline_refusals_match_the_tool() {
     if !ostree_supports_ed25519() {
@@ -50410,6 +50791,7 @@ fn static_delta_apply_offline_refusals_match_the_tool() {
 /// build without the spki engine refuses the name. An `ostree` build with the
 /// engine applies the delta. ostrya refuses the `--sign-type`, which has no
 /// key of its own, and a build of ostrya without the engine refuses the name.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_apply_offline_divergences_stand_as_recorded() {
     if !ostree_supports_ed25519() {
@@ -50517,6 +50899,7 @@ fn static_delta_apply_offline_divergences_stand_as_recorded() {
 /// Creates the archive repository of `delta_show_repo` with the `ostree`
 /// command, with `count` commits on `m` in total. Each commit after the second
 /// changes the small file. Returns the path and the commits, oldest first.
+#[cfg(target_os = "linux")]
 fn delta_chain_repo(base: &Path, name: &str, count: usize) -> (PathBuf, Vec<String>) {
     let (repo, c1, c2) = delta_show_repo(base, name);
     let tree_arg = format!("--tree=dir={}", base.join(format!("{name}-tree")).display());
@@ -50535,6 +50918,7 @@ fn delta_chain_repo(base: &Path, name: &str, count: usize) -> (PathBuf, Vec<Stri
 /// Returns the entries of the `ostree.static-deltas` map in `dict`, in stored
 /// order: each delta name with its digest bytes. `dict` is the `a{sv}` of an
 /// index file or the metadata dict of the summary.
+#[cfg(target_os = "linux")]
 fn delta_map_entries(dict: &Value) -> Vec<(String, Vec<u8>)> {
     let entries = dict.as_array().unwrap();
     let map = entries
@@ -50560,6 +50944,7 @@ fn delta_map_entries(dict: &Value) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Returns the delta map entries of the index file at `path`, in stored order.
+#[cfg(target_os = "linux")]
 fn index_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
     let bytes = std::fs::read(path).unwrap();
     let dict = ostrya::from_bytes(&Type::parse("a{sv}").unwrap(), &bytes).unwrap();
@@ -50574,6 +50959,7 @@ fn index_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Returns the delta map entries of the summary of `repo`, in stored order.
+#[cfg(target_os = "linux")]
 fn summary_static_delta_entries(repo: &Path) -> Vec<(String, Vec<u8>)> {
     let bytes = std::fs::read(repo.join("summary")).unwrap();
     delta_map_entries(&ostrya::Summary::parse(&bytes).unwrap().metadata)
@@ -50582,6 +50968,7 @@ fn summary_static_delta_entries(repo: &Path) -> Vec<(String, Vec<u8>)> {
 /// Returns each file in `delta-indexes/` of `repo` with its bytes, keyed by
 /// its path relative to `delta-indexes/`. The map is empty if the directory
 /// is absent.
+#[cfg(target_os = "linux")]
 fn index_file_bytes(repo: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     let Ok(fanouts) = std::fs::read_dir(repo.join("delta-indexes")) else {
@@ -50614,6 +51001,7 @@ fn index_file_bytes(repo: &Path) -> std::collections::BTreeMap<String, Vec<u8>> 
 /// - the same entries in each index file, with the entries of `port` in name
 ///   order
 /// - the same bytes in each file of one entry
+#[cfg(target_os = "linux")]
 fn assert_delta_indexes_agree(port: &Path, tool: &Path, label: &str) {
     let describe = |repo: &Path| {
         let dir = repo.join("delta-indexes");
@@ -50638,6 +51026,7 @@ fn assert_delta_indexes_agree(port: &Path, tool: &Path, label: &str) {
 }
 
 /// Removes the delta from `from` to `to` in `repo` by hand.
+#[cfg(target_os = "linux")]
 fn remove_delta_dir(repo: &Path, from: Option<&str>, to: &str) {
     let from = from.map(|from| Checksum::from_hex(from).unwrap());
     let relative =
@@ -50652,6 +51041,7 @@ fn remove_delta_dir(repo: &Path, from: Option<&str>, to: &str) {
 /// - from scratch into each commit
 /// - from the first commit into the second and the third
 /// - from the second commit into the third
+#[cfg(target_os = "linux")]
 fn delta_reindex_repo(base: &Path, name: &str) -> (PathBuf, Vec<String>) {
     let (repo, commits) = delta_chain_repo(base, name, 3);
     let [c1, c2, c3] = [&commits[0], &commits[1], &commits[2]];
@@ -50676,6 +51066,7 @@ fn delta_reindex_repo(base: &Path, name: &str) -> (PathBuf, Vec<String>) {
 
 /// Returns the path of the index of target `to`, relative to
 /// `delta-indexes/`.
+#[cfg(target_os = "linux")]
 fn index_rel(to: &str) -> String {
     let b64 = Checksum::from_hex(to).unwrap().to_base64_modified();
     let (fanout, rest) = b64.split_at(2);
@@ -50685,6 +51076,7 @@ fn index_rel(to: &str) -> String {
 /// Runs `static-delta ARGS` against `port` with ostrya and against `tool` with
 /// the `ostree` command. A leading `--repo=` names the repository. Returns
 /// both runs.
+#[cfg(target_os = "linux")]
 fn run_reindex_both(port: &Path, tool: &Path, args: &[&str]) -> (Run, Run) {
     let all = |repo: &Path| {
         let repo_arg = format!("--repo={}", repo.display());
@@ -50717,6 +51109,7 @@ fn run_reindex_both(port: &Path, tool: &Path, args: &[&str]) -> (Run, Run) {
 ///
 /// Each run exits 0 and writes nothing to either stream. After each step, an
 /// index file of one entry is byte-identical in the two repositories.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_reindex_to_matches_the_tool() {
     if !ostree_available() {
@@ -50829,6 +51222,7 @@ fn static_delta_reindex_to_matches_the_tool() {
 /// delta and of a target with none, and for a file or a symlink to a file at
 /// the fanout. A dangling symlink at the fanout is a divergence: the `ostree`
 /// command exits 0, and ostrya refuses the symlink at exit 1.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_reindex_to_refusals_match_the_tool() {
     if !ostree_available() {
@@ -51012,6 +51406,7 @@ fn static_delta_reindex_to_refusals_match_the_tool() {
 /// A positional after `reindex` is a divergence from the `ostree` command.
 /// `ostree` ignores it and runs the full pass. ostrya refuses it at exit 1 and
 /// writes nothing.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_reindex_argument_handling_parts_from_the_tool() {
     if !ostree_available() {
@@ -51065,6 +51460,7 @@ fn static_delta_reindex_argument_handling_parts_from_the_tool() {
 /// each digest, the SHA-256 of the superblock. The order of each map of
 /// `ostree` is not name order. `ostree` pulls with `--require-static-deltas`
 /// from the repository that ostrya indexed.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_index_entry_order_parts_from_the_tool() {
     if !ostree_available() {
@@ -51158,6 +51554,7 @@ fn static_delta_index_entry_order_parts_from_the_tool() {
 ///
 /// The directories that both commands create follow the umask, and their
 /// modes agree.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_file_modes_do_not_follow_the_umask() {
     if !ostree_available() {
@@ -51236,6 +51633,7 @@ fn static_delta_file_modes_do_not_follow_the_umask() {
 /// If a delta at the repository location is generated again with `--inline`,
 /// the `ostree` command leaves the part files of the old delta. ostrya removes
 /// them. The test carries `static-delta/generate-inline-stale-parts`.
+#[cfg(target_os = "linux")]
 #[test]
 fn static_delta_generate_inline_removes_stale_parts() {
     if !ostree_available() {
@@ -51287,7 +51685,9 @@ struct KeySourceRow {
     options: Vec<&'static str>,
     keys: Vec<&'static str>,
     outcome: KeySourceOutcome,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     tool_agrees: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     tool_exit: Option<i32>,
 }
 
@@ -51548,6 +51948,7 @@ fn summary_verify_key_sources() {
 /// `--keys-file`, and `ostree` verifies with the other keys and exits with the
 /// `tool_exit` of the row. The test carries
 /// `sign/verify-{keys-file-last-wins,keys-file-overrides-keys-dir,keys-dir-last-wins,no-keys,keys-file-not-regular,report}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn sign_verify_key_sources_match_the_tool() {
     if !ostree_supports_ed25519() {
@@ -51605,6 +52006,7 @@ fn sign_verify_key_sources_match_the_tool() {
 
 /// Returns `true` if the `ostree` command verifies the summary of `server` with
 /// the ed25519 public key file `key`, through its own client repository.
+#[cfg(target_os = "linux")]
 fn tool_verifies_ed25519_summary(base: &Path, name: &str, server: &Path, key: &Path) -> bool {
     let client = base.join(name);
     let client_arg = format!("--repo={}", client.display());
@@ -51635,6 +52037,7 @@ fn tool_verifies_ed25519_summary(base: &Path, name: &str, server: &Path, key: &P
 ///
 /// The test carries
 /// `summary/verify-{keys-file-last-wins,keys-file-overrides-keys-dir}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn summary_verify_key_sources_over_both_signers() {
     if !ostree_supports_ed25519() {
@@ -51688,6 +52091,7 @@ fn summary_verify_key_sources_over_both_signers() {
 /// - a new file
 /// - a new directory with an old child
 /// - an old `cache/` entry
+#[cfg(target_os = "linux")]
 fn aged_tmp_layout(tmp: &Path, outside: &Path) {
     let stamp = |path: &Path| {
         let status = Command::new("touch")
@@ -51722,6 +52126,7 @@ fn aged_tmp_layout(tmp: &Path, outside: &Path) {
 }
 
 /// Returns the sorted relative paths in `dir`, at each depth.
+#[cfg(target_os = "linux")]
 fn tmp_tree(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -51746,6 +52151,7 @@ fn tmp_tree(dir: &Path) -> Vec<String> {
 ///   `tmp-expiry-secs`.
 /// - It removes a directory as a full tree, and a symlink as the link.
 /// - `tmp/cache` and the new entries stay.
+#[cfg(target_os = "linux")]
 #[test]
 fn commit_reaps_aged_tmp_entries_as_the_tool_does() {
     if !ostree_available() {
@@ -51813,6 +52219,7 @@ fn commit_reaps_aged_tmp_entries_as_the_tool_does() {
 ///
 /// If `summary` is `true`, the repository also has a summary. Returns the path
 /// and both commits.
+#[cfg(target_os = "linux")]
 fn pull_local_delta_source(
     base: &Path,
     name: &str,
@@ -51861,16 +52268,19 @@ fn pull_local_delta_source(
 
 /// One `pull-local` case: a name, the setup of the destination, and the
 /// arguments after `--repo`.
+#[cfg(target_os = "linux")]
 type PullLocalRow<'a> = (&'a str, &'a dyn Fn(&Path), Vec<String>);
 
 /// A `PullLocalRow` and the statistics line that ostrya prints. The line is
 /// `<..>` if the test only compares it with the line of `ostree`.
+#[cfg(target_os = "linux")]
 type PullLocalLineRow<'a> = (&'a str, &'a dyn Fn(&Path), Vec<String>, &'a str);
 
 /// Runs `pull-local` with `args` into a new repository of `mode` in
 /// `base/<name>-<who>`, after `setup` runs with the repository path. If `who`
 /// is `"port"`, the command is ostrya. Otherwise it is the `ostree` command.
 /// Returns the run, the refs, and the loose objects.
+#[cfg(target_os = "linux")]
 fn pull_local_case(
     base: &Path,
     name: &str,
@@ -51919,6 +52329,7 @@ fn pull_local_case(
 /// - deltas disabled over a source with a corrupt superblock
 ///
 /// Each command writes its own message on standard error.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_static_delta_switches_match_the_tool() {
     if !ostree_available() {
@@ -52054,6 +52465,7 @@ fn pull_local_static_delta_switches_match_the_tool() {
 ///   ostrya refuses them at exit 1, on `pull-local` and on `pull`.
 ///
 /// Neither refusal writes an object or a ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_static_delta_divergences() {
     if !ostree_available() {
@@ -52140,6 +52552,7 @@ fn pull_local_static_delta_divergences() {
 ///   `--gpg-verify` with no remote
 ///
 /// The messages differ.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_gpg_switches_refuse_where_the_tool_refuses() {
     if !ostree_available() {
@@ -52239,6 +52652,7 @@ fn pull_local_gpg_switches_refuse_where_the_tool_refuses() {
 /// - A directory that holds the text file `README` alone: both commands exit
 ///   1, and write no object and no ref. The messages differ.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_gpgkeypath_reads_each_regular_file_as_the_tool_does() {
     if !gpg_available() {
@@ -52333,6 +52747,7 @@ fn pull_local_gpgkeypath_reads_each_regular_file_as_the_tool_does() {
 ///
 /// Each run writes no object and no ref.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_gpgkeypath_revocation_in_armor_refuses_as_the_tool_does() {
     if !gpg_available() {
@@ -52439,6 +52854,7 @@ fn pull_local_gpgkeypath_revocation_in_armor_refuses_as_the_tool_does() {
 ///   write the same refs and objects.
 ///
 /// Each refusal of ostrya writes no object and no ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_remote_config_checks_part_from_the_tool() {
     if !ostree_supports_ed25519() {
@@ -53389,6 +53805,7 @@ fn pull_local_sign_switches_refuse_before_the_pull() {
 /// tree takes the root from that read. The test counts the opens under
 /// `strace`, over a full pull of a chain of two signed commits.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_gpg_verify_adds_no_commit_read() {
     if !gpg_available() || !strace_available() {
@@ -53491,6 +53908,7 @@ fn pull_local_gpg_verify_adds_no_commit_read() {
 ///   named and with no ref named.
 /// - If the ref is named, ostrya reads the name as a checksum and fails. If
 ///   the pull takes each ref, ostrya copies the ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_local_checksum_shaped_ref() {
     if !ostree_available() {
@@ -53903,6 +54321,7 @@ fn one_file_tree(base: &Path, name: &str) -> PathBuf {
 
 /// Returns `true` if the test process runs with the effective user id 0. The
 /// value is the second field of the `Uid:` line of `/proc/self/status`.
+#[cfg(target_os = "linux")]
 fn is_root() -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     status
@@ -53910,6 +54329,16 @@ fn is_root() -> bool {
         .find_map(|line| line.strip_prefix("Uid:"))
         .and_then(|ids| ids.split_whitespace().nth(1))
         .is_some_and(|euid| euid == "0")
+}
+
+/// Returns `true` if the test process runs with the effective user id 0. The
+/// function makes a temporary directory and compares the user id of its owner
+/// with 0. A new directory takes the effective user id of the process as its
+/// owner.
+#[cfg(target_os = "macos")]
+fn is_root() -> bool {
+    let tmp = TmpDir::new("is-root");
+    std::fs::metadata(tmp.path()).unwrap().uid() == 0
 }
 
 /// A stream of `send --one-way` goes through a file into an empty
@@ -54601,13 +55030,39 @@ fn receive_one_way_open_input_waits_for_the_close() {
     assert_eq!(resolve(&guest, BRANCH).as_deref(), Some(COMMIT));
 }
 
+/// The environment variable that turns the skip of a test that needs root
+/// into a failure.
+///
+/// A harness that sets it declares that the test runs as root. If the test
+/// runs as another user in such a run, the harness is broken, so the test
+/// fails.
+#[cfg(all(feature = "send", feature = "push", feature = "receive"))]
+const REQUIRE_ROOT: &str = "OSTRYA_REQUIRE_ROOT";
+
+/// Returns `true` if the effective user id of the test is 0.
+///
+/// If the test does not run as root and [`REQUIRE_ROOT`] is set, the
+/// function fails the test. If it is not set, the function writes a message
+/// about the skip, and the caller skips the test.
+#[cfg(all(feature = "send", feature = "push", feature = "receive"))]
+fn running_as_root() -> bool {
+    if is_root() {
+        return true;
+    }
+    assert!(
+        std::env::var_os(REQUIRE_ROOT).is_none(),
+        "{REQUIRE_ROOT} is set and the test does not run as root"
+    );
+    eprintln!("skipped: the test needs root");
+    false
+}
+
 /// A `bare` repository refuses a setuid file with `mode-refused`, and takes
 /// it with `--allow-privileged`. The test runs only as root.
 #[cfg(all(feature = "send", feature = "push", feature = "receive"))]
 #[test]
 fn receive_one_way_allow_privileged_as_root() {
-    if !is_root() {
-        eprintln!("skipping the privileged receive: not running as root");
+    if !running_as_root() {
         return;
     }
     let tmp = TmpDir::new("receive-one-way-privileged");
@@ -55947,6 +56402,7 @@ fn pull_timestamp_check_refuses_a_checksum_operand() {
 /// `[core] indexed-deltas=true`. For `<C1>`, they also differ where it states
 /// it: the `ostree` command requests the delta index of C1, and the port
 /// requests no delta index.
+#[cfg(target_os = "linux")]
 #[test]
 fn pull_of_a_ref_at_a_checksum_crosses_the_two_implementations() {
     if !ostree_available() {
@@ -56637,6 +57093,7 @@ fn media_export_commit_pins_an_older_commit() {
 /// permission bits, and the bytes of a regular file. The list leaves out
 /// `tmp/` and the port lock file `.update.lock` of the media repository, and
 /// the bytes of its summary.
+#[cfg(target_os = "linux")]
 fn media_tree(mount: &Path) -> Vec<(String, char, u32, Vec<u8>)> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, char, u32, Vec<u8>)>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -56671,6 +57128,7 @@ fn media_tree(mount: &Path) -> Vec<(String, char, u32, Vec<u8>)> {
 
 /// Returns the bytes of the summary of the media repository under `mount`,
 /// with zero bytes in place of the value of `ostree.summary.last-modified`.
+#[cfg(target_os = "linux")]
 fn masked_media_summary(mount: &Path) -> Vec<u8> {
     masked_summary(std::fs::read(mount.join(".ostree/repo/summary")).unwrap())
 }
@@ -56701,6 +57159,7 @@ fn masked_summary(mut bytes: Vec<u8>) -> Vec<u8> {
 /// repository, so neither command links an object of the source into the
 /// archive media repository. The source has no collection id, because the
 /// tool refuses a ref of another collection from a source that has one.
+#[cfg(target_os = "linux")]
 #[test]
 fn media_export_writes_the_tree_of_create_usb() {
     if !ostree_available() {
@@ -56764,6 +57223,7 @@ fn media_export_writes_the_tree_of_create_usb() {
 /// canonical path is not under `/run`, or `None`. The canonical path of the
 /// program must not be under `/run` either. The path keeps the name `name`,
 /// so a multi-call binary selects the program by its name.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "gpg")]
 fn program_outside_run(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -56795,6 +57255,7 @@ fn program_outside_run(name: &str) -> Option<PathBuf> {
 /// hold the same objects, and `ostree fsck` of each client passes. The tool
 /// reads its GnuPG home from a scratch directory.
 #[cfg(feature = "gpg")]
+#[cfg(target_os = "linux")]
 #[test]
 fn ostree_find_remotes_pulls_the_media_of_the_port() {
     if !ostree_available() {
@@ -56978,6 +57439,7 @@ fn ostree_find_remotes_pulls_the_media_of_the_port() {
 
 /// The variable that names the scratch directory of the child of
 /// [`media_import_needs_one_volume_and_mount_selects_one`].
+#[cfg(target_os = "linux")]
 const MEDIA_IMPORT_CHILD: &str = "OSTRYA_CLI_MEDIA_IMPORT_CHILD";
 
 /// Creates an archive source repository at `base/src-repo` with the
@@ -57139,6 +57601,7 @@ fn media_import_takes_each_operand_form() {
 /// and write no ref. `--mount` selects one volume. The test mounts two tmpfs
 /// volumes in a new mount namespace, in a user namespace when it does not
 /// run as root.
+#[cfg(target_os = "linux")]
 #[test]
 fn media_import_needs_one_volume_and_mount_selects_one() {
     let tmp = TmpDir::new("media-import-volumes");
@@ -57197,6 +57660,7 @@ fn media_import_needs_one_volume_and_mount_selects_one() {
 /// The half of [`media_import_needs_one_volume_and_mount_selects_one`] that
 /// mounts two tmpfs volumes, exports onto each, and imports. It runs only if
 /// this test binary runs again with the environment set.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "helper process for media_import_needs_one_volume_and_mount_selects_one"]
 fn media_import_volumes_subprocess() {
@@ -59154,6 +59618,7 @@ fn config_set_checks_the_x509_keys_of_a_trust_group() {
 
 /// The variable that turns the skip of a test that needs a user namespace,
 /// a mount namespace, and an overlay mount into a failure.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "spki")]
 const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
 
@@ -59164,6 +59629,7 @@ const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
 /// Returns `None` if the host cannot make the namespaces or the overlay
 /// mount. The test then skips. If `OSTRYA_REQUIRE_USERNS` is set, the test
 /// fails.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "spki")]
 fn ostrya_with_etc(scratch: &Path, upper: &Path, args: &[&str]) -> Option<Run> {
     let work = scratch.join("overlay-work");
@@ -59217,6 +59683,7 @@ fn ostrya_with_etc(scratch: &Path, upper: &Path, args: &[&str]) -> Option<Run> {
 /// the anchor, and refuses a delta whose leaf is expired. The system
 /// directory `/etc/ostree` is an overlay in a user namespace.
 #[cfg(feature = "spki")]
+#[cfg(target_os = "linux")]
 #[test]
 fn x509_system_anchors_serve_a_remote_with_an_identity_and_apply_offline() {
     let tmp = TmpDir::new("x509-system-anchors");
@@ -59310,6 +59777,7 @@ fn x509_system_anchors_serve_a_remote_with_an_identity_and_apply_offline() {
 /// too. The system directory `/etc/ostree` is an overlay in a user
 /// namespace.
 #[cfg(feature = "spki")]
+#[cfg(target_os = "linux")]
 #[test]
 fn x509_keyed_verify_reads_the_system_crls() {
     let tmp = TmpDir::new("x509-system-crls");
@@ -59349,6 +59817,7 @@ fn x509_keyed_verify_reads_the_system_crls() {
 
 /// Returns the PEM `PUBLIC KEY` block of the key of the X.509 fixture secret
 /// key `name`.
+#[cfg(target_os = "linux")]
 #[cfg(feature = "spki")]
 fn x509_public_pem(name: &str) -> String {
     let der = ostrya::spki::spki_secret_keys(std::fs::read(x509_fixture(name)).unwrap(), "k")
@@ -59373,6 +59842,7 @@ fn x509_public_pem(name: &str) -> String {
 /// anchor. Each refused pull writes no object and no ref. The system
 /// directory `/etc/ostree` is an overlay in a user namespace.
 #[cfg(feature = "spki")]
+#[cfg(target_os = "linux")]
 #[test]
 fn x509_system_anchors_serve_a_pull_of_a_remote_with_an_identity() {
     let tmp = TmpDir::new("x509-system-pull");
@@ -59453,6 +59923,7 @@ fn x509_system_anchors_serve_a_pull_of_a_remote_with_an_identity() {
 /// --remote` of a remote with `trust=t` finds no public key. The system
 /// directory `/etc/ostree` is an overlay in a user namespace.
 #[cfg(feature = "spki")]
+#[cfg(target_os = "linux")]
 #[test]
 fn x509_system_store_does_not_reach_a_trust_group() {
     let tmp = TmpDir::new("x509-system-trust");

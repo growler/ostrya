@@ -1059,6 +1059,7 @@ mod cli {
     use super::*;
     use std::process::{Child, Command, Output, Stdio};
 
+    #[cfg(target_os = "linux")]
     const REQUIRE_OSTREE: &str = "OSTRYA_REQUIRE_OSTREE";
 
     /// The variables that name a proxy to the HTTP client of ostrya or of
@@ -2390,6 +2391,7 @@ mod cli {
     /// `openssl` makes the certificates of the check. If [`REQUIRE_OSTREE`]
     /// is set and either program is absent, the test fails. If it is not
     /// set, the test skips and says so.
+    #[cfg(target_os = "linux")]
     fn tools_available() -> bool {
         let runs = |program: &str, arg: &str| {
             command(program)
@@ -2417,6 +2419,7 @@ mod cli {
     /// for the CA and for the server certificate. An OpenSSL client reads
     /// that server certificate as a self-signed leaf, so `ostree` needs a
     /// pair of its own.
+    #[cfg(target_os = "linux")]
     struct Pki {
         ca: PathBuf,
         cert: PathBuf,
@@ -2426,6 +2429,7 @@ mod cli {
     /// Generate a [`Pki`] under `dir` with `openssl`. Each certificate takes
     /// a config file of its own, and `OPENSSL_CONF` names no file, so no
     /// distinguished-name section of a host config replaces the subject.
+    #[cfg(target_os = "linux")]
     fn make_pki(dir: &Path) -> Pki {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
@@ -2525,6 +2529,7 @@ mod cli {
     /// in a new archive repository. The pull sends no credential, so the
     /// server has a group of anonymous readers. This repository passes
     /// `ostree fsck` too.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_tool_checks_and_pulls_a_push_over_https() {
         if !tools_available() {

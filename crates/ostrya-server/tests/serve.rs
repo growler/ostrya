@@ -783,6 +783,7 @@ fn with_event_sink(
 
 /// Returns `true` if the process runs as root. The function reads the user
 /// id from `/proc/self/status`.
+#[cfg(target_os = "linux")]
 fn is_root() -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     status
@@ -790,6 +791,17 @@ fn is_root() -> bool {
         .find_map(|line| line.strip_prefix("Uid:"))
         .and_then(|ids| ids.split_whitespace().nth(1))
         == Some("0")
+}
+
+/// Returns `true` if the process runs as root. The function makes a
+/// temporary directory and compares the user id of its owner with 0. A new
+/// directory takes the effective user id of the process as its owner.
+#[cfg(target_os = "macos")]
+fn is_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TmpDir::new("is-root");
+    std::fs::metadata(tmp.path()).unwrap().uid() == 0
 }
 
 /// A `GET` and a `HEAD` of the `.filez` of a content object of mode 0000 get

@@ -527,9 +527,13 @@ fn a_transaction_reaps_aged_tmp_entries() {
     assert!(outside.join("keep").exists(), "the symlink target stays");
 }
 
+/// On macOS, the part with a name that is not UTF-8 does not run, because APFS
+/// refuses such a name.
 #[test]
 fn an_aged_temp_symlink_goes_as_a_link_and_a_name_that_is_not_utf8_stays() {
+    #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
+    #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
 
     let (dir, repo_path) = new_repo("txn-reap-names");
@@ -539,8 +543,11 @@ fn an_aged_temp_symlink_goes_as_a_link_and_a_name_that_is_not_utf8_stays() {
     let link = tmp.join(".ostrya-tmp-1-aBc123");
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     stamp(&link, OLD);
+    #[cfg(target_os = "linux")]
     let raw = tmp.join(OsStr::from_bytes(b"\xffold"));
+    #[cfg(target_os = "linux")]
     std::fs::write(&raw, b"o").unwrap();
+    #[cfg(target_os = "linux")]
     stamp(&raw, OLD);
 
     block_on(async {
@@ -552,6 +559,7 @@ fn an_aged_temp_symlink_goes_as_a_link_and_a_name_that_is_not_utf8_stays() {
         "the aged temp symlink goes"
     );
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside bytes");
+    #[cfg(target_os = "linux")]
     assert!(raw.exists(), "a name that is not UTF-8 stays");
 }
 

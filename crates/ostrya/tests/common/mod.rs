@@ -85,6 +85,9 @@ pub fn add_empty_ref_dirs(repo: &Path) {
 /// Unpacks the fixture tarball `<fixture_root>/<name>.tar` with its `user.*`
 /// xattrs.
 ///
+/// On Linux, GNU tar unpacks the tarball. On macOS, `bsdtar` unpacks it,
+/// because GNU tar on macOS does not write xattrs.
+///
 /// The function returns the directory that holds the `repo/` of the fixture.
 /// It unpacks each tarball once in each test process. It keeps the result for
 /// the rest of the process, so the returned paths stay valid for the whole
@@ -102,8 +105,15 @@ pub fn unpack_fixture(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create fixture unpack dir");
     let tar = fixture_root().join(format!("{name}.tar"));
-    let status = Command::new("tar")
-        .args(["--xattrs", "--xattrs-include=user.*", "-xf"])
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("tar");
+    #[cfg(target_os = "linux")]
+    cmd.args(["--xattrs", "--xattrs-include=user.*", "-xf"]);
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("bsdtar");
+    #[cfg(target_os = "macos")]
+    cmd.args(["--xattrs", "-xf"]);
+    let status = cmd
         .arg(&tar)
         .arg("-C")
         .arg(&dir)

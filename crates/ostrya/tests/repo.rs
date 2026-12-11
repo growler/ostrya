@@ -1969,7 +1969,7 @@ fn open_lists_remotes_in_source_order() {
             remote_text("a1")
         ),
     );
-    write_conf(&dir, "B.conf", &remote_text("upper"));
+    write_conf(&dir, "C.conf", &remote_text("upper"));
     write_conf(&dir, ".x.conf", &remote_text("hidden"));
 
     let opened = block_on(Repo::open(&path)).expect("open");
@@ -2139,6 +2139,7 @@ fn open_refuses_a_conf_file_over_the_size_cap() {
 
 /// The open refuses a `.conf` file whose name is not valid UTF-8, and skips
 /// another entry with such a name.
+#[cfg(target_os = "linux")]
 #[test]
 fn open_refuses_a_conf_name_that_is_not_utf8() {
     let tmp = TmpDir::new("rdname");

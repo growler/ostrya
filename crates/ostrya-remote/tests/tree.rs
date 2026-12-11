@@ -168,6 +168,7 @@ fn a_socket_is_refused_before_the_filter_sees_it() {
     assert!(!seen.iter().any(|p| p.starts_with("sub/")), "{seen:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_that_is_not_utf8_is_refused() {
     let dir = Scratch::new("name");

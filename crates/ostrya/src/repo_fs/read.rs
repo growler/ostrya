@@ -787,7 +787,11 @@ mod tests {
         let dir = TestDir::new("read-special");
         let objects = objects(&dir);
         let ab = dir.path().join("objects/ab");
-        let _listener = UnixListener::bind(ab.join("sock.file")).unwrap();
+        // The path of a socket has a short length limit, so the bind uses a
+        // short path and a rename moves the socket into place.
+        let short = dir.path().join("s");
+        let _listener = UnixListener::bind(&short).unwrap();
+        std::fs::rename(&short, ab.join("sock.file")).unwrap();
         std::fs::create_dir(ab.join("dir.file")).unwrap();
         let cases = [
             ("sock.file", FileType::Socket),
@@ -967,20 +971,26 @@ mod tests {
         let dir = TestDir::new("read-link");
         let objects = objects(&dir);
         let ab = dir.path().join("objects/ab");
-        let target = "t".repeat(3000);
+        // The length of the target. APFS takes a target of at most 1023
+        // bytes.
+        #[cfg(target_os = "linux")]
+        const LEN: u64 = 3000;
+        #[cfg(target_os = "macos")]
+        const LEN: u64 = 1000;
+        let target = "t".repeat(LEN as usize);
         symlink(&target, ab.join("link")).unwrap();
 
-        for cap in [3000, 3001, 4095, 4096, 10_000, u64::MAX] {
+        for cap in [LEN, LEN + 1, 4095, 4096, 10_000, u64::MAX] {
             assert_eq!(
                 objects.read_link("ab/link", cap).unwrap(),
                 target.as_bytes(),
                 "cap {cap}"
             );
         }
-        let (path, reason) = invalid(objects.read_link("ab/link", 2999));
+        let (path, reason) = invalid(objects.read_link("ab/link", LEN - 1));
         assert_eq!(path, "objects/ab/link");
         assert!(
-            matches!(reason, Reason::TooLarge { cap: 2999 }),
+            matches!(reason, Reason::TooLarge { cap } if cap == LEN - 1),
             "{reason:?}"
         );
         let (_, reason) = invalid(objects.read_link("ab/link", 0));

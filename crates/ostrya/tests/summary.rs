@@ -2152,8 +2152,11 @@ fn the_collection_map_follows_the_items_of_each_namespace() {
 /// selects and whatever the link names. A listing with no selector of the
 /// collection refs reads none of them.
 /// The archive view does not serve a ref of such a directory.
+/// On macOS, the part with a name that is not UTF-8 does not run, because APFS
+/// refuses such a name.
 #[test]
 fn a_listing_leaves_out_an_invalid_collection_directory() {
+    #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
     let (_tmp, repo_dir) = writable_fixture("summary", "listing-invalid-dirs");
     block_on(async {
@@ -2171,9 +2174,12 @@ fn a_listing_leaves_out_an_invalid_collection_directory() {
             write_mirror_file(&repo_dir, path, "no checksum\n");
         }
         let mirrors = repo_dir.join("refs/mirrors");
-        let raw = mirrors.join(std::ffi::OsStr::from_bytes(b"\xff.b"));
-        std::fs::create_dir(&raw).unwrap();
-        std::fs::write(raw.join("main"), "no checksum\n").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let raw = mirrors.join(std::ffi::OsStr::from_bytes(b"\xff.b"));
+            std::fs::create_dir(&raw).unwrap();
+            std::fs::write(raw.join("main"), "no checksum\n").unwrap();
+        }
 
         let selectors = [&[][..], &["**"], &["org.a/**"], &["*/main"], &["!**"]];
         for collections in selectors {

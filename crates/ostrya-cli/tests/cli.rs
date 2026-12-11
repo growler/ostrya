@@ -31702,8 +31702,13 @@ fn commit_consume_matches_the_tool() {
 #[test]
 fn commit_consume_keeps_a_deep_skipped_tree() {
     // The depth of the chain that the skip list prunes, and the descriptor
-    // limit of the run, which is much less than the depth.
+    // limit of the run, which is much less than the depth. On macOS, the path
+    // of the chain must stay in the 1023 bytes that a path can have, so the
+    // chain is less deep.
+    #[cfg(target_os = "linux")]
     const DEPTH: usize = 512;
+    #[cfg(target_os = "macos")]
+    const DEPTH: usize = 256;
     const NOFILE: usize = 128;
 
     let tmp = TmpDir::new("commit-consume-deep");
@@ -40171,6 +40176,9 @@ fn checkout_batch_ignores_subpath_and_takes_composefs() {
 /// A run that keeps a slice of each record needs 16 bytes for each input byte.
 /// That is two gibibytes of slices in addition to the buffer, so such a run
 /// cannot finish under the limit.
+///
+/// The test runs on Linux alone, because macOS refuses an address-space limit.
+#[cfg(target_os = "linux")]
 #[test]
 fn checkout_batch_stream_holds_no_more_than_the_stream() {
     let tmp = TmpDir::new("checkout-batch-bound");
@@ -41486,10 +41494,13 @@ fn checkout_fsync_policy_matches_the_tool() {
         let expected = describe_tree_with_content(&plain);
 
         let values: &[&str] = if index == 0 { &accepted } else { &resolved };
-        for value in values {
+        // Each destination name carries the index of the value, so two
+        // spellings that differ in case alone name two destinations also on a
+        // file system that ignores case.
+        for (slot, value) in values.iter().enumerate() {
             let option = format!("--fsync={value}");
             let label = format!("{mode_name}/{value}");
-            let port_dest = base.join(format!("port-{mode_name}-{value}"));
+            let port_dest = base.join(format!("port-{mode_name}-{slot}-{value}"));
             let port = checkout_port(&repo, &["-U", option.as_str()], &rev, &port_dest);
             assert_eq!(
                 port.status.code(),
@@ -41505,7 +41516,7 @@ fn checkout_fsync_policy_matches_the_tool() {
                 "{label}: the policy changed the destination",
             );
             if tool_present {
-                let tool_dest = base.join(format!("tool-{mode_name}-{value}"));
+                let tool_dest = base.join(format!("tool-{mode_name}-{slot}-{value}"));
                 let tool = checkout_tool(&repo, &["-U", option.as_str()], &rev, &tool_dest);
                 assert_checkout_pair(&port, &tool, &port_dest, &tool_dest, &label);
             }

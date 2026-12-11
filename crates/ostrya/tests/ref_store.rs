@@ -298,13 +298,19 @@ fn the_own_collection_reads_a_local_ref_beside_a_mirror_directory_or_file() {
 fn the_own_collection_reads_a_local_ref_whose_mirror_path_is_too_long() {
     let tmp = TmpDir::new("ref-store-own-too-long");
     let repo = open(&create(&tmp, Some(OWN)));
-    // A name of 4079 bytes, in components of at most 200 bytes. The path
-    // `refs/heads/NAME` is 4090 bytes, and the path `refs/mirrors/OWN/NAME`
-    // is 4108 bytes, longer than the 4095 bytes that Linux accepts.
-    let mut parts = vec!["a".repeat(200); 20];
-    parts.push("b".repeat(59));
+    // On Linux, a name of 4079 bytes, in components of at most 200 bytes. The
+    // path `refs/heads/NAME` is 4090 bytes, and the path
+    // `refs/mirrors/OWN/NAME` is 4108 bytes, longer than the 4095 bytes that
+    // Linux accepts. On macOS, a name of 1000 bytes. The two paths are 1011
+    // and 1029 bytes, and macOS accepts 1023 bytes.
+    #[cfg(target_os = "linux")]
+    let (whole, last, len) = (20, 59, 4079);
+    #[cfg(target_os = "macos")]
+    let (whole, last, len) = (4, 196, 1000);
+    let mut parts = vec!["a".repeat(200); whole];
+    parts.push("b".repeat(last));
     let name = parts.join("/");
-    assert_eq!(name.len(), 4079);
+    assert_eq!(name.len(), len);
     block_on(async {
         put_local(&repo, &name, &checksum(1)).await;
         assert_eq!(

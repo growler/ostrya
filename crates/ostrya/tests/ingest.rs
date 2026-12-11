@@ -2331,6 +2331,7 @@ fn remove_source_tree_removes_a_wide_tree() {
 
 /// A name below the path that is not valid UTF-8 stops the removal with an
 /// error that names the entry, and the entry stays.
+#[cfg(target_os = "linux")]
 #[test]
 fn remove_source_tree_refuses_a_name_that_is_not_utf8() {
     use std::os::unix::ffi::OsStrExt;

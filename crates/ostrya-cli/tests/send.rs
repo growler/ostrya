@@ -68,10 +68,14 @@ fn archive_copy(dir: &Path) -> PathBuf {
 
 /// A copy of the `bare-user` fixture repository under `dir`, with the
 /// `user.*` extended attributes of its objects.
+///
+/// On Linux, GNU tar unpacks the fixture tarball. On macOS, `bsdtar` unpacks
+/// it, because GNU tar on macOS does not write xattrs.
 fn bare_user_copy(dir: &Path) -> PathBuf {
     let tar = fixtures().join("bare-user.tar");
     let to = dir.join("bare-user");
     std::fs::create_dir_all(&to).unwrap();
+    #[cfg(target_os = "linux")]
     run(
         "tar",
         &[
@@ -82,6 +86,8 @@ fn bare_user_copy(dir: &Path) -> PathBuf {
         ],
         &to,
     );
+    #[cfg(target_os = "macos")]
+    run("bsdtar", &["--xattrs", "-xf", tar.to_str().unwrap()], &to);
     to.join("repo")
 }
 

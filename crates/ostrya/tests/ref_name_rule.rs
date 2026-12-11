@@ -184,7 +184,7 @@ fn a_ref_write_takes_a_name_inside_the_rule() {
             "1a",
             "A",
             "é",
-            "a/éb",
+            "c/éb",
             "origin:é/a",
             "é:main",
             "o.:main",

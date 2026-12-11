@@ -1400,7 +1400,9 @@ fn list_static_deltas_refuses_a_malformed_name_with_a_superblock() {
 
 #[test]
 fn delete_static_delta_removes_the_entry_and_keeps_the_fanout() {
+    #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
+    #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
 
     let tmp = TmpDir::new("delta-delete-tree");
@@ -1421,6 +1423,7 @@ fn delete_static_delta_removes_the_entry_and_keeps_the_fanout() {
         std::os::unix::fs::symlink(&outside, scratch.join("n1/outside")).unwrap();
         std::os::unix::fs::symlink("nowhere", scratch.join("dangling")).unwrap();
         common::mkfifo(&scratch.join("fifo"));
+        #[cfg(target_os = "linux")]
         std::fs::write(scratch.join(OsStr::from_bytes(b"n\xff\xfe")), b"bytes").unwrap();
 
         let b64 = c2.to_base64_modified();

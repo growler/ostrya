@@ -3151,6 +3151,7 @@ mod cli {
 
         /// A walk error with `--consume` exits 1 before ssh starts, and
         /// keeps DIR.
+        #[cfg(target_os = "linux")]
         #[test]
         fn a_walk_error_with_consume_keeps_dir() {
             use std::os::unix::ffi::OsStrExt;

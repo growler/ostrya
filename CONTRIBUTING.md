@@ -329,7 +329,11 @@ and the tests that read them do not need the `ostree` tool.
   repositories. Each file keeps its metadata in a `user.ostreemeta` xattr,
   which git does not track. Thus these fixtures are tarballs that keep the
   xattrs. `unpack_fixture` in `crates/ostrya/tests/common/mod.rs` unpacks
-  each one when a test needs it.
+  each one when a test needs it. `bare_user_copy` in
+  `crates/ostrya-cli/tests/send.rs` unpacks `bare-user.tar` into the
+  directory of a test. On Linux, these helpers unpack with GNU tar. On
+  macOS, they unpack with `bsdtar`, because GNU tar on macOS does not write
+  xattrs.
 - `generated/export.tar` -- the `ostree export` of the shared commit, a
   plain tar that the tar import tests read.
 - `generated/composefs/` -- four EROFS images: `tree.cfs`,

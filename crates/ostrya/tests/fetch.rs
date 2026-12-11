@@ -5273,10 +5273,15 @@ fn tls_transport(alpn: &'static str) -> Transport {
 
 /// A loopback port that a bound socket holds. The socket does not listen.
 ///
-/// While the value exists, a connect to the port is refused. No IPv4 or
-/// dual-stack bind to port 0 gets the port number. A server that sets
+/// While the value exists, no IPv4 or dual-stack bind to port 0 gets the port
+/// number. On Linux, a connect to the port is refused, and a server that sets
 /// `SO_REUSEADDR` can still bind the port explicitly. Both runtime backends set
-/// it.
+/// it. On macOS, a connect to the port can stay pending until its timeout or
+/// until a listener binds the port, and a second bind needs `SO_REUSEPORT` on
+/// both sockets. So a macOS test that later starts a server on the reserved
+/// address drops the value before its first connect. The closed port refuses
+/// each connect until the server binds it, and another process can take the
+/// port in that window.
 struct ReservedPort {
     port: u16,
     _socket: OwnedFd,
@@ -5813,6 +5818,14 @@ fn a_refused_connection_is_retried_with_the_body_intact() {
     block_on(bounded(async {
         let reserved = reserved_port();
         let port = reserved.port;
+        #[cfg(target_os = "macos")]
+        drop(reserved);
+        let fetcher = Fetcher::new(FetcherOptions {
+            max_retries: 2,
+            ..direct_options(format!("http://127.0.0.1:{port}"))
+        })
+        .await
+        .unwrap();
         let late = spawn(async move {
             Timer::after(Duration::from_millis(100)).await;
             TestServer::start_on(
@@ -5823,12 +5836,6 @@ fn a_refused_connection_is_retried_with_the_body_intact() {
             )
             .await
         });
-        let fetcher = Fetcher::new(FetcherOptions {
-            max_retries: 2,
-            ..direct_options(format!("http://127.0.0.1:{port}"))
-        })
-        .await
-        .unwrap();
         let data = upload_data(300_001);
 
         let (status, _, answer) = post_streamed(&fetcher, "objects", &data).await;
@@ -5977,6 +5984,15 @@ fn a_writer_waiting_through_the_retry_rounds_does_not_time_out() {
     block_on(bounded(async {
         let reserved = reserved_port();
         let port = reserved.port;
+        #[cfg(target_os = "macos")]
+        drop(reserved);
+        let fetcher = Fetcher::new(FetcherOptions {
+            progress_timeout: Duration::from_millis(200),
+            max_retries: 4,
+            ..direct_options(format!("http://127.0.0.1:{port}"))
+        })
+        .await
+        .unwrap();
         let late = spawn(async move {
             Timer::after(Duration::from_millis(600)).await;
             TestServer::start_on(
@@ -5987,13 +6003,6 @@ fn a_writer_waiting_through_the_retry_rounds_does_not_time_out() {
             )
             .await
         });
-        let fetcher = Fetcher::new(FetcherOptions {
-            progress_timeout: Duration::from_millis(200),
-            max_retries: 4,
-            ..direct_options(format!("http://127.0.0.1:{port}"))
-        })
-        .await
-        .unwrap();
         let data = upload_data(300_000);
 
         let (status, _, answer) = post_streamed(&fetcher, "objects", &data).await;

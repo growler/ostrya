@@ -1311,6 +1311,15 @@ mod tests {
     };
     use super::*;
 
+    /// An entry name that the file system keeps byte for byte, and that a
+    /// list gives as raw bytes. On Linux, the name is not valid UTF-8. APFS
+    /// refuses such a name, so on macOS the name is the decomposed form of
+    /// `é`, which APFS does not normalize.
+    #[cfg(target_os = "linux")]
+    const RAW_NAME: &[u8] = b"\xff\xfe";
+    #[cfg(target_os = "macos")]
+    const RAW_NAME: &[u8] = b"e\xcc\x81";
+
     fn set_mode(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
@@ -1890,7 +1899,7 @@ mod tests {
         assert_eq!(names_with(&dir.path().join("tmp"), "pfx-"), [name]);
     }
 
-    /// Makes one entry of each type, and a name that is not UTF-8.
+    /// Makes one entry of each type, and an entry named `RAW_NAME`.
     fn make_entries(dir: &TestDir) -> Vec<(Vec<u8>, FileType)> {
         std::fs::write(dir.path().join("file"), b"x").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
@@ -1898,7 +1907,7 @@ mod tests {
         mkfifo(&dir.path().join("fifo"));
         // The socket file stays after the listener closes.
         drop(UnixListener::bind(dir.path().join("sock")).unwrap());
-        let raw = OsStr::from_bytes(b"\xff\xfe");
+        let raw = OsStr::from_bytes(RAW_NAME);
         std::fs::write(dir.path().join(raw), b"y").unwrap();
         let mut expected = vec![
             (b"file".to_vec(), FileType::RegularFile),
@@ -1906,7 +1915,7 @@ mod tests {
             (b"link".to_vec(), FileType::Symlink),
             (b"fifo".to_vec(), FileType::Fifo),
             (b"sock".to_vec(), FileType::Socket),
-            (b"\xff\xfe".to_vec(), FileType::RegularFile),
+            (RAW_NAME.to_vec(), FileType::RegularFile),
         ];
         expected.sort_by(|a, b| a.0.cmp(&b.0));
         expected
@@ -2071,7 +2080,11 @@ mod tests {
             std::fs::create_dir(victim.join("empty")).unwrap();
             std::fs::write(victim.join("a/b/file"), b"x").unwrap();
             std::fs::write(victim.join("a/b/c/file"), b"x").unwrap();
-            std::fs::write(victim.join("a").join(OsStr::from_bytes(b"\xff")), b"x").unwrap();
+            #[cfg(target_os = "linux")]
+            let raw = b"\xff";
+            #[cfg(target_os = "macos")]
+            let raw = RAW_NAME;
+            std::fs::write(victim.join("a").join(OsStr::from_bytes(raw)), b"x").unwrap();
             let outside = dir.path().join("outside");
             std::fs::create_dir(&outside).unwrap();
             std::fs::write(outside.join("kept"), b"x").unwrap();

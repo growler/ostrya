@@ -489,7 +489,9 @@ fn a_prune_with_no_state_directory_removes_the_doomed_commit() {
 /// hex.
 #[test]
 fn the_marker_sweep_unlinks_a_symlink_and_a_fifo_and_keeps_a_directory_and_other_names() {
+    #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
+    #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
 
     let tmp = TmpDir::new("prune-marker-types");
@@ -514,7 +516,9 @@ fn the_marker_sweep_unlinks_a_symlink_and_a_fifo_and_keeps_a_directory_and_other
         std::fs::write(&upper, b"").unwrap();
         let other = state.join("notes.txt");
         std::fs::write(&other, b"").unwrap();
+        #[cfg(target_os = "linux")]
         let not_utf8 = state.join(OsStr::from_bytes(b"\xff.commitpartial"));
+        #[cfg(target_os = "linux")]
         std::fs::write(&not_utf8, b"").unwrap();
 
         repo.prune(&PruneOptions::default()).await.unwrap();
@@ -522,8 +526,10 @@ fn the_marker_sweep_unlinks_a_symlink_and_a_fifo_and_keeps_a_directory_and_other
         assert_eq!(std::fs::read(&target).unwrap(), b"target");
         assert!(std::fs::symlink_metadata(marker(base, &fifo)).is_err());
         assert!(marker(base, &dir).is_dir());
-        for kept in [&upper, &other, &not_utf8] {
+        for kept in [&upper, &other] {
             assert!(kept.exists(), "{}", kept.display());
         }
+        #[cfg(target_os = "linux")]
+        assert!(not_utf8.exists(), "{}", not_utf8.display());
     });
 }

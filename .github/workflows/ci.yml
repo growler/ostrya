@@ -567,7 +567,6 @@ jobs:
       # The switches turn the skip of a GPG test, of a test of the ownership
       # gate, and of a test with an `hdiutil` disk image into a failure.
       # The step does not block the job: on macOS, tests still fail on the
-      # mode of a stored symlink under the umask of the runner and on the
       # `com.apple.provenance` xattr that the kernel adds. Remove
       # `continue-on-error` when these tests pass.
       - name: Test

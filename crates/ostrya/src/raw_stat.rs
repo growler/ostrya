@@ -20,6 +20,34 @@ pub(crate) fn mode_u32(mode: RawMode) -> u32 {
     u32::from(mode)
 }
 
+/// Returns the mode that a read of a source tree records for an entry with
+/// the `st_mode` value `mode`.
+///
+/// On Linux it is `mode`. Each symlink there has the mode `S_IFLNK | 0o777`.
+#[cfg(target_os = "linux")]
+pub(crate) fn source_mode(mode: RawMode) -> u32 {
+    mode
+}
+
+/// Returns the mode that a read of a source tree records for an entry with
+/// the `st_mode` value `mode`.
+///
+/// On macOS a symlink gives `S_IFLNK | 0o777`, the mode of each symlink on
+/// Linux, so a tree gives the same checksums on the two platforms. macOS
+/// gives a new symlink the mode `0o777 & !umask`, and does not use the mode
+/// of a symlink to resolve a path. Each other entry gives `mode`.
+#[cfg(target_os = "macos")]
+pub(crate) fn source_mode(mode: RawMode) -> u32 {
+    const S_IFMT: u32 = 0o170000;
+    const S_IFLNK: u32 = 0o120000;
+    let mode = u32::from(mode);
+    if mode & S_IFMT == S_IFLNK {
+        S_IFLNK | 0o777
+    } else {
+        mode
+    }
+}
+
 /// Returns the device number `dev` as a `u64`.
 #[cfg(target_os = "linux")]
 pub(crate) fn dev_u64(dev: Dev) -> u64 {

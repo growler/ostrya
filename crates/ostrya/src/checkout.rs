@@ -80,9 +80,9 @@ pub enum CheckoutMode {
     /// exceptions:
     ///
     /// - In a `bare` repository, each symlink of the checkout has the mode of
-    ///   the stored object. The store gives a symlink object the mode that the
-    ///   umask of the storing process leaves, and the checkout reads the mode
-    ///   of the object from its inode.
+    ///   the stored object. The store sets the logical permission bits on a
+    ///   symlink object, and the checkout reads the mode of the object from
+    ///   its inode.
     /// - In a `bare-user-only` repository, the checkout applies
     ///   [`User`](CheckoutMode::User), so it sets no symlink mode.
     #[default]

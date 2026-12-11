@@ -21,11 +21,11 @@ use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 use common::ostree_available;
-use common::{ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo};
+use common::{COMMIT, ROOT_DIRMETA, ROOT_DIRTREE, TmpDir, fixture_repo};
 use futures_lite::AsyncReadExt;
 use ostrya::{
-    Checksum, CommitModifier, CommitModifierFlags, CreateOptions, DevInoCache, FileKind, FileMeta,
-    FilterResult, MutableTree, Repo, RepoMode, TreeEntry,
+    Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, DevInoCache,
+    FileKind, FileMeta, FilterResult, MutableTree, Repo, RepoMode, TreeEntry, Type, Value,
 };
 use ostrya_core::Xattrs;
 use ostrya_rt::block_on;
@@ -119,6 +119,91 @@ fn ingest_reproduces_the_fixture_tree() {
         assert_eq!(stats.content_written, 4);
         assert_eq!(stats.metadata_written, 3);
     });
+}
+
+/// The commit of the fixture tree records the mode `0o120777` for the
+/// symlink, also where the symlink on disk has another mode. The mode
+/// callback gets this mode. With the options of the fixture commit, the
+/// commit is the fixture commit that the `ostree` command wrote.
+#[test]
+fn a_symlink_records_the_mode_0777_whatever_its_mode_on_disk() {
+    let tmp = TmpDir::new("ingest-link-mode");
+    let base = tmp.path();
+    let src = build_fixture_source(base);
+    // macOS gives a symlink the mode that the umask leaves, and can change
+    // it. Linux gives each symlink the mode 0777.
+    #[cfg(target_os = "macos")]
+    let on_disk = {
+        rustix::fs::chmodat(
+            rustix::fs::CWD,
+            src.join("link"),
+            rustix::fs::Mode::from_raw_mode(0o755),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
+        0o120755
+    };
+    #[cfg(target_os = "linux")]
+    let on_disk = 0o120777;
+    let stat = std::fs::symlink_metadata(src.join("link")).unwrap();
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::mode(&stat),
+        on_disk,
+        "mode of the link on disk"
+    );
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    block_on(async {
+        let repo = Repo::create(&base.join("repo"), CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let dfd = std::fs::File::open(base).unwrap();
+        let mut modifier = CommitModifier::new(
+            CommitModifierFlags::CANONICAL_PERMISSIONS | CommitModifierFlags::SKIP_XATTRS,
+        );
+        let record = Arc::clone(&seen);
+        modifier.mode_callback = Some(Box::new(move |path: &Path, meta: &FileMeta| {
+            if path == Path::new("/link") {
+                record.lock().unwrap().push(meta.mode);
+            }
+            meta.mode
+        }));
+        let mut mtree = MutableTree::new();
+        txn.write_dfd_to_mtree(
+            dfd.as_fd(),
+            Path::new("src"),
+            &mut mtree,
+            Some(&mut modifier),
+        )
+        .await
+        .unwrap();
+        let root = txn.write_mtree(&mut mtree).await.unwrap();
+        assert_eq!(root.dirtree_checksum(), &csum(ROOT_DIRTREE), "root dirtree");
+        // The options of the fixture commit: its subject, its timestamp, and
+        // the `ostree.ref-binding` metadata of the branch `test/main`.
+        let binding = Value::Array(vec![Value::Tuple(vec![
+            Value::Str("ostree.ref-binding".to_owned()),
+            Value::variant(
+                Type::parse("as").unwrap(),
+                Value::Array(vec![Value::Str("test/main".to_owned())]),
+            ),
+        ])]);
+        let options = CommitOptions {
+            subject: Some("fixture commit".to_owned()),
+            timestamp: Some(1_700_000_000),
+            metadata: Some(binding),
+            ..CommitOptions::default()
+        };
+        let commit = txn.write_commit(options, &root).await.unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(commit, csum(COMMIT), "commit");
+    });
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [0o120777],
+        "mode that the callback gets"
+    );
 }
 
 #[test]

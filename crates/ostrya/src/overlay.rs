@@ -108,6 +108,10 @@ impl Transaction {
     ///   regular file, a symlink, or a whiteout.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
+    /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if the
+    ///   mode of a symlink has no owner read bit and the process is not root,
+    ///   or if the mode has the setgid bit and macOS clears it. See
+    ///   [`write_symlink`](Transaction::write_symlink).
     /// - [`Error::UnsupportedOverlayFeature`] if an upper entry has an
     ///   `overlay.metacopy` or `overlay.redirect` xattr in one of the two
     ///   namespaces.
@@ -399,7 +403,7 @@ fn snapshot_overlay(dir: BorrowedFd<'_>) -> Result<Vec<OverlayEntry>> {
             kind,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: crate::raw_stat::mode_u32(stat.st_mode),
+            mode: crate::raw_stat::source_mode(stat.st_mode),
             size: stat.st_size as u64,
             xattrs,
         });

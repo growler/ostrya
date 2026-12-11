@@ -31,6 +31,10 @@ The checksum covers this reduced form.
 :   A file object is a regular file or a symbolic link.
     Its inode has the owner, the group, the mode, and the extended attributes of the committed file.
     A write of a correct owner needs root.
+    On macOS a symbolic link has the committed permission bits.
+    On macOS a user who is not root cannot write a symbolic link with no owner read bit, because macOS checks this bit on a read of the link.
+    On macOS a write of a symbolic link with the setgid bit fails if the user is not in the group of the link.
+    On Linux a symbolic link always has the mode 0777.
 
 [`bare-user`]{#ostrya-repo-5-modes-bare-user}
 :   A file object is a regular file that the writing user owns.
@@ -42,6 +46,10 @@ The checksum covers this reduced form.
 :   A file object is a regular file or a symbolic link with no extended attributes.
     The owner and the group read back as 0.
     The inode mode of a regular file is the committed permission bits masked with 0755.
+    On macOS a symbolic link has the committed permission bits.
+    On macOS a user who is not root cannot write a symbolic link with no owner read bit, because macOS checks this bit on a read of the link.
+    On macOS a write of a symbolic link with the setgid bit fails if the user is not in the group of the link.
+    On Linux a symbolic link always has the mode 0777.
     A commit records the owner, the group, and the mode in this reduced form, so its checksums follow from that form.
 
 [`archive` and `archive-z2`]{#ostrya-repo-5-modes-archive}

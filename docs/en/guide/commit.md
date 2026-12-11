@@ -46,7 +46,8 @@ from the output on this page.
    ```
 
 The commit records the owner, the mode, and the extended attributes of each
-file. See [ostrya-commit(1)](../man/ostrya-commit.1.md).
+file. A symbolic link records the mode 0777 on each platform. See
+[ostrya-commit(1)](../man/ostrya-commit.1.md).
 
 ## Commit a tar archive {#guide-commit-tar}
 
@@ -87,7 +88,10 @@ example:
 - [`--skip-list`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-list)
   leaves out the paths that a file lists.
 - [`--statoverride`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-statoverride)
-  changes the modes of the paths that a file lists.
+  changes the modes of the paths that a file lists. On macOS, in a `bare` or
+  `bare-user-only` repository, a user who is not root cannot commit a symbolic
+  link whose mode has no owner read bit. The commit of a symbolic link with the
+  setgid bit fails if the user is not in the group of the link.
 
 With a fixed owner, the tree does not change with the user who runs the build.
 The option

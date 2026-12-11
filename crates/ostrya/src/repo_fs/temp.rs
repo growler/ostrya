@@ -513,6 +513,27 @@ impl TempLink {
         .map_err(io_error)
     }
 
+    /// Sets the permission bits and the special bits of `mode & 0o7777` on
+    /// the symlink itself. An error gives [`FsError::Io`].
+    ///
+    /// On macOS it is one `fchmodat` with `AT_SYMLINK_NOFOLLOW`. On Linux it
+    /// does nothing, because each symlink there has the mode 0777.
+    ///
+    /// Call it after [`set_owner`](TempLink::set_owner) and
+    /// [`set_xattrs`](TempLink::set_xattrs). On macOS, a change of the owner
+    /// by a user who is not root clears the setuid and the setgid bits. The
+    /// set of an xattr opens the symlink itself, and the kernel checks the
+    /// mode of the symlink. So for a user who is not root, a mode with no
+    /// write permission for the owner makes the set fail with `EACCES`.
+    pub(crate) fn set_mode(&self, mode: u32) -> Result<(), FsError> {
+        os::set_link_mode(
+            self.entry.home.as_fd(),
+            self.name()?,
+            mode_from_u32(mode & 0o7777),
+        )
+        .map_err(io_error)
+    }
+
     /// Sets the extended attributes of the symlink itself, in the order of
     /// `pairs`. Each item of `pairs` is a name and its value, or an error of
     /// the caller.

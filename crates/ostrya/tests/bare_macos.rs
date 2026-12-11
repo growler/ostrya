@@ -127,8 +127,7 @@ async fn check_entries(repo: &Repo, uid: u32, gid: u32) -> Checksum {
 /// object reads back with the owner, the mode, and the xattrs of the source,
 /// and the symlink object has the mode `0o120777`.
 #[test]
-#[ignore = "the xattr list reads do not skip com.apple.provenance and the bare store does not \
-            set the symlink mode yet"]
+#[ignore = "the xattr list reads do not skip com.apple.provenance"]
 fn bare_commit_keeps_the_mode_and_xattrs_of_each_entry() {
     if rustix::process::geteuid().is_root() {
         eprintln!("skipped: the test runs as a user who is not root");
@@ -157,8 +156,7 @@ fn bare_commit_keeps_the_mode_and_xattrs_of_each_entry() {
 /// and with a foreign owner. Each object reads back with the declared owner,
 /// and fsck passes.
 #[test]
-#[ignore = "the xattr list reads do not skip com.apple.provenance and the bare store does not \
-            set the symlink mode yet"]
+#[ignore = "the xattr list reads do not skip com.apple.provenance"]
 fn bare_commit_as_root_keeps_each_owner() {
     if !common::running_as_root() {
         return;

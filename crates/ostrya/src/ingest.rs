@@ -56,8 +56,13 @@ impl Transaction {
     /// # Modifier
     ///
     /// Without a modifier, each entry records the ownership, the mode, and the
-    /// xattrs that it has on disk. A [`CommitModifier`] applies its steps to
-    /// each entry in this order:
+    /// xattrs that it has on disk. A symlink records the mode
+    /// `S_IFLNK | 0o777` on each platform. Linux gives each symlink this mode.
+    /// On macOS the walk records this mode for each symlink, whatever mode the
+    /// symlink has on disk. The steps of the modifier, the mode callback
+    /// included, start from this mode. On a hit of the devino cache, they
+    /// start from the mode of the stored object. A [`CommitModifier`] applies
+    /// its steps to each entry in this order:
     ///
     /// 1. The [`CANONICAL_PERMISSIONS`](CommitModifierFlags::CANONICAL_PERMISSIONS)
     ///    reduction: owner 0:0, no xattrs, and `perm & 0o755` on a regular
@@ -129,6 +134,10 @@ impl Transaction {
     ///   file, or a symlink.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
+    /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if the
+    ///   mode of a symlink has no owner read bit and the process is not root,
+    ///   or if the mode has the setgid bit and macOS clears it. See
+    ///   [`write_symlink`](Transaction::write_symlink).
     /// - [`Error::InvalidFormat`] if an entry name or a symlink target is not
     ///   valid UTF-8.
     /// - [`Error::InvalidFormat`] if the label callback returns no label and
@@ -232,6 +241,10 @@ impl Transaction {
     ///   `[ex-integrity] composefs` in the repository config is malformed.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of an object fails.
+    /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if the
+    ///   mode of a symlink has no owner read bit and the process is not root,
+    ///   or if the mode has the setgid bit and macOS clears it. See
+    ///   [`write_symlink`](Transaction::write_symlink).
     /// - [`Error::InsufficientFreeSpace`] if an object needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::Core`] if a stored object does not parse, or if the xattr
@@ -778,8 +791,10 @@ fn meta_eq(a: &FileMeta, b: &FileMeta) -> bool {
 /// importer.
 ///
 /// The filter and the mode callback get the mode that this function returns.
-/// The entry records the mode that `canonical_mode` returns for the result of
-/// the callback, because the reduction is the last step of the modifier order.
+/// For a symlink of the file system walk, the input mode is
+/// `S_IFLNK | 0o777` on each platform. The entry records the mode that
+/// `canonical_mode` returns for the result of the callback, because the
+/// reduction is the last step of the modifier order.
 ///
 /// The declared ownership comes last in this function. If a modifier states an
 /// id and the canonical flag, the entry records the id.
@@ -808,7 +823,8 @@ pub(crate) fn adjust_meta(
 ///
 /// The result is the file type that the walk found, and `perm & 0o755`. The
 /// object model fixes the mode of a symlink, so the function returns it
-/// unchanged.
+/// unchanged. The walk gives a symlink the mode `S_IFLNK | 0o777` on each
+/// platform, and a mode callback can change it.
 ///
 /// The type comes from `entry_type`. A mode callback can name a file type of
 /// its own, as a `--statoverride` value with bits in the file-type field does.
@@ -895,7 +911,8 @@ pub(crate) fn to_dirmeta(meta: &FileMeta) -> DirMeta {
 ///
 /// If `read_xattrs` is set, the function reads the xattrs of the directory
 /// from `dir`. It reads no xattrs of an entry, and it opens no entry. For each
-/// entry, it reads the `statat` and the target of a symlink.
+/// entry, it reads the `statat` and the target of a symlink. The mode of each
+/// entry comes from [`source_mode`](crate::raw_stat::source_mode).
 fn snapshot_dir(dir: BorrowedFd<'_>, read_xattrs: bool) -> Result<DirSnapshot> {
     let stat = rustix::fs::fstat(dir)?;
     let dir_xattrs = if read_xattrs {
@@ -942,7 +959,7 @@ fn snapshot_dir(dir: BorrowedFd<'_>, read_xattrs: bool) -> Result<DirSnapshot> {
             ino: stat.st_ino,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: crate::raw_stat::mode_u32(stat.st_mode),
+            mode: crate::raw_stat::source_mode(stat.st_mode),
             size: stat.st_size as u64,
         });
     }

@@ -1113,6 +1113,27 @@ pub(super) fn flush_drive(fd: BorrowedFd<'_>) -> Result<(), Errno> {
     }
 }
 
+/// Sets the permission bits `mode` on the symlink `name` of the directory
+/// `dir`, with no follow of the symlink.
+///
+/// On Linux it makes no call. Linux gives each symlink the mode 0777, and
+/// `fchmodat` with `AT_SYMLINK_NOFOLLOW` gives `EOPNOTSUPP` on a symlink.
+#[cfg(target_os = "linux")]
+pub(super) fn set_link_mode(dir: BorrowedFd<'_>, name: &str, mode: Mode) -> Result<(), Errno> {
+    let _ = (dir, name, mode);
+    Ok(())
+}
+
+/// Sets the permission bits `mode` on the symlink `name` of the directory
+/// `dir`, with no follow of the symlink.
+///
+/// On macOS it is one `fchmodat` with `AT_SYMLINK_NOFOLLOW`, which sets the
+/// mode of the symlink itself and does not change its target.
+#[cfg(target_os = "macos")]
+pub(super) fn set_link_mode(dir: BorrowedFd<'_>, name: &str, mode: Mode) -> Result<(), Errno> {
+    rustix::fs::chmodat(dir, name, mode, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+}
+
 #[cfg(target_os = "linux")]
 impl super::RepoDir {
     /// Syncs the file system that holds the directory, with `syncfs`.

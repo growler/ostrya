@@ -661,10 +661,23 @@ impl Transaction {
     /// type, the object records `S_IFLNK | 0o777`. Any other file type fails
     /// the write.
     ///
+    /// In `bare` and `bare-user-only` on macOS, the symlink object has the
+    /// permission bits and the special bits of the recorded mode. On Linux
+    /// each symlink has the mode 0777.
+    ///
     /// # Errors
     ///
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes`, the
     ///   object is stored as a regular file, and the fs-verity seal fails.
+    /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if
+    ///   the recorded mode has no owner read bit and the process is not
+    ///   root. macOS checks the read permission of a symlink when it reads
+    ///   the symlink, so a user who is not root cannot read such an object.
+    ///   The call writes no object.
+    /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if
+    ///   the recorded mode has the setgid bit and the user is not in the
+    ///   group of the new symlink. macOS then clears the bit. The call
+    ///   removes the staged object.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -697,6 +710,7 @@ impl Transaction {
                 actual: checksum,
             });
         }
+        check_link_mode_readable(self, &checksum, &header).await?;
         self.stage_symlink(checksum, header).await
     }
 
@@ -1250,7 +1264,16 @@ fn stage_new_content(
 /// - In `bare` and `bare-user-only`, the object is a symlink. The function
 ///   makes a temp symlink `.ostrya-tmp-<pid>-XXXXXX` in the staging
 ///   directory and moves it to its staging name. In `bare`, the temp symlink
-///   gets the owner and the xattrs before its publish.
+///   gets the owner and the xattrs before its publish. In the two modes, the
+///   temp symlink then gets the permission bits of the recorded mode before
+///   its publish. On macOS the load reads this mode with `lstat`. On Linux
+///   each symlink has the mode 0777, and this step makes no call. On macOS,
+///   if the recorded mode has the setgid bit, the function reads the
+///   published entry with `lstat`. If the mode of the entry differs from the
+///   recorded mode, it removes the entry and gives [`Error::Unsupported`]
+///   (see [`check_link_mode_kept`]).
+///   On macOS, [`Transaction::write_symlink`] refuses a mode with no owner
+///   read bit for a process that is not root, before this function runs.
 /// - In `bare-user` and `bare-user-shared`, it is a regular file that holds
 ///   the target and one NUL.
 /// - In `bare-user-private`, it is the same regular file. The function stages
@@ -1282,16 +1305,18 @@ pub(crate) fn stage_symlink_blocking(
                     .iter()
                     .map(|(name, value)| Ok::<_, Error>((xattr_name(name)?, value))),
             )?;
-            link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
+            link.set_mode(header.mode)?;
+            let published =
+                link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
+            check_link_mode_kept(ctx.staging, &staging_name, published, checksum, header.mode)?;
             target.len() as u64
         }
         RepoMode::BareUserOnly => {
-            TempLink::create(ctx.staging, target)?.publish(
-                ctx.staging,
-                &staging_name,
-                Publish::KeepExisting,
-                false,
-            )?;
+            let link = TempLink::create(ctx.staging, target)?;
+            link.set_mode(header.mode)?;
+            let published =
+                link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
+            check_link_mode_kept(ctx.staging, &staging_name, published, checksum, header.mode)?;
             target.len() as u64
         }
         RepoMode::BareUser | RepoMode::BareUserShared => {
@@ -1351,6 +1376,105 @@ pub(crate) fn stage_symlink_blocking(
         staging_name,
         dest,
     })
+}
+
+/// Refuses the store of the symlink object `checksum` with the header
+/// `header` if a user who is not root cannot read the stored object.
+///
+/// On Linux the function makes no check. Each symlink there has the mode
+/// 0777, and a read of a symlink does not check its mode.
+#[cfg(target_os = "linux")]
+async fn check_link_mode_readable(
+    txn: &Transaction,
+    checksum: &Checksum,
+    header: &FileHeader,
+) -> Result<()> {
+    let _ = (txn, checksum, header);
+    Ok(())
+}
+
+/// Refuses the store of the symlink object `checksum` with the header
+/// `header` if a user who is not root cannot read the stored object.
+///
+/// On macOS, `readlink` and an open of a symlink itself check the read
+/// permission of the symlink. In `bare` and `bare-user-only` the object is a
+/// symlink with the recorded permission bits. If the recorded mode has no
+/// owner read bit and the process is not root, the function gives
+/// [`Error::Unsupported`], and the store writes no object.
+///
+/// The function reads the owner of a new file in the staging directory with
+/// [`Transaction::fresh_owner`], and the owner 0 is root. It reads the owner
+/// only for a mode with no owner read bit.
+#[cfg(target_os = "macos")]
+async fn check_link_mode_readable(
+    txn: &Transaction,
+    checksum: &Checksum,
+    header: &FileHeader,
+) -> Result<()> {
+    if !matches!(txn.repo().mode(), RepoMode::Bare | RepoMode::BareUserOnly)
+        || header.mode & 0o400 != 0
+        || txn.fresh_owner().await?.0 == 0
+    {
+        return Ok(());
+    }
+    Err(Error::Unsupported(format!(
+        "symlink object {checksum}: the mode {:04o} has no owner read permission, and macOS \
+         checks this permission when it reads a symlink; only root can store this object",
+        header.mode & PERM_MASK
+    )))
+}
+
+/// Checks that the symlink object `checksum`, which the store published as
+/// `staging_name` in `staging`, has the special bits of the recorded mode
+/// `mode`.
+///
+/// On Linux the function makes no check. Each symlink there has the mode
+/// 0777.
+#[cfg(target_os = "linux")]
+fn check_link_mode_kept(
+    staging: &RepoDir,
+    staging_name: &str,
+    published: Published,
+    checksum: &Checksum,
+    mode: u32,
+) -> Result<()> {
+    let _ = (staging, staging_name, published, checksum, mode);
+    Ok(())
+}
+
+/// Checks that the symlink object `checksum`, which the store published as
+/// `staging_name` in `staging`, has the special bits of the recorded mode
+/// `mode`.
+///
+/// On macOS, `fchmodat` with `AT_SYMLINK_NOFOLLOW` clears the setgid bit and
+/// gives no error if the user is not in the group of the symlink. So if
+/// `mode` has the setgid bit and `published` is [`Published::Created`], the
+/// function reads the staged entry with `lstat`. If its permission bits
+/// differ from those of `mode`, the function removes the entry and gives
+/// [`Error::Unsupported`]. Each other mode costs no call. An entry that
+/// existed under the name is the same object, which passed this check at
+/// its stage.
+#[cfg(target_os = "macos")]
+fn check_link_mode_kept(
+    staging: &RepoDir,
+    staging_name: &str,
+    published: Published,
+    checksum: &Checksum,
+    mode: u32,
+) -> Result<()> {
+    const S_ISGID: u32 = 0o2000;
+    if mode & S_ISGID == 0 || !matches!(published, Published::Created) {
+        return Ok(());
+    }
+    if staging.lstat(staging_name)?.mode & PERM_MASK == mode & PERM_MASK {
+        return Ok(());
+    }
+    staging.remove_file(staging_name, false)?;
+    Err(Error::Unsupported(format!(
+        "symlink object {checksum}: macOS cleared the setgid bit of the mode {:04o}, because \
+         the user is not in the group of the symlink",
+        mode & PERM_MASK
+    )))
 }
 
 /// Stages a metadata object.

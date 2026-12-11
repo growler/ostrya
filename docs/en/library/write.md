@@ -63,8 +63,9 @@ The procedure:
 
 1. Begin a transaction with `Repo::transaction`.
 2. Read the directory into a `MutableTree` with
-   `Transaction::write_dfd_to_mtree`. A `CommitModifier` changes the metadata of
-   each entry and selects the entries.
+   `Transaction::write_dfd_to_mtree`. The walk records the mode
+   `S_IFLNK | 0o777` for each symlink on each platform. A `CommitModifier`
+   changes the metadata of each entry and selects the entries.
 3. Write the tree with `Transaction::write_mtree`. The result is the root of the
    tree.
 4. Write the commit object with `Transaction::write_commit`. The metadata of the

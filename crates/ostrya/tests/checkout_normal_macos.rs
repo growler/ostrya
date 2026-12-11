@@ -33,14 +33,23 @@ const REPO_MODES: [RepoMode; 5] = [
     RepoMode::Archive,
 ];
 
+/// The logical mode of the symlink in the commit of each test except a round
+/// trip.
+const LINK_MODE: u32 = 0o127555;
+
 /// The name and the logical mode of each entry of the commit. The empty name
-/// is the root directory.
+/// is the root directory. The commit of a round trip gives the symlink the
+/// mode [`ROUND_TRIP_LINK_MODE`] in place of [`LINK_MODE`].
 const ENTRIES: [(&str, u32); 4] = [
     ("", 0o40755),
     ("dir", 0o47755),
     ("file", 0o107755),
-    ("link", 0o127555),
+    ("link", LINK_MODE),
 ];
+
+/// The logical mode of the symlink in the commit of a round trip. The commit
+/// of a source tree records this mode for each symlink.
+const ROUND_TRIP_LINK_MODE: u32 = 0o120777;
 
 /// The xattrs of each entry, as stored names and values.
 fn entry_xattrs() -> Xattrs {
@@ -73,12 +82,15 @@ fn process_ids() -> (u32, u32) {
 }
 
 /// Writes the commit of [`ENTRIES`] into `repo`. `owner` gives the owner of
-/// each entry by its name.
-async fn write_source(repo: &Repo, owner: impl Fn(&str) -> (u32, u32)) -> Checksum {
+/// each entry by its name. The symlink gets the mode `link_mode`.
+async fn write_source(repo: &Repo, owner: impl Fn(&str) -> (u32, u32), link_mode: u32) -> Checksum {
     let txn = repo.transaction().await.unwrap();
     let meta = |name: &str| {
         let (uid, gid) = owner(name);
-        let mode = ENTRIES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let mode = match name {
+            "link" => link_mode,
+            _ => ENTRIES.iter().find(|(n, _)| *n == name).unwrap().1,
+        };
         FileMeta {
             uid,
             gid,
@@ -176,7 +188,7 @@ fn a_checkout_with_the_ids_of_the_user_applies_the_mode_and_xattrs_of_each_entry
             let repo = Repo::create(&base.join("repo"), CreateOptions::new(repo_mode))
                 .await
                 .unwrap();
-            let commit = write_source(&repo, |_| ids).await;
+            let commit = write_source(&repo, |_| ids, LINK_MODE).await;
             checkout(&repo, base, &commit).await.unwrap();
         });
         check_entries(base, repo_mode, ids);
@@ -199,7 +211,7 @@ fn a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry() {
                 let repo = Repo::create(&base.join("repo"), CreateOptions::new(repo_mode))
                     .await
                     .unwrap();
-                let commit = write_source(&repo, |_| owner).await;
+                let commit = write_source(&repo, |_| owner, LINK_MODE).await;
                 checkout(&repo, base, &commit).await.unwrap();
             });
             check_entries(base, repo_mode, owner);
@@ -236,7 +248,7 @@ fn a_checkout_of_a_foreign_owner_by_a_user_who_is_not_root_fails_with_eperm() {
                         (uid, gid)
                     }
                 };
-                let commit = write_source(&repo, owner).await;
+                let commit = write_source(&repo, owner, LINK_MODE).await;
                 match checkout(&repo, base, &commit).await {
                     Err(Error::Io(e)) => assert_eq!(
                         e.raw_os_error(),
@@ -266,8 +278,6 @@ fn a_checkout_of_a_foreign_owner_by_a_user_who_is_not_root_fails_with_eperm() {
 /// A checkout from a `bare` repository gives the symlink the mode of the
 /// commit.
 #[test]
-#[ignore = "a bare symlink object keeps the mode that the umask of the storing process gives it, \
-            and the checkout hardlinks the object"]
 fn a_bare_checkout_gives_the_symlink_the_mode_of_the_commit() {
     let tmp = TmpDir::new("co-normal-bare-link");
     let base = tmp.path();
@@ -275,16 +285,17 @@ fn a_bare_checkout_gives_the_symlink_the_mode_of_the_commit() {
         let repo = Repo::create(&base.join("repo"), CreateOptions::new(RepoMode::Bare))
             .await
             .unwrap();
-        let commit = write_source(&repo, |_| process_ids()).await;
+        let commit = write_source(&repo, |_| process_ids(), LINK_MODE).await;
         checkout(&repo, base, &commit).await.unwrap();
     });
     let stat = std::fs::symlink_metadata(base.join("co/link")).unwrap();
     assert_eq!(stat.mode(), 0o127555);
 }
 
-/// Checks out the commit with the owner `owner` from each repository mode,
-/// and commits the checkout tree with the same options. Each commit gives the
-/// checksum of the source commit.
+/// Checks out the commit with the owner `owner` and the symlink mode
+/// [`ROUND_TRIP_LINK_MODE`] from each repository mode, and commits the
+/// checkout tree with the same options. Each commit gives the checksum of the
+/// source commit.
 fn check_round_trip(owner: (u32, u32)) {
     for repo_mode in REPO_MODES {
         let tmp = TmpDir::new("co-normal-round-trip");
@@ -293,7 +304,7 @@ fn check_round_trip(owner: (u32, u32)) {
             let repo = Repo::create(&base.join("repo"), CreateOptions::new(repo_mode))
                 .await
                 .unwrap();
-            let source = write_source(&repo, |_| owner).await;
+            let source = write_source(&repo, |_| owner, ROUND_TRIP_LINK_MODE).await;
             checkout(&repo, base, &source).await.unwrap();
 
             let txn = repo.transaction().await.unwrap();
@@ -313,8 +324,7 @@ fn check_round_trip(owner: (u32, u32)) {
 /// A commit of the checkout tree of a user who is not root gives the checksum
 /// of the source commit.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates, and \
-            a bare checkout gives the symlink the umask mode of the stored object"]
+#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates"]
 fn a_commit_of_the_checkout_tree_gives_the_source_commit() {
     check_round_trip(process_ids());
 }
@@ -322,8 +332,7 @@ fn a_commit_of_the_checkout_tree_gives_the_source_commit() {
 /// A commit of the checkout tree of root, with a foreign owner, gives the
 /// checksum of the source commit.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates, and \
-            a bare checkout gives the symlink the umask mode of the stored object"]
+#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates"]
 fn a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit() {
     if !common::running_as_root() {
         return;

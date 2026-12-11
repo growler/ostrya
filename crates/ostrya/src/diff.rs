@@ -319,6 +319,11 @@ impl Repo {
     /// file or a symlink of a commit side pairs with a regular file or a
     /// symlink of a directory side.
     ///
+    /// A directory side gives a symlink the mode `S_IFLNK | 0o777` on each
+    /// platform, the mode that
+    /// [`write_dfd_to_mtree`](crate::Transaction::write_dfd_to_mtree) records
+    /// for it.
+    ///
     /// - A directory side reads the extended attributes of a name only if both
     ///   sides hold the name and the two entries pair. It does not open an
     ///   entry that only one side holds, or two entries that do not pair.
@@ -1098,7 +1103,7 @@ fn snapshot_dir(dir: BorrowedFd<'_>, path: &Path) -> Result<Vec<RawEntry>> {
             kind,
             uid: stat.st_uid,
             gid: stat.st_gid,
-            mode: crate::raw_stat::mode_u32(stat.st_mode),
+            mode: crate::raw_stat::source_mode(stat.st_mode),
             size: stat.st_size.max(0) as u64,
         });
     }

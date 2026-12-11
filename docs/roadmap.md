@@ -304,9 +304,8 @@ each one is made.
   skips in that job. The CI job on macOS runs the test as root.
 - The CI job on macOS runs its step "Test" and its step "The root tests pass
   as root" with `continue-on-error`, so a failure in these steps does not make
-  CI fail. On macOS, tests fail on two known causes: the mode of a stored
-  symlink under the umask, and the `com.apple.provenance` xattr that the kernel
-  adds to a file.
+  CI fail. On macOS, tests fail on one known cause: the
+  `com.apple.provenance` xattr that the kernel adds to a file.
 - `cargo clippy -p ostrya-cli --all-targets` with a feature set other than the
   default set fails in `crates/ostrya-cli/src/man.rs` on items with no use. CI
   does not run it.

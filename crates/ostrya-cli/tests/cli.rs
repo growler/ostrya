@@ -60026,3 +60026,45 @@ fn x509_system_store_does_not_reach_a_trust_group() {
         "signature 1: no public key\nverification FAILED\n"
     );
 }
+
+/// On macOS, the `--statoverride` entry `=453 /link` gives the symlink object
+/// of a `bare` repository the mode `0o120705` on disk. No umask gives this
+/// mode.
+#[cfg(target_os = "macos")]
+#[test]
+fn commit_statoverride_sets_the_mode_of_a_bare_symlink_object() {
+    let tmp = TmpDir::new("commit-statoverride-bare-link");
+    let base = tmp.path();
+    let src = base.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("file"), b"file\n").unwrap();
+    std::os::unix::fs::symlink("file", src.join("link")).unwrap();
+    let overrides = base.join("statoverride");
+    std::fs::write(&overrides, "=453 /link\n").unwrap();
+    let repo = create_repo(base, RepoMode::Bare);
+    ostrya(
+        &[
+            "commit",
+            "--repo",
+            repo.to_str().unwrap(),
+            "-b",
+            BRANCH,
+            "--no-xattrs",
+            &format!("--statoverride={}", overrides.display()),
+            src.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let mut links = Vec::new();
+    for fanout in std::fs::read_dir(repo.join("objects")).unwrap() {
+        for entry in std::fs::read_dir(fanout.unwrap().path()).unwrap() {
+            let meta = std::fs::symlink_metadata(entry.unwrap().path()).unwrap();
+            if meta.file_type().is_symlink() {
+                links.push(meta.mode());
+            }
+        }
+    }
+    assert_eq!(links, [0o120705]);
+}

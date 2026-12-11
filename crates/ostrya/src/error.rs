@@ -105,17 +105,20 @@ pub enum Error {
     /// [`Repo::prune`](crate::Repo::prune) gives it for a weak ref to delete
     /// whose path passes through an alias.
     ///
-    /// A write of a ref or an alias also gives this error on a file system
-    /// that does not tell apart names that differ only in letter case or in
-    /// Unicode normalization, as on macOS by default. The cause is a
-    /// directory on the path of the ref, or the ref entry itself, whose name
-    /// differs in this way, for example `refs/heads/Foo` for the ref `foo`.
-    /// The reason starts with `collides with the existing entry` and names
-    /// that entry. The other checks of the path come first, so a ref file at
-    /// a directory component gives `passes through a file`, and an alias at
-    /// the ref gives `names an alias`. A delete of a ref has no such check.
+    /// A write or a removal of a ref or an alias also gives this error on a
+    /// file system that does not tell apart names that differ only in letter
+    /// case or in Unicode normalization, as on macOS by default. The cause is
+    /// a directory on the path of the ref, or the ref entry itself, whose
+    /// name differs in this way, for example `refs/heads/Foo` for the ref
+    /// `foo`. The reason starts with `collides with the existing entry` and
+    /// names that entry. The other checks of the path come first, so a ref
+    /// file at a directory component gives `passes through a file`, and an
+    /// alias at the ref gives `names an alias`. A removal makes this check
+    /// only if the lookup of the ref finds an entry, and then removes no
+    /// file. The removal of an absent ref gives no error.
     /// [`Transaction::commit`](crate::Transaction::commit) finds such an
-    /// entry when it writes the ref, so the refs that it wrote before stay.
+    /// entry when it writes or removes the ref, so the refs that it wrote or
+    /// removed before stay.
     ///
     /// On a file system that stores a name in another Unicode
     /// normalization, as HFS+ does, a write of a ref or an alias that makes

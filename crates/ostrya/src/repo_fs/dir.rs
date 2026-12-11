@@ -620,7 +620,7 @@ impl RepoDir {
     /// [`os::other_component`]. `path` is a path below this handle,
     /// `path[range]` is its part below the directory `at`, and `opened` is
     /// the directory at `path[..range.end]`. Each other handle makes no call.
-    fn check_names(
+    pub(super) fn check_names(
         &self,
         at: BorrowedFd<'_>,
         path: &str,

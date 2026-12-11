@@ -206,20 +206,21 @@ The other entries below appear when a command first needs them.
     A push that `ostrya receive` takes gets the error `ref '<ref>' names a directory or a path below a ref file or an alias, which a ref write cannot replace`.
     `ostrya commit --tag` gives `--tag specified but ref <ref> already exists`.
     A file system that does not tell apart names that differ only in letter case or in Unicode normalization, such as APFS by default on macOS, finds the entry `Foo` for the name `foo`.
-    Each write of a ref or an alias under `refs/heads`, `refs/remotes`, and `refs/mirrors` compares the name of each existing directory on the path of the ref, and of the existing ref entry, with the name in the ref, byte for byte.
+    Each write or removal of a ref or an alias under `refs/heads`, `refs/remotes`, and `refs/mirrors` compares the name of each existing directory on the path of the ref, and of the existing ref entry, with the name in the ref, byte for byte.
     A different name gives the error `ref not writable: <ref>: collides with the existing entry <path>: the file system does not tell apart names that differ only in letter case or in Unicode normalization`, where `<path>` is the existing entry, for example `refs/heads/Foo` for the ref `foo`.
     The write then writes no ref and makes no directory below that entry.
+    A removal makes the check only if the lookup of the ref finds an entry, and then removes no file.
+    The removal of an absent ref removes nothing and gives no error, also if a directory on its path has a stored name that differs.
     The other checks of the path come first.
     For example, with the ref `Foo`, `ostrya commit -b foo/bar` gives `passes through a file`, `ostrya refs --create=Foo/x` gives `refs/heads/Foo is not a directory`, and an alias at `foo` gives `names an alias`.
-    The check applies to a write alone.
-    A delete of the ref `foo` through the ostrya library removes the entry `Foo`.
+    A removal of the ref `foo` through the ostrya library gives the same error.
     `ostrya refs --delete foo` selects the refs that start with `foo` byte for byte, so it finds no ref and removes nothing.
     A file system that stores each name in one Unicode normalization, such as HFS+, stores a composed name in the decomposed form.
     Each write of a ref or an alias compares the stored name of each directory and ref entry that it makes with the name in the ref.
     A different name makes the write remove the new entry, and gives the error `ref not writable: <ref>: is stored as <path>: the file system stores the name in another form, so the write removes the new entry`.
     For example, on HFS+ a ref whose name is the composed character U+AC00 is refused, and a ref whose name is its decomposed form U+1100 U+1161 is written.
-    A transaction writes its refs in order, so the refs before a refused ref stay written.
-    On Linux the write makes neither check.
+    A transaction writes and removes its refs in order, so the refs before a refused ref stay written or removed.
+    On Linux Ostrya makes neither check.
     `ostrya refs --create=foo` reads `refs/heads/Foo` before the write, and gives the error `--create specified but ref foo already exists`.
 
 [`<repo>/refs/remotes/<remote>/<ref>`]{#ostrya-repo-5-layout-repo-refs-remotes-remote-ref}

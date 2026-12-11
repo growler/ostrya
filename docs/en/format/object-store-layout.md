@@ -307,19 +307,22 @@ removes the last ref of a directory.
 Two names that differ only in letter case, or only in Unicode normalization, are
 two refs, and each one passes the rule. A file system that does not tell apart
 such names, such as APFS by default on macOS, keeps them in one entry. On such a
-file system Ostrya refuses a write of a ref or an alias if a directory on the
-path of the name, or the ref entry itself, exists with a stored name that
-differs from the component of the name. The error is `ref not writable: <name>:
-collides with the existing entry <path>: the file system does not tell apart
-names that differ only in letter case or in Unicode normalization`, where
-`<path>` is the existing entry relative to the repository. The write writes no
-ref and makes no directory below that entry. The other checks of the path come
-first. For example, with the ref `Foo`, `commit -b foo/bar` gives `passes
-through a file`, `refs --create=Foo/x` gives `refs/heads/Foo is not a
-directory`, and an alias at `foo` gives `names an alias`. The check applies to
-a write alone. A delete of the ref `foo` through the Ostrya library removes the
-entry `Foo`. `ostrya refs --delete foo` selects the refs that start with `foo`
-byte for byte, so it finds no ref and removes nothing.
+file system Ostrya refuses a write or a removal of a ref or an alias if a
+directory on the path of the name, or the ref entry itself, exists with a stored
+name that differs from the component of the name. The error is `ref not
+writable: <name>: collides with the existing entry <path>: the file system does
+not tell apart names that differ only in letter case or in Unicode
+normalization`, where `<path>` is the existing entry relative to the repository.
+A write writes no ref and makes no directory below that entry. A removal makes
+the check only if the lookup of the ref finds an entry, and then removes no
+file. The removal of an absent ref removes nothing and gives no error, also if a
+directory on its path has a stored name that differs. The other checks of the
+path come first. For example, with the ref
+`Foo`, `commit -b foo/bar` gives `passes through a file`, `refs --create=Foo/x`
+gives `refs/heads/Foo is not a directory`, and an alias at `foo` gives `names an
+alias`. A removal of the ref `foo` through the Ostrya library, with the ref
+`Foo`, gives the same error. `ostrya refs --delete foo` selects the refs that
+start with `foo` byte for byte, so it finds no ref and removes nothing.
 
 A file system that stores each name in one Unicode normalization, such as HFS+,
 stores a composed name in the decomposed form. On such a file system Ostrya

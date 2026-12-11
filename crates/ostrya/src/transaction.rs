@@ -1637,18 +1637,18 @@ impl Transaction {
     /// - [`Error::RefNotWritable`] if the check of step 3 refuses a queued
     ///   ref. The published objects stay, and the call writes no detached
     ///   metadata and no ref.
-    /// - [`Error::RefNotWritable`] if the write of a queued ref finds a
-    ///   directory or a file of the path of the ref with a name that differs
-    ///   only in letter case or in Unicode normalization, on a file system
-    ///   that does not tell apart such names, as on macOS by default. The
-    ///   reason starts with `collides with the existing entry` and names
-    ///   that entry. The check is part of the write, so the refs that the
-    ///   call wrote before that ref stay, and the call writes no later ref.
-    ///   The check applies to a write of a ref. A delete by a name that
-    ///   differs only in letter case or in Unicode normalization removes the
-    ///   existing entry. If a writer outside the update lock changes the
-    ///   entry during the check, the call can give [`Error::Io`] with the raw
-    ///   errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if the write or the removal of a queued
+    ///   ref finds a directory or a file of the path of the ref with a name
+    ///   that differs only in letter case or in Unicode normalization, on a
+    ///   file system that does not tell apart such names, as on macOS by
+    ///   default. A removal makes this check only if the lookup of the ref
+    ///   finds an entry, and the removal of an absent ref gives no error.
+    ///   The reason starts with `collides with the existing entry` and names
+    ///   that entry. The check is part of the write or the removal, so the
+    ///   refs that the call wrote or removed before that ref stay, and the
+    ///   call writes or removes no later ref. If a writer outside the update
+    ///   lock changes the entry during the check, the call can give
+    ///   [`Error::Io`] with the raw errno `EAGAIN`.
     /// - [`Error::RefNotWritable`] if the file system stores a name in
     ///   another Unicode normalization, as HFS+ does, and the write of a
     ///   queued ref makes a directory or the ref file whose stored name is

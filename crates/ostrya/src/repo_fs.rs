@@ -49,12 +49,12 @@
 //! - A lookup on a file system that does not tell apart names that differ
 //!   only in letter case or in Unicode normalization, such as APFS by
 //!   default, finds an entry whose stored name is not the name of the
-//!   lookup. [`put_named`], [`RepoDir::ensure_dir`] on a directory of
-//!   [`RepoLayout::Refs`], and [`TempFile::publish`] and
-//!   [`TempLink::publish`] into such a directory compare the stored name with
-//!   `F_GETPATH`, and read the directory only when the names differ. An
-//!   entry of a different name gives [`FsError::Collision`]. On Linux the
-//!   check makes no call.
+//!   lookup. [`put_named`], [`RepoDir::ensure_dir`] and
+//!   [`RepoDir::remove_file`] on a directory of [`RepoLayout::Refs`], and
+//!   [`TempFile::publish`] and [`TempLink::publish`] into such a directory
+//!   compare the stored name with `F_GETPATH`, and read the directory only
+//!   when the names differ. An entry of a different name gives
+//!   [`FsError::Collision`]. On Linux the check makes no call.
 //! - A file system that stores each name in one Unicode normalization, such
 //!   as HFS+, stores a new entry under a name in another form. A later
 //!   lookup of the name then finds an entry of a different name. The same
@@ -133,7 +133,8 @@ pub(crate) enum FsError {
     /// The lookup of the path found an entry whose stored name differs from
     /// the last component of the path, in letter case or in Unicode
     /// normalization. The file system does not tell apart the two names, so
-    /// a write at the path changes the existing entry.
+    /// a write or a removal at the path changes or removes the existing
+    /// entry.
     Collision {
         /// The path of the entry.
         path: String,

@@ -395,13 +395,13 @@ impl UpdateGuard {
     ///   ref exists with a name that differs in this way, for example
     ///   `refs/heads/Foo` for the ref `foo`. The reason starts with
     ///   `collides with the existing entry` and names that entry. The call
-    ///   then writes no ref file, and makes no directory below the entry. The
-    ///   check applies to a write of a ref. A delete, with `None`, by a name
-    ///   that differs only in letter case or in Unicode normalization removes
-    ///   the existing entry. A writer outside the update lock that makes such
-    ///   an entry during the call is not detected. If such a writer changes
-    ///   the entry during the check, the call can give [`Error::Io`] with the
-    ///   raw errno `EAGAIN`.
+    ///   then writes no ref file, and makes no directory below the entry. A
+    ///   delete, with `None`, gets the same check if the lookup of the ref
+    ///   finds an entry, and then removes no file. If the lookup finds no
+    ///   entry, the delete removes nothing and gives no error. A writer
+    ///   outside the update lock that makes such an entry during the call is
+    ///   not detected. If such a writer changes the entry during the check,
+    ///   the call can give [`Error::Io`] with the raw errno `EAGAIN`.
     /// - [`Error::RefNotWritable`] if the file system stores a name in
     ///   another Unicode normalization, as HFS+ does, and the call makes a
     ///   directory or the ref file whose stored name is not the name in the
@@ -497,6 +497,16 @@ impl UpdateGuard {
     /// - [`Error::RefNotWritable`] if the path of `alias` names a ref file,
     ///   names a directory, passes through a file or an alias, or names a
     ///   special file. The call removes nothing.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, the lookup of `alias` finds an entry, and
+    ///   that entry or a directory of its path has a name that differs in
+    ///   this way, for example `refs/heads/Foo` for the alias `foo`. The
+    ///   reason starts with `collides with the existing entry` and names that
+    ///   entry. The call then removes no file. An alias whose lookup finds no
+    ///   entry is absent, and gives no error. If a writer outside the update
+    ///   lock changes the entry during the check, the call can give
+    ///   [`Error::Io`] with the raw errno `EAGAIN`.
     /// - [`Error::Io`] if a file system operation fails.
     pub async fn remove_ref_alias(&self, alias: &Ref) -> Result<()> {
         let own = self.repo().config().collection_id();

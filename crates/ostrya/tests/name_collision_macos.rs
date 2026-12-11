@@ -3,9 +3,11 @@
 //!
 //! APFS by default finds the entry `Foo` for a lookup of `foo`, and the
 //! entry of a composed name for a lookup of its decomposed form. A write of
-//! the ref `foo` after the ref `Foo` would replace the content of `Foo`. The
-//! tests check that each write path refuses such a name, writes nothing, and
-//! leaves no temp file, and that a write of the same name succeeds.
+//! the ref `foo` after the ref `Foo` would replace the content of `Foo`, and
+//! a removal of the ref `foo` would remove `Foo`. The tests check that each
+//! write path refuses such a name, writes nothing, and leaves no temp file,
+//! that each removal path refuses such a name and removes nothing, and that
+//! a write or a removal of the same name succeeds.
 
 #![cfg(target_os = "macos")]
 
@@ -99,6 +101,15 @@ fn put_in_transaction(repo: &Repo, r: &Ref, checksum: &Checksum) -> ostrya::Resu
     block_on(async {
         let txn = repo.transaction().await?;
         txn.set_ref(r, Some(checksum));
+        txn.commit().await.map(drop)
+    })
+}
+
+/// Removes the ref `r` through a transaction.
+fn remove_in_transaction(repo: &Repo, r: &Ref) -> ostrya::Result<()> {
+    block_on(async {
+        let txn = repo.transaction().await?;
+        txn.set_ref(r, None);
         txn.commit().await.map(drop)
     })
 }
@@ -404,4 +415,131 @@ fn a_remote_file_that_the_file_system_stores_in_another_form_is_refused() {
         other => panic!("{other:?}"),
     }
     assert!(names(&dir).is_empty());
+}
+
+/// The number of the removal paths of [`remove_by`].
+const REMOVAL_WAYS: usize = 5;
+
+/// Removes the ref `r` by the removal path `way`: outside a transaction with
+/// `None` (0) and with `remove_refs_immediate` (1), through a guard (2), and
+/// through a transaction with no expected state (3) and with the expected
+/// state `expected` (4).
+fn remove_by(repo: &Repo, r: &Ref, expected: &Checksum, way: usize) -> ostrya::Result<()> {
+    match way {
+        0 => block_on(repo.set_ref_immediate(r, None)),
+        1 => block_on(repo.remove_refs_immediate(std::slice::from_ref(r))),
+        2 => guarded(repo, async |guard| guard.set_ref(r, None).await),
+        3 => remove_in_transaction(repo, r),
+        _ => block_on(async {
+            let txn = repo.transaction().await?;
+            txn.set_ref_expecting(r, Some(expected), None);
+            txn.commit().await.map(drop)
+        }),
+    }
+}
+
+#[test]
+fn a_removal_by_a_name_that_differs_in_letter_case_alone_is_refused() {
+    let tmp = TmpDir::new("case-remove");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+
+    for way in 0..REMOVAL_WAYS {
+        let result = remove_by(&repo, &Ref::local("foo"), &checksum(1), way);
+        assert_refused(result, "foo", "refs/heads/Foo");
+    }
+    assert_eq!(names(&heads), ["Foo"]);
+    assert_eq!(resolve(&repo, &Ref::local("Foo")), Some(checksum(1)));
+
+    block_on(repo.set_ref_alias_immediate(&Ref::local("Bar"), &Ref::local("Foo"))).unwrap();
+    let bar = Ref::local("bar");
+    assert_refused(
+        block_on(repo.remove_ref_alias_immediate(&bar)),
+        "bar",
+        "refs/heads/Bar",
+    );
+    assert_refused(
+        guarded(&repo, async |guard| guard.remove_ref_alias(&bar).await),
+        "bar",
+        "refs/heads/Bar",
+    );
+    assert_eq!(names(&heads), ["Bar", "Foo"]);
+    assert!(heads.join("Bar").is_symlink());
+
+    put_local(&repo, "A/x", &checksum(2)).unwrap();
+    for way in 0..REMOVAL_WAYS {
+        let result = remove_by(&repo, &Ref::local("a/x"), &checksum(2), way);
+        assert_refused(result, "a/x", "refs/heads/A");
+    }
+    assert_eq!(names(&heads.join("A")), ["x"]);
+    assert_eq!(resolve(&repo, &Ref::local("A/x")), Some(checksum(2)));
+
+    let remotes = path.join("refs/remotes");
+    let main = Ref::remote("origin", "main");
+    block_on(repo.set_ref_immediate(&main, Some(&checksum(3)))).unwrap();
+    for way in 0..REMOVAL_WAYS {
+        let result = remove_by(&repo, &Ref::remote("Origin", "main"), &checksum(3), way);
+        assert_refused(result, "Origin:main", "refs/remotes/origin");
+        let result = remove_by(&repo, &Ref::remote("origin", "Main"), &checksum(3), way);
+        assert_refused(result, "origin:Main", "refs/remotes/origin/main");
+    }
+    assert_eq!(names(&remotes), ["origin"]);
+    assert_eq!(names(&remotes.join("origin")), ["main"]);
+    assert_eq!(resolve(&repo, &main), Some(checksum(3)));
+}
+
+#[test]
+fn a_removal_of_the_same_name_removes_the_ref() {
+    let tmp = TmpDir::new("case-remove-same");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    let foo = Ref::local("Foo");
+    for way in 0..REMOVAL_WAYS {
+        put_local(&repo, "Foo", &checksum(1)).unwrap();
+        remove_by(&repo, &foo, &checksum(1), way).unwrap_or_else(|e| panic!("{way}: {e:?}"));
+        assert!(names(&heads).is_empty(), "{way}");
+    }
+
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+    block_on(repo.set_ref_alias_immediate(&Ref::local("Bar"), &foo)).unwrap();
+    block_on(repo.remove_ref_alias_immediate(&Ref::local("Bar"))).unwrap();
+    block_on(repo.set_ref_alias_immediate(&Ref::local("Bar"), &foo)).unwrap();
+    guarded(&repo, async |guard| {
+        guard.remove_ref_alias(&Ref::local("Bar")).await
+    })
+    .unwrap();
+    assert_eq!(names(&heads), ["Foo"]);
+
+    // The removal of an absent ref is success.
+    block_on(repo.set_ref_immediate(&Ref::local("Foo"), None)).unwrap();
+    assert!(names(&heads).is_empty());
+    block_on(repo.set_ref_immediate(&Ref::local("foo"), None)).unwrap();
+    block_on(repo.remove_refs_immediate(&[Ref::local("foo")])).unwrap();
+    remove_in_transaction(&repo, &Ref::local("foo")).unwrap();
+    assert!(names(&heads).is_empty());
+}
+
+#[test]
+fn a_removal_by_a_name_in_another_normalization_is_refused() {
+    let tmp = TmpDir::new("form-remove");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    let composed = "\u{AC00}";
+    let decomposed = "\u{1100}\u{1161}";
+    // A decomposed name keeps its bytes on APFS and on HFS+.
+    put_local(&repo, decomposed, &checksum(1)).unwrap();
+
+    for way in 0..REMOVAL_WAYS {
+        let result = remove_by(&repo, &Ref::local(composed), &checksum(1), way);
+        assert_refused(result, composed, &format!("refs/heads/{decomposed}"));
+    }
+    assert_eq!(names(&heads), [decomposed]);
+    assert_eq!(resolve(&repo, &Ref::local(decomposed)), Some(checksum(1)));
+
+    block_on(repo.set_ref_immediate(&Ref::local(decomposed), None)).unwrap();
+    assert!(names(&heads).is_empty());
 }

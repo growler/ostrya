@@ -468,7 +468,7 @@ pub(crate) fn write_resolved_refs_blocking(
         Some(checksum) => {
             put_ref_file_blocking(root, &r.name, &r.relpath, checksum, fsync, &mut dirs)
         }
-        None => remove_ref_blocking(root, &r.relpath, fsync, &mut dirs),
+        None => remove_ref_blocking(root, &r.name, &r.relpath, fsync, &mut dirs),
     });
     if !fsync {
         return written;
@@ -1594,13 +1594,13 @@ impl Repo {
     ///   ref exists with a name that differs in this way, for example
     ///   `refs/heads/Foo` for the ref `foo`. The reason starts with
     ///   `collides with the existing entry` and names that entry. The call
-    ///   then writes no ref file, and makes no directory below the entry. The
-    ///   check applies to a write of a ref. A delete, with `None`, by a name
-    ///   that differs only in letter case or in Unicode normalization removes
-    ///   the existing entry. A writer outside the update lock that makes such
-    ///   an entry during the call is not detected. If such a writer changes
-    ///   the entry during the check, the call can give [`Error::Io`] with the
-    ///   raw errno `EAGAIN`.
+    ///   then writes no ref file, and makes no directory below the entry. A
+    ///   delete, with `None`, gets the same check if the lookup of the ref
+    ///   finds an entry, and then removes no file. If the lookup finds no
+    ///   entry, the delete removes nothing and gives no error. A writer
+    ///   outside the update lock that makes such an entry during the call is
+    ///   not detected. If such a writer changes the entry during the check,
+    ///   the call can give [`Error::Io`] with the raw errno `EAGAIN`.
     /// - [`Error::RefNotWritable`] if the file system stores a name in
     ///   another Unicode normalization, as HFS+ does, and the call makes a
     ///   directory or the ref file whose stored name is not the name in the
@@ -1658,6 +1658,17 @@ impl Repo {
     ///   a directory, passes through a file or an alias, or names a special
     ///   file. The error names the first such ref, and the call removes
     ///   nothing.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, the lookup of a ref finds an entry, and that
+    ///   entry or a directory of its path has a name that differs in this
+    ///   way, for example `refs/heads/Foo` for the ref `foo`. The reason
+    ///   starts with `collides with the existing entry` and names that entry.
+    ///   The call then removes no file for that ref, and the refs removed
+    ///   before it stay removed. A ref whose lookup finds no entry is absent,
+    ///   and gives no error. If a writer outside the update lock changes the
+    ///   entry during the check, the call can give [`Error::Io`] with the raw
+    ///   errno `EAGAIN`.
     /// - [`Error::Core`] if `[core] fsync`, `[core] locking`, or `[core]
     ///   lock-timeout-secs` does not parse.
     /// - [`Error::InvalidFormat`] if `[core] lock-timeout-secs` is below `-1`.
@@ -1684,10 +1695,12 @@ impl Repo {
         self.write_locked(move |repo| {
             let root = repo.root_dir();
             check_resolved_refs_blocking(root, &resolved)?;
+            // The call only removes, so an absent `refs/` stays absent.
+            let refs = root.open_layout(RepoLayout::Refs).optional()?;
             let mut dirs = Vec::new();
-            let removed = resolved
-                .iter()
-                .try_for_each(|r| remove_ref_blocking(root, &r.relpath, fsync, &mut dirs));
+            let removed = resolved.iter().try_for_each(|r| {
+                remove_ref_in_blocking(refs.as_ref(), &r.name, &r.relpath, fsync, &mut dirs)
+            });
             removed.and(sync_ref_dirs(root, dirs))
         })
         .await
@@ -1814,6 +1827,16 @@ impl Repo {
     ///   names a directory, passes through a file or an alias, or names a
     ///   special file. The error names the ref by the text of its canonical
     ///   form, and the call removes nothing.
+    /// - [`Error::RefNotWritable`] if the file system does not tell apart
+    ///   names that differ only in letter case or in Unicode normalization,
+    ///   as on macOS by default, the lookup of `alias` finds an entry, and
+    ///   that entry or a directory of its path has a name that differs in
+    ///   this way, for example `refs/heads/Foo` for the alias `foo`. The
+    ///   reason starts with `collides with the existing entry` and names that
+    ///   entry. The call then removes no file. An alias whose lookup finds no
+    ///   entry is absent, and gives no error. If a writer outside the update
+    ///   lock changes the entry during the check, the call can give
+    ///   [`Error::Io`] with the raw errno `EAGAIN`.
     /// - [`Error::Core`] if `[core] fsync`, `[core] locking`, or `[core]
     ///   lock-timeout-secs` does not parse.
     /// - [`Error::InvalidFormat`] if `[core] lock-timeout-secs` is below `-1`.
@@ -3614,7 +3637,8 @@ pub(crate) fn refspec_ref(refspec: &str) -> Ref {
 /// If `tmp/` is on a different file system, the rename fails with `EXDEV`,
 /// and the call removes the temp file. `None` unlinks the ref and does not
 /// use `tmp/`. An absent file is success. A path that names an alias fails,
-/// as [`put_ref_blocking`] states.
+/// and so does an entry of the path whose stored name differs, as
+/// [`put_ref_blocking`] states.
 ///
 /// Under `fsync`, step 3 syncs the parent of each directory that it makes at
 /// once, from the top down. The call runs `fsync` on the directory that
@@ -3644,7 +3668,8 @@ fn write_ref_blocking(
 /// If `relpath` names an alias, or passes through an alias, the call fails
 /// with [`Error::RefNotWritable`] for the ref `name`, and changes nothing.
 /// The call gives the same error for an entry of `relpath` whose stored
-/// name differs, as [`put_ref_file_blocking`] states.
+/// name differs, for a write and for a removal, as [`put_ref_file_blocking`]
+/// and [`remove_ref_blocking`] state.
 pub(crate) fn put_ref_blocking(
     root: &RepoDir,
     name: &str,
@@ -3666,21 +3691,53 @@ pub(crate) fn put_ref_blocking(
     }
     match checksum {
         Some(checksum) => put_ref_file_blocking(root, &name, relpath, checksum, fsync, dirs),
-        None => remove_ref_blocking(root, relpath, fsync, dirs),
+        None => remove_ref_blocking(root, &name, relpath, fsync, dirs),
     }
 }
 
-/// Unlinks the ref file `relpath` below the repository root `root`. An
-/// absent file is success. The unlink is relative to the directory of the
-/// ref, which opens with no symlink followed. Under `fsync`, the call adds
-/// the directory that holds the ref to `dirs`.
+/// Unlinks the ref file `relpath` below the repository root `root`, as
+/// [`remove_ref_in_blocking`] does. The call opens `refs/` for this one
+/// removal, and an absent `refs/` is success.
 fn remove_ref_blocking(
     root: &RepoDir,
+    name: &dyn fmt::Display,
     relpath: &str,
     fsync: bool,
     dirs: &mut Vec<String>,
 ) -> Result<()> {
-    if root.remove_file(relpath, false)? && fsync {
+    let refs = root.open_layout(RepoLayout::Refs).optional()?;
+    remove_ref_in_blocking(refs.as_ref(), name, relpath, fsync, dirs)
+}
+
+/// Unlinks the ref file `relpath` through `refs`, the open `refs/` of the
+/// repository, or `None` if `refs/` is absent. An absent file or an absent
+/// `refs/` is success. The unlink is relative to the directory of the ref,
+/// which opens with no symlink followed. Under `fsync`, the call adds the
+/// directory that holds the ref to `dirs`.
+///
+/// An entry at a component or at the leaf of `relpath` whose stored name
+/// differs, in letter case or in Unicode normalization, fails the removal
+/// with [`Error::RefNotWritable`] for the ref `name`, as [`ref_write_error`]
+/// states. The call then unlinks no file. An absent leaf is success, also
+/// below such a component.
+fn remove_ref_in_blocking(
+    refs: Option<&RepoDir>,
+    name: &dyn fmt::Display,
+    relpath: &str,
+    fsync: bool,
+    dirs: &mut Vec<String>,
+) -> Result<()> {
+    let Some(rel) = relpath.strip_prefix("refs/") else {
+        return Err(Error::InvalidInput(format!("not a ref path: {relpath}")));
+    };
+    let Some(refs) = refs else {
+        return Ok(());
+    };
+    if refs
+        .remove_file(rel, false)
+        .map_err(|e| ref_write_error(name, e))?
+        && fsync
+    {
         dirs.push(ref_parent(relpath).to_owned());
     }
     Ok(())
@@ -3727,19 +3784,20 @@ fn ensure_ref_parent<'p>(
     Ok((parent, leaf))
 }
 
-/// Returns the [`Error`] of `err` from a write of the ref `name`.
+/// Returns the [`Error`] of `err` from a write or a removal of the ref
+/// `name`.
 ///
 /// [`FsError::Collision`] gives [`Error::RefNotWritable`] with the reason
 /// `collides with the existing entry <path>: <cause>`, where `<path>` is the
 /// path of the existing entry relative to the repository root. The file
 /// system does not tell apart names that differ only in letter case or in
-/// Unicode normalization, as on macOS, so a write of the ref changes the
-/// existing entry. [`FsError::OtherForm`] gives [`Error::RefNotWritable`]
-/// with the reason `is stored as <path>: <cause>`, where `<path>` is the
-/// path of the new entry with its stored name. The file system stores the
-/// name in another Unicode normalization, as HFS+ does, and the write
-/// removed the new entry. Each other error gives the result of
-/// `From<FsError> for Error`.
+/// Unicode normalization, as on macOS, so a write or a removal of the ref
+/// changes or removes the existing entry. [`FsError::OtherForm`] gives
+/// [`Error::RefNotWritable`] with the reason `is stored as <path>: <cause>`,
+/// where `<path>` is the path of the new entry with its stored name. The
+/// file system stores the name in another Unicode normalization, as HFS+
+/// does, and the write removed the new entry. Each other error gives the
+/// result of `From<FsError> for Error`.
 fn ref_write_error(name: &dyn fmt::Display, err: FsError) -> Error {
     match err {
         FsError::Collision { existing, .. } => Error::RefNotWritable {
@@ -4049,7 +4107,9 @@ fn passes_through_an_alias(root: &RepoDir, relpath: &str) -> Result<bool> {
 ///
 /// An absent path is success. A ref file, a directory, a special file, or a
 /// path that passes through a file or an alias fails with
-/// [`Error::RefNotWritable`] for the ref `name`.
+/// [`Error::RefNotWritable`] for the ref `name`. An entry of `relpath` whose
+/// stored name differs gives the same error, as [`remove_ref_blocking`]
+/// states, and the call unlinks no file.
 pub(crate) fn remove_alias_blocking(
     root: &RepoDir,
     name: &str,
@@ -4059,7 +4119,7 @@ pub(crate) fn remove_alias_blocking(
 ) -> Result<()> {
     let reason = match lstat_ref_state(root, relpath)? {
         Some(RefFileState::Absent) => return Ok(()),
-        Some(RefFileState::Alias) => return remove_ref_blocking(root, relpath, fsync, dirs),
+        Some(RefFileState::Alias) => return remove_ref_blocking(root, &name, relpath, fsync, dirs),
         Some(RefFileState::NotARef(reason)) => reason,
         None | Some(RefFileState::Commit(_)) => "names a ref file",
     };
@@ -4106,7 +4166,14 @@ pub(crate) fn check_refs_to_delete_blocking<K: std::fmt::Display>(
 /// on the whole batch. If a path passes through an alias, the call fails
 /// with its error and removes no ref. Each unlink opens the directory of the
 /// ref with no symlink followed, so no unlink goes through a symlink above a
-/// ref.
+/// ref. The call opens `refs/` one time, at the first unlink, and each
+/// unlink is relative to it. A batch with no unlink opens no `refs/`.
+///
+/// An entry at a component or at the leaf of a path whose stored name
+/// differs, in letter case or in Unicode normalization, fails the call with
+/// [`Error::RefNotWritable`] for its key, as [`remove_ref_blocking`] states.
+/// The call then unlinks no file for that key, and the refs that it removed
+/// before stay removed.
 ///
 /// Each read comes immediately before its own unlink. The read is the direct
 /// read of [`Repo::resolve_ref_tip`]. The call leaves a ref that now names a
@@ -4142,6 +4209,9 @@ pub(crate) fn delete_matching_refs_blocking<K: std::fmt::Display>(
     fsync: bool,
 ) -> Result<Vec<K>> {
     check_refs_to_delete_blocking(root, &refs, &relpath)?;
+    // `refs/` opens at the first unlink. The call only removes, so an absent
+    // `refs/` stays absent.
+    let mut refs_dir: Option<Option<RepoDir>> = None;
     let mut removed = Vec::with_capacity(refs.len());
     let mut parents: Vec<String> = Vec::new();
     let mut held: HashSet<String> = HashSet::new();
@@ -4156,7 +4226,20 @@ pub(crate) fn delete_matching_refs_blocking<K: std::fmt::Display>(
         {
             continue;
         }
-        if root.remove_file(&relpath, false)? && fsync {
+        let Some(rel) = relpath.strip_prefix("refs/") else {
+            return Err(Error::InvalidInput(format!("not a ref path: {relpath}")));
+        };
+        let opened = match &mut refs_dir {
+            Some(dir) => dir,
+            slot @ None => slot.insert(root.open_layout(RepoLayout::Refs).optional()?),
+        };
+        let unlinked = match opened {
+            Some(dir) => dir
+                .remove_file(rel, false)
+                .map_err(|e| ref_write_error(&key, e))?,
+            None => false,
+        };
+        if unlinked && fsync {
             let parent = ref_parent(&relpath);
             if !held.contains(parent) {
                 held.insert(parent.to_owned());
@@ -5527,5 +5610,48 @@ mod tests {
         assert!(matches!(&err, Error::Io(_)), "{err:?}");
         assert!(dirs.is_empty());
         assert_eq!(temp_entries(&root.dir), 0);
+    }
+
+    /// On a file system that does not tell apart names that differ only in
+    /// letter case, the deletion of matching refs refuses a key whose lookup
+    /// finds an entry with another stored name. The refs removed before that
+    /// key stay removed, and the entry stays with its content.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_deletion_of_matching_refs_refuses_a_name_that_differs_in_letter_case_alone() {
+        let root = Root::new("delete-case");
+        let handle = root.handle();
+        let heads = root.dir.join("refs/heads");
+        let commit = Checksum::from_bytes([7; 32]);
+        std::fs::write(heads.join("Foo"), ref_text(&commit)).unwrap();
+        std::fs::write(heads.join("keep"), ref_text(&commit)).unwrap();
+        assert!(
+            heads.join("foo").exists(),
+            "the test needs a file system that does not tell apart names that differ only in \
+             letter case, such as APFS by default, at {}",
+            heads.display()
+        );
+
+        let refs = vec![("keep".to_owned(), commit), ("foo".to_owned(), commit)];
+        match delete_matching_refs_blocking(&handle, refs, |r| refspec_to_relpath(r), false) {
+            Err(Error::RefNotWritable { name, reason }) => {
+                assert_eq!(name, "foo");
+                assert!(
+                    reason.starts_with("collides with the existing entry refs/heads/Foo"),
+                    "{reason}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!heads.join("keep").exists());
+        let names: Vec<_> = std::fs::read_dir(&heads)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["Foo"]);
+        assert_eq!(
+            std::fs::read_to_string(heads.join("Foo")).unwrap(),
+            ref_text(&commit)
+        );
     }
 }

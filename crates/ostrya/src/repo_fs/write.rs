@@ -27,6 +27,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::dir::{fchmod_new, fsync_dir, io_error, is_component, require};
+use super::os::LeafName;
 use super::temp::{NAMED_OPEN, created, open_parent, place_named};
 use super::{FsError, Publish, Published, Reason, RepoDir, RepoLayout, RootFile, TempFile, os};
 use crate::raw_stat::mode_from_u32;
@@ -266,6 +267,28 @@ impl RepoDir {
     ///
     /// With `fsync`, the function syncs the parent directory after the
     /// unlink. A result of `false` syncs nothing.
+    ///
+    /// On a handle of [`RepoLayout::Refs`], the function checks the stored
+    /// names on `path` before the unlink. An absent leaf gives `false`, and
+    /// the function checks no other name. If the leaf exists, the function
+    /// checks each component of the parent path from the top down, and then
+    /// the leaf. The first component whose stored name differs from its name
+    /// in `path`, in letter case or in Unicode normalization, gives
+    /// [`FsError::Collision`], and the function unlinks nothing. On Linux the
+    /// checks make no call. On macOS an absent leaf costs one `fstatat`. A
+    /// leaf that is a directory, or a regular file or a symlink whose stored
+    /// name is its name in `path`, costs one `fstatat`, one open, one
+    /// `F_GETPATH`, and one close, as [`os::leaf_name`] and
+    /// [`os::other_name`] state. For each other leaf, the check also reads
+    /// the parent directory, one entry at a time. Examples are a FIFO, a
+    /// socket, or a device, which the check does not open, a file whose
+    /// `F_GETPATH` gives another name, because its stored name differs or
+    /// it has another hard link, and a leaf whose open or `F_GETPATH` fails. A path with more than one component
+    /// then also costs one `F_GETPATH` on the parent directory, as
+    /// [`os::other_component`] states. For a path longer than `MAXPATHLEN`,
+    /// 1024 bytes, `F_GETPATH` fails, and each check also reads the directory
+    /// of the component. A writer that changes such an entry after the check
+    /// is not detected.
     pub(crate) fn remove_file(&self, path: &str, fsync: bool) -> Result<bool, FsError> {
         self.check_path(path)?;
         let (parent, leaf) = match open_parent(self, path) {
@@ -273,6 +296,9 @@ impl RepoDir {
             Err(FsError::Absent { .. }) => return Ok(false),
             Err(e) => return Err(e),
         };
+        if !self.check_removal(path, parent.as_ref().map(AsFd::as_fd), leaf)? {
+            return Ok(false);
+        }
         let at = parent.as_ref().map_or(self.as_fd(), AsFd::as_fd);
         match os::unlink_file(at, leaf) {
             Ok(()) => {
@@ -283,6 +309,37 @@ impl RepoDir {
             }
             Err(Errno::NOENT) => Ok(false),
             Err(e) => Err(FsError::at(e, self.err_path(path))),
+        }
+    }
+
+    /// On a handle that [`checks_names`](RepoDir::checks_names), checks the
+    /// stored names on `path` for [`remove_file`](RepoDir::remove_file).
+    /// `leaf` is the last component of `path`, and `parent` is the open
+    /// directory of `leaf`, or `None` if `path` has one component. The
+    /// result is `false` if [`os::leaf_name`] found no entry at `leaf`, and
+    /// the function then checks no other name. Each other handle makes no
+    /// call and gives `true`.
+    fn check_removal(
+        &self,
+        path: &str,
+        parent: Option<BorrowedFd<'_>>,
+        leaf: &str,
+    ) -> Result<bool, FsError> {
+        if !self.checks_names() {
+            return Ok(true);
+        }
+        let at = parent.unwrap_or(self.as_fd());
+        let stored = match os::leaf_name(at, leaf).map_err(io_error)? {
+            LeafName::Absent => return Ok(false),
+            LeafName::Same => None,
+            LeafName::Other(stored) => Some(stored),
+        };
+        if let Some(parent) = parent {
+            self.check_names(self.as_fd(), path, 0..path.len() - leaf.len() - 1, parent)?;
+        }
+        match stored {
+            Some(stored) => Err(self.collision(path, &stored)),
+            None => Ok(true),
         }
     }
 
@@ -1115,6 +1172,83 @@ mod tests {
         assert_eq!(errno_of(result), Some(Errno::ISDIR.raw_os_error()));
         assert!(dir.path().join("refs/heads").is_dir());
         assert!(take_synced().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn remove_file_on_refs_refuses_a_name_that_differs_in_letter_case_alone() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("remove-case");
+        assert_case_insensitive(&dir);
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        std::fs::write(heads.join("Main"), b"main").unwrap();
+        std::fs::create_dir(heads.join("A")).unwrap();
+        std::fs::write(heads.join("A/x"), b"x").unwrap();
+        let _record = record_syncs();
+
+        for (path, want_path, want_existing) in [
+            ("heads/main", "refs/heads/main", "refs/heads/Main"),
+            ("heads/a/x", "refs/heads/a", "refs/heads/A"),
+            ("heads/A/X", "refs/heads/A/X", "refs/heads/A/x"),
+        ] {
+            match refs.remove_file(path, true) {
+                Err(FsError::Collision { path: p, existing }) => {
+                    assert_eq!((p.as_str(), existing.as_str()), (want_path, want_existing));
+                }
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        // An absent leaf gives `false`, also below a component with another
+        // stored name.
+        assert!(!refs.remove_file("heads/a/absent", true).unwrap());
+        assert!(!refs.remove_file("heads/absent", true).unwrap());
+        assert!(take_synced().is_empty());
+        assert_eq!(std::fs::read(heads.join("Main")).unwrap(), b"main");
+        assert_eq!(std::fs::read(heads.join("A/x")).unwrap(), b"x");
+
+        assert!(refs.remove_file("heads/Main", false).unwrap());
+        assert!(refs.remove_file("heads/A/x", false).unwrap());
+        assert_eq!(names_with(&heads, ""), ["A"]);
+        assert!(names_with(&heads.join("A"), "").is_empty());
+
+        // The objects kind does not check the names.
+        let objects = root(&dir)
+            .ensure_layout(RepoLayout::Objects, false)
+            .unwrap();
+        std::fs::create_dir(dir.path().join("objects/AB")).unwrap();
+        std::fs::write(dir.path().join("objects/AB/f"), b"f").unwrap();
+        assert!(objects.remove_file("ab/f", false).unwrap());
+        assert!(is_gone(&dir.path().join("objects/AB/f")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn remove_file_on_refs_refuses_a_name_in_another_normalization() {
+        let dir = TestDir::new("remove-form");
+        let refs = refs(&dir);
+        let heads = dir.path().join("refs/heads");
+        let composed = "\u{AC00}";
+        let decomposed = "\u{1100}\u{1161}";
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        std::fs::write(heads.join(decomposed), b"x").unwrap();
+        assert_eq!(names_with(&heads, ""), [decomposed]);
+
+        match refs.remove_file(&format!("heads/{composed}"), true) {
+            Err(FsError::Collision { path, existing }) => {
+                assert_eq!(path, format!("refs/heads/{composed}"));
+                assert_eq!(existing, format!("refs/heads/{decomposed}"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(names_with(&heads, ""), [decomposed]);
+
+        assert!(
+            refs.remove_file(&format!("heads/{decomposed}"), false)
+                .unwrap()
+        );
+        assert!(names_with(&heads, "").is_empty());
     }
 
     #[test]

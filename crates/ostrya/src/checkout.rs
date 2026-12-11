@@ -88,6 +88,40 @@ pub enum CheckoutMode {
 ///
 /// [`Repo::checkout_at`] states the rules for type conflicts and for symlinks
 /// at directory names.
+///
+/// On macOS, a file system can find one entry for names that differ only in
+/// letter case or in Unicode normalization. APFS does this by default. Under
+/// [`UnionFiles`](OverwriteMode::UnionFiles),
+/// [`AddFiles`](OverwriteMode::AddFiles), and
+/// [`UnionIdentical`](OverwriteMode::UnionIdentical), the checkout makes sure
+/// that an existing entry has the name of the tree entry byte for byte. If the
+/// names differ, the checkout fails with [`Error::Checkout`], before it
+/// changes the entry. The message names the tree entry, and the existing
+/// entry if the checkout can tell its name. The rule applies to a file, a symlink, and a directory, and to
+/// these cases:
+///
+/// - Two names of one tree directory find one entry, for example `Aa` and
+///   `aa`.
+/// - A tree name finds an entry that was in the destination before the
+///   checkout, for example `Aa` finds `aa`.
+/// - The name that a whiteout marker of
+///   [`process_whiteouts`](CheckoutOptions::process_whiteouts) removes finds
+///   an entry of another name, for example `.wh.aa` finds `Aa`. The checkout
+///   does not remove that entry.
+///
+/// On a volume that stores names in another form, such as HFS+, a union
+/// checkout refuses an existing entry whose stored name differs from the
+/// name of the tree entry byte for byte.
+///
+/// To compare the names, the checkout reads the names of a destination
+/// directory when it first finds an existing entry in that directory. So the
+/// checkout needs read permission on each destination directory that it
+/// reuses. If a reused directory gives no read permission, the checkout
+/// fails with [`Error::Io`] (`EACCES`) at the first existing entry in it.
+/// The rule does not apply to the destination root and to the destination
+/// directory of a file [`subpath`](CheckoutOptions::subpath), because the
+/// caller names these paths. [`None`](OverwriteMode::None) refuses each
+/// existing entry, so it reads no names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverwriteMode {
     /// Each collision with an existing entry is an error (`ostree checkout`).
@@ -220,7 +254,10 @@ pub struct CheckoutOptions {
     /// the flag is `true`:
     ///
     /// - `.wh.<name>` removes `<name>` and its subtree from the destination
-    ///   directory. A `.wh.` with no name is an [`Error::Checkout`].
+    ///   directory. A `.wh.` with no name is an [`Error::Checkout`]. On macOS,
+    ///   under a union mode, an entry whose name differs from `<name>` in
+    ///   letter case or in Unicode normalization is an [`Error::Checkout`],
+    ///   and the entry stays. [`OverwriteMode`] states this rule.
     /// - `.wh..wh..opq` clears the existing content of the destination
     ///   directory before the checkout writes the committed entries.
     /// - The checkout does not write a marker under its own name.
@@ -428,6 +465,13 @@ impl Repo {
     /// the destination directory of a file subpath or to a passthrough
     /// whiteout device.
     ///
+    /// On macOS, a union mode refuses an existing entry whose name differs
+    /// from the name of the tree entry, or from the name that a whiteout
+    /// marker removes, in letter case or in Unicode normalization. The
+    /// refusal comes before the rules above and before the removal of a
+    /// whiteout marker, so the checkout does not replace, keep, follow, or
+    /// remove such an entry. [`OverwriteMode`] states this rule.
+    ///
     /// # Cancellation
     ///
     /// To cancel the checkout, drop the returned future. The checkout stops at
@@ -465,6 +509,10 @@ impl Repo {
     ///   overwrite policy, or has a type that the policy does not replace.
     /// - [`Error::Checkout`] if a destination entry does not match under
     ///   [`OverwriteMode::UnionIdentical`].
+    /// - [`Error::Checkout`] on macOS if, under a union mode, an existing
+    ///   destination entry has a name that differs from the name of the tree
+    ///   entry, or from the name that a whiteout marker removes, only in
+    ///   letter case or in Unicode normalization.
     /// - [`Error::Checkout`] if a whiteout marker names no entry, or if an
     ///   xattr of a passthrough whiteout device cannot be set.
     /// - [`Error::SubpathNotFound`] if the subpath names no entry.
@@ -561,12 +609,15 @@ impl Repo {
                     }
                 }
                 let (parent_fd, name) = open_dest_parent(dest_dir, dest_path)?;
+                // The caller names the destination root, so its name gets no
+                // check against the names of the parent.
                 let (dir_fd, fresh) = match &name {
                     Some(n) => create_dest_dir(
                         parent_fd.as_fd(),
                         n,
                         policy.overwrite,
                         widens_type_conflict(policy),
+                        None,
                     )?,
                     None => (parent_fd.as_fd().try_clone_to_owned()?, false),
                 };
@@ -593,18 +644,33 @@ impl Repo {
                     Error::Checkout("a file subpath needs a named destination directory".into())
                 })?;
                 // The widening of the whiteout switch does not reach the
-                // destination directory of a file target.
+                // destination directory of a file target. The caller names
+                // that directory, so its name gets no check against the names
+                // of the parent.
                 let (dir_fd, _fresh) =
-                    create_dest_dir(parent_fd.as_fd(), &dir_name, policy.overwrite, false)?;
+                    create_dest_dir(parent_fd.as_fd(), &dir_name, policy.overwrite, false, None)?;
+                // The file itself gets the check, over a list of one name.
+                let entries = [(entry_name, checksum)];
+                let (entry_name, checksum) = &entries[0];
+                let mut names = DestNames::new(&entries, &[], "/");
                 // A single file or symlink target reaches no directory walk, so
                 // it gets no device check before the write. The `ostree`
                 // command writes a zero-length file at exit 0 into a
                 // destination on another file system. It refuses the other
                 // shapes at the link. The `EXDEV` arms of `place_regular` and
                 // `place_symlink` make that refusal.
-                let (obj, payload) = load_entry(self, policy, &checksum).await?;
+                let (obj, payload) = load_entry(self, policy, checksum).await?;
                 let entry = Entry { obj: &obj, payload };
-                checkout_entry(self, opts, policy, dir_fd.as_fd(), &entry_name, entry).await?;
+                checkout_entry(
+                    self,
+                    opts,
+                    policy,
+                    dir_fd.as_fd(),
+                    entry_name,
+                    entry,
+                    &mut names,
+                )
+                .await?;
                 if policy.enable_fsync {
                     fsync_dir(dir_fd).await?;
                 }
@@ -779,6 +845,9 @@ fn checkout_dir<'a>(
             ostrya_rt::unblock(move || clear_dir(d.as_fd())).await?;
         }
 
+        // The names of the tree entries, for the name check of an existing
+        // entry. The clear above runs before the first check.
+        let mut names = DestNames::new(&dirtree.files, &dirtree.dirs, &base_path);
         for (name, checksum) in &dirtree.files {
             let (obj, payload) = load_entry(repo, policy, checksum).await?;
             // The filter decides the entry ahead of the whiteout verdict, so a
@@ -796,7 +865,16 @@ fn checkout_dir<'a>(
                 }
             }
             let entry = Entry { obj: &obj, payload };
-            checkout_entry(repo, &mut *opts, policy, dir_fd.as_fd(), name, entry).await?;
+            checkout_entry(
+                repo,
+                &mut *opts,
+                policy,
+                dir_fd.as_fd(),
+                name,
+                entry,
+                &mut names,
+            )
+            .await?;
         }
 
         for (name, sub_dirtree, sub_dirmeta) in &dirtree.dirs {
@@ -818,6 +896,7 @@ fn checkout_dir<'a>(
                 name,
                 policy.overwrite,
                 widens_type_conflict(policy),
+                Some(&mut names),
             )?;
             checkout_dir(
                 repo,
@@ -887,6 +966,9 @@ struct Entry<'o> {
 /// never writes a marker under its own name. The clear of the opaque marker is a pass of the directory walk.
 /// So a subpath that names `.wh..wh..opq` drops the entry and clears nothing,
 /// as in the `ostree` command.
+///
+/// `names` holds the names of the tree entries of `dir_fd`, for the name
+/// check of an existing entry.
 async fn checkout_entry(
     repo: &Repo,
     opts: &mut CheckoutOptions,
@@ -894,16 +976,40 @@ async fn checkout_entry(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     entry: Entry<'_>,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
     let obj = entry.obj;
     match whiteout_verdict(policy, name, obj)? {
         Some(Whiteout::Drop) => Ok(()),
         Some(Whiteout::Remove(target)) => {
+            // The stat runs here, so that a union mode checks the name of the
+            // entry before the removal. The removal takes the type from it.
+            let st = match rustix::fs::statat(dir_fd, target.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => st,
+                Err(Errno::NOENT) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            };
+            if policy.overwrite != OverwriteMode::None {
+                names.check(dir_fd, &target, &st)?;
+            }
+            let is_dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
             let d = dir_fd.try_clone_to_owned()?;
-            ostrya_rt::unblock(move || remove_dir_entry(d.as_fd(), &target)).await
+            let removed = ostrya_rt::unblock(move || {
+                if is_dir {
+                    remove_subtree(d.as_fd(), &target)
+                } else {
+                    unlink_entry(d.as_fd(), &target, false)
+                }
+            })
+            .await;
+            // The removal changes the names of the directory.
+            names.forget();
+            removed
         }
-        Some(Whiteout::Device(target)) => place_whiteout_device(policy, dir_fd, &target, obj).await,
-        None => checkout_file(repo, opts, policy, dir_fd, name, entry).await,
+        Some(Whiteout::Device(target)) => {
+            place_whiteout_device(policy, dir_fd, &target, obj, names).await
+        }
+        None => checkout_file(repo, opts, policy, dir_fd, name, entry, names).await,
     }
 }
 
@@ -922,6 +1028,7 @@ async fn checkout_file(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     entry: Entry<'_>,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
     let obj = entry.obj;
     if require_hardlinks_refuses(policy, obj) {
@@ -929,9 +1036,11 @@ async fn checkout_file(
     }
     match &obj.kind {
         FileKind::Symlink { target } => {
-            place_symlink(repo, policy, dir_fd, name, obj, target).await
+            place_symlink(repo, policy, dir_fd, name, obj, target, names).await
         }
-        FileKind::Regular { .. } => place_regular(repo, opts, policy, dir_fd, name, entry).await,
+        FileKind::Regular { .. } => {
+            place_regular(repo, opts, policy, dir_fd, name, entry, names).await
+        }
     }
 }
 
@@ -1000,10 +1109,11 @@ async fn place_whiteout_device(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     obj: &FileObject,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
     // The whiteout device keeps its refusal of a destination directory under
     // either switch, so the widening does not reach it.
-    let remove_existing = match pre_check(dir_fd, name, policy.overwrite, false)? {
+    let remove_existing = match pre_check(dir_fd, name, policy.overwrite, false, names)? {
         Disposition::Skip | Disposition::Check(_) => return Ok(()),
         Disposition::Error => return Err(collision(name)),
         Disposition::Place => false,
@@ -1035,8 +1145,9 @@ async fn place_whiteout_device(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     obj: &FileObject,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
-    let _ = (policy, dir_fd, name, obj);
+    let _ = (policy, dir_fd, name, obj, names);
     Err(passthrough_unsupported())
 }
 
@@ -1154,22 +1265,28 @@ async fn place_regular(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     entry: Entry<'_>,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
     let Entry { obj, payload } = entry;
     let checksum = obj.checksum();
-    let remove_existing =
-        match pre_check(dir_fd, name, policy.overwrite, widens_type_conflict(policy))? {
-            Disposition::Skip => return Ok(()),
-            Disposition::Error => return Err(collision(name)),
-            Disposition::Place => false,
-            Disposition::Overwrite => true,
-            Disposition::Check(st) => {
-                if destination_is_identical(repo, policy, dir_fd, name, &st, obj).await? {
-                    return Ok(());
-                }
-                return Err(collision(name));
+    let remove_existing = match pre_check(
+        dir_fd,
+        name,
+        policy.overwrite,
+        widens_type_conflict(policy),
+        names,
+    )? {
+        Disposition::Skip => return Ok(()),
+        Disposition::Error => return Err(collision(name)),
+        Disposition::Place => false,
+        Disposition::Overwrite => true,
+        Disposition::Check(st) => {
+            if destination_is_identical(repo, policy, dir_fd, name, &st, obj).await? {
+                return Ok(());
             }
-        };
+            return Err(collision(name));
+        }
+    };
 
     // A link across file systems (EXDEV) gives None, and the copy path runs.
     // Under `require_hardlinks`, the switch refuses the copy, so the entry is
@@ -1228,21 +1345,27 @@ async fn place_symlink(
     name: &str,
     obj: &FileObject,
     target: &str,
+    names: &mut DestNames<'_>,
 ) -> Result<()> {
     let checksum = obj.checksum();
-    let remove_existing =
-        match pre_check(dir_fd, name, policy.overwrite, widens_type_conflict(policy))? {
-            Disposition::Skip => return Ok(()),
-            Disposition::Error => return Err(collision(name)),
-            Disposition::Place => false,
-            Disposition::Overwrite => true,
-            Disposition::Check(st) => {
-                if destination_is_identical(repo, policy, dir_fd, name, &st, obj).await? {
-                    return Ok(());
-                }
-                return Err(collision(name));
+    let remove_existing = match pre_check(
+        dir_fd,
+        name,
+        policy.overwrite,
+        widens_type_conflict(policy),
+        names,
+    )? {
+        Disposition::Skip => return Ok(()),
+        Disposition::Error => return Err(collision(name)),
+        Disposition::Place => false,
+        Disposition::Overwrite => true,
+        Disposition::Check(st) => {
+            if destination_is_identical(repo, policy, dir_fd, name, &st, obj).await? {
+                return Ok(());
             }
-        };
+            return Err(collision(name));
+        }
+    };
 
     // The `EXDEV` arm makes the same refusal as `place_regular`. Under
     // `require_hardlinks`, the switch refuses a copy, and a new link is a
@@ -1301,17 +1424,25 @@ enum Disposition {
 /// `widen_type_conflict` holds [`widens_type_conflict`] for the entry sites
 /// that the switch reaches. The whiteout device is not one of them, so it
 /// passes `false` and keeps its refusal of a destination directory.
+///
+/// Under a union mode, an existing entry first gets the name check of
+/// `names`. On macOS, an entry whose name is not `name` byte for byte is an
+/// [`Error::Checkout`]. [`OverwriteMode`] states this rule.
 fn pre_check(
     dir_fd: BorrowedFd<'_>,
     name: &str,
     overwrite: OverwriteMode,
     widen_type_conflict: bool,
+    names: &mut DestNames<'_>,
 ) -> Result<Disposition> {
     let st = match rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) => st,
         Err(Errno::NOENT) => return Ok(Disposition::Place),
         Err(e) => return Err(e.into()),
     };
+    if overwrite != OverwriteMode::None {
+        names.check(dir_fd, name, &st)?;
+    }
     Ok(match overwrite {
         OverwriteMode::None => Disposition::Error,
         OverwriteMode::UnionFiles => {
@@ -1459,11 +1590,17 @@ async fn hash_destination_file(
 /// link resolved to stays.
 /// The destination directory of a file target is not one of the sites. So it
 /// passes `false` and keeps the rule that follows symlinks.
+///
+/// Under a union mode, an existing entry first gets the name check of
+/// `names`, before the function replaces, follows, or reuses the entry.
+/// `names` is `None` for a directory that the caller names: the destination
+/// root and the destination directory of a file target.
 fn create_dest_dir(
     parent: BorrowedFd<'_>,
     name: &str,
     overwrite: OverwriteMode,
     widen_type_conflict: bool,
+    names: Option<&mut DestNames<'_>>,
 ) -> Result<(OwnedFd, bool)> {
     match rustix::fs::mkdirat(parent, name, raw_stat::mode_from_u32(TRANSIENT_DIR_MODE)) {
         Ok(()) => Ok((open_fresh_dir(parent, name)?, true)),
@@ -1475,6 +1612,11 @@ fn create_dest_dir(
             // checkout error for that case. The directory open then cannot
             // give a raw ENOTDIR, or ELOOP for a symlink.
             let st = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if overwrite != OverwriteMode::None
+                && let Some(names) = names
+            {
+                names.check(parent, name, &st)?;
+            }
             if FileType::from_raw_mode(st.st_mode) != FileType::Directory && widen_type_conflict {
                 unlink_entry(parent, name, false)?;
                 rustix::fs::mkdirat(parent, name, raw_stat::mode_from_u32(TRANSIENT_DIR_MODE))?;
@@ -2002,6 +2144,251 @@ async fn fsync_dir(dir: OwnedFd) -> Result<()> {
 /// Returns the error for a destination collision.
 fn collision(name: &str) -> Error {
     Error::Checkout(format!("{name}: destination entry already exists"))
+}
+
+/// The names of the tree entries of one destination directory, for the name
+/// check of an existing entry under a union mode.
+///
+/// A file system on macOS can find one entry for names that differ only in
+/// letter case or in Unicode normalization, as APFS does by default. A stat
+/// of a tree name that finds an entry does not tell if the entry has that
+/// name. A directory entry with the exact bytes of the name does.
+///
+/// The value borrows the sorted file and directory lists of the dirtree, and
+/// keeps one flag for each name. So its memory is bounded by the dirtree,
+/// and does not depend on the number of entries in the destination
+/// directory. The first check in a directory reads the directory once and
+/// sets the flag of each tree name that has an entry with its exact bytes.
+/// The read keeps one entry at a time, and stops when each tree name has its
+/// flag. A later check of a name with a set flag reads the flag alone.
+///
+/// A clear flag does not prove a collision. The walk can follow a symlink at
+/// a directory name into this directory, and write an entry here after the
+/// read. So for a name with a clear flag, and for a name that is not a tree
+/// name, the check reads the directory once more. If that read finds an
+/// entry with the exact bytes of the name, the check sets the flag and
+/// accepts the entry. If not, the entry has another name, and the check
+/// refuses it. The same read finds the stored name for the message.
+///
+/// The value reads no names under [`OverwriteMode::None`], which refuses
+/// each existing entry.
+#[cfg(target_os = "macos")]
+struct DestNames<'t> {
+    /// The file entries of the dirtree, sorted by name.
+    files: &'t [(String, Checksum)],
+    /// The directory entries of the dirtree, sorted by name.
+    dirs: &'t [(String, Checksum, Checksum)],
+    /// The path of the directory from the checkout root, for the messages.
+    base: &'t str,
+    /// For each name of `files` and then of `dirs`, `true` if the directory
+    /// held an entry with the exact bytes of the name when the check read
+    /// it. `None` until the first read, and after a removal.
+    present: Option<Vec<bool>>,
+}
+
+#[cfg(target_os = "macos")]
+impl<'t> DestNames<'t> {
+    /// Creates the names of a directory at the path `base` from the checkout
+    /// root. The function reads nothing.
+    fn new(
+        files: &'t [(String, Checksum)],
+        dirs: &'t [(String, Checksum, Checksum)],
+        base: &'t str,
+    ) -> DestNames<'t> {
+        DestNames {
+            files,
+            dirs,
+            base,
+            present: None,
+        }
+    }
+
+    /// Drops the flags, so the next check reads the directory again. The
+    /// checkout calls this after it removes an entry of another name than
+    /// the tree name that it writes.
+    fn forget(&mut self) {
+        self.present = None;
+    }
+
+    /// Returns the index of the tree name `name` in the flags, or `None` if
+    /// no tree entry has the name.
+    fn index(&self, name: &[u8]) -> Option<usize> {
+        if let Ok(i) = self.files.binary_search_by(|(n, _)| n.as_bytes().cmp(name)) {
+            return Some(i);
+        }
+        self.dirs
+            .binary_search_by(|(n, _, _)| n.as_bytes().cmp(name))
+            .ok()
+            .map(|i| self.files.len() + i)
+    }
+
+    /// Checks that the entry at `name` in `dir` has the name `name` byte for
+    /// byte. `st` is the stat of `name` with no follow.
+    ///
+    /// The first check reads `dir` and sets the flags. A name with a clear
+    /// flag, and a name that is not a tree name, gets one more read of `dir`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Checkout`] if the entry has another name. The message names
+    ///   both entries if the read of `dir` finds the stored name.
+    /// - [`Error::Io`] if the read of `dir` fails, for example with `EACCES`
+    ///   for a directory with no read permission.
+    fn check(&mut self, dir: BorrowedFd<'_>, name: &str, st: &rustix::fs::Stat) -> Result<()> {
+        let index = self.index(name.as_bytes());
+        if let Some(i) = index {
+            if self.present.is_none() {
+                self.present = Some(self.read(dir)?);
+            }
+            if self.present.as_deref().is_some_and(|present| present[i]) {
+                return Ok(());
+            }
+        }
+        let stored = match match_name(dir, name, st.st_ino)? {
+            NameMatch::Exact => {
+                if let (Some(i), Some(present)) = (index, self.present.as_mut()) {
+                    present[i] = true;
+                }
+                return Ok(());
+            }
+            NameMatch::Other(stored) => stored,
+        };
+        let path = join_path(self.base, name);
+        Err(match stored {
+            Some(stored) => Error::Checkout(format!(
+                "{path} collides with the existing entry {}: {}",
+                join_path(self.base, &stored),
+                repo_fs::COLLISION_CAUSE
+            )),
+            None => Error::Checkout(format!(
+                "{path} collides with an existing entry: {}",
+                repo_fs::COLLISION_CAUSE
+            )),
+        })
+    }
+
+    /// Reads `dir` and returns the flags: `true` for each tree name that has
+    /// an entry with its exact bytes. The read stops when each flag is set.
+    fn read(&self, dir: BorrowedFd<'_>) -> Result<Vec<bool>> {
+        let total = self.files.len() + self.dirs.len();
+        let mut present = vec![false; total];
+        let mut found = 0;
+        scan_dir(dir, |entry, _| {
+            if let Some(i) = self.index(entry)
+                && !present[i]
+            {
+                present[i] = true;
+                found += 1;
+            }
+            found == total
+        })?;
+        Ok(present)
+    }
+}
+
+/// The names of the tree entries of one destination directory.
+///
+/// Outside macOS, the checkout makes no name check. The value holds nothing,
+/// and its check accepts each entry with no call.
+#[cfg(not(target_os = "macos"))]
+struct DestNames<'t>(std::marker::PhantomData<&'t ()>);
+
+#[cfg(not(target_os = "macos"))]
+impl<'t> DestNames<'t> {
+    /// Creates the value. It keeps nothing.
+    fn new(
+        _files: &'t [(String, Checksum)],
+        _dirs: &'t [(String, Checksum, Checksum)],
+        _base: &'t str,
+    ) -> DestNames<'t> {
+        DestNames(std::marker::PhantomData)
+    }
+
+    /// Does nothing.
+    fn forget(&mut self) {}
+
+    /// Accepts each entry, with no call.
+    fn check(&mut self, _dir: BorrowedFd<'_>, _name: &str, _st: &rustix::fs::Stat) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads the entries of `dir`, one at a time, and gives the name and the
+/// inode of each entry other than `.` and `..` to `visit`. The read stops
+/// when `visit` returns `true`.
+///
+/// The read opens `dir` again, so the offset of `dir` does not change.
+#[cfg(target_os = "macos")]
+fn scan_dir(dir: BorrowedFd<'_>, mut visit: impl FnMut(&[u8], u64) -> bool) -> Result<()> {
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        if visit(name, entry.ino()) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The result of [`match_name`].
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+enum NameMatch {
+    /// The directory holds an entry with the exact bytes of the name.
+    Exact,
+    /// The directory holds no entry with the exact bytes of the name. The
+    /// value is the stored name of the entry that the lookup found, or
+    /// `None` if the read cannot tell which entry it is.
+    Other(Option<String>),
+}
+
+/// Reads `dir` once for the entry with the inode `ino`, which a lookup of
+/// `name` found. The read stops at an entry with the exact bytes `name`.
+///
+/// Else the stored name is the name of an entry with the inode `ino` and
+/// with other bytes than `name`. Hard links can give the inode more than one
+/// such name in the directory. So the function gives the name that equals
+/// `name` in ASCII letter case, if exactly one does, or else the one such
+/// name, if there is exactly one. In other cases, it gives no name.
+#[cfg(target_os = "macos")]
+fn match_name(dir: BorrowedFd<'_>, name: &str, ino: u64) -> Result<NameMatch> {
+    let name = name.as_bytes();
+    let mut exact = false;
+    let mut others = 0_usize;
+    let mut other = None;
+    let mut folds = 0_usize;
+    let mut fold = None;
+    scan_dir(dir, |entry, entry_ino| {
+        if entry == name {
+            exact = true;
+            return true;
+        }
+        if entry_ino != ino {
+            return false;
+        }
+        others += 1;
+        if others == 1 {
+            other = Some(String::from_utf8_lossy(entry).into_owned());
+        }
+        if entry.eq_ignore_ascii_case(name) {
+            folds += 1;
+            if folds == 1 {
+                fold = Some(String::from_utf8_lossy(entry).into_owned());
+            }
+        }
+        false
+    })?;
+    if exact {
+        return Ok(NameMatch::Exact);
+    }
+    Ok(NameMatch::Other(match (folds, others) {
+        (1, _) => fold,
+        (0, 1) => other,
+        _ => None,
+    }))
 }
 
 /// The checkout decisions that come from the options and the repository mode.
@@ -2598,8 +2985,17 @@ mod tests {
             let policy = Policy::new(RepoMode::Archive, &opts);
             let dir_fd = std::fs::File::open(&dest).unwrap();
             let entry = Entry { obj: &obj, payload };
-            let result =
-                place_regular(&repo, &mut opts, policy, dir_fd.as_fd(), "file", entry).await;
+            let mut names = DestNames::new(&[], &[], "/");
+            let result = place_regular(
+                &repo,
+                &mut opts,
+                policy,
+                dir_fd.as_fd(),
+                "file",
+                entry,
+                &mut names,
+            )
+            .await;
             assert!(
                 matches!(result, Err(Error::Io(_))),
                 "the copy of a truncated object fails, got {result:?}"
@@ -2629,6 +3025,7 @@ mod tests {
             let policy = Policy::new(RepoMode::Archive, &opts);
             let dir_fd = std::fs::File::open(&dest).unwrap();
             let entry = Entry { obj: &obj, payload };
+            let mut names = DestNames::new(&[], &[], "/");
             let mut fut = Box::pin(place_regular(
                 &repo,
                 &mut opts,
@@ -2636,6 +3033,7 @@ mod tests {
                 dir_fd.as_fd(),
                 "file",
                 entry,
+                &mut names,
             ));
             let temp = loop {
                 let poll =
@@ -2662,6 +3060,238 @@ mod tests {
         assert!(
             temp_names(&dest).is_empty(),
             "the drop removes the named temp file"
+        );
+    }
+
+    /// Fails the test unless the file system of `dir` finds an entry for a
+    /// name in another letter case, as APFS by default.
+    #[cfg(target_os = "macos")]
+    fn assert_case_insensitive(dir: &Path) {
+        let probe = dir.join("case-probe");
+        std::fs::write(&probe, b"").unwrap();
+        let found = dir.join("CASE-PROBE").exists();
+        std::fs::remove_file(&probe).unwrap();
+        assert!(
+            found,
+            "the test needs a file system that does not tell apart names that differ only in \
+             letter case, at {}",
+            dir.display()
+        );
+    }
+
+    /// Returns file entries with the names `names`, sorted by name, as a
+    /// dirtree holds them.
+    #[cfg(target_os = "macos")]
+    fn file_entries(names: &[&str]) -> Vec<(String, Checksum)> {
+        let mut entries: Vec<(String, Checksum)> = names
+            .iter()
+            .map(|name| ((*name).to_owned(), Checksum::from_bytes([0; 32])))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
+    /// Returns directory entries with the names `names`, sorted by name.
+    #[cfg(target_os = "macos")]
+    fn dir_entries(names: &[&str]) -> Vec<(String, Checksum, Checksum)> {
+        let mut entries: Vec<(String, Checksum, Checksum)> = names
+            .iter()
+            .map(|name| {
+                let zero = Checksum::from_bytes([0; 32]);
+                ((*name).to_owned(), zero, zero)
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
+    /// Runs the check of `names` for the entry that a stat of `name` in `dir`
+    /// finds.
+    #[cfg(target_os = "macos")]
+    fn check_name(names: &mut DestNames<'_>, dir: &std::fs::File, name: &str) -> Result<()> {
+        let st = rustix::fs::statat(dir.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        names.check(dir.as_fd(), name, &st)
+    }
+
+    /// Checks that `result` is the collision of `path` with the entry
+    /// `existing`, or with an entry of an unknown name.
+    #[cfg(target_os = "macos")]
+    fn assert_collision(result: Result<()>, path: &str, existing: Option<&str>) {
+        let expected = match existing {
+            Some(existing) => format!(
+                "{path} collides with the existing entry {existing}: {}",
+                repo_fs::COLLISION_CAUSE
+            ),
+            None => format!(
+                "{path} collides with an existing entry: {}",
+                repo_fs::COLLISION_CAUSE
+            ),
+        };
+        match result {
+            Err(Error::Checkout(message)) => assert_eq!(message, expected),
+            other => panic!("{path}: expected a collision, got {other:?}"),
+        }
+    }
+
+    /// An entry from before the checkout, with a tree name in another letter
+    /// case, is a collision. The message names both entries under the path
+    /// of the directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_refuse_an_entry_of_another_case() {
+        let scratch = Scratch::new("co-names-case");
+        assert_case_insensitive(scratch.path());
+        std::fs::write(scratch.path().join("aa"), b"old").unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let files = file_entries(&["Aa"]);
+        let mut names = DestNames::new(&files, &[], "/sub");
+        assert_collision(
+            check_name(&mut names, &dir, "Aa"),
+            "/sub/Aa",
+            Some("/sub/aa"),
+        );
+    }
+
+    /// The exact name passes. A second tree name that finds the same entry
+    /// is a collision, from the flags of the first read.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_accept_the_exact_name_and_refuse_a_sibling() {
+        let scratch = Scratch::new("co-names-sibling");
+        assert_case_insensitive(scratch.path());
+        std::fs::write(scratch.path().join("Aa"), b"A").unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let files = file_entries(&["Aa", "aa"]);
+        let mut names = DestNames::new(&files, &[], "/");
+        check_name(&mut names, &dir, "Aa").unwrap();
+        assert_collision(check_name(&mut names, &dir, "aa"), "/aa", Some("/Aa"));
+    }
+
+    /// A tree entry that the checkout writes after the read keeps a clear
+    /// flag. So a later tree name that finds it is a collision.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_refuse_a_sibling_written_after_the_read() {
+        let scratch = Scratch::new("co-names-after");
+        assert_case_insensitive(scratch.path());
+        std::fs::create_dir(scratch.path().join("b")).unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let files = file_entries(&["Aa", "aa"]);
+        let dirs = dir_entries(&["b"]);
+        let mut names = DestNames::new(&files, &dirs, "/");
+        check_name(&mut names, &dir, "b").unwrap();
+        std::fs::write(scratch.path().join("Aa"), b"A").unwrap();
+        assert_collision(check_name(&mut names, &dir, "aa"), "/aa", Some("/Aa"));
+    }
+
+    /// After `forget`, the next check reads the directory again and sees an
+    /// entry that a removal and a new write changed. A set flag stays until
+    /// `forget`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_read_again_after_forget() {
+        let scratch = Scratch::new("co-names-forget");
+        assert_case_insensitive(scratch.path());
+        std::fs::write(scratch.path().join("aa"), b"old").unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let files = file_entries(&["aa"]);
+        let mut names = DestNames::new(&files, &[], "/");
+        check_name(&mut names, &dir, "aa").unwrap();
+
+        std::fs::remove_file(scratch.path().join("aa")).unwrap();
+        std::fs::write(scratch.path().join("AA"), b"new").unwrap();
+        assert!(
+            check_name(&mut names, &dir, "aa").is_ok(),
+            "the flags of the first read stay until forget"
+        );
+        names.forget();
+        assert_collision(check_name(&mut names, &dir, "aa"), "/aa", Some("/AA"));
+    }
+
+    /// A name that is not a tree name gets a read of its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_check_a_name_outside_the_tree() {
+        let scratch = Scratch::new("co-names-outside");
+        assert_case_insensitive(scratch.path());
+        std::fs::write(scratch.path().join("Aa"), b"A").unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let mut names = DestNames::new(&[], &[], "/");
+        check_name(&mut names, &dir, "Aa").unwrap();
+        assert_collision(check_name(&mut names, &dir, "aa"), "/aa", Some("/Aa"));
+    }
+
+    /// A tree name with a clear flag gets one more read. An entry with the
+    /// exact bytes, which the checkout wrote after the first read, passes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dest_names_accept_an_exact_entry_written_after_the_read() {
+        let scratch = Scratch::new("co-names-late");
+        assert_case_insensitive(scratch.path());
+        std::fs::create_dir(scratch.path().join("b")).unwrap();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        let dirs = dir_entries(&["b", "y"]);
+        let mut names = DestNames::new(&[], &dirs, "/");
+        check_name(&mut names, &dir, "b").unwrap();
+        std::fs::create_dir(scratch.path().join("y")).unwrap();
+        check_name(&mut names, &dir, "y").unwrap();
+    }
+
+    /// The stored name of an inode with hard links in the directory is the
+    /// name that equals the looked-up name in ASCII letter case. An exact
+    /// entry and an inode with no entry give no stored name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn match_name_prefers_the_name_of_the_same_letters() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let scratch = Scratch::new("co-names-stored");
+        assert_case_insensitive(scratch.path());
+        std::fs::write(scratch.path().join("b"), b"x").unwrap();
+        std::fs::hard_link(scratch.path().join("b"), scratch.path().join("Aa")).unwrap();
+        let ino = std::fs::metadata(scratch.path().join("b")).unwrap().ino();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+
+        assert_eq!(
+            match_name(dir.as_fd(), "aa", ino).unwrap(),
+            NameMatch::Other(Some("Aa".to_owned()))
+        );
+        assert_eq!(
+            match_name(dir.as_fd(), "Aa", ino).unwrap(),
+            NameMatch::Exact
+        );
+        assert_eq!(
+            match_name(dir.as_fd(), "aa", ino + 1_000_000).unwrap(),
+            NameMatch::Other(None)
+        );
+    }
+
+    /// An inode with one other name gives that name. An inode with more than
+    /// one other name, none of which equals the looked-up name in ASCII
+    /// letter case, gives no stored name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn match_name_gives_no_name_for_an_ambiguous_inode() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let scratch = Scratch::new("co-names-ambiguous");
+        assert_case_insensitive(scratch.path());
+        let composed = "caf\u{e9}";
+        let decomposed = "cafe\u{301}";
+        std::fs::write(scratch.path().join(decomposed), b"x").unwrap();
+        let ino = std::fs::metadata(scratch.path().join(decomposed))
+            .unwrap()
+            .ino();
+        let dir = std::fs::File::open(scratch.path()).unwrap();
+        assert_eq!(
+            match_name(dir.as_fd(), composed, ino).unwrap(),
+            NameMatch::Other(Some(decomposed.to_owned()))
+        );
+
+        std::fs::hard_link(scratch.path().join(decomposed), scratch.path().join("x")).unwrap();
+        assert_eq!(
+            match_name(dir.as_fd(), composed, ino).unwrap(),
+            NameMatch::Other(None)
         );
     }
 }

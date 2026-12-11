@@ -309,6 +309,9 @@ pub enum Error {
     /// The causes are:
     ///
     /// - a collision under [`OverwriteMode::None`](crate::OverwriteMode::None)
+    /// - on macOS, under a union mode, an existing entry whose name differs
+    ///   from the name of the tree entry, or from the name that a whiteout
+    ///   marker removes, only in letter case or in Unicode normalization
     /// - a mismatch under
     ///   [`UnionIdentical`](crate::OverwriteMode::UnionIdentical)
     /// - a combination of options that a checkout does not accept

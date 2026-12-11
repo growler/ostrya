@@ -418,17 +418,21 @@ fn a_stale_staging_dir_whose_lock_is_not_a_regular_file_stays() {
     }
 }
 
-/// Sets the mtime of `path` to `epoch` seconds. On a symlink, it sets the mtime
-/// of the link itself (`touch -h`).
+/// Sets the atime and the mtime of `path` to `epoch` seconds. On a symlink, it
+/// sets the times of the link itself.
 fn stamp(path: &Path, epoch: i64) {
-    let status = Command::new("touch")
-        .arg("-h")
-        .arg("-d")
-        .arg(format!("@{epoch}"))
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success(), "touch could not stamp {}", path.display());
+    use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+
+    let time = Timespec {
+        tv_sec: epoch,
+        tv_nsec: 0,
+    };
+    let times = Timestamps {
+        last_access: time,
+        last_modification: time,
+    };
+    utimensat(CWD, path, &times, AtFlags::SYMLINK_NOFOLLOW)
+        .unwrap_or_else(|e| panic!("could not stamp {}: {e}", path.display()));
 }
 
 /// Returns the sorted names of the top-level entries of `dir`.

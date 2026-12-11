@@ -1091,7 +1091,7 @@ fn a_third_party_certification_does_not_choose_the_reported_user_id() {
     }
     const ALPHA: &str = "Alpha <alpha@ostrya.example>";
     const BRAVO: &str = "Bravo <bravo@ostrya.example>";
-    let tmp = TmpDir::new("verify-gpg-third-party-uid");
+    let tmp = TmpDir::new("third-party-uid");
     let base = tmp.path();
 
     let home = Home::eddsa(base, "certified", ALPHA);
@@ -1164,7 +1164,7 @@ fn an_unverified_primary_mark_does_not_choose_the_reported_user_id() {
     /// A user id packet header for a body of less than 192 bytes: the
     /// old-format tag byte for tag 13, then one length byte.
     const UID_TAG: u8 = 0xb4;
-    let tmp = TmpDir::new("verify-gpg-unverified-primary");
+    let tmp = TmpDir::new("unverified-primary");
     let base = tmp.path();
 
     let home = Home::eddsa(base, "marked", ALPHA);
@@ -1309,7 +1309,7 @@ fn a_subkey_signature_over_a_trust_packet_keyring_agrees_with_gpgv() {
     if !tools_available() {
         return;
     }
-    let tmp = TmpDir::new("verify-gpg-trust-subkey");
+    let tmp = TmpDir::new("trust-subkey");
     let base = tmp.path();
     let home = Home::eddsa(base, "trust", "Trust <trust@ostrya.example>");
     let subkey = home.add_signing_subkey();
@@ -1359,7 +1359,7 @@ fn a_trust_packet_keyring_reports_the_user_id() {
     if !tools_available() {
         return;
     }
-    let tmp = TmpDir::new("verify-gpg-trust-uid");
+    let tmp = TmpDir::new("trust-uid");
     let base = tmp.path();
     let home = Home::eddsa(base, "trust", "Trust <trust@ostrya.example>");
     let legacy = gnupg_keyring(&home);

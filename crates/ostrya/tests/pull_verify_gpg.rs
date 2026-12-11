@@ -376,7 +376,7 @@ fn the_repository_keyring_is_what_a_remote_trusts() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("pull-verify-gpg-keyring");
+    let tmp = TmpDir::new("pull-gpg-keyring");
     let base = tmp.path();
     let signer_home = GpgHome::create(base, "gnupg", "Ostrya Pull <pull@example.invalid>");
     let other_home = GpgHome::create(base, "gnupg-other", "Other <other@example.invalid>");
@@ -639,7 +639,7 @@ fn the_repository_keyring_hides_the_keyring_of_the_remotes_directory() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("pull-verify-gpg-dir-hidden");
+    let tmp = TmpDir::new("pull-gpg-dir-hidden");
     let base = tmp.path();
     let signer_home = GpgHome::create(base, "gnupg", "Ostrya Pull <pull@example.invalid>");
     let other_home = GpgHome::create(base, "gnupg-other", "Other <other@example.invalid>");
@@ -838,7 +838,7 @@ fn a_gpgkeypath_directory_reads_each_regular_file() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("pull-verify-gpg-keypath-files");
+    let tmp = TmpDir::new("pull-gpg-keypath-files");
     let base = tmp.path();
     let signer_home = GpgHome::create(base, "gnupg", "Ostrya Pull <pull@example.invalid>");
     let text = b"This directory holds the trusted keys of the remote.\n";
@@ -942,7 +942,7 @@ fn a_revocation_in_armor_of_a_gpgkeypath_file_refuses_the_commit() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("pull-verify-gpg-keypath-revocation");
+    let tmp = TmpDir::new("pull-gpg-keypath-revoke");
     let base = tmp.path();
     let signer_home = GpgHome::create(base, "gnupg", "Ostrya Pull <pull@example.invalid>");
 

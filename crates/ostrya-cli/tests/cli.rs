@@ -23178,7 +23178,7 @@ fn show_gpg_verify_remote_reads_the_global_directory_as_a_fallback() {
         return;
     }
     let tool = ostree_available();
-    let tmp = TmpDir::new("show-global-fallback");
+    let tmp = TmpDir::new("global-dir");
     let base = tmp.path();
     let signer = base.join("signer");
     let stranger = base.join("stranger");
@@ -23385,7 +23385,7 @@ fn show_gpg_verify_remote_reads_the_keyring_of_the_remotes_directory() {
         eprintln!("skipping: gpg not available");
         return;
     }
-    let tmp = TmpDir::new("show-remotes-dir-keyring");
+    let tmp = TmpDir::new("remotes-dir");
     let base = tmp.path();
     let signer = base.join("signer");
     let stranger = base.join("stranger");
@@ -23594,7 +23594,7 @@ fn show_gpg_verify_remote_refuses_the_repository_keyring_first() {
         return;
     }
     let tool = ostree_available();
-    let tmp = TmpDir::new("show-keyring-refusal-order");
+    let tmp = TmpDir::new("keyring-refusal-order");
     let base = tmp.path();
     let (repo, _home, commit) = signed_show_repo(base, "Order <order@ostrya.example>");
     let repo_arg = format!("--repo={}", repo.display());

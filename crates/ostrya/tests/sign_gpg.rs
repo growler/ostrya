@@ -482,7 +482,7 @@ fn an_unframeable_remote_keyring_is_refused() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("gpg-revoke-unframeable");
+    let tmp = TmpDir::new("revoke-unframeable");
     let base = tmp.path();
     let home = GpgHome::create(base, "gnupghome", "Tailed <tailed@ostrya.example>");
     let other = GpgHome::create(base, "othergnupghome", "Other <other@ostrya.example>");
@@ -531,7 +531,7 @@ fn an_import_reads_a_keyring_symlink() {
     if !gpg_available() {
         return;
     }
-    let tmp = TmpDir::new("gpg-import-symlink");
+    let tmp = TmpDir::new("import-symlink");
     let base = tmp.path();
     let held = GpgHome::create(base, "heldgnupghome", "Held <held@ostrya.example>");
     let offered = GpgHome::create(base, "offeredgnupghome", "Offered <offered@ostrya.example>");

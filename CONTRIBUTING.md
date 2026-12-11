@@ -846,12 +846,24 @@ test:
   summary update, and the pull of the `ostree` command, through the library
   and through the `ostrya` command (see "Tests").
 
-The CI test job sets `OSTRYA_REQUIRE_GNUPG`, `OSTRYA_REQUIRE_MULTIGROUP`,
-`OSTRYA_REQUIRE_S3`, and `OSTRYA_REQUIRE_USERNS`. It installs `rclone`
-1.76.0 from the release archive of the rclone project, because the `rclone`
-package of the runner has no `serve s3`. The tests of a writer on `rclone
+The CI test job on Linux sets `OSTRYA_REQUIRE_GNUPG`,
+`OSTRYA_REQUIRE_MULTIGROUP`, `OSTRYA_REQUIRE_S3`, and
+`OSTRYA_REQUIRE_USERNS`. It installs `rclone` 1.76.0 from the release
+archive of the rclone project, because the `rclone` package of the runner
+has no `serve s3`. The tests of a writer on `rclone
 serve s3` need a version that honors `If-None-Match` and `If-Match`, and
 rclone 1.75.1 honors neither.
+
+The CI job on macOS sets `OSTRYA_REQUIRE_GNUPG`,
+`OSTRYA_REQUIRE_MULTIGROUP`, and `OSTRYA_REQUIRE_HDIUTIL`. It installs
+GnuPG with Homebrew if the runner has no `gpg` or no `gpgv`. After the
+tests, the job runs a second time each test that needs root and that runs
+on macOS. It runs the test binary of the test with `sudo -E` and
+`OSTRYA_REQUIRE_ROOT=1`, in the directory of its crate. The list of these
+tests is in the step "The root tests pass as root" of
+`.github/workflows/ci.yml`. A test with the `#[ignore]` attribute is not in
+the list. The job builds each test binary as the user of the runner, and
+its last step fails if `target/` holds a file that root owns.
 
 ### GPG verification against `gpgv`
 

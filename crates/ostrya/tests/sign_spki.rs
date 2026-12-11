@@ -593,7 +593,9 @@ fn spki_openssl_interop() {
     let key_pem = base.join("key.pem");
     let pub_pem = base.join("pub.pem");
 
-    // The `openssl` command makes a new P-256 key pair.
+    // The `openssl` command makes a new P-256 key pair. LibreSSL, the
+    // `openssl` of macOS, writes the explicit curve parameters unless
+    // `ec_param_enc:named_curve` is set.
     assert!(
         Command::new("openssl")
             .args([
@@ -602,6 +604,8 @@ fn spki_openssl_interop() {
                 "EC",
                 "-pkeyopt",
                 "ec_paramgen_curve:P-256",
+                "-pkeyopt",
+                "ec_param_enc:named_curve",
                 "-out"
             ])
             .arg(&key_pem)

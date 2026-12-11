@@ -461,6 +461,205 @@ jobs:
       - name: Conformance evidence check
         run: cargo run -p ostrya-conformance -- check --verify-evidence
 
+  # The Linux job runs the license guard and the native-link guard. These
+  # two steps read `cargo metadata`, which gives the same graph on each host,
+  # so this job does not run them again.
+  macos:
+    name: macOS / clippy / test
+    runs-on: macos-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      # No debug info keeps `target/` small on the runner, and the tests
+      # refuse writes below 3 % free space. The host builds of the x86_64
+      # check then share the artifacts of the native builds. A panic message
+      # keeps its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal -c clippy
+          rustup default 1.97
+          rustup target add x86_64-apple-darwin
+
+      # The GPG tests need `gpg` and `gpgv`. The fixture unpack needs `bsdtar`
+      # of the base system, and the root step reads the build list with
+      # `jq`. The step writes the versions and the free space into the log.
+      # gpg-agent puts its sockets in the GnuPG home that a test makes under
+      # TMPDIR. TMPDIR is set to RUNNER_TEMP, a short path, so the paths of
+      # these sockets stay under the length limit of macOS.
+      - name: Install the test tools
+        run: |
+          if ! command -v gpg >/dev/null || ! command -v gpgv >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install gnupg
+          fi
+          gpg --version
+          gpgv --version
+          bsdtar --version
+          jq --version
+          sw_vers
+          df -h
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # The same builds as the step "Rustdoc" of the Linux job, except
+      # `ostrya-sys`. The crate doc of `ostrya-sys` links items that are on
+      # Linux alone, and the Linux job builds it.
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --workspace --exclude ostrya-sys --no-deps --all-features
+          crates=$(cargo metadata --format-version 1 --no-deps \
+            | jq -r '.packages[] | select(.publish != []) | .name')
+          test -n "$crates"
+          for crate in $crates; do
+            if [ "$crate" = ostrya-sys ]; then
+              continue
+            fi
+            cargo doc -p "$crate" --no-deps
+          done
+          cargo doc -p ostrya --no-deps --no-default-features --features smol,verify-gpg
+          cargo doc -p ostrya-sign --no-deps --no-default-features --features gpg
+
+      # The shipped binaries link xz and PCRE2 statically (`CLAUDE.md`,
+      # goal 1). The first check reads the resolved feature list, as the
+      # Linux job does. The second check reads the libraries that the default
+      # build of `target/debug/ostrya` links. No library of xz or PCRE2 may
+      # be in the list, and each library must be in the allowlist: libSystem
+      # and the two frameworks that `rustls-native-certs` reads the trust
+      # store with (`CLAUDE.md`, "Exception: system libraries of macOS and
+      # Windows"). The step runs before the test build, which writes
+      # `target/debug/ostrya` again with all features.
+      - name: The shipped binaries link xz and PCRE2 statically
+        run: |
+          for package in ostrya-cli ostrya-mountd; do
+            cargo tree -p "$package" -e normal,build -f "{p} {f}" \
+              | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
+          done
+          cargo build -p ostrya-cli
+          libs=$(otool -L target/debug/ostrya)
+          echo "$libs"
+          status=0
+          if grep -iE 'lzma|pcre' <<<"$libs"; then
+            echo "target/debug/ostrya links liblzma or PCRE2 dynamically"
+            status=1
+          fi
+          while read -r lib _; do
+            case "$lib" in
+              /usr/lib/libSystem.B.dylib) ;;
+              /System/Library/Frameworks/Security.framework/Versions/A/Security) ;;
+              /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation) ;;
+              *)
+                echo "target/debug/ostrya links $lib, which is not in the allowlist"
+                status=1
+                ;;
+            esac
+          done < <(sed 1d <<<"$libs")
+          exit "$status"
+
+      - name: The workspace checks for x86_64 macOS
+        run: cargo check --workspace --all-targets --target x86_64-apple-darwin
+
+      # The switches turn the skip of a GPG test, of a test of the ownership
+      # gate, and of a test with an `hdiutil` disk image into a failure.
+      # The step does not block the job: on macOS, tests still fail on the
+      # mode of a stored symlink under the umask of the runner and on the
+      # `com.apple.provenance` xattr that the kernel adds. Remove
+      # `continue-on-error` when these tests pass.
+      - name: Test
+        continue-on-error: true
+        run: cargo test --workspace --all-features --no-fail-fast
+        env:
+          OSTRYA_REQUIRE_GNUPG: "1"
+          OSTRYA_REQUIRE_MULTIGROUP: "1"
+          OSTRYA_REQUIRE_HDIUTIL: "1"
+
+      - name: The Rust blocks of the library guide compile
+        run: cargo test --doc -p ostrya-guide
+
+      # Each test in the list needs root, and skips as another user. Cargo
+      # builds the test binaries as the user of the runner, with the
+      # arguments of the step "Test", so this step builds nothing and
+      # `target/` gets no file that root owns. The step runs each binary in
+      # the directory of its crate, as `cargo test` does, with `sudo -E` and
+      # OSTRYA_REQUIRE_ROOT=1, so a test that does not run as root fails.
+      # A list entry is the crate directory, the target kind and name, and
+      # the names of the tests. The step fails when an entry matches no
+      # binary or more than one, and when the summary of a run does not show
+      # each test of the entry as passed, so a name that matches no test
+      # fails. The step does not block the job, for the reason the step
+      # "Test" states. Remove `continue-on-error` when these tests pass.
+      - name: The root tests pass as root
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          tests='
+          crates/ostrya lib:ostrya file::sealed_verity_tests::a_bare_object_keeps_its_file_capability_as_root repo_fs::temp::tests::set_owner_sets_the_owner_of_a_temp_file_and_a_temp_link
+          crates/ostrya test:checkout a_faithful_checkout_keeps_a_file_capability_as_root
+          crates/ostrya test:receive_session bare_refuses_privileged_content_unless_the_policy_allows_it privileged_content_follows_the_client_group
+          crates/ostrya test:pull_http pulls_an_archive_remote_into_every_destination_mode
+          crates/ostrya test:push_repo the_content_bytes_end_at_the_byte_total
+          crates/ostrya test:receive_commit the_fixture_commit_lands_in_each_mode
+          crates/ostrya test:checkout_normal_macos a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry
+          crates/ostrya test:clone_macos a_clone_as_root_takes_the_owner_of_the_process
+          crates/ostrya-cli test:cli receive_one_way_allow_privileged_as_root
+          '
+          artifacts=$(cargo test --workspace --all-features --no-run --message-format=json \
+            | jq -r --arg root "$PWD/" '
+                select(.reason == "compiler-artifact" and .executable != null
+                       and .profile.test)
+                | (.manifest_path | sub("/Cargo.toml$"; "")) as $dir
+                | [($dir | ltrimstr($root)), "\(.target.kind[0]):\(.target.name)",
+                   $dir, .executable]
+                | @tsv')
+          log=$RUNNER_TEMP/root-test.log
+          status=0
+          while read -r crate target names; do
+            if [ -z "$crate" ]; then
+              continue
+            fi
+            found=$(awk -F '\t' -v c="$crate" -v t="$target" \
+              '$1 == c && $2 == t { print $3 "\t" $4 }' <<<"$artifacts")
+            count=$(awk 'END { print NR }' <<<"$found")
+            if [ -z "$found" ] || [ "$count" -ne 1 ]; then
+              echo "$crate $target: expected one test binary:"
+              echo "$found"
+              status=1
+              continue
+            fi
+            dir=${found%%$'\t'*}
+            bin=${found#*$'\t'}
+            n=$(wc -w <<<"$names" | tr -d ' ')
+            echo "::group::$crate $target ($n tests)"
+            # shellcheck disable=SC2086
+            if ! (cd "$dir" && sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact $names) \
+              </dev/null 2>&1 | tee "$log"; then
+              status=1
+            fi
+            echo "::endgroup::"
+            if ! grep -qE "^test result: ok\. $n passed; 0 failed;" "$log"; then
+              echo "$crate $target: the run does not show $n passed tests"
+              status=1
+            fi
+          done <<<"$tests"
+          exit "$status"
+
+      - name: target holds no file that root owns
+        if: ${{ !cancelled() }}
+        run: |
+          df -h
+          [ -d target ] || exit 0
+          found=$(find target -user 0 2>&1 | head -n 20) || true
+          if [ -n "$found" ]; then
+            echo "target holds files that root owns, or find cannot read target:"
+            echo "$found"
+            exit 1
+          fi
+
   docs:
     name: docs / package contents
     runs-on: ubuntu-latest

@@ -299,8 +299,14 @@ each one is made.
   against `rclone serve s3`. The test of `ostrya remote summary -u` on rclone
   covers the update.
 - No test runs `ostrya receive --one-way` on a virtio-serial port. The end of
-  input at once on a port whose host side is not connected is not probed. CI
-  does not run as root, so the test of `--allow-privileged` skips in CI.
+  input at once on a port whose host side is not connected is not probed. The
+  CI job on Linux does not run as root, so the test of `--allow-privileged`
+  skips in that job. The CI job on macOS runs the test as root.
+- The CI job on macOS runs its step "Test" and its step "The root tests pass
+  as root" with `continue-on-error`, so a failure in these steps does not make
+  CI fail. On macOS, tests fail on two known causes: the mode of a stored
+  symlink under the umask, and the `com.apple.provenance` xattr that the kernel
+  adds to a file.
 - `cargo clippy -p ostrya-cli --all-targets` with a feature set other than the
   default set fails in `crates/ostrya-cli/src/man.rs` on items with no use. CI
   does not run it.

@@ -962,10 +962,6 @@ fn force_copy_clones_the_object_instead_of_linking() {
 /// repository. Each repository resolves `main` to the same commit, reaches
 /// the same objects from it, and passes fsck.
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the xattr list reads of a bare object do not skip com.apple.provenance yet"
-)]
 fn a_bare_commit_pulls_through_bare_user_and_archive_into_bare() {
     let tmp = TmpDir::new("pull-bare-chain");
     block_on(async {

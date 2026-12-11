@@ -453,6 +453,9 @@ impl Transaction {
     ///
     /// # Errors
     ///
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value. The call creates no temp file.
     /// - [`Error::Core`] if the file-type bits of `meta.mode` name neither a
     ///   regular file nor a symlink.
     /// - [`Error::Core`] if the repository is in archive mode and
@@ -465,8 +468,12 @@ impl Transaction {
     ) -> Result<ContentWriter<'_>> {
         let mode = self.repo().mode();
         let header = canonical_header(mode, meta.regular_header());
-        // Check the regular-file mode first, and seed the identity with the
-        // framed uncompressed header.
+        match expected {
+            Some(c) => check_kernel_xattr(mode, &header, format_args!("content object {c}"))?,
+            None => check_kernel_xattr(mode, &header, "regular file object")?,
+        }
+        // Check the regular-file mode, and seed the identity with the framed
+        // uncompressed header.
         let framed = frame(&header.serialize()?)?;
         let mut hasher = Sha256::new();
         hasher.update(&framed);
@@ -508,6 +515,9 @@ impl Transaction {
     ///
     /// # Errors
     ///
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value. The call writes no object.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
@@ -546,6 +556,9 @@ impl Transaction {
     ///
     /// # Errors
     ///
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value. The call writes no object.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal fails.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
@@ -667,6 +680,9 @@ impl Transaction {
     ///
     /// # Errors
     ///
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value. The call writes no object.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes`, the
     ///   object is stored as a regular file, and the fs-verity seal fails.
     /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if
@@ -710,6 +726,7 @@ impl Transaction {
                 actual: checksum,
             });
         }
+        check_kernel_xattr(mode, &header, format_args!("symlink object {checksum}"))?;
         check_link_mode_readable(self, &checksum, &header).await?;
         self.stage_symlink(checksum, header).await
     }
@@ -1376,6 +1393,41 @@ pub(crate) fn stage_symlink_blocking(
         staging_name,
         dest,
     })
+}
+
+/// Refuses the store of `object` with the header `header` in a repository of
+/// the mode `mode` if the header records the xattr name that the kernel adds
+/// to each file ([`repo_fs::KERNEL_XATTR`]).
+///
+/// On macOS the name is `com.apple.provenance`. In `bare` the store sets each
+/// recorded xattr on the object file. The kernel keeps its own value of this
+/// name, and each xattr read of the repository leaves out the name, so the
+/// load of the object cannot give the recorded value. The function then
+/// gives [`Error::Unsupported`], and the store writes no object. The other
+/// modes keep the xattrs in the header of the object and accept the name.
+///
+/// On Linux there is no such name, and the function makes no check.
+pub(crate) fn check_kernel_xattr(
+    mode: RepoMode,
+    header: &FileHeader,
+    object: impl std::fmt::Display,
+) -> Result<()> {
+    let Some(name) = repo_fs::KERNEL_XATTR else {
+        return Ok(());
+    };
+    if mode != RepoMode::Bare
+        || !header
+            .xattrs
+            .iter()
+            .any(|(n, _)| n == name.to_bytes_with_nul())
+    {
+        return Ok(());
+    }
+    Err(Error::Unsupported(format!(
+        "{object}: the header records the xattr {}, which the kernel sets on each file; a bare \
+         repository cannot store this xattr",
+        name.to_string_lossy()
+    )))
 }
 
 /// Refuses the store of the symlink object `checksum` with the header

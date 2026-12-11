@@ -163,6 +163,30 @@ pub(super) const NO_ATTR: Errno = Errno::NODATA;
 #[cfg(target_os = "macos")]
 pub(super) const NO_ATTR: Errno = Errno::NOATTR;
 
+/// The name of the extended attribute that the kernel adds to each file, or
+/// `None`. Each xattr list read of the module leaves out this name.
+///
+/// On Linux there is no such name, and each list read gives each name.
+#[cfg(target_os = "linux")]
+pub(crate) const KERNEL_XATTR: Option<&CStr> = None;
+
+/// The name of the extended attribute that the kernel adds to each file, or
+/// `None`. Each xattr list read of the module leaves out this name.
+///
+/// On macOS the name is `com.apple.provenance`. The kernel adds it to each
+/// new file, directory, and symlink of a process, for a root process and a
+/// non-root process, and for a process that a `launchd` job starts. The name
+/// is on the file directly after an `openat` with `O_CREAT`, before a write.
+/// An `fsetxattr` of the name with another value gives success, and the
+/// kernel value stays. An `fremovexattr` of the name gives success, and the
+/// name stays. An `fsetxattr` with `XATTR_CREATE` gives `EEXIST`. Thus each
+/// object that a store writes has the name, whatever xattrs its header
+/// records. These results come from macOS 27.0.1, xnu-13432.1.9, on an APFS
+/// volume. Each other `com.apple.*` name is a normal xattr, and the list
+/// reads give it.
+#[cfg(target_os = "macos")]
+pub(crate) const KERNEL_XATTR: Option<&CStr> = Some(c"com.apple.provenance");
+
 /// Returns `true` if `errno` tells that the file system does not support the
 /// call. The errno is `ENOTSUP` or `EOPNOTSUPP`. The two names have one value
 /// on Linux, and two values on macOS.

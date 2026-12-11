@@ -498,11 +498,12 @@ const CLONE_OPEN: OFlags = OFlags::RDWR.union(OFlags::NONBLOCK).union(OFlags::CL
 /// xattr from it.
 ///
 /// The clone then has the mode `0600`, the owner of the process, the group
-/// of a new file in `dst`, and no xattrs. The kernel keeps the
-/// `com.apple.provenance` xattr, so the removal of that name changes nothing.
-/// The clone keeps the access and modification times of `src`, and its file
-/// flags, such as `hidden`. The caller applies its own metadata to the clone.
-/// The function makes no sync.
+/// of a new file in `dst`, and no xattrs other than `com.apple.provenance`.
+/// The kernel adds this name to the clone and keeps it. The list read of the
+/// removal leaves out the name ([`os::KERNEL_XATTR`]), so the function does
+/// not try to remove it. The clone keeps the access and modification times
+/// of `src`, and its file flags, such as `hidden`. The caller applies its own
+/// metadata to the clone. The function makes no sync.
 ///
 /// Before the clone, one `fstat` of `src` reads its file flags. If `src` has
 /// `UF_IMMUTABLE`, `UF_APPEND`, `SF_IMMUTABLE`, or `SF_APPEND`, such as from
@@ -1280,15 +1281,14 @@ mod tests {
     fn clone_file_gives_a_clean_clone() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        // The names of the xattrs of a file, other than
-        // `com.apple.provenance`, which the kernel keeps.
+        // The names of the xattrs of a file, as the list read of the module
+        // gives them.
         let xattr_names = |path: &Path| -> Vec<Vec<u8>> {
             let file = File::open(path).unwrap();
             super::super::xattrs(file.as_fd())
                 .unwrap()
                 .iter()
                 .map(|(name, _)| name.to_vec())
-                .filter(|name| name.as_slice() != b"com.apple.provenance\0")
                 .collect()
         };
         let dir = TestDir::new("clone");

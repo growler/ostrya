@@ -27,7 +27,7 @@ use crate::repo::Repo;
 use crate::repo_fs::{RepoDir, TempFile};
 use crate::staging::StagingDir;
 use crate::write::{
-    Blocks, StageCtx, StageOutcome, probe_fresh_owner, publish_blocking,
+    Blocks, StageCtx, StageOutcome, check_kernel_xattr, probe_fresh_owner, publish_blocking,
     stage_clone_content_blocking, stage_content_blocking, stage_import_blocking,
     stage_metadata_blocking, stage_symlink_blocking,
 };
@@ -1301,6 +1301,10 @@ impl Transaction {
     /// header of the object. The two modes must store the payload in the same
     /// form. [`stage_clone_content_blocking`] states the rules, in each open
     /// mode of `src`. The local pull path calls this method.
+    ///
+    /// On macOS, if this repository is `bare` and the header records the
+    /// xattr `com.apple.provenance`, the call gives [`Error::Unsupported`]
+    /// and writes no object ([`check_kernel_xattr`]).
     pub(crate) async fn stage_clone_content(
         &self,
         src: &Repo,
@@ -1309,6 +1313,7 @@ impl Transaction {
         unpacked: u64,
     ) -> Result<()> {
         let mode = self.repo.mode();
+        check_kernel_xattr(mode, &header, format_args!("content object {checksum}"))?;
         let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();

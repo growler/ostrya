@@ -1482,6 +1482,123 @@ fn ingest_records_the_xattr_of_a_symlink_itself() {
     });
 }
 
+/// Commits `base/src` into `repo` with the modifier flags `flags`, or with no
+/// modifier, and a fixed timestamp. Returns the commit checksum and the root
+/// dirtree checksum.
+#[cfg(target_os = "macos")]
+async fn commit_src(
+    repo: &Repo,
+    base: &Path,
+    flags: Option<CommitModifierFlags>,
+) -> (Checksum, Checksum) {
+    let txn = repo.transaction().await.unwrap();
+    let dfd = std::fs::File::open(base).unwrap();
+    let mut mtree = MutableTree::new();
+    let mut modifier = flags.map(CommitModifier::new);
+    txn.write_dfd_to_mtree(dfd.as_fd(), Path::new("src"), &mut mtree, modifier.as_mut())
+        .await
+        .unwrap();
+    let rt = txn.write_mtree(&mut mtree).await.unwrap();
+    let options = CommitOptions {
+        timestamp: Some(1_700_000_000),
+        ..CommitOptions::default()
+    };
+    let commit = txn.write_commit(options, &rt).await.unwrap();
+    txn.commit().await.unwrap();
+    (commit, *rt.dirtree_checksum())
+}
+
+/// On macOS the kernel adds `com.apple.provenance` to each new file,
+/// directory, and symlink. A commit of a tree whose entries have this xattr
+/// and no other records no xattr: its checksum is the checksum of a commit
+/// of the same tree with `SKIP_XATTRS`, in `bare` and in `bare-user`.
+#[cfg(target_os = "macos")]
+#[test]
+fn ingest_does_not_record_the_provenance_xattr() {
+    let tmp = TmpDir::new("ingest-provenance");
+    let base = tmp.path();
+    let src = base.join("src");
+    std::fs::create_dir_all(src.join("dir")).unwrap();
+    std::fs::write(src.join("file"), b"payload\n").unwrap();
+    std::os::unix::fs::symlink("file", src.join("link")).unwrap();
+    set_mode(&src.join("file"), 0o644);
+    set_mode(&src.join("dir"), 0o755);
+    set_mode(&src, 0o755);
+    for name in ["file", "dir", "link"] {
+        let names = common::raw_xattr_names(&src.join(name));
+        assert_eq!(
+            names,
+            [b"com.apple.provenance\0".to_vec()],
+            "the xattrs of {name}"
+        );
+    }
+
+    for mode in [RepoMode::Bare, RepoMode::BareUser] {
+        block_on(async {
+            let repo = Repo::create(
+                &base.join(format!("repo-{mode:?}")),
+                CreateOptions::new(mode),
+            )
+            .await
+            .unwrap();
+            let (plain, dirtree) = commit_src(&repo, base, None).await;
+            let (skipped, _) =
+                commit_src(&repo, base, Some(CommitModifierFlags::SKIP_XATTRS)).await;
+            assert_eq!(plain, skipped, "{mode:?}: the commit checksums");
+
+            let tree = repo.load_dirtree(&dirtree).await.unwrap();
+            for (name, checksum) in &tree.files {
+                let file = repo.load_file(checksum).await.unwrap();
+                assert!(file.xattrs.is_empty(), "{mode:?} {name}: {:?}", file.xattrs);
+            }
+            for (name, _, dirmeta) in &tree.dirs {
+                let meta = repo.load_dirmeta(dirmeta).await.unwrap();
+                assert!(meta.xattrs.is_empty(), "{mode:?} {name}: {:?}", meta.xattrs);
+            }
+            let report = repo.fsck(&ostrya::FsckOptions::default()).await.unwrap();
+            assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        });
+    }
+}
+
+/// On macOS each `com.apple.*` xattr other than `com.apple.provenance` is a
+/// normal xattr. A commit of a file with `com.apple.quarantine` records the
+/// name and its value.
+#[cfg(target_os = "macos")]
+#[test]
+fn ingest_records_the_quarantine_xattr() {
+    let tmp = TmpDir::new("ingest-quarantine");
+    let base = tmp.path();
+    let src = base.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let file = src.join("file");
+    std::fs::write(&file, b"payload\n").unwrap();
+    set_mode(&file, 0o644);
+    set_mode(&src, 0o755);
+    rustix::fs::setxattr(
+        &file,
+        "com.apple.quarantine",
+        b"0081;00000000;ostrya;",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    let mut value = vec![0u8; 256];
+    let len = rustix::fs::getxattr(&file, "com.apple.quarantine", &mut value[..]).unwrap();
+    value.truncate(len);
+
+    block_on(async {
+        let repo = Repo::create(&base.join("repo"), CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let (_, dirtree) = commit_src(&repo, base, None).await;
+        let tree = repo.load_dirtree(&dirtree).await.unwrap();
+        let checksum = tree.files.iter().find(|(n, _)| n == "file").unwrap().1;
+        let loaded = repo.load_file(&checksum).await.unwrap();
+        let expected = Xattrs::new([(b"com.apple.quarantine\0".to_vec(), value)]).unwrap();
+        assert_eq!(loaded.xattrs, expected);
+    });
+}
+
 #[test]
 fn label_callback_sets_selinux_in_the_object_id() {
     // A label callback gives an SELinux label. The label goes into the xattr

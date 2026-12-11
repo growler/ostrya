@@ -75,6 +75,14 @@ pub enum CheckoutMode {
     /// these names no meaning. For example, `security.selinux` sets no label,
     /// and `security.capability` gives no capability.
     ///
+    /// On macOS, the kernel adds the xattr `com.apple.provenance` to each
+    /// entry that the checkout creates. A commit of the checkout tree does not
+    /// record this xattr. If the source commit does not record this xattr,
+    /// a commit of the checkout tree gives the checksums of the source commit.
+    /// If the source commit records this xattr, each entry of the checkout
+    /// keeps the value that the kernel sets, and a commit of the checkout tree
+    /// gives checksums that differ from those of the source commit.
+    ///
     /// On macOS, a symlink has its own permission bits. The checkout sets the
     /// logical permission bits on each symlink that it creates, with two
     /// exceptions:

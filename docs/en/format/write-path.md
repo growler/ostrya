@@ -29,6 +29,10 @@ Inode permission bits, by object class and repository mode:
   its `bare` object, with and without `--owner-uid` and `--owner-gid`. Ostrya
   gives the same commit checksum.
 
+  On macOS, a content object that records the xattr `com.apple.provenance`
+  gives an error before Ostrya writes a file for it, so the repository gets no
+  object ([Extended attributes](xattrs.md)).
+
 - `bare-user`: the inode mode of a regular-file content object is `(logical_perm
   & 0o775) | 0o400`. The owner bits and the group and other read and execute
   bits stay, owner read is set, and other write is removed (`0666` stores as

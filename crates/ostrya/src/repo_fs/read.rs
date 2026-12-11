@@ -338,6 +338,10 @@ impl RepoDir {
     /// set. An attribute that is removed between the list and the read of its
     /// value is left out. Each other error gives [`FsError::Io`]. The rules of
     /// [`xattrs`] for the size and the names apply.
+    ///
+    /// The set does not hold the name [`os::KERNEL_XATTR`], which the kernel
+    /// adds to each file: on macOS `com.apple.provenance`. On Linux the set
+    /// holds each name of the entry.
     pub(crate) fn link_xattrs(&self, path: &str) -> Result<Xattrs, FsError> {
         self.check_path(path)?;
         let (parent, leaf) = match path.rsplit_once('/') {
@@ -515,6 +519,10 @@ pub(super) fn followed_type_error<P: rustix::path::Arg>(
 /// the list and the read of its value is left out. Each error gives
 /// [`FsError::Io`]. A set that [`Xattrs::new`] refuses gives an
 /// `InvalidData` error.
+///
+/// The set does not hold the name [`os::KERNEL_XATTR`], which the kernel adds
+/// to each file: on macOS `com.apple.provenance`. The function does not read
+/// the value of this name. On Linux the set holds each name of the file.
 pub(crate) fn xattrs(fd: BorrowedFd<'_>) -> Result<Xattrs, FsError> {
     let mut list = Vec::new();
     let len = match read_grown(
@@ -584,6 +592,11 @@ pub(crate) fn xattr(fd: BorrowedFd<'_>, name: &str) -> Result<Option<Vec<u8>>, F
 /// driver, with `O_NONBLOCK` and `O_NOCTTY`. The mode of a symlink at the
 /// leaf counts, so a symlink with no read permission for the process gives
 /// `EACCES`. Linux does not check the mode of a symlink.
+///
+/// The set does not hold the name [`os::KERNEL_XATTR`], which the kernel adds
+/// to each file: on macOS `com.apple.provenance`. Thus the walk of a source
+/// tree on macOS does not record this name. On Linux the set holds each name
+/// of the entry.
 pub(crate) fn link_xattrs_at(dir: BorrowedFd<'_>, name: &Path) -> Result<Xattrs, FsError> {
     let found = || os::file_type_at(dir, name, false);
     let map = |e| match e {
@@ -596,7 +609,8 @@ pub(crate) fn link_xattrs_at(dir: BorrowedFd<'_>, name: &Path) -> Result<Xattrs,
 
 /// Returns the extended attributes of `entry` with the list and the get of
 /// [`os::LinkEntry`]. A file system with no xattr support gives an empty
-/// set. `map` gives the error of each other errno of the calls.
+/// set. The set does not hold the name [`os::KERNEL_XATTR`]. `map` gives
+/// the error of each other errno of the calls.
 fn link_entry_xattrs(
     entry: &os::LinkEntry<'_>,
     map: impl Fn(Errno) -> FsError,
@@ -679,7 +693,8 @@ fn read_grown(
 }
 
 /// Builds the set of the attributes in `list`, a list of names that each end
-/// with a NUL.
+/// with a NUL. The name [`os::KERNEL_XATTR`] is left out, and `get` does not
+/// read its value.
 ///
 /// `get` reads the value of a name into the buffer that it gets, and gives
 /// the length of the value. The errno of a missing name, [`os::NO_ATTR`],
@@ -699,6 +714,9 @@ fn collect_xattrs(
                 "an xattr name of the list does not end with a NUL",
             )));
         };
+        if os::KERNEL_XATTR == Some(c_name) {
+            continue;
+        }
         match get(c_name, &mut value) {
             Ok(len) => pairs.push((name.to_vec(), value[..len].to_vec())),
             Err(e) if e == os::NO_ATTR => {}

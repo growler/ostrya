@@ -35,6 +35,8 @@ The checksum covers this reduced form.
     On macOS a user who is not root cannot write a symbolic link with no owner read bit, because macOS checks this bit on a read of the link.
     On macOS a write of a symbolic link with the setgid bit fails if the user is not in the group of the link.
     On Linux a symbolic link always has the mode 0777.
+    On macOS the kernel adds the extended attribute `com.apple.provenance` to each file, and ostrya does not read this attribute.
+    On macOS a write of a file object whose committed extended attributes include `com.apple.provenance` fails, and ostrya writes no object.
 
 [`bare-user`]{#ostrya-repo-5-modes-bare-user}
 :   A file object is a regular file that the writing user owns.

@@ -324,7 +324,6 @@ fn check_round_trip(owner: (u32, u32)) {
 /// A commit of the checkout tree of a user who is not root gives the checksum
 /// of the source commit.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates"]
 fn a_commit_of_the_checkout_tree_gives_the_source_commit() {
     check_round_trip(process_ids());
 }
@@ -332,7 +331,6 @@ fn a_commit_of_the_checkout_tree_gives_the_source_commit() {
 /// A commit of the checkout tree of root, with a foreign owner, gives the
 /// checksum of the source commit.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each entry that the checkout creates"]
 fn a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit() {
     if !common::running_as_root() {
         return;

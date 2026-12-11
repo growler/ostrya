@@ -159,8 +159,6 @@ fn a_stored_symlink_object_has_the_recorded_mode_under_umask_022() {
 /// With the umask 022, the load of a `bare` symlink object with the mode
 /// `0o120777` gives the recorded mode, and fsck passes.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each new file, and the load of a bare object \
-            reads it"]
 fn the_load_of_a_bare_symlink_object_gives_the_recorded_mode_under_umask_022() {
     under_umask_022(
         "the_load_of_a_bare_symlink_object_gives_the_recorded_mode_under_umask_022",
@@ -237,8 +235,6 @@ fn a_bare_symlink_object_has_the_mode_of_the_mode_callback() {
 /// A mode callback gives a symlink the mode `0o120705`. The load of the
 /// `bare` symlink object gives this mode, and fsck passes.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to each new file, and the load of a bare object \
-            reads it"]
 fn the_load_of_a_bare_symlink_object_gives_the_mode_of_the_mode_callback() {
     let tmp = TmpDir::new("symlink-mode-callback-load");
     let base = tmp.path();

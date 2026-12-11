@@ -5,6 +5,10 @@
 //! the user owns. The tests commit a source tree with these attributes and
 //! check that each object reads back with the recorded metadata. The test
 //! that needs root commits with the owner 0:0 and with a foreign owner.
+//!
+//! The kernel adds the xattr `com.apple.provenance` to each object file. The
+//! load leaves out this name, so each object reads back with the recorded
+//! xattrs alone.
 
 #![cfg(target_os = "macos")]
 
@@ -14,10 +18,10 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use common::TmpDir;
+use common::{TmpDir, raw_xattr_names};
 use ostrya::{
-    Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, FsckOptions,
-    MutableTree, ObjectType, Ref, Repo, RepoMode, TreeEntry, loose_path,
+    Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, FileMeta,
+    FsckOptions, MutableTree, ObjectType, Ref, Repo, RepoMode, TreeEntry, loose_path,
 };
 use ostrya_core::Xattrs;
 use ostrya_rt::block_on;
@@ -127,7 +131,6 @@ async fn check_entries(repo: &Repo, uid: u32, gid: u32) -> Checksum {
 /// object reads back with the owner, the mode, and the xattrs of the source,
 /// and the symlink object has the mode `0o120777`.
 #[test]
-#[ignore = "the xattr list reads do not skip com.apple.provenance"]
 fn bare_commit_keeps_the_mode_and_xattrs_of_each_entry() {
     if rustix::process::geteuid().is_root() {
         eprintln!("skipped: the test runs as a user who is not root");
@@ -156,7 +159,6 @@ fn bare_commit_keeps_the_mode_and_xattrs_of_each_entry() {
 /// and with a foreign owner. Each object reads back with the declared owner,
 /// and fsck passes.
 #[test]
-#[ignore = "the xattr list reads do not skip com.apple.provenance"]
 fn bare_commit_as_root_keeps_each_owner() {
     if !common::running_as_root() {
         return;
@@ -173,4 +175,44 @@ fn bare_commit_as_root_keeps_each_owner() {
             check_entries(&repo, uid, gid).await;
         });
     }
+}
+
+/// A user who is not root stores a regular file and a symlink with the xattrs
+/// `user.a` and `security.selinux` in a `bare` repository. The load of each
+/// object gives these two xattrs alone, and fsck passes. The object file
+/// also has `com.apple.provenance`, which the kernel adds and the load
+/// leaves out.
+#[test]
+fn a_bare_object_loads_without_the_provenance_xattr() {
+    let tmp = TmpDir::new("bare-macos-provenance");
+    let owned = rustix::fs::stat(tmp.path()).unwrap();
+    let root = tmp.path().join("repo");
+    let mut meta = FileMeta::regular(owned.st_uid, owned.st_gid, 0o644);
+    meta.xattrs = source_xattrs();
+    block_on(async {
+        let repo = Repo::create(&root, CreateOptions::new(RepoMode::Bare))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let file = txn
+            .write_regfile_inline(None, &meta, b"content\n")
+            .await
+            .unwrap();
+        let link = txn.write_symlink("target", &meta, None).await.unwrap();
+        txn.commit().await.unwrap();
+        for checksum in [file, link] {
+            let loaded = repo.load_file(&checksum).await.unwrap();
+            assert_eq!(loaded.xattrs, source_xattrs(), "xattrs of {checksum}");
+            let path =
+                root.join("objects")
+                    .join(loose_path(&checksum, ObjectType::File, RepoMode::Bare));
+            let names = raw_xattr_names(&path);
+            assert!(
+                names.contains(&b"com.apple.provenance\0".to_vec()),
+                "the kernel added no com.apple.provenance to {checksum}: {names:?}"
+            );
+        }
+        let report = repo.fsck(&FsckOptions::new()).await.unwrap();
+        assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+    });
 }

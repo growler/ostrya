@@ -1243,6 +1243,18 @@ pub fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo {} gives {status}", path.display());
 }
 
+/// Returns the names of the xattrs of the entry at `path`, read with
+/// `llistxattr`, which does not follow a symlink. Each name keeps its NUL.
+#[cfg(target_os = "macos")]
+pub fn raw_xattr_names(path: &Path) -> Vec<Vec<u8>> {
+    let mut list = vec![0u8; 4096];
+    let len = rustix::fs::llistxattr(path, &mut list[..]).unwrap();
+    list[..len]
+        .split_inclusive(|&b| b == 0)
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
 /// Returns the prefix of the name of a staging directory on this platform. On
 /// Linux the prefix holds the boot id of the host.
 #[cfg(target_os = "linux")]

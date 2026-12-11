@@ -15,6 +15,7 @@
 //! - the canonical header that bare-user-only stores and names its objects
 //!   for
 //! - the refusal of a foreign owner in bare for a user who is not root
+//! - the refusal of the xattr `com.apple.provenance` in bare on macOS
 
 mod common;
 
@@ -546,6 +547,66 @@ fn a_bare_write_with_a_foreign_owner_gives_eperm() {
         assert_eq!(tmp_names(), ["cache"]);
         assert!(walk_objects(&root.join("objects")).is_empty());
         assert_eq!(repo.list_refs(None).await.unwrap(), Vec::new());
+    });
+}
+
+/// On macOS the store of a regular file and a symlink whose metadata records
+/// `com.apple.provenance` gives `Error::Unsupported` in a `bare` repository,
+/// and stages no entry. The kernel sets this xattr on each file with its own
+/// value. The error of a store with an expected checksum names that
+/// checksum. A `bare-user` repository keeps the xattrs in `user.ostreemeta`,
+/// so the same stores succeed there, and the load gives both names.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bare_store_of_the_provenance_xattr_gives_unsupported() {
+    let tmp = TmpDir::new("write-provenance");
+    let owned = rustix::fs::stat(tmp.path()).unwrap();
+    let xattrs = ostrya_core::Xattrs::new([
+        (
+            b"com.apple.provenance\0".to_vec(),
+            b"\x01\x02\x00\xf1\xd3\x09\x9e\xa7\xf6\xbd\x9b".to_vec(),
+        ),
+        (b"user.a\0".to_vec(), b"one".to_vec()),
+    ])
+    .unwrap();
+    let mut meta = FileMeta::regular(owned.st_uid, owned.st_gid, 0o644);
+    meta.xattrs = xattrs.clone();
+    block_on(async {
+        let root = tmp.path().join("bare");
+        let repo = Repo::create(&root, CreateOptions::new(RepoMode::Bare))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let file = txn.write_regfile_inline(None, &meta, HELLO).await;
+        assert!(matches!(file, Err(Error::Unsupported(_))), "{file:?}");
+        let link = txn.write_symlink("target", &meta, None).await;
+        assert!(matches!(link, Err(Error::Unsupported(_))), "{link:?}");
+        let expected = csum(HELLO_TXT);
+        let content = txn
+            .write_content(Some(&expected), &meta, Cursor::new(HELLO.to_vec()))
+            .await;
+        let Err(Error::Unsupported(message)) = content else {
+            panic!("{content:?}");
+        };
+        assert!(message.contains(HELLO_TXT), "{message}");
+        assert_eq!(staged_entries(&root), Vec::new(), "staged entries");
+        txn.abort().await.unwrap();
+        assert!(walk_objects(&root.join("objects")).is_empty());
+
+        let root = tmp.path().join("bare-user");
+        let repo = Repo::create(&root, CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let file = txn.write_regfile_inline(None, &meta, HELLO).await.unwrap();
+        let link = txn.write_symlink("target", &meta, None).await.unwrap();
+        txn.commit().await.unwrap();
+        for checksum in [file, link] {
+            let loaded = repo.load_file(&checksum).await.unwrap();
+            assert_eq!(loaded.xattrs, xattrs, "xattrs of {checksum}");
+        }
+        let report = repo.fsck(&FsckOptions::new()).await.unwrap();
+        assert!(report.is_ok(), "fsck reported {:?}", report.errors);
     });
 }
 

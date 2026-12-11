@@ -566,11 +566,7 @@ jobs:
 
       # The switches turn the skip of a GPG test, of a test of the ownership
       # gate, and of a test with an `hdiutil` disk image into a failure.
-      # The step does not block the job: on macOS, tests still fail on the
-      # `com.apple.provenance` xattr that the kernel adds. Remove
-      # `continue-on-error` when these tests pass.
       - name: Test
-        continue-on-error: true
         run: cargo test --workspace --all-features --no-fail-fast
         env:
           OSTRYA_REQUIRE_GNUPG: "1"
@@ -590,10 +586,8 @@ jobs:
       # the names of the tests. The step fails when an entry matches no
       # binary or more than one, and when the summary of a run does not show
       # each test of the entry as passed, so a name that matches no test
-      # fails. The step does not block the job, for the reason the step
-      # "Test" states. Remove `continue-on-error` when these tests pass.
+      # fails.
       - name: The root tests pass as root
-        continue-on-error: true
         run: |
           set -o pipefail
           tests='
@@ -603,7 +597,8 @@ jobs:
           crates/ostrya test:pull_http pulls_an_archive_remote_into_every_destination_mode
           crates/ostrya test:push_repo the_content_bytes_end_at_the_byte_total
           crates/ostrya test:receive_commit the_fixture_commit_lands_in_each_mode
-          crates/ostrya test:checkout_normal_macos a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry
+          crates/ostrya test:checkout_normal_macos a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit
+          crates/ostrya test:bare_macos bare_commit_as_root_keeps_each_owner
           crates/ostrya test:clone_macos a_clone_as_root_takes_the_owner_of_the_process
           crates/ostrya-cli test:cli receive_one_way_allow_privileged_as_root
           '

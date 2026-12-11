@@ -56,7 +56,10 @@ impl Transaction {
     /// # Modifier
     ///
     /// Without a modifier, each entry records the ownership, the mode, and the
-    /// xattrs that it has on disk. A symlink records the mode
+    /// xattrs that it has on disk. On macOS the walk does not record the xattr
+    /// `com.apple.provenance`, which the kernel adds to each new file. The
+    /// checksum of a commit then does not change with the program that wrote
+    /// the source files. A symlink records the mode
     /// `S_IFLNK | 0o777` on each platform. Linux gives each symlink this mode.
     /// On macOS the walk records this mode for each symlink, whatever mode the
     /// symlink has on disk. The steps of the modifier, the mode callback
@@ -138,6 +141,9 @@ impl Transaction {
     ///   mode of a symlink has no owner read bit and the process is not root,
     ///   or if the mode has the setgid bit and macOS clears it. See
     ///   [`write_symlink`](Transaction::write_symlink).
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if the xattr
+    ///   callback gives an entry the xattr `com.apple.provenance`. See
+    ///   [`write_content`](Transaction::write_content).
     /// - [`Error::InvalidFormat`] if an entry name or a symlink target is not
     ///   valid UTF-8.
     /// - [`Error::InvalidFormat`] if the label callback returns no label and
@@ -245,6 +251,9 @@ impl Transaction {
     ///   mode of a symlink has no owner read bit and the process is not root,
     ///   or if the mode has the setgid bit and macOS clears it. See
     ///   [`write_symlink`](Transaction::write_symlink).
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if the xattr
+    ///   callback gives an entry the xattr `com.apple.provenance`. See
+    ///   [`write_content`](Transaction::write_content).
     /// - [`Error::InsufficientFreeSpace`] if an object needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::Core`] if a stored object does not parse, or if the xattr
@@ -1327,9 +1336,10 @@ pub(crate) fn join_path(parent: &str, name: &str) -> String {
 ///
 /// The function reads with [`repo_fs::xattrs`](crate::repo_fs::xattrs), and
 /// then checks the names with [`utf8_names`]. The set is canonical. Each name
-/// keeps its terminating NUL, as in the on-disk form. A list or a value over
-/// 64 KiB gives [`Error::Io`] with `E2BIG`. A set that [`Xattrs::new`]
-/// refuses gives [`Error::Io`] with the kind `InvalidData`.
+/// keeps its terminating NUL, as in the on-disk form. On macOS the set does
+/// not hold `com.apple.provenance`, which the kernel adds to each file. A
+/// list or a value over 64 KiB gives [`Error::Io`] with `E2BIG`. A set that
+/// [`Xattrs::new`] refuses gives [`Error::Io`] with the kind `InvalidData`.
 pub(crate) fn read_all_xattrs(fd: BorrowedFd<'_>) -> Result<Xattrs> {
     utf8_names(crate::repo_fs::xattrs(fd)?)
 }

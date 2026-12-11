@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 
 use common::{Attached, TmpDir};
 use ostrya::{
-    CheckoutMode, CheckoutOptions, Checksum, CommitOptions, CreateOptions, DirMeta, FileMeta,
-    FsckOptions, MutableTree, ObjectType, PullFlags, PullOptions, Ref, Repo, RepoMode, Transaction,
-    TreeEntry, loose_path,
+    CheckoutMode, CheckoutOptions, Checksum, CommitOptions, CreateOptions, DirMeta, Error,
+    FileMeta, FsckOptions, MutableTree, ObjectType, PullFlags, PullOptions, Ref, Repo, RepoMode,
+    Transaction, TreeEntry, loose_path,
 };
 use ostrya_core::Xattrs;
 use ostrya_rt::block_on;
@@ -474,8 +474,6 @@ fn a_local_pull_shares_the_blocks_of_each_object() {
 /// destination. fsck of each destination passes. A `bare` object has no
 /// `user.ostreemeta`, and a `bare-user` object has `user.ostreemeta` alone.
 #[test]
-#[ignore = "the kernel adds com.apple.provenance to the source bare object, which enters its \
-            logical header, so fsck reports a checksum mismatch"]
 fn a_pull_between_bare_and_bare_user_clones_and_keeps_fsck() {
     let (uid, gid) = process_ids();
     for (from, to) in [
@@ -527,6 +525,64 @@ fn a_pull_between_bare_and_bare_user_clones_and_keeps_fsck() {
             assert_fsck(&dst).await;
         });
     }
+}
+
+/// A local pull from `bare-user` into `bare` of a file object that records
+/// [`PROVENANCE`] gives `Error::Unsupported`. The kernel sets this xattr on
+/// each file with its own value, so a `bare` object cannot hold the recorded
+/// value. The pull writes no object and no ref.
+#[test]
+fn a_pull_into_bare_of_the_provenance_xattr_gives_unsupported() {
+    let (uid, gid) = process_ids();
+    let tmp = TmpDir::new("clone-pull-provenance");
+    let base = tmp.path();
+    let dst_root = base.join("dst");
+    block_on(async {
+        let src = Repo::create(&base.join("src"), CreateOptions::new(RepoMode::BareUser))
+            .await
+            .unwrap();
+        let dst = Repo::create(&dst_root, CreateOptions::new(RepoMode::Bare))
+            .await
+            .unwrap();
+        let meta = FileMeta {
+            uid,
+            gid,
+            mode: 0o100644,
+            xattrs: Xattrs::new([(
+                format!("{PROVENANCE}\0").into_bytes(),
+                b"\x01\x02\x00\xf1\xd3\x09\x9e\xa7\xf6\xbd\x9b".to_vec(),
+            )])
+            .unwrap(),
+        };
+        commit_file(&src, &meta, b"pulled\n").await;
+        let result = dst
+            .pull_local(
+                &src,
+                PullOptions {
+                    refs: vec!["main".to_owned()],
+                    ..PullOptions::default()
+                },
+            )
+            .await;
+        let file = file_checksum(&src, "file").await;
+        let Err(Error::Unsupported(message)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            message.contains(&file.to_string()) && message.contains(PROVENANCE),
+            "{message}"
+        );
+        assert_eq!(dst.resolve_rev("main", true).await.unwrap(), None);
+        let object =
+            dst_root
+                .join("objects")
+                .join(loose_path(&file, ObjectType::File, RepoMode::Bare));
+        assert!(
+            std::fs::symlink_metadata(&object).is_err(),
+            "{}",
+            object.display()
+        );
+    });
 }
 
 /// Root makes each clone with the owner of the process: a copy checkout of a

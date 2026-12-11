@@ -69,6 +69,22 @@ pub enum CheckoutMode {
     ///
     /// It sets the owner to the logical uid and gid, sets all logical
     /// permission bits, and applies the logical xattrs.
+    ///
+    /// On macOS, the checkout applies each logical xattr as a plain name,
+    /// `security.*` and `trusted.*` names included. The macOS kernel gives
+    /// these names no meaning. For example, `security.selinux` sets no label,
+    /// and `security.capability` gives no capability.
+    ///
+    /// On macOS, a symlink has its own permission bits. The checkout sets the
+    /// logical permission bits on each symlink that it creates, with two
+    /// exceptions:
+    ///
+    /// - In a `bare` repository, each symlink of the checkout has the mode of
+    ///   the stored object. The store gives a symlink object the mode that the
+    ///   umask of the storing process leaves, and the checkout reads the mode
+    ///   of the object from its inode.
+    /// - In a `bare-user-only` repository, the checkout applies
+    ///   [`User`](CheckoutMode::User), so it sets no symlink mode.
     #[default]
     None,
     /// The unprivileged checkout (`ostree checkout -U`), with no owner change
@@ -1387,6 +1403,8 @@ async fn place_symlink(
         effective: policy.effective,
         uid: obj.uid,
         gid: obj.gid,
+        #[cfg(target_os = "macos")]
+        mode: obj.mode,
         xattrs: obj.xattrs.clone(),
         remove_existing,
     };
@@ -1975,6 +1993,10 @@ struct RecreateSymlink {
     effective: CheckoutMode,
     uid: u32,
     gid: u32,
+    /// The logical `st_mode` of the symlink. On macOS a symlink has its own
+    /// permission bits.
+    #[cfg(target_os = "macos")]
+    mode: u32,
     xattrs: Xattrs,
     remove_existing: bool,
 }
@@ -1998,6 +2020,16 @@ fn recreate_symlink_blocking(plan: RecreateSymlink) -> Result<()> {
             AtFlags::SYMLINK_NOFOLLOW,
         )?;
         crate::write::set_link_xattrs(plan.dir.as_fd(), &plan.name, &plan.xattrs, |_, err| err)?;
+        // `symlinkat` gives the symlink the mode that the umask leaves. The
+        // mode goes on after the xattrs: a symlink mode without owner write
+        // makes the kernel refuse an xattr write of a user who is not root.
+        #[cfg(target_os = "macos")]
+        rustix::fs::chmodat(
+            plan.dir.as_fd(),
+            plan.name.as_str(),
+            raw_stat::mode_from_u32(plan.mode & PERM_MASK),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
     }
     Ok(())
 }

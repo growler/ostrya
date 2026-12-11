@@ -100,6 +100,21 @@ sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --include-ignored --exact \
     bare_commit_as_root_keeps_each_owner
 ```
 
+The test `a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry`
+in `crates/ostrya/tests/checkout_normal_macos.rs` runs on macOS and needs
+root. It checks out a commit with the owner 0:0 and with an owner that is
+not the user of the process, from a repository of each mode. As another user
+it skips. If `OSTRYA_REQUIRE_ROOT` is set, a run as another user fails it.
+Build the test binary as your user, and run it under `sudo -E` with the
+switch set:
+
+```sh
+bin=$(cargo test -p ostrya --test checkout_normal_macos --no-run 2>&1 |
+    sed -n 's/.*Executable .*(\(.*\))$/\1/p')
+sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
+    a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry
+```
+
 The tests of the bucket client in `ostrya-remote` need the `s3` feature. The
 tests in `crates/ostrya-remote/tests/s3_bucket.rs` run `rclone serve s3` on a
 scratch directory, with a key pair and a port that the server picks. They

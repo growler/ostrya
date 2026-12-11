@@ -237,7 +237,9 @@ pub struct CheckoutOptions {
     pub enable_fsync: bool,
     /// `true` to copy each object and make no hardlink.
     ///
-    /// The copy still tries a reflink first.
+    /// Outside an `archive` repository, the copy still tries a clone of the
+    /// loose object first: a `FICLONE` reflink on Linux, and an `fclonefileat`
+    /// clone on macOS. [`Repo::checkout_at`] states the copy.
     pub force_copy: bool,
     /// `true` to refuse each entry that the checkout must copy
     /// (`ostree checkout -H`).
@@ -405,8 +407,19 @@ impl Repo {
     ///
     /// A copy streams the payload through [`FileObject::reader`] in bounded
     /// chunks, so no whole object is in memory. For an object that is not in
-    /// an `archive` repository, the copy first tries a `FICLONE` reflink of the
-    /// loose object. If the reflink fails, the copy streams the bytes.
+    /// an `archive` repository, the copy first tries a clone of the loose
+    /// object. On Linux the clone is a `FICLONE` reflink into a new temp file.
+    /// On macOS it is an `fclonefileat` clone of the object to a new temp
+    /// file, which shares the blocks of the object when the destination is on
+    /// the volume of the repository. The `fclonefileat` clone keeps the access
+    /// and modification times and the file flags of the object. The checkout
+    /// removes from it each xattr of the object, such as `user.ostreemeta` of a
+    /// `bare-user` object, and then applies the metadata of the checkout mode.
+    /// If the clone fails with `EXDEV`, `ENOTSUP`, or `EOPNOTSUPP`, for
+    /// example for a destination on another volume, the copy writes the
+    /// bytes. The copy also writes the bytes of an object that is immutable or
+    /// append-only, such as from `chflags uchg`, and makes no clone of it.
+    /// Each other error of the clone fails the checkout.
     ///
     /// The checkout creates each directory with `mkdir` and never links one. A
     /// new directory gets its full logical mode after the checkout writes its
@@ -1267,11 +1280,13 @@ fn reason(err: Error) -> String {
 
 /// Writes a regular file. The function hardlinks the loose object if the object
 /// inode is already the target inode. Otherwise it copies the object, with a
-/// reflink if possible.
+/// clone or a reflink if possible.
 ///
-/// A copy writes a temp file in `dir_fd` and then puts it in place under
-/// `name`. The guard of a named temp file removes it on each error and when the
-/// caller drops the future during the copy. After the copy, the guard moves into
+/// A copy makes a temp file in `dir_fd`, as [`copy_object`] states, and then
+/// puts it in place under `name`. The guard of a named temp file removes it on
+/// each error and when the caller drops the future during the copy. A drop
+/// during the step on the blocking pool lets the step run to its end, and the
+/// drop of its output removes the file. After the copy, the guard moves into
 /// the finish step on the blocking pool and removes the file when that step
 /// fails or drops without a run.
 async fn place_regular(
@@ -1324,16 +1339,19 @@ async fn place_regular(
     let dir = Arc::new(dir_fd.try_clone_to_owned()?);
     // The drop of `kind` removes a named temp file on each error return below
     // and when the caller drops the future during the copy.
-    let (temp, kind) = crate::write::open_temp(&dir)?;
+    //
     // A loose object of a bare-family mode holds the raw payload. So a
     // recorded size of zero is the `st_size` of the object, and the empty temp
     // file already holds all bytes of the destination. An `archive` object
     // records the declared uncompressed size of its header. That size is not
     // proof of the payload, so that mode always copies.
-    if !(policy.repo_mode != RepoMode::Archive && matches!(obj.kind, FileKind::Regular { size: 0 }))
+    let (temp, kind) = if policy.repo_mode != RepoMode::Archive
+        && matches!(obj.kind, FileKind::Regular { size: 0 })
     {
-        copy_object(repo, obj, payload, &temp, policy).await?;
-    }
+        crate::write::open_temp(&dir)?
+    } else {
+        copy_object(repo, obj, payload, &dir, policy).await?
+    };
     let plan = FinishCopy {
         dir,
         name: name.to_owned(),
@@ -1737,31 +1755,41 @@ async fn try_link_object(
     .await
 }
 
-/// Fills the destination temp file with the payload of the object.
+/// Makes a temp file in the destination directory `dir` with the payload of
+/// the object, and gives it and its kind.
 ///
 /// `payload` is the object file that the load kept open, if it kept one.
 ///
-/// If the loose object holds the raw payload (the bare family), the function
-/// fills the temp file from the object file with [`repo_fs::clone_or_copy`]:
-/// a `FICLONE` reflink, or a copy in chunks of bounded size. With no kept
-/// file, the function opens the object with
+/// If the loose object holds the raw payload (the bare family), one step on
+/// the blocking pool makes the temp file from the object file. With no kept
+/// file, the step opens the object with
 /// [`open_regular`](crate::repo_fs::RepoDir::open_regular). An absent object
 /// gives [`Error::ObjectNotFound`], and each other error fails the checkout.
-/// Otherwise the function streams the bytes through the reader of the object,
-/// which inflates an archive object while it reads. No whole payload is in
-/// memory.
+/// The step first makes the temp file as a clone of the object with
+/// [`clone_temp`](crate::write::clone_temp): on macOS an `fclonefileat`
+/// clone, which shares the blocks of the object. Where the file system cannot
+/// make the clone, for an immutable or append-only object, and on Linux, the
+/// step opens a temp file with
+/// [`open_temp`](crate::write::open_temp) and fills it with
+/// [`repo_fs::clone_or_copy`]: a `FICLONE` reflink, or a copy in chunks of
+/// bounded size.
+///
+/// Otherwise the function opens a temp file with
+/// [`open_temp`](crate::write::open_temp), and streams the bytes into it
+/// through the reader of the object, which inflates an archive object while
+/// it reads. No whole payload is in memory.
 async fn copy_object(
     repo: &Repo,
     obj: &FileObject,
     payload: Option<Payload>,
-    temp: &OwnedFd,
+    dir: &Arc<OwnedFd>,
     policy: Policy,
-) -> Result<()> {
+) -> Result<(OwnedFd, TempKind)> {
     if policy.repo_mode != RepoMode::Archive {
         let objects = repo.objects().clone();
         let checksum = *obj.checksum();
         let loose = loose_path(&checksum, ObjectType::File, policy.repo_mode);
-        let dst = std::fs::File::from(temp.as_fd().try_clone_to_owned()?);
+        let dir = Arc::clone(dir);
         return ostrya_rt::unblock(move || {
             let src = match payload {
                 Some((file, _)) => file,
@@ -1772,11 +1800,17 @@ async fn copy_object(
                         .file
                 }
             };
+            if let Some(cloned) = crate::write::clone_temp(&dir, &src)? {
+                return Ok(cloned);
+            }
+            let (temp, kind) = crate::write::open_temp(&dir)?;
+            let dst = std::fs::File::from(temp);
             repo_fs::clone_or_copy(&src, &dst)?;
-            Ok(())
+            Ok((OwnedFd::from(dst), kind))
         })
         .await;
     }
+    let (temp, kind) = crate::write::open_temp(dir)?;
     let reader = match payload {
         Some(payload) => obj.reader_over(Some(payload)),
         None => obj.reader().await?,
@@ -1784,7 +1818,7 @@ async fn copy_object(
     let mut writer = RtFile::from(temp.as_fd().try_clone_to_owned()?);
     crate::write::copy_stream(reader, &mut writer).await?;
     crate::write::flush(&mut writer).await?;
-    Ok(())
+    Ok((temp, kind))
 }
 
 /// The data that the blocking pool needs to finish a copied regular file.
@@ -3093,6 +3127,87 @@ mod tests {
             temp_names(&dest).is_empty(),
             "the drop removes the named temp file"
         );
+    }
+
+    /// A drop of the future during the clone step of a `bare-user` copy
+    /// removes the clone. The test polls the future until the clone is in the
+    /// destination, and polls it no more, so the finish step does not start.
+    /// Then it drops the future. The step on the blocking pool runs to its end,
+    /// and the drop of its output removes the clone. The test waits at most 10
+    /// seconds for each of the two changes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn place_regular_removes_the_clone_when_dropped_during_the_clone_step() {
+        use std::time::{Duration, Instant};
+
+        let scratch = Scratch::new("co-clone-drop");
+        let dest = scratch.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        ostrya_rt::block_on(async {
+            let repo = Repo::create(
+                &scratch.path().join("repo"),
+                crate::repo::CreateOptions::new(RepoMode::BareUser),
+            )
+            .await
+            .unwrap();
+            let txn = repo.transaction().await.unwrap();
+            let meta = FileMeta {
+                uid: 0,
+                gid: 0,
+                mode: 0o100644,
+                xattrs: Xattrs::empty(),
+            };
+            let checksum = txn
+                .write_regfile_inline(None, &meta, b"cloned content")
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            let (obj, payload) = repo.open_file(&checksum).await.unwrap();
+            let mut opts = CheckoutOptions::new(CheckoutMode::User);
+            opts.force_copy = true;
+            let policy = Policy::new(RepoMode::BareUser, &opts);
+            let dir_fd = std::fs::File::open(&dest).unwrap();
+            let entry = Entry { obj: &obj, payload };
+            let mut names = DestNames::new(&[], &[], "/");
+            let mut fut = Box::pin(place_regular(
+                &repo,
+                &mut opts,
+                policy,
+                dir_fd.as_fd(),
+                "file",
+                entry,
+                &mut names,
+            ));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while temp_names(&dest).is_empty() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the clone step made no temp file"
+                );
+                let poll =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx))).await;
+                assert!(
+                    poll.is_pending(),
+                    "the copy ended before the test saw its temp file, got {poll:?}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                !dest.join("file").exists(),
+                "the copy has not put the file in place"
+            );
+            drop(fut);
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !temp_names(&dest).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the drop leaves the clone {:?}",
+                temp_names(&dest)
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!dest.join("file").exists(), "no destination is written");
     }
 
     /// Fails the test unless the file system of `dir` finds an entry for a

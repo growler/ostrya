@@ -12,7 +12,9 @@
 //! which has no `O_TMPFILE`, it is a named file `.ostrya-tmp-<pid>-XXXXXX`,
 //! where `XXXXXX` is six random characters from `[A-Za-z0-9]`. A temp file of
 //! [`TempFile::create_named`] and a temp symlink always have a name of this
-//! form. The drop of an entry that has a name in its home unlinks the name.
+//! form. A temp file of [`TempFile::create_clone`] is a named clone of a
+//! source file in a staging directory, on macOS alone. The drop of an entry
+//! that has a name in its home unlinks the name.
 //!
 //! The publish of an entry at a path that exists follows a [`Publish`] rule:
 //!
@@ -41,7 +43,8 @@ use super::dir::{
     SUFFIX_LEN, TEMP_ATTEMPTS, fsync_dir, io_error, open_beneath, push_random_suffix, require,
 };
 use super::os::LeafName;
-use super::{FsError, Publish, Published, RepoDir, TempHome, os};
+use super::write::{clone_entry, may_clone, not_cloned, open_clone};
+use super::{FsError, Publish, Published, RepoDir, RepoLayout, TempHome, os};
 use crate::config::Tristate;
 use crate::raw_stat::mode_from_u32;
 
@@ -161,6 +164,67 @@ impl TempFile {
     /// costs one `renameat`, with no link of the file at a temp name.
     pub(crate) fn create_named(dir: &RepoDir) -> Result<TempFile, FsError> {
         TempFile::create_named_in(temp_home(dir)?)
+    }
+
+    /// Makes a named temp file for a write to `dir` as a clone of the regular
+    /// file `src`, open for read and write, and gives it. The clone shares the
+    /// blocks of `src`. The function gives `None` where it makes no clone, and
+    /// the caller then copies the bytes into a temp file of
+    /// [`create`](TempFile::create).
+    ///
+    /// Only a `dir` of the kind [`RepoLayout::Staging`] takes a clone. Each
+    /// other kind has its temp files in the shared `tmp/` directory, or is
+    /// `tmp/` itself. For such a kind, the function gives `None` and makes no
+    /// call. The reason is that the clone keeps the modification time of
+    /// `src`, so the removal of aged entries of `tmp/` could remove the clone
+    /// before its publish. The lock of a staging directory keeps its entries
+    /// from that removal. An immutable or append-only `src` also gives `None`
+    /// with no clone, as [`clone_file`](super::clone_file) states.
+    ///
+    /// The file is in the staging directory `dir`, with a name of the named
+    /// file of [`create`](TempFile::create). The clone is one
+    /// `fclonefileat` with that name ([`clone_file`](super::clone_file)
+    /// states the call). A name that exists makes the function draw a new
+    /// name, 128 names at most, and then the function gives an
+    /// `AlreadyExists` error. `EXDEV`, `ENOTSUP`, and `EOPNOTSUPP` give `None`
+    /// and leave no entry. Each other errno of the clone gives
+    /// [`FsError::Io`].
+    ///
+    /// After the clone, the file has the state of a file of
+    /// [`create_named`](TempFile::create_named): the mode `0600`, the owner of
+    /// the process, the group of a new file in `dir`, and no xattrs. The
+    /// steps, the times and the file flags that the clone keeps, and the
+    /// errors after the clone are those of [`clone_file`](super::clone_file).
+    /// An error after the clone removes the temp name.
+    ///
+    /// On Linux the function makes no clone call and gives `None`.
+    pub(crate) fn create_clone(dir: &RepoDir, src: &File) -> Result<Option<TempFile>, FsError> {
+        if dir.kind() != RepoLayout::Staging || !may_clone(src.as_fd())? {
+            return Ok(None);
+        }
+        let home = dir.clone();
+        let (name, cloned) = make_temp_name(
+            |name| match clone_entry(src.as_fd(), home.as_fd(), name) {
+                Ok(()) => Ok(true),
+                Err(e) if not_cloned(e) => Ok(false),
+                Err(e) => Err(e),
+            },
+            io_error,
+        )?;
+        if !cloned {
+            return Ok(None);
+        }
+        let entry = TempName {
+            home,
+            name: Some(name),
+        };
+        let name = require(entry.name.as_deref(), "a new clone has its name")?;
+        let file = open_clone(entry.home.as_fd(), name, || entry.home.err_path(name))?;
+        Ok(Some(TempFile {
+            file,
+            entry,
+            mode_set: false,
+        }))
     }
 
     /// Makes a named temp file in the temp home `home` with `O_CREAT|O_EXCL`.
@@ -940,6 +1004,161 @@ mod tests {
         let err = io_err(TempLink::create(&refs, "target"));
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(temp_names(&dir).is_empty());
+    }
+
+    /// Makes the file `src` in `dir` with the content `data`, and returns it
+    /// open for read.
+    fn source_with(dir: &TestDir, data: &[u8]) -> File {
+        let path = dir.path().join("src");
+        std::fs::write(&path, data).unwrap();
+        File::open(path).unwrap()
+    }
+
+    /// Makes a staging directory in `tmp/` of `dir`, and returns its path and
+    /// a handle of it.
+    fn staging(dir: &TestDir) -> (std::path::PathBuf, RepoDir) {
+        let (name, staging, ()) = root(dir)
+            .tmp_dir(false)
+            .unwrap()
+            .make_temp_dir("staging-", |_| Some(()))
+            .unwrap();
+        (dir.path().join("tmp").join(name), staging)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn create_clone_makes_a_named_temp_file_in_the_staging_directory() {
+        let dir = TestDir::new("temp-clone");
+        let (staging_path, staging) = staging(&dir);
+        let src = source_with(&dir, b"cloned content");
+        let mut temp = TempFile::create_clone(&staging, &src).unwrap().unwrap();
+        let names = names_with(&staging_path, TEMP_PREFIX);
+        assert_eq!(names.len(), 1);
+        assert_eq!(temp.entry.name.as_deref(), Some(names[0].as_str()));
+        let path = staging_path.join(&names[0]);
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"cloned content");
+        assert!(!temp.mode_set);
+
+        temp.set_mode(0o644).unwrap();
+        let result = temp.publish(&staging, "object", Publish::KeepExisting, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        let object = staging_path.join("object");
+        assert_eq!(std::fs::read(&object).unwrap(), b"cloned content");
+        assert_eq!(mode_of(&object), 0o644);
+        assert!(names_with(&staging_path, TEMP_PREFIX).is_empty());
+
+        drop(TempFile::create_clone(&staging, &src).unwrap().unwrap());
+        assert!(names_with(&staging_path, TEMP_PREFIX).is_empty());
+        assert!(temp_names(&dir).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn create_clone_draws_a_new_name_for_an_existing_one() {
+        let dir = TestDir::new("temp-clone-exists");
+        let (staging_path, staging) = staging(&dir);
+        let src = source_with(&dir, b"cloned content");
+        let hook_path = staging_path.clone();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let hook_seen = Rc::clone(&seen);
+        let _hook = set_hook(HookPoint::TempName, move |name| {
+            let name = String::from_utf8(name.to_vec()).unwrap();
+            if hook_seen.borrow().is_empty() {
+                std::fs::write(hook_path.join(&name), b"planted").unwrap();
+            }
+            hook_seen.borrow_mut().push(name);
+        });
+        let temp = TempFile::create_clone(&staging, &src).unwrap().unwrap();
+        let seen = seen.borrow().clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(temp.entry.name.as_deref(), Some(seen[1].as_str()));
+        let planted = staging_path.join(&seen[0]);
+        assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
+        let cloned = staging_path.join(&seen[1]);
+        assert_eq!(std::fs::read(&cloned).unwrap(), b"cloned content");
+        std::fs::remove_file(planted).unwrap();
+        drop(temp);
+        assert!(names_with(&staging_path, TEMP_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn create_clone_gives_none_and_no_name_where_the_clone_fails() {
+        for errno in [Errno::XDEV, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            let dir = TestDir::new("temp-clone-none");
+            let (staging_path, staging) = staging(&dir);
+            let src = source_with(&dir, b"content");
+            let _fault = set_faults(|f| f.clone_error = Some(errno));
+            let result = TempFile::create_clone(&staging, &src);
+            assert!(matches!(result, Ok(None)), "{errno:?}: {result:?}");
+            assert!(
+                names_with(&staging_path, TEMP_PREFIX).is_empty(),
+                "{errno:?}"
+            );
+        }
+        let dir = TestDir::new("temp-clone-error");
+        let (staging_path, staging) = staging(&dir);
+        let src = source_with(&dir, b"content");
+        let _fault = set_faults(|f| f.clone_error = Some(Errno::PERM));
+        let result = TempFile::create_clone(&staging, &src);
+        assert!(is_errno(&result, Errno::PERM), "{result:?}");
+        assert!(names_with(&staging_path, TEMP_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn create_clone_gives_none_and_no_name_for_a_kind_with_its_temp_files_in_tmp() {
+        let dir = TestDir::new("temp-clone-tmp");
+        let repo = root(&dir);
+        let tmp = repo.tmp_dir(false).unwrap();
+        let objects = repo.ensure_layout(RepoLayout::Objects, false).unwrap();
+        let src = source_with(&dir, b"content");
+        for kind_dir in [repo.clone(), objects, refs(&dir), tmp] {
+            let kind = kind_dir.kind();
+            let result = TempFile::create_clone(&kind_dir, &src);
+            assert!(matches!(result, Ok(None)), "{kind:?}: {result:?}");
+            assert!(temp_names(&dir).is_empty(), "{kind:?}");
+        }
+        assert!(names_with(dir.path(), TEMP_PREFIX).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn create_clone_gives_none_for_an_immutable_or_append_only_source() {
+        for flag in ["uchg", "uappnd"] {
+            let dir = TestDir::new("temp-clone-flag");
+            let (staging_path, staging) = staging(&dir);
+            let src = source_with(&dir, b"content");
+            let _flag = crate::test_support::FileFlag::set(&dir.path().join("src"), flag);
+            let result = TempFile::create_clone(&staging, &src);
+            assert!(matches!(result, Ok(None)), "{flag}: {result:?}");
+            assert!(names_with(&staging_path, TEMP_PREFIX).is_empty(), "{flag}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn create_clone_removes_the_clone_after_an_error() {
+        let dir = TestDir::new("temp-clone-fifo");
+        let (staging_path, staging) = staging(&dir);
+        let src = source_with(&dir, b"content");
+        let hook_path = staging_path.clone();
+        let _hook = set_hook(HookPoint::Cloned, move |name| {
+            let path = hook_path.join(std::str::from_utf8(name).unwrap());
+            std::fs::remove_file(&path).unwrap();
+            crate::test_support::mkfifo(&path);
+        });
+        let result = TempFile::create_clone(&staging, &src);
+        assert!(
+            matches!(
+                result,
+                Err(FsError::Invalid {
+                    reason: super::super::Reason::NotRegular(rustix::fs::FileType::Fifo),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(names_with(&staging_path, TEMP_PREFIX).is_empty());
     }
 
     #[test]

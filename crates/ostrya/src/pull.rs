@@ -1753,21 +1753,27 @@ impl Repo {
     ///   of the same mode. A symlink object has one form between `bare-user`
     ///   and `bare-user-shared`.
     /// - Reflink or copy of a metadata object: if the pull cannot link a
-    ///   metadata object, it makes a `FICLONE` reflink. If the reflink fails,
-    ///   it makes a byte copy. The new inode is that of a metadata object written
-    ///   into this repository: mode 0644, no xattrs, and the ownership of the
-    ///   writing process.
+    ///   metadata object, it makes an `fclonefileat` clone on macOS, or a
+    ///   `FICLONE` reflink on Linux. If the clone or the reflink fails, it
+    ///   makes a byte copy. It also makes a byte copy of an immutable or
+    ///   append-only object on macOS, and makes no clone or copy of an empty
+    ///   object. The new inode is that of a metadata object written into this
+    ///   repository: mode 0644, no xattrs, and the ownership of the writing
+    ///   process.
     /// - Write of a metadata object: under
     ///   [`UNTRUSTED`](PullFlags::UNTRUSTED), a metadata object takes neither
     ///   the hardlink nor the reflink or copy. The pull reads it once and
     ///   writes the bytes that it hashes, as `# Trust` states.
     /// - Clone: the pull clones a regular file if the two modes share its
     ///   payload bytes and not its inode metadata, as two modes of the bare
-    ///   family do. The clone is a `FICLONE`
-    ///   reflink of the payload, or a copy if the reflink fails. The pull
-    ///   applies the inode policy of this repository again from the logical
-    ///   header of the object. It reads the header from the metadata of the
-    ///   object, and does not read the payload for it.
+    ///   family do. The clone is an `fclonefileat` clone of the payload on
+    ///   macOS, or a `FICLONE` reflink on Linux, or a copy if these fail. An
+    ///   immutable or append-only object on macOS gets a copy, and an empty
+    ///   object gets an empty file. An `fclonefileat` clone keeps the times
+    ///   and the file flags of the source inode. The pull applies the inode
+    ///   policy of this repository again from the logical header of the
+    ///   object. It reads the header from the metadata of the object, and does
+    ///   not read the payload for it.
     /// - Copy of a `.filez`: if the pull cannot link a regular file between
     ///   two `archive` repositories, it writes the stored `.filez` bytes of
     ///   the source unchanged. So the object keeps the DEFLATE level of the
@@ -1802,8 +1808,8 @@ impl Repo {
     /// source inode with the pair that a new object in this repository gets.
     /// If the owners of the two repositories differ, for example two
     /// group-shared repositories of different groups, the pull does not link.
-    /// It writes each object again, with a reflink of the bytes if the file
-    /// system supports it, and a copy if not.
+    /// It writes each object again, with a clone or a reflink of the bytes if
+    /// the file system supports it, and a copy if not.
     ///
     /// To compare the owners, the pull links the source object into the
     /// staging directory and reads the status of the link. If the owners
@@ -1871,10 +1877,10 @@ impl Repo {
     ///
     /// The import charges the blocks that it allocates to the `min-free-space`
     /// budget of the transaction. A hardlinked object allocates no block, and
-    /// a reflinked payload shares the extents of the source. So a pull of
-    /// objects that the destination shares with the source can run on a file
-    /// system with no space for a second copy. A byte-copied or re-ingested
-    /// object is charged its full stored size. Under
+    /// a cloned or reflinked payload shares the extents of the source. So a
+    /// pull of objects that the destination shares with the source can run on
+    /// a file system with no space for a second copy. A byte-copied or
+    /// re-ingested object is charged its full stored size. Under
     /// [`UNTRUSTED`](PullFlags::UNTRUSTED), the pull writes each metadata
     /// object, so each one is charged its full size.
     ///

@@ -1006,6 +1006,86 @@ pub(super) fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Er
     Err(Errno::OPNOTSUPP)
 }
 
+/// Makes the new entry `name` in the directory open at `dir` as a clone of
+/// the file open at `src`. The clone shares the blocks of `src`.
+///
+/// Linux has no call that makes a clone by name, so the function gives
+/// `EOPNOTSUPP` and makes no call.
+#[cfg(target_os = "linux")]
+pub(super) fn clone_file(
+    src: BorrowedFd<'_>,
+    dir: BorrowedFd<'_>,
+    name: &str,
+) -> Result<(), Errno> {
+    let _ = (src, dir, name);
+    Err(Errno::OPNOTSUPP)
+}
+
+/// Makes the new entry `name` in the directory open at `dir` as a clone of
+/// the file open at `src`. The clone shares the blocks of `src`.
+///
+/// On macOS it is one `fclonefileat` with `CLONE_NOFOLLOW|CLONE_NOOWNERCOPY`.
+/// The clone gets the owner of the process, and the group of a new file in
+/// `dir`. It keeps the permission bits of `src` with no setuid and no setgid
+/// bit, the times, the file flags, and each xattr of `src`. The caller does
+/// not clone an immutable or append-only `src`: the clone gets the flag, and
+/// the kernel then refuses the change and the unlink of the clone with
+/// `EPERM`. An existing entry
+/// at `name` gives `EEXIST`. A `dir` on another volume gives `EXDEV`, and a
+/// file system with no clone support gives `ENOTSUP`.
+#[cfg(target_os = "macos")]
+pub(super) fn clone_file(
+    src: BorrowedFd<'_>,
+    dir: BorrowedFd<'_>,
+    name: &str,
+) -> Result<(), Errno> {
+    use rustix::fs::CloneFlags;
+    rustix::fs::fclonefileat(
+        src,
+        dir,
+        name,
+        CloneFlags::NOFOLLOW | CloneFlags::NOOWNERCOPY,
+    )
+}
+
+/// `UF_IMMUTABLE` of `<sys/stat.h>`: the owner does not let the file change.
+#[cfg(target_os = "macos")]
+const UF_IMMUTABLE: u32 = 0x0000_0002;
+
+/// `UF_APPEND` of `<sys/stat.h>`: the owner lets a write only append to the
+/// file.
+#[cfg(target_os = "macos")]
+const UF_APPEND: u32 = 0x0000_0004;
+
+/// `SF_IMMUTABLE` of `<sys/stat.h>`: the super-user does not let the file
+/// change.
+#[cfg(target_os = "macos")]
+const SF_IMMUTABLE: u32 = 0x0002_0000;
+
+/// `SF_APPEND` of `<sys/stat.h>`: the super-user lets a write only append to
+/// the file.
+#[cfg(target_os = "macos")]
+const SF_APPEND: u32 = 0x0004_0000;
+
+/// Returns `true` if the file open at `fd` is immutable or append-only.
+///
+/// On Linux it makes no call and returns `false`.
+#[cfg(target_os = "linux")]
+pub(super) fn is_immutable_or_append_only(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
+    let _ = fd;
+    Ok(false)
+}
+
+/// Returns `true` if the file open at `fd` is immutable or append-only.
+///
+/// On macOS it is one `fstat`. The function returns `true` if `st_flags` has
+/// `UF_IMMUTABLE`, `UF_APPEND`, `SF_IMMUTABLE`, or `SF_APPEND`.
+#[cfg(target_os = "macos")]
+pub(super) fn is_immutable_or_append_only(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
+    let flags = rustix::fs::fstat(fd)?.st_flags;
+    Ok(flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND) != 0)
+}
+
 /// Flushes the drive cache after the syncs of the file open at `fd`.
 ///
 /// On Linux it makes no call: `fsync` and `syncfs` drain the drive cache

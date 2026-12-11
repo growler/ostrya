@@ -84,6 +84,30 @@ The test `create_on_an_exfat_volume_refuses_each_mode` in
 `crates/ostrya/tests/repo.rs` uses the same image and the same rule. It
 creates a repository of each mode on the volume, and expects a refusal.
 
+The tests in `crates/ostrya/tests/clone_macos.rs` run on macOS. They check
+the `fclonefileat` clone of a copy checkout and of a local pull. The tests
+that measure the free space of a volume make a sparse APFS disk image of
+1 GiB with `hdiutil`, and one test makes a sparse HFS+ disk image of 64 MiB.
+The skip and the failure under `OSTRYA_REQUIRE_HDIUTIL` are those of the
+exFAT image:
+
+```sh
+OSTRYA_REQUIRE_HDIUTIL=1 cargo test -p ostrya --test clone_macos
+```
+
+The test `a_clone_as_root_takes_the_owner_of_the_process` in the same file
+needs root. It checks that a clone gets the owner of the process and not
+the owner of the object. As another user it skips. If `OSTRYA_REQUIRE_ROOT`
+is set, a run as another user fails it. Build the test binary as your user,
+and run it under `sudo -E` with the switch set:
+
+```sh
+bin=$(cargo test -p ostrya --test clone_macos --no-run 2>&1 |
+    sed -n 's/.*Executable .*(\(.*\))$/\1/p')
+sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
+    a_clone_as_root_takes_the_owner_of_the_process
+```
+
 The test `bare_commit_as_root_keeps_each_owner` in
 `crates/ostrya/tests/bare_macos.rs` runs on macOS and needs root. It commits
 into a `bare` repository with the owner 0:0 and with an owner that is not
@@ -783,8 +807,9 @@ test:
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").
 - `OSTRYA_REQUIRE_HDIUTIL` -- macOS with `hdiutil` that can create and
-  attach an exFAT disk image, for the copy checkout onto an exFAT volume
-  and for the create on it (see "Tests").
+  attach exFAT, HFS+, and APFS disk images, for the copy checkout onto an
+  exFAT volume, for the create on it, and for the clone tests on APFS and
+  HFS+ volumes (see "Tests").
 - `OSTRYA_REQUIRE_ROOT` -- root, for the macOS tests that need root (see
   "Tests").
 - `OSTRYA_REQUIRE_S3` -- `rclone`, for the tests of the bucket client, of

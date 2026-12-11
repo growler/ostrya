@@ -1523,7 +1523,10 @@ struct CheckoutArgs {
     /// Copy every object, and make no hardlink.
     ///
     /// Outside an `archive` repository, a copy first tries a reflink of the
-    /// loose object. If the reflink fails, the copy writes the bytes. This
+    /// loose object: `FICLONE` on Linux, and an `fclonefileat` clone on
+    /// macOS. The copy writes the bytes when the file system cannot reflink,
+    /// when the destination is on another volume, or, on macOS, when the
+    /// object is immutable or append-only. Other errors fail the copy. This
     /// switch conflicts with -H/--require-hardlinks.
     #[arg(short = 'C', long, conflicts_with = "require_hardlinks")]
     force_copy: bool,

@@ -143,11 +143,12 @@ project.
   the blocking pool of `ostrya-rt`. `DeltaSuperblock::verify` and
   `sign::verify_all` run it in the calling thread.
 - `rustix` makes the namespace and metadata syscalls: the opens relative to a
-  descriptor, stat, link, rename, the xattrs, reflink, `O_TMPFILE` with `linkat`,
-  the record locks, and the syncs. These calls are synchronous. They run on the
-  blocking pool of `ostrya-rt` in steps that each group several calls, and not
-  one step for each call. The content of a file streams through the `File` and
-  `FileReader` of `ostrya-rt`, over a descriptor that the `rustix` layer opened.
+  descriptor, stat, link, rename, the xattrs, reflink and clone, `O_TMPFILE`
+  with `linkat`, the record locks, and the syncs. These calls are synchronous.
+  They run on the blocking pool of `ostrya-rt` in steps that each group several
+  calls, and not one step for each call. The content of a file streams through
+  the `File` and `FileReader` of `ostrya-rt`, over a descriptor that the
+  `rustix` layer opened.
 - To cancel an operation, drop its future. To cancel on a signal, race the future
   against that signal.
 - Each fallible operation of `Repo`, `Transaction`, and the other handles

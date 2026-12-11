@@ -1,7 +1,8 @@
 //! The other write primitives: the atomic write of a file, the temp file
 //! of an atomic write that the caller publishes, the exclusive create of a
 //! file, the removal of a file, the hard link and the move of an
-//! entry, and the reflink or copy of file content.
+//! entry, and the reflink or copy of file content. On macOS, [`clone_file`]
+//! also makes a new file by name as a clone of an open file.
 //!
 //! Each primitive that takes a path below a [`RepoDir`] opens the parent
 //! directory of the leaf with one `openat2` with
@@ -17,11 +18,12 @@
 //! A primitive that changes the names in one directory takes `fsync`. With
 //! `fsync`, it syncs that directory with `fsync` after the change.
 
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 
-use rustix::fs::AtFlags;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::dir::{fchmod_new, fsync_dir, io_error, is_component, require};
@@ -471,6 +473,146 @@ fn reflink(dst: BorrowedFd<'_>, src: BorrowedFd<'_>) -> Result<(), Errno> {
         return Err(errno);
     }
     os::reflink(dst, src)
+}
+
+/// The mode of a clone after [`open_clone`].
+const CLONE_MODE: u32 = 0o600;
+
+/// The flags of the open of a clone in [`open_clone`]. `O_NONBLOCK` keeps the
+/// open of a FIFO at the name from a block.
+const CLONE_OPEN: OFlags = OFlags::RDWR.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
+
+/// Makes the new entry `dst_name` in the directory open at `dst` as a clone
+/// of the regular file `src`, and gives the clone open for read and write.
+/// The clone shares the blocks of `src`. The function gives `None` where the
+/// file system cannot make the clone, and the caller then copies the bytes.
+///
+/// On macOS the clone is one `fclonefileat` with
+/// `CLONE_NOFOLLOW|CLONE_NOOWNERCOPY` ([`os::clone_file`]). The function then
+/// sets the mode `0600` with `fchmodat` and `AT_SYMLINK_NOFOLLOW`, opens the
+/// clone below `dst` for read and write, checks that it is a regular file, and
+/// removes each xattr that the clone got from `src` with `fremovexattr`. The
+/// `fchmodat` comes before the open, because a source mode with no owner
+/// write bit, such as `0400` or `0444`, goes to the clone, and the kernel
+/// refuses the open for write of such a file and the removal of a `user.*`
+/// xattr from it.
+///
+/// The clone then has the mode `0600`, the owner of the process, the group
+/// of a new file in `dst`, and no xattrs. The kernel keeps the
+/// `com.apple.provenance` xattr, so the removal of that name changes nothing.
+/// The clone keeps the access and modification times of `src`, and its file
+/// flags, such as `hidden`. The caller applies its own metadata to the clone.
+/// The function makes no sync.
+///
+/// Before the clone, one `fstat` of `src` reads its file flags. If `src` has
+/// `UF_IMMUTABLE`, `UF_APPEND`, `SF_IMMUTABLE`, or `SF_APPEND`, such as from
+/// `chflags uchg` or `chflags uappnd`, the function gives `None` and makes no
+/// clone. A clone gets these flags from `src`, and the kernel then refuses
+/// the `fchmodat`, the open for write, and the unlink of the clone.
+///
+/// On Linux the function makes no call and gives `None`.
+///
+/// A `dst_name` that is not one path component gives [`Reason::Escape`] with
+/// `dst_name` as the path. An error of the `fstat` gives [`FsError::Io`].
+/// `EXDEV` from a `dst` on another file system, and `ENOTSUP` or
+/// `EOPNOTSUPP` from a file system with no clone support, give `None` and
+/// leave no entry. An existing entry at `dst_name` gives
+/// [`FsError::Exists`]. Each other errno of the clone gives [`FsError::Io`]
+/// with no path. An entry at `dst_name` that is not a regular file after the
+/// clone gives [`Reason::NotRegular`]. Each other error after the clone gives
+/// [`FsError::Io`]. After each error that comes after the clone, the function
+/// unlinks `dst_name`.
+pub(crate) fn clone_file(
+    src: &File,
+    dst: BorrowedFd<'_>,
+    dst_name: &str,
+) -> Result<Option<File>, FsError> {
+    if !is_component(dst_name.as_bytes()) {
+        return Err(FsError::Invalid {
+            path: dst_name.to_owned(),
+            reason: Reason::Escape,
+        });
+    }
+    if !may_clone(src.as_fd())? {
+        return Ok(None);
+    }
+    match clone_entry(src.as_fd(), dst, dst_name) {
+        Ok(()) => {}
+        Err(e) if not_cloned(e) => return Ok(None),
+        Err(Errno::EXIST) => return Err(FsError::Exists),
+        Err(e) => return Err(io_error(e)),
+    }
+    match open_clone(dst, dst_name, || dst_name.to_owned()) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) => {
+            let _ = rustix::fs::unlinkat(dst, dst_name, AtFlags::empty());
+            Err(e)
+        }
+    }
+}
+
+/// Returns `false` if `src` is immutable or append-only, so that a clone of it
+/// gets a flag that blocks the steps after the clone, as [`clone_file`]
+/// states.
+pub(super) fn may_clone(src: BorrowedFd<'_>) -> Result<bool, FsError> {
+    Ok(!os::is_immutable_or_append_only(src).map_err(io_error)?)
+}
+
+/// Returns `true` if `errno` of [`clone_entry`] tells that the file system
+/// cannot make the clone: `EXDEV`, `ENOTSUP`, or `EOPNOTSUPP`.
+pub(super) fn not_cloned(errno: Errno) -> bool {
+    os::is_unsupported(errno) || errno == Errno::XDEV
+}
+
+/// Makes the new entry `name` in `dir` as a clone of `src` with
+/// [`os::clone_file`].
+pub(super) fn clone_entry(
+    src: BorrowedFd<'_>,
+    dir: BorrowedFd<'_>,
+    name: &str,
+) -> Result<(), Errno> {
+    #[cfg(test)]
+    if let Some(errno) = super::FAULTS.with(|faults| faults.borrow().clone_error) {
+        return Err(errno);
+    }
+    os::clone_file(src, dir, name)
+}
+
+/// Sets the mode `0600` on the new clone `name` in `dir`, opens it for read
+/// and write, and removes each of its xattrs, as [`clone_file`] states. The
+/// function does not unlink `name` after an error. `err_path` gives the path
+/// of a [`Reason::NotRegular`] error.
+pub(super) fn open_clone(
+    dir: BorrowedFd<'_>,
+    name: &str,
+    err_path: impl FnOnce() -> String,
+) -> Result<File, FsError> {
+    #[cfg(test)]
+    super::dir::run_hook(super::HookPoint::Cloned, name.as_bytes());
+    rustix::fs::chmodat(
+        dir,
+        name,
+        mode_from_u32(CLONE_MODE),
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(io_error)?;
+    let fd = os::open_beneath(dir, name, CLONE_OPEN, Mode::empty()).map_err(io_error)?;
+    let file_type = os::stat_fd(fd.as_fd()).map_err(io_error)?.file_type;
+    if file_type != FileType::RegularFile {
+        return Err(FsError::Invalid {
+            path: err_path(),
+            reason: Reason::NotRegular(file_type),
+        });
+    }
+    for (name, _) in super::xattrs(fd.as_fd())?.iter() {
+        let name = CStr::from_bytes_with_nul(name)
+            .map_err(|e| FsError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+        match rustix::fs::fremovexattr(&fd, name) {
+            Err(e) if e != os::NO_ATTR => return Err(io_error(e)),
+            _ => {}
+        }
+    }
+    Ok(File::from(fd))
 }
 
 #[cfg(test)]
@@ -1131,6 +1273,165 @@ mod tests {
         let result = clone_or_copy(&src, &dst);
         assert_eq!(errno_of(result), Some(Errno::PERM.raw_os_error()));
         assert_eq!(dst.metadata().unwrap().len(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_file_gives_a_clean_clone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        // The names of the xattrs of a file, other than
+        // `com.apple.provenance`, which the kernel keeps.
+        let xattr_names = |path: &Path| -> Vec<Vec<u8>> {
+            let file = File::open(path).unwrap();
+            super::super::xattrs(file.as_fd())
+                .unwrap()
+                .iter()
+                .map(|(name, _)| name.to_vec())
+                .filter(|name| name.as_slice() != b"com.apple.provenance\0")
+                .collect()
+        };
+        let dir = TestDir::new("clone");
+        let (out_path, out) = out_dir(&dir);
+        let data = pattern(256 * 1024 + 5);
+        let src = file_with(&dir, "src", &data);
+        let src_path = dir.path().join("src");
+        for (name, value) in [(c"user.ostreemeta", &b"meta"[..]), (c"user.other", b"x")] {
+            rustix::fs::fsetxattr(&src, name, value, rustix::fs::XattrFlags::empty()).unwrap();
+        }
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        src.set_modified(mtime).unwrap();
+        std::fs::set_permissions(&src_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let mut clone = clone_file(&src, out.as_fd(), "clone").unwrap().unwrap();
+        let clone_path = out_path.join("clone");
+        assert!(std::fs::read(&clone_path).unwrap() == data);
+        assert_eq!(mode_of(&clone_path), 0o600);
+        assert!(xattr_names(&clone_path).is_empty());
+        let (src_meta, clone_meta) = (
+            std::fs::metadata(&src_path).unwrap(),
+            std::fs::metadata(&clone_path).unwrap(),
+        );
+        assert_eq!(clone_meta.dev(), src_meta.dev());
+        assert_ne!(clone_meta.ino(), src_meta.ino());
+        assert_eq!(clone_meta.uid(), src_meta.uid());
+        assert_eq!(clone_meta.modified().unwrap(), mtime);
+        assert_eq!(xattr_names(&src_path).len(), 2);
+
+        // The clone is open for write, and a write leaves the source as it is.
+        clone.write_all(b"changed").unwrap();
+        assert!(std::fs::read(&src_path).unwrap() == data);
+        assert_eq!(&std::fs::read(&clone_path).unwrap()[..7], b"changed");
+
+        // An existing entry stays as it is.
+        let result = clone_file(&src, out.as_fd(), "clone");
+        assert!(matches!(result, Err(FsError::Exists)), "{result:?}");
+        assert_eq!(&std::fs::read(&clone_path).unwrap()[..7], b"changed");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_file_refuses_a_fifo_at_the_name_and_removes_it() {
+        let dir = TestDir::new("clone-fifo");
+        let (out_path, out) = out_dir(&dir);
+        let src = file_with(&dir, "src", b"content");
+        let hook_out = out_path.clone();
+        let _hook = set_hook(HookPoint::Cloned, move |name| {
+            let path = hook_out.join(std::str::from_utf8(name).unwrap());
+            std::fs::remove_file(&path).unwrap();
+            super::super::mkfifo(&path);
+        });
+        let (err_path, reason) = invalid(clone_file(&src, out.as_fd(), "clone"));
+        assert_eq!(err_path, "clone");
+        assert!(
+            matches!(reason, Reason::NotRegular(FileType::Fifo)),
+            "{reason:?}"
+        );
+        assert!(is_gone(&out_path.join("clone")));
+    }
+
+    /// Checks that a source with the file flag `flag` gives `None` and leaves
+    /// no entry.
+    #[cfg(target_os = "macos")]
+    fn assert_no_clone_with_flag(flag: &'static str) {
+        let dir = TestDir::new("clone-flag");
+        let (out_path, out) = out_dir(&dir);
+        let src = file_with(&dir, "src", b"content");
+        let _flag = crate::test_support::FileFlag::set(&dir.path().join("src"), flag);
+        let result = clone_file(&src, out.as_fd(), "clone");
+        assert!(matches!(result, Ok(None)), "{flag}: {result:?}");
+        assert!(names_with(&out_path, "").is_empty(), "{flag}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_file_gives_none_for_an_immutable_source() {
+        assert_no_clone_with_flag("uchg");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clone_file_gives_none_for_an_append_only_source() {
+        assert_no_clone_with_flag("uappnd");
+    }
+
+    #[test]
+    fn clone_file_gives_none_where_the_clone_fails() {
+        for errno in [Errno::XDEV, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            let dir = TestDir::new("clone-none");
+            let (out_path, out) = out_dir(&dir);
+            let src = file_with(&dir, "src", b"content");
+            let _fault = set_faults(|f| f.clone_error = Some(errno));
+            let result = clone_file(&src, out.as_fd(), "clone");
+            assert!(matches!(result, Ok(None)), "{errno:?}: {result:?}");
+            assert!(names_with(&out_path, "").is_empty(), "{errno:?}");
+        }
+    }
+
+    #[test]
+    fn clone_file_gives_io_and_no_entry_for_another_errno() {
+        let dir = TestDir::new("clone-error");
+        let (out_path, out) = out_dir(&dir);
+        let src = file_with(&dir, "src", b"content");
+        let _fault = set_faults(|f| f.clone_error = Some(Errno::PERM));
+        let result = clone_file(&src, out.as_fd(), "clone");
+        assert_eq!(errno_of(result), Some(Errno::PERM.raw_os_error()));
+        assert!(names_with(&out_path, "").is_empty());
+    }
+
+    #[test]
+    fn clone_file_gives_exists_for_an_existing_name() {
+        let dir = TestDir::new("clone-exists");
+        let (_, out) = out_dir(&dir);
+        let src = file_with(&dir, "src", b"content");
+        let _fault = set_faults(|f| f.clone_error = Some(Errno::EXIST));
+        let result = clone_file(&src, out.as_fd(), "clone");
+        assert!(matches!(result, Err(FsError::Exists)), "{result:?}");
+    }
+
+    #[test]
+    fn clone_file_refuses_a_name_that_is_not_one_component() {
+        let dir = TestDir::new("clone-escape");
+        let (out_path, out) = out_dir(&dir);
+        std::fs::create_dir(out_path.join("a")).unwrap();
+        let src = file_with(&dir, "src", b"content");
+        for name in ["", ".", "..", "a/b", "/y"] {
+            let (err_path, reason) = invalid(clone_file(&src, out.as_fd(), name));
+            assert_eq!(err_path, name);
+            assert!(matches!(reason, Reason::Escape), "{name:?}: {reason:?}");
+        }
+        assert_eq!(names_with(&out_path, ""), ["a"]);
+        assert!(names_with(&out_path.join("a"), "").is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clone_file_gives_none_on_linux() {
+        let dir = TestDir::new("clone-linux");
+        let (out_path, out) = out_dir(&dir);
+        let src = file_with(&dir, "src", b"content");
+        assert!(matches!(clone_file(&src, out.as_fd(), "clone"), Ok(None)));
+        assert!(names_with(&out_path, "").is_empty());
     }
 
     #[test]

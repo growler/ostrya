@@ -32,7 +32,7 @@ Without this switch, the checkout falls back to a copy. A regular file of \%non\
 \fB\-C\fR, \fB\-\-force\-copy\fR
 Copy every object, and make no hardlink.
 .IP
-Outside an \fB\%archive\fR repository, a copy first tries a reflink of the loose object. If the reflink fails, the copy writes the bytes. This switch conflicts with \%\-H/\-\-require\-hardlinks.
+Outside an \fB\%archive\fR repository, a copy first tries a reflink of the loose object: \fB\%FICLONE\fR on Linux, and an \fB\%fclonefileat\fR clone on macOS. The copy writes the bytes when the file system cannot reflink, when the destination is on another volume, or, on macOS, when the object is immutable or \%append\-only. Other errors fail the copy. This switch conflicts with \%\-H/\-\-require\-hardlinks.
 .TP
 \fB\-M\fR, \fB\-\-bareuseronly\-dirs\fR
 Reduce every directory that the checkout creates to \fB\%mode & 0775\fR\&.

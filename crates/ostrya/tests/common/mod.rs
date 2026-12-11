@@ -163,12 +163,15 @@ impl Drop for TmpDir {
 /// `hdiutil` does not create or attach into a failure.
 ///
 /// A harness that sets it declares that `hdiutil` can create and attach an
-/// exFAT disk image. If `hdiutil` fails in such a run, the harness is broken,
-/// so the test fails.
+/// exFAT, an HFS+, and an APFS disk image. If `hdiutil` fails in such a run,
+/// the harness is broken, so the test fails.
 #[cfg(target_os = "macos")]
 pub const REQUIRE_HDIUTIL: &str = "OSTRYA_REQUIRE_HDIUTIL";
 
-/// An exFAT disk image that `hdiutil` attaches at a mount point.
+/// A disk image that `hdiutil` attaches at a mount point.
+///
+/// The volume ignores the owners of its files, and it has the mount option
+/// `nosuid`. A test on it uses the ids of the process.
 ///
 /// The image and the mount point are in a temporary directory of the value.
 /// The drop unmounts the volume and detaches the image, and then removes the
@@ -193,8 +196,34 @@ impl Attached {
     /// the caller skips the test. If [`REQUIRE_HDIUTIL`] is set, a failure of
     /// `hdiutil` fails the test.
     pub fn exfat() -> Option<Attached> {
-        let dir = TmpDir::new("exfat");
-        let image = dir.path().join("exfat.dmg");
+        Attached::new("ExFAT", "32m", false)
+    }
+
+    /// Makes a sparse APFS disk image of the size `size`, for example `1g`,
+    /// and attaches it at an empty mount point. The image file grows with
+    /// the data that the volume holds. The skip and the failure are those of
+    /// [`exfat`](Attached::exfat).
+    pub fn apfs(size: &str) -> Option<Attached> {
+        Attached::new("APFS", size, true)
+    }
+
+    /// Makes a sparse HFS+ disk image of the size `size`, for example `64m`,
+    /// and attaches it at an empty mount point. The skip and the failure are
+    /// those of [`exfat`](Attached::exfat).
+    pub fn hfs(size: &str) -> Option<Attached> {
+        Attached::new("HFS+", size, true)
+    }
+
+    /// Makes a disk image with the file system `fs` and the size `size`, and
+    /// attaches it at an empty mount point. With `sparse`, the image is a
+    /// sparse image.
+    fn new(fs: &str, size: &str, sparse: bool) -> Option<Attached> {
+        let dir = TmpDir::new(&fs.to_ascii_lowercase().replace('+', ""));
+        let image = dir.path().join(if sparse {
+            "image.sparseimage"
+        } else {
+            "image.dmg"
+        });
         let point = dir.path().join("mnt");
         std::fs::create_dir(&point).unwrap();
         let run = |args: &[&std::ffi::OsStr]| {
@@ -211,17 +240,18 @@ impl Attached {
                 })
         };
         let os = std::ffi::OsStr::new;
-        let created = run(&[
-            os("create"),
-            os("-quiet"),
-            os("-size"),
-            os("32m"),
+        let mut create = vec![os("create"), os("-quiet"), os("-size"), os(size)];
+        if sparse {
+            create.extend([os("-type"), os("SPARSE")]);
+        }
+        create.extend([
             os("-fs"),
-            os("ExFAT"),
+            os(fs),
             os("-volname"),
             os("ostrya-test"),
             image.as_os_str(),
         ]);
+        let created = run(&create);
         // The first word of the output is the device node of the image.
         let attached = created.and_then(|_| {
             run(&[

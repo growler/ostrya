@@ -1292,7 +1292,10 @@ impl Transaction {
     }
 
     /// Imports one regular-file content object from the local repository
-    /// `src` with a clone of its payload.
+    /// `src` with a clone of its payload: an `fclonefileat` clone on macOS, a
+    /// `FICLONE` reflink on Linux, or a byte copy where the file system
+    /// refuses both. On macOS an immutable or append-only object gets a byte
+    /// copy. An empty object gets an empty file with no clone and no copy.
     ///
     /// The call applies the inode policy of this repository from the logical
     /// header of the object. The two modes must store the payload in the same
@@ -1404,8 +1407,9 @@ impl Transaction {
         }
         // Only freshly written blocks come off the budget. An imported object
         // that shares the source inode by hardlink allocates nothing. An object
-        // whose payload came from a `FICLONE` reflink shares the source extents.
-        // So neither reduces the bytes free on the file system.
+        // whose payload came from a `FICLONE` reflink or an `fclonefileat`
+        // clone shares the source extents. So neither reduces the bytes free on
+        // the file system.
         let allocated = match outcome.blocks {
             Blocks::Written => outcome.on_disk_size,
             Blocks::Linked | Blocks::Reflinked => 0,

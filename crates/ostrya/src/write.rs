@@ -950,6 +950,35 @@ pub(crate) fn open_temp(dir: &Arc<OwnedFd>) -> Result<(OwnedFd, TempKind)> {
     open_new_temp(dir)
 }
 
+/// Makes a temp file in the directory `dir` as a clone of the regular file
+/// `src`, and gives it open for read and write, or `None` where the file
+/// system cannot make the clone.
+///
+/// The temp file has a name of [`open_temp`] and an armed [`NamedTemp`]
+/// guard. [`repo_fs::clone_file`] makes the clone: on macOS one
+/// `fclonefileat`, which shares the blocks of `src`. The clone has the mode
+/// `0600` and no xattrs. `EXDEV`, `ENOTSUP`, and `EOPNOTSUPP` give `None`. An
+/// immutable or append-only `src` gives `None` with no clone. On Linux the
+/// function makes no call and gives `None`. The checkout copy path uses this
+/// function before [`open_temp`].
+pub(crate) fn clone_temp(
+    dir: &Arc<OwnedFd>,
+    src: &std::fs::File,
+) -> Result<Option<(OwnedFd, TempKind)>> {
+    let name = temp_name();
+    let Some(file) = repo_fs::clone_file(src, dir.as_fd(), &name)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        OwnedFd::from(file),
+        TempKind::Named(NamedTemp {
+            dir: Arc::clone(dir),
+            name,
+            armed: true,
+        }),
+    )))
+}
+
 /// Opens a temp file in the directory `dir` for [`open_temp`].
 ///
 /// On Linux the function tries `O_TMPFILE` first, and opens a named temp file
@@ -1093,15 +1122,15 @@ impl StageCtx<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum Blocks {
     /// Newly allocated data blocks: a new ingest, or a byte copy of an object
-    /// of another repository after a refused reflink.
+    /// of another repository after a refused clone or reflink.
     ///
     /// The transaction charges them against its free-space budget.
     Written,
     /// The source inode, shared by a hardlink, which allocates no blocks and
     /// no inode.
     Linked,
-    /// The source extents, shared by a `FICLONE` reflink, which allocates no
-    /// data blocks.
+    /// The source extents, shared by a `FICLONE` reflink on Linux or by an
+    /// `fclonefileat` clone on macOS, which allocates no data blocks.
     ///
     /// A write to either copy allocates blocks. No path in ostrya does such a
     /// write, because a loose object is content-addressed and never rewritten
@@ -1600,7 +1629,9 @@ fn check_leaf_type(stat: &Stat, ty: ObjectType, src_mode: RepoMode, path: &str) 
 /// Two modes of the bare family store the payload identically and the inode
 /// metadata differently. The function clones the payload, as [`clone_into`]
 /// states. It applies the inode policy of the destination from the logical
-/// header of the object, so nothing of the source inode carries over.
+/// header of the object, so the owner, the mode, and the xattrs of the source
+/// inode do not carry over. A clone on macOS keeps the times and the file
+/// flags of the source inode.
 ///
 /// The function does not read the payload into memory and does not hash it
 /// again. A caller that needs a checksum check hashes the staged object after
@@ -1626,31 +1657,48 @@ pub(crate) fn stage_clone_content_blocking(
     let opened = src
         .open_regular(&src_path)
         .map_err(|e| e.into_object_error(checksum, ObjectType::File))?;
-    let mut temp = TempFile::create(ctx.staging)?;
-    let blocks = clone_into(&opened.file, &mut temp)?;
+    let (temp, blocks) = clone_into(&opened.file, opened.stat.size, ctx.staging)?;
     drop(opened);
     let mut outcome = stage_content_blocking(ctx, checksum, header, temp, unpacked)?;
     outcome.blocks = blocks;
     Ok(outcome)
 }
 
-/// Fills the temp file `temp` with the bytes of the regular file `src`, and
-/// gives the way that moved them. The function applies no metadata.
+/// Makes a temp file for a write to `dir` with the bytes of the regular file
+/// `src` of `size` bytes, and gives it and the way that moved the bytes. The
+/// function applies no metadata.
 ///
-/// [`repo_fs::clone_or_copy`] moves the bytes: a `FICLONE` reflink if the
-/// file system supports one, and a byte copy where the reflink gives
-/// `EOPNOTSUPP`, `EXDEV`, or `EINVAL`. Each other error of the reflink fails
-/// the import.
+/// A `src` of size 0 gets no clone and no copy: the function makes an empty
+/// temp file with [`TempFile::create`] and gives [`Blocks::Written`], with
+/// no block to charge.
 ///
-/// In both cases the payload is never buffered, whatever its size. The cost
+/// On macOS, [`TempFile::create_clone`] first makes the temp file as an
+/// `fclonefileat` clone of `src`, which shares the blocks of `src`. The clone
+/// has the mode `0600` and no xattrs. Where the file system cannot make the
+/// clone, with `EXDEV`, `ENOTSUP`, or `EOPNOTSUPP`, for an immutable or
+/// append-only `src`, and on Linux, the function makes a temp file with
+/// [`TempFile::create`], and [`repo_fs::clone_or_copy`] moves the bytes into
+/// it: a `FICLONE` reflink if the file system supports one, and a byte copy
+/// where the reflink gives `EOPNOTSUPP`, `EXDEV`, or `EINVAL`. Each other
+/// error of the clone or of the reflink fails the import.
+///
+/// In each case the payload is never buffered, whatever its size. The cost
 /// is that the transfer holds one thread of the blocking pool until it ends,
 /// and it cannot be cancelled. If the future that awaits it is dropped, the
 /// copy runs to completion, and the drop of the temp file then removes it.
-fn clone_into(src: &std::fs::File, temp: &mut TempFile) -> Result<Blocks> {
-    Ok(match repo_fs::clone_or_copy(src, temp.file_mut())? {
+fn clone_into(src: &std::fs::File, size: u64, dir: &RepoDir) -> Result<(TempFile, Blocks)> {
+    if size == 0 {
+        return Ok((TempFile::create(dir)?, Blocks::Written));
+    }
+    if let Some(temp) = TempFile::create_clone(dir, src)? {
+        return Ok((temp, Blocks::Reflinked));
+    }
+    let mut temp = TempFile::create(dir)?;
+    let blocks = match repo_fs::clone_or_copy(src, temp.file_mut())? {
         Cloned::Reflinked => Blocks::Reflinked,
         Cloned::Copied => Blocks::Written,
-    })
+    };
+    Ok((temp, blocks))
 }
 
 /// Copies one loose metadata object into the staging directory under
@@ -1659,9 +1707,10 @@ fn clone_into(src: &std::fs::File, temp: &mut TempFile) -> Result<Blocks> {
 /// The bytes move as [`clone_into`] states. The copy gets the inode of a
 /// metadata object that this repository writes, in each mode. That inode has
 /// the mode 0644, no xattrs, and the uid and gid of the writing process. The
-/// staging temp file has this uid and gid by construction. The publish keeps
-/// an entry that the transaction staged under the name. The function returns
-/// the size on disk and the method that moved the bytes.
+/// staging temp file has this uid and gid by construction, also as a clone,
+/// and a clone has no xattrs. The publish keeps an entry that the transaction
+/// staged under the name. The function returns the size on disk and the
+/// method that moved the bytes.
 ///
 /// The open of the source object is [`RepoDir::open_regular`] from `src`, the
 /// `objects/` handle of the source. A symlink at a component of `src_path`
@@ -1679,8 +1728,7 @@ fn clone_metadata(
     let opened = src
         .open_regular(src_path)
         .map_err(|e| e.into_object_error(checksum, ty))?;
-    let mut temp = TempFile::create(ctx.staging)?;
-    let blocks = clone_into(&opened.file, &mut temp)?;
+    let (mut temp, blocks) = clone_into(&opened.file, opened.stat.size, ctx.staging)?;
     temp.set_mode(FIXED_MODE)?;
     // The `syncfs` at the start of publication makes a metadata object
     // durable. The per-object sync covers content objects only. On macOS

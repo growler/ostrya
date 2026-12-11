@@ -31,3 +31,49 @@ pub(crate) fn mkfifo(path: &Path) {
         .unwrap();
     assert!(status.success(), "mkfifo {} gives {status}", path.display());
 }
+
+/// A file flag of a file, such as `uchg`, that the drop clears.
+#[cfg(target_os = "macos")]
+pub(crate) struct FileFlag {
+    /// The path of the file.
+    path: std::path::PathBuf,
+    /// The name of the flag.
+    flag: &'static str,
+}
+
+#[cfg(target_os = "macos")]
+impl FileFlag {
+    /// Sets the file flag `flag` on the file at `path`. A failure panics.
+    ///
+    /// `rustix` gives no `chflags` on macOS, so the function runs
+    /// `/usr/bin/chflags`.
+    pub(crate) fn set(path: &Path, flag: &'static str) -> FileFlag {
+        let status = std::process::Command::new("/usr/bin/chflags")
+            .arg(flag)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "chflags {flag} {} gives {status}",
+            path.display()
+        );
+        FileFlag {
+            path: path.to_owned(),
+            flag,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for FileFlag {
+    /// Clears the flag, also when the test panics, so that the removal of the
+    /// test directory can remove the file. A failure does not panic, so that
+    /// it does not stop a panic that unwinds.
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/usr/bin/chflags")
+            .arg(format!("no{}", self.flag))
+            .arg(&self.path)
+            .status();
+    }
+}

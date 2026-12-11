@@ -40,7 +40,7 @@ The command writes the tree of COMMIT into DESTINATION. It applies the owner, th
 [`-C, --force-copy`]{#ostrya-checkout-1-opt-force-copy}
 :   Copy every object, and make no hardlink.
 
-    Outside an `archive` repository, a copy first tries a reflink of the loose object. If the reflink fails, the copy writes the bytes. This switch conflicts with -H/--require-hardlinks.
+    Outside an `archive` repository, a copy first tries a reflink of the loose object: `FICLONE` on Linux, and an `fclonefileat` clone on macOS. The copy writes the bytes when the file system cannot reflink, when the destination is on another volume, or, on macOS, when the object is immutable or append-only. Other errors fail the copy. This switch conflicts with -H/--require-hardlinks.
 
 [`-M, --bareuseronly-dirs`]{#ostrya-checkout-1-opt-bareuseronly-dirs}
 :   Reduce every directory that the checkout creates to `mode & 0775`.

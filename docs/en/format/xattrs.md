@@ -28,6 +28,12 @@ change with the program that wrote the files. Each other `com.apple.*` name,
 for example `com.apple.quarantine`, is a normal xattr, and a commit records
 it.
 
+On macOS, a checkout does not apply a value of `com.apple.provenance` that a
+commit records. Each entry of the checkout keeps the value of the kernel. A
+commit of the checkout tree records no such name. Thus its checksum is equal
+to the checksum of the source commit only if the source commit records no
+such name.
+
 On macOS, Ostrya refuses to store a content object in a `bare` repository if
 the object records `com.apple.provenance`. A `bare` object keeps its xattrs on
 its inode, where the kernel keeps its own value of the name. The other modes

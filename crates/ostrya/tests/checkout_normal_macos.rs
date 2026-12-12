@@ -82,8 +82,20 @@ fn process_ids() -> (u32, u32) {
 }
 
 /// Writes the commit of [`ENTRIES`] into `repo`. `owner` gives the owner of
-/// each entry by its name. The symlink gets the mode `link_mode`.
+/// each entry by its name. The symlink gets the mode `link_mode`. Each entry
+/// gets the xattrs of [`entry_xattrs`].
 async fn write_source(repo: &Repo, owner: impl Fn(&str) -> (u32, u32), link_mode: u32) -> Checksum {
+    write_source_with(repo, owner, link_mode, &entry_xattrs()).await
+}
+
+/// Writes the commit of [`ENTRIES`] into `repo`, as [`write_source`] does.
+/// Each entry gets the xattrs `xattrs`.
+async fn write_source_with(
+    repo: &Repo,
+    owner: impl Fn(&str) -> (u32, u32),
+    link_mode: u32,
+    xattrs: &Xattrs,
+) -> Checksum {
     let txn = repo.transaction().await.unwrap();
     let meta = |name: &str| {
         let (uid, gid) = owner(name);
@@ -95,7 +107,7 @@ async fn write_source(repo: &Repo, owner: impl Fn(&str) -> (u32, u32), link_mode
             uid,
             gid,
             mode,
-            xattrs: entry_xattrs(),
+            xattrs: xattrs.clone(),
         }
     };
     let dirmeta = |name: &str| {
@@ -336,4 +348,79 @@ fn a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_c
         return;
     }
     check_round_trip((1234, 5678));
+}
+
+/// The xattr name that the macOS kernel adds to each file, as a stored name.
+const KERNEL_XATTR: &[u8] = b"com.apple.provenance\0";
+
+/// The value that the source commit records for [`KERNEL_XATTR`].
+const KERNEL_XATTR_VALUE: &[u8] = b"ostrya-test";
+
+/// A commit where each entry records `user.a` and the xattr that the kernel
+/// adds to each file. The checkout succeeds. Each entry of the checkout tree
+/// has `user.a`, and has no value or a value other than the recorded value
+/// for the kernel xattr. A commit of the checkout tree gives the checksum of
+/// the same source without the kernel xattr.
+///
+/// The kernel keeps its own value of this name when a set gives another
+/// value, so the test cannot tell a skipped set from an applied set. The unit
+/// test of `set_inode_xattr` and `set_link_xattrs` in `write.rs` checks the
+/// skip.
+///
+/// The test leaves out `bare`, which refuses an object that records the
+/// kernel xattr.
+#[test]
+fn a_checkout_keeps_the_kernel_value_of_com_apple_provenance() {
+    let ids = process_ids();
+    let user = (b"user.a\0".to_vec(), b"one".to_vec());
+    let recorded = Xattrs::new([
+        user.clone(),
+        (KERNEL_XATTR.to_vec(), KERNEL_XATTR_VALUE.to_vec()),
+    ])
+    .unwrap();
+    let plain = Xattrs::new([user]).unwrap();
+    for repo_mode in &REPO_MODES[1..] {
+        let tmp = TmpDir::new("co-normal-kernel-xattr");
+        let base = tmp.path();
+        block_on(async {
+            let repo = Repo::create(&base.join("repo"), CreateOptions::new(*repo_mode))
+                .await
+                .unwrap();
+            let source = write_source_with(&repo, |_| ids, ROUND_TRIP_LINK_MODE, &recorded).await;
+            let expected = write_source_with(&repo, |_| ids, ROUND_TRIP_LINK_MODE, &plain).await;
+            checkout(&repo, base, &source)
+                .await
+                .unwrap_or_else(|e| panic!("{repo_mode:?}: the checkout gives {e}"));
+
+            for (name, _) in ENTRIES {
+                let path = base.join("co").join(name);
+                let what = format!("{repo_mode:?} {name:?}");
+                let mut buf = [0u8; 256];
+                let len = rustix::fs::lgetxattr(&path, "user.a", &mut buf)
+                    .unwrap_or_else(|e| panic!("{what}: user.a: {e}"));
+                assert_eq!(&buf[..len], b"one", "{what}: user.a");
+                match rustix::fs::lgetxattr(&path, "com.apple.provenance", &mut buf) {
+                    Ok(len) => assert_ne!(
+                        &buf[..len],
+                        KERNEL_XATTR_VALUE,
+                        "{what}: com.apple.provenance"
+                    ),
+                    Err(rustix::io::Errno::NOATTR) => {}
+                    Err(e) => panic!("{what}: com.apple.provenance: {e}"),
+                }
+            }
+
+            let txn = repo.transaction().await.unwrap();
+            let mut mtree = MutableTree::new();
+            let base_fd = std::fs::File::open(base).unwrap();
+            txn.write_dfd_to_mtree(base_fd.as_fd(), Path::new("co"), &mut mtree, None)
+                .await
+                .unwrap();
+            let root = txn.write_mtree(&mut mtree).await.unwrap();
+            let commit = txn.write_commit(commit_options(), &root).await.unwrap();
+            txn.commit().await.unwrap();
+            assert_ne!(source, expected, "{repo_mode:?}: the sources differ");
+            assert_eq!(commit, expected, "{repo_mode:?}");
+        });
+    }
 }

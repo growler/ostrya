@@ -25,7 +25,9 @@ destination is a path relative to an open directory. `CheckoutOptions` selects
 the checkout mode, the policy for entries that exist, and a subpath of the tree.
 
 - `CheckoutMode::None` applies the owner, the mode, and the extended attributes
-  of each file. It needs the rights to set them.
+  of each file. It needs the rights to set them. On macOS, it does not apply
+  the extended attribute `com.apple.provenance`, and each file keeps the value
+  of the kernel.
 - `CheckoutMode::User` applies the mode alone. A process with no special rights
   uses this mode.
 

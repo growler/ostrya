@@ -242,6 +242,8 @@ enum Command {
     ///
     /// The command writes the tree of COMMIT into DESTINATION. It applies the
     /// owner, the mode, and the extended attributes that the commit records.
+    /// On macOS, it does not apply `com.apple.provenance`, and each entry
+    /// keeps the value of the kernel.
     /// -U applies no owner and no extended attributes. A regular file is a
     /// hardlink to its loose object if the repository mode and the checkout
     /// mode permit it. Otherwise it is a copy. Without a union option, an

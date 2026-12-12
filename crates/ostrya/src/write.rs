@@ -2139,11 +2139,29 @@ fn xattr_name(name: &[u8]) -> Result<CString> {
     CString::new(name).map_err(|_| Error::Io(Errno::INVAL.into()))
 }
 
+/// Tells if the stored xattr name `name`, with or without its terminating
+/// NUL, is the name that the kernel adds to each file
+/// ([`repo_fs::KERNEL_XATTR`]).
+///
+/// On Linux there is no such name, and the function gives `false`.
+fn is_kernel_xattr(name: &[u8]) -> bool {
+    let name = name.strip_suffix(&[0]).unwrap_or(name);
+    repo_fs::KERNEL_XATTR.is_some_and(|kernel| kernel.to_bytes() == name)
+}
+
 /// Sets one inode xattr, without the terminating NUL of the stored name.
 ///
 /// The checkout copy path uses this function to apply the logical xattrs of
 /// a file object.
+///
+/// The function does not set the name that the kernel adds to each file
+/// ([`repo_fs::KERNEL_XATTR`]), and gives `Ok(())` for it. On macOS the name
+/// is `com.apple.provenance`. The kernel keeps its own value of this name, so
+/// the inode keeps the value of the kernel.
 pub(crate) fn set_inode_xattr(fd: BorrowedFd<'_>, name: &[u8], value: &[u8]) -> Result<()> {
+    if is_kernel_xattr(name) {
+        return Ok(());
+    }
     let name = name.strip_suffix(&[0]).unwrap_or(name);
     let name = std::str::from_utf8(name)
         .map_err(|_| Error::InvalidFormat("xattr name is not valid UTF-8".into()))?;
@@ -2160,6 +2178,11 @@ pub(crate) fn set_inode_xattr(fd: BorrowedFd<'_>, name: &[u8], value: &[u8]) -> 
 /// call. The error of an attribute is the result of `fail` for the stored
 /// name of the attribute and the error. The checkout path uses this function
 /// to apply the link xattrs of a symlink object.
+///
+/// The function does not set the name that the kernel adds to each file
+/// ([`repo_fs::KERNEL_XATTR`]), and the entry keeps the value of the kernel.
+/// On macOS the name is `com.apple.provenance`. A set that holds only this
+/// name makes no call.
 pub(crate) fn set_link_xattrs(
     dir: BorrowedFd<'_>,
     leaf: &str,
@@ -2168,6 +2191,9 @@ pub(crate) fn set_link_xattrs(
 ) -> Result<()> {
     let mut link = None;
     for (name, value) in xattrs.iter() {
+        if is_kernel_xattr(name) {
+            continue;
+        }
         set_link_xattr(dir, leaf, &mut link, name, value).map_err(|err| fail(name, err))?;
     }
     Ok(())
@@ -2645,6 +2671,65 @@ mod temp_tests {
         assert!(
             foreign_kept,
             "the drop keeps the foreign file at the temp name"
+        );
+    }
+}
+
+#[cfg(test)]
+mod kernel_xattr_tests {
+    /// The checkout sets of xattrs skip the name that the kernel adds to each
+    /// file. A link set that holds only this name opens no entry, so a set on
+    /// an absent leaf gives `Ok(())`. An inode set of this name makes no
+    /// call: on a socket, where each `fsetxattr` gives an error, the set of
+    /// this name gives `Ok(())`, and the set of `user.a` gives an error.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn checkout_xattr_sets_skip_kernel_xattr() {
+        use super::{set_inode_xattr, set_link_xattrs};
+        use ostrya_core::Xattrs;
+        use rustix::fs::XattrFlags;
+        use std::os::fd::{AsFd, OwnedFd};
+        use std::os::unix::net::UnixStream;
+
+        const NAME: &str = "com.apple.provenance";
+        const VALUE: &[u8] = b"ostrya-test";
+
+        let dir = std::env::temp_dir().join(format!(
+            "ostrya-kernel-xattr-{}-{}",
+            std::process::id(),
+            super::unique()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_fd: OwnedFd = std::fs::File::open(&dir).unwrap().into();
+
+        let mut stored = NAME.as_bytes().to_vec();
+        stored.push(0);
+        let xattrs = Xattrs::new([(stored.clone(), VALUE.to_vec())]).unwrap();
+        let link = set_link_xattrs(dir_fd.as_fd(), "absent", &xattrs, |_, err| err);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (sock, _peer) = UnixStream::pair().unwrap();
+        let sock: OwnedFd = sock.into();
+        let direct = rustix::fs::fsetxattr(&sock, NAME, VALUE, XattrFlags::empty());
+        let other = set_inode_xattr(sock.as_fd(), b"user.a\0", VALUE);
+        let inode = set_inode_xattr(sock.as_fd(), &stored, VALUE);
+
+        assert!(
+            link.is_ok(),
+            "the link set skips the kernel xattr and opens no entry, got {link:?}"
+        );
+        assert!(
+            direct.is_err(),
+            "a direct set of {NAME} on a socket gives an error"
+        );
+        assert!(
+            other.is_err(),
+            "the inode set of user.a on a socket makes the call, got {other:?}"
+        );
+        assert!(
+            inode.is_ok(),
+            "the inode set skips the kernel xattr and makes no call, got {inode:?}"
         );
     }
 }

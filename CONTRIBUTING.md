@@ -114,29 +114,36 @@ into a `bare` repository with the owner 0:0 and with an owner that is not
 the user of the process. As another user it skips. If `OSTRYA_REQUIRE_ROOT`
 is set, a run as another user fails it. Build the test binary as your user.
 Cargo writes its path in the line `Executable tests/bare_macos.rs (<path>)`.
-Then run that binary under `sudo -E` with the switch set. The test has the
-`#[ignore]` attribute, so the run needs `--include-ignored`:
+Then run that binary under `sudo -E` with the switch set:
 
 ```sh
 bin=$(cargo test -p ostrya --test bare_macos --no-run 2>&1 |
     sed -n 's/.*Executable .*(\(.*\))$/\1/p')
-sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --include-ignored --exact \
+sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
     bare_commit_as_root_keeps_each_owner
 ```
 
-The test `a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry`
-in `crates/ostrya/tests/checkout_normal_macos.rs` runs on macOS and needs
-root. It checks out a commit with the owner 0:0 and with an owner that is
-not the user of the process, from a repository of each mode. As another user
-it skips. If `OSTRYA_REQUIRE_ROOT` is set, a run as another user fails it.
-Build the test binary as your user, and run it under `sudo -E` with the
-switch set:
+Two tests in `crates/ostrya/tests/checkout_normal_macos.rs` run on macOS and
+need root:
+
+- `a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry`
+  checks out a commit with the owner 0:0 and with an owner that is not the
+  user of the process, from a repository of each mode.
+- `a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit`
+  checks out a commit with an owner that is not the user of the process,
+  commits the checkout tree, and compares the checksum with the checksum of
+  the source commit. It does this in a repository of each mode.
+
+As another user each test skips. If `OSTRYA_REQUIRE_ROOT` is set, a run as
+another user fails it. Build the test binary as your user, and run it under
+`sudo -E` with the switch set:
 
 ```sh
 bin=$(cargo test -p ostrya --test checkout_normal_macos --no-run 2>&1 |
     sed -n 's/.*Executable .*(\(.*\))$/\1/p')
 sudo -E env OSTRYA_REQUIRE_ROOT=1 "$bin" --exact \
-    a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry
+    a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry \
+    a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit
 ```
 
 The test `receive_one_way_allow_privileged_as_root` in

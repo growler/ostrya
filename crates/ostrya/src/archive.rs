@@ -62,7 +62,11 @@ pub const MAX_COMPRESSORS: usize = 16;
 ///   as stored, to a client that reads them. `extensions/ostrya` and each
 ///   path under it are not found.
 /// - In an `archive` repository, the view also serves the `.filez` objects
-///   and the files under `deltas/` and `delta-indexes/` as stored.
+///   and the files under `deltas/` and `delta-indexes/` as stored. A client
+///   names a delta file by its modified-base64 path. On macOS the view reads
+///   the file at its lowercase-hex path in the repository (see
+///   [`static_delta_relative_dir`](crate::static_delta_relative_dir)), and a
+///   path that does not parse as a delta file is not found.
 /// - In every other mode, the view builds a `.filez` object on request from
 ///   the stored content object. [`get`](ArchiveView::get) states the format
 ///   of the body. The files under `deltas/` and `delta-indexes/` are not
@@ -175,6 +179,8 @@ pub enum ArchiveAnswer {
     /// - a `.file` path
     /// - a path under `deltas/` or `delta-indexes/` in a mode other than
     ///   `archive`
+    /// - on macOS, a path under `deltas/` or `delta-indexes/` that does not
+    ///   parse as the modified-base64 path of a delta file
     /// - a path outside the served families
     /// - a served path with nothing at it.
     NotFound,
@@ -782,7 +788,18 @@ fn classify(path: &str, mode: RepoMode) -> Route {
             Route::NotFound
         }
         ("extensions", Some(_)) => stored(false),
-        ("deltas" | "delta-indexes", Some(_)) if archive => stored(false),
+        // A client requests a delta file by its modified-base64 path. The
+        // file is at the path of the layout of the repository.
+        ("deltas" | "delta-indexes", Some(_)) if archive => {
+            match crate::deltagen::local_delta_path(path.to_owned()) {
+                Some(path) => Route::Stored {
+                    anchor: Anchor::Repo,
+                    path,
+                    alias_ok: false,
+                },
+                None => Route::NotFound,
+            }
+        }
         ("objects", Some(rest)) => match rest.split_once('/') {
             Some((fanout, name)) if !name.contains('/') => object_route(fanout, name, archive),
             _ => Route::NotFound,
@@ -1245,13 +1262,45 @@ mod tests {
             route(&object("filez"), RepoMode::Bare),
             Route::BuiltFilez(Checksum::from_hex(HEX).unwrap())
         );
-        for path in ["deltas/ab/cd/superblock", "delta-indexes/ab/cd.index"] {
+        let from = Checksum::from_bytes([0xfb; 32]);
+        let to = Checksum::from_hex(HEX).unwrap();
+        let (from_b64, to_b64) = (from.to_base64_modified(), to.to_base64_modified());
+        for (path, local) in [
+            (
+                format!("deltas/{}/{}/superblock", &to_b64[..2], &to_b64[2..]),
+                format!(
+                    "{}/superblock",
+                    crate::deltagen::static_delta_relative_dir(None, &to)
+                ),
+            ),
+            (
+                format!("deltas/{}/{}-{to_b64}/0", &from_b64[..2], &from_b64[2..]),
+                format!(
+                    "{}/0",
+                    crate::deltagen::static_delta_relative_dir(Some(&from), &to)
+                ),
+            ),
+            (
+                format!("delta-indexes/{}/{}.index", &to_b64[..2], &to_b64[2..]),
+                crate::deltagen::delta_index_relative_path(&to),
+            ),
+        ] {
             assert_eq!(
-                route(path, RepoMode::Archive),
-                stored(Anchor::Repo, path, false)
+                route(&path, RepoMode::Archive),
+                stored(Anchor::Repo, &local, false)
             );
-            assert_eq!(route(path, RepoMode::BareUserOnly), Route::NotFound);
+            assert_eq!(route(&path, RepoMode::BareUserOnly), Route::NotFound);
         }
+        // A delta path that does not parse is served as stored, except on
+        // macOS, where it names no file of the hex layout.
+        let path = "deltas/ab/cd/superblock";
+        let expected = if cfg!(target_os = "macos") {
+            Route::NotFound
+        } else {
+            stored(Anchor::Repo, path, false)
+        };
+        assert_eq!(route(path, RepoMode::Archive), expected);
+        assert_eq!(route(path, RepoMode::BareUserOnly), Route::NotFound);
     }
 
     /// A deep path routes by its first components and keeps the whole path.

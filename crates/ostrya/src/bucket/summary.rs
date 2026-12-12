@@ -14,7 +14,7 @@ use super::state::{BucketRefs, OwnMirrors, check_prefixes, summary_refs};
 use super::{BucketRepo, invalid, object_key, release_on_error};
 use crate::config::{RepoConfig, repo};
 use crate::delta::{MAX_SUPERBLOCK, parse_delta_dir};
-use crate::deltagen::{DeltaDigest, delta_name, summary_delta_map};
+use crate::deltagen::{DeltaDigest, DeltaLayout, delta_name, summary_delta_map};
 use crate::error::Result;
 use crate::object::MAX_METADATA_SIZE;
 use crate::pull::drive::Slots;
@@ -588,7 +588,7 @@ impl BucketRepo {
                 continue;
             };
             let parsed = match dir.split('/').collect::<Vec<_>>()[..] {
-                ["deltas", fanout, leaf] => parse_delta_dir(fanout, leaf).ok(),
+                ["deltas", fanout, leaf] => parse_delta_dir(DeltaLayout::Base64, fanout, leaf).ok(),
                 _ => None,
             };
             let Some((from, to)) = parsed else {
@@ -862,13 +862,21 @@ mod tests {
         let to = Checksum::from_bytes(bytes);
         let b64 = to.to_base64_modified();
         assert!(b64.contains('+'), "{b64}");
-        assert_eq!(parse_delta_dir(&b64[..2], &b64[2..]).unwrap(), (None, to));
+        assert_eq!(
+            parse_delta_dir(DeltaLayout::Base64, &b64[..2], &b64[2..]).unwrap(),
+            (None, to)
+        );
         let from = Checksum::from_bytes([1u8; 32]);
         let from_b64 = from.to_base64_modified();
         assert_eq!(
-            parse_delta_dir(&from_b64[..2], &format!("{}-{b64}", &from_b64[2..])).unwrap(),
+            parse_delta_dir(
+                DeltaLayout::Base64,
+                &from_b64[..2],
+                &format!("{}-{b64}", &from_b64[2..])
+            )
+            .unwrap(),
             (Some(from), to)
         );
-        assert!(parse_delta_dir("!!", "x").is_err());
+        assert!(parse_delta_dir(DeltaLayout::Base64, "!!", "x").is_err());
     }
 }

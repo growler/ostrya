@@ -19,6 +19,7 @@
 //!   [`advertised_delta_map`] encodes the deltas that it finds as the
 //!   `ostree.static-deltas` value of a summary.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::SeekFrom;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -266,9 +267,9 @@ impl Repo {
     ///
     /// # Location
     ///
-    /// - By default, the files go under `deltas/`, in the base64-fanout
-    ///   directory of [`static_delta_relative_dir`]. The `ostree` command uses
-    ///   the same directory.
+    /// - By default, the files go under `deltas/`, in the fanout directory of
+    ///   [`static_delta_relative_dir`]. The `ostree` command uses the same
+    ///   directory, except on macOS, where the names are in hex.
     /// - If [`DeltaOptions::output_dir`] is set, the files go in that
     ///   directory.
     /// - If [`DeltaOptions::superblock_file`] is set, the superblock goes at
@@ -817,8 +818,11 @@ impl Repo {
     ///
     /// An index file is a regular file `delta-indexes/<fanout>/<rest>.index`.
     /// Its fanout is a directory with a two-character name, and
-    /// `<fanout><rest>` is the 43-character modified-base64 form of the target
-    /// checksum. The call skips each other entry, symlinks included.
+    /// `<fanout><rest>` is the target checksum in the form of
+    /// [`static_delta_relative_dir`]: 43 characters of modified base64, or on
+    /// macOS 64 characters of lowercase hex. On macOS the call reads a fanout
+    /// name in another letter case as its lowercase form. The call skips each
+    /// other entry, symlinks included.
     ///
     /// The call reads no delta directory, so it lists a target also if no
     /// delta for it exists. A repository with no `delta-indexes/` lists
@@ -1187,7 +1191,7 @@ impl Repo {
             };
             crate::commit::append_dict_entry(
                 &mut metadata,
-                &format!("{}/{index}", delta_relative_dir(from, to)),
+                &format!("{}/{index}", delta_format_dir(from, to)),
                 Value::variant(
                     inline_ty.clone(),
                     Value::Tuple(vec![Value::Byte(compression), Value::Bytes(body)]),
@@ -1197,7 +1201,7 @@ impl Repo {
         if let Some(detached) = target.detached {
             crate::commit::append_dict_entry(
                 &mut metadata,
-                &format!("{}/commitmeta", delta_relative_dir(from, to)),
+                &format!("{}/commitmeta", delta_format_dir(from, to)),
                 Value::variant(
                     Type::parse("a{sv}").map_err(ostrya_core::Error::from)?,
                     detached.clone(),
@@ -1281,7 +1285,7 @@ impl Repo {
                 })
                 .await?;
                 Ok((
-                    PathBuf::from(delta_relative_dir(from, to)),
+                    PathBuf::from(static_delta_relative_dir(from, to)),
                     DeltaDest::Repo(dir),
                 ))
             }
@@ -2158,58 +2162,198 @@ pub(crate) fn parse_delta_name(name: &str) -> Option<(Option<Checksum>, Checksum
     }
 }
 
+/// The form of the checksums in the names of the delta directories and of the
+/// delta index files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeltaLayout {
+    /// Modified base64 of 43 characters, as the format states. The
+    /// superblock keys its inline parts by this form, and a client requests
+    /// a delta file by it.
+    Base64,
+    /// Lowercase hex of 64 characters. No two names of this form differ in
+    /// case alone.
+    Hex,
+}
+
+impl DeltaLayout {
+    /// The layout of the repositories that this build reads and writes.
+    pub(crate) const LOCAL: DeltaLayout = if crate::platform::HEX_DELTA_NAMES {
+        DeltaLayout::Hex
+    } else {
+        DeltaLayout::Base64
+    };
+
+    /// Returns `checksum` in the form of this layout.
+    fn encode(self, checksum: &Checksum) -> String {
+        match self {
+            DeltaLayout::Base64 => checksum.to_base64_modified(),
+            DeltaLayout::Hex => checksum.to_hex(),
+        }
+    }
+
+    /// Parses a checksum in the form of this layout. Each checksum has one
+    /// accepted spelling.
+    pub(crate) fn decode(self, name: &str) -> ostrya_core::Result<Checksum> {
+        match self {
+            DeltaLayout::Base64 => Checksum::from_base64_modified(name),
+            DeltaLayout::Hex => Checksum::from_hex_lower(name),
+        }
+    }
+
+    /// Returns the fanout name `fanout` of a directory listing as this layout
+    /// reads it. In [`DeltaLayout::Hex`] it is the ASCII lowercase form: a
+    /// volume that folds case makes no new directory for a hex fanout where a
+    /// fanout directory in another letter case exists, so the listing gives
+    /// that name. In [`DeltaLayout::Base64`] it is `fanout` as given.
+    pub(crate) fn fanout(self, fanout: &str) -> Cow<'_, str> {
+        match self {
+            DeltaLayout::Base64 => Cow::Borrowed(fanout),
+            DeltaLayout::Hex => Cow::Owned(fanout.to_ascii_lowercase()),
+        }
+    }
+
+    /// Returns the length of a checksum in the form of this layout.
+    fn name_len(self) -> usize {
+        match self {
+            DeltaLayout::Base64 => 43,
+            DeltaLayout::Hex => 64,
+        }
+    }
+}
+
 /// Returns the fanout directory under [`DELTA_INDEXES_DIR`] and the file name
-/// of the delta index of one target commit.
+/// of the delta index of one target commit, in the layout of this build.
 fn delta_index_parts(to: &Checksum) -> (String, String) {
-    let b64 = to.to_base64_modified();
-    let (fanout, rest) = b64.split_at(2);
+    delta_index_parts_in(DeltaLayout::LOCAL, to)
+}
+
+/// Returns the fanout directory under [`DELTA_INDEXES_DIR`] and the file name
+/// of the delta index of one target commit, in `layout`.
+fn delta_index_parts_in(layout: DeltaLayout, to: &Checksum) -> (String, String) {
+    let name = layout.encode(to);
+    let (fanout, rest) = name.split_at(2);
     (fanout.to_owned(), format!("{rest}{INDEX_SUFFIX}"))
 }
 
 /// Returns the path of the delta index of one target commit, relative to the
-/// repository root: `delta-indexes/<fanout>/<rest>.index`.
-pub(crate) fn delta_index_relative_path(to: &Checksum) -> String {
-    let (fanout, name) = delta_index_parts(to);
+/// repository root, in `layout`: `delta-indexes/<fanout>/<rest>.index`.
+fn delta_index_path_in(layout: DeltaLayout, to: &Checksum) -> String {
+    let (fanout, name) = delta_index_parts_in(layout, to);
     format!("{DELTA_INDEXES_DIR}/{fanout}/{name}")
 }
 
-/// Returns the directory of a delta, relative to the repository root.
-///
-/// The path is `deltas/<fanout>/<rest>`. For a delta from scratch,
-/// `<fanout><rest>` is the modified-base64 form of `to`. For a delta from
-/// `from`, it is the modified-base64 form of `from`, then `-`, then the form
-/// of `to`. The fanout is the first two characters. Modified base64 replaces
-/// `/` with `_` and keeps `+`.
-pub fn static_delta_relative_dir(from: Option<&Checksum>, to: &Checksum) -> String {
-    delta_relative_dir(from, to)
+/// Returns the path of the delta index of one target commit in the
+/// repository, relative to the repository root, in the layout of this build.
+pub(crate) fn delta_index_relative_path(to: &Checksum) -> String {
+    delta_index_path_in(DeltaLayout::LOCAL, to)
 }
 
-/// Returns the directory of a delta, relative to the repository root, by the
-/// rule of [`static_delta_relative_dir`].
+/// Returns the path by which a client requests the delta index of one target
+/// commit: `delta-indexes/<fanout>/<rest>.index` in modified base64.
+pub(crate) fn delta_index_format_path(to: &Checksum) -> String {
+    delta_index_path_in(DeltaLayout::Base64, to)
+}
+
+/// Returns the directory of a delta in the repository, relative to the
+/// repository root.
 ///
-/// A pull requests this path with the names as written. Modified base64
-/// replaces `/` with `_` and keeps `+`, which is a path character, so no escape
-/// is added here. The `ostree` command was observed to request these paths with
-/// `+` unencoded.
-pub(crate) fn delta_relative_dir(from: Option<&Checksum>, to: &Checksum) -> String {
+/// The path is `deltas/<fanout>/<rest>`. For a delta from scratch,
+/// `<fanout><rest>` is the form of `to`. For a delta from `from`, it is the
+/// form of `from`, then `-`, then the form of `to`. The fanout is the first
+/// two characters.
+///
+/// The form is the form of the repositories that this build reads and
+/// writes. On each platform other than macOS it is the modified base64 of
+/// the format: 43 characters, with `_` in the place of `/`, and with `+`
+/// kept. On macOS it is 64 characters of lowercase hex, because a volume
+/// that folds case cannot hold two fanout names that differ in case alone.
+/// A client requests the files of a delta by the modified-base64 path on
+/// each platform.
+pub fn static_delta_relative_dir(from: Option<&Checksum>, to: &Checksum) -> String {
     format!("{DELTAS_DIR}/{}", delta_subdir(from, to))
 }
 
-/// Returns the directory of a delta, relative to `deltas/`: `<fanout>/<rest>`,
-/// by the rule of [`static_delta_relative_dir`].
+/// Returns the directory of a delta, relative to the repository root, in
+/// modified base64 on each platform.
+///
+/// The superblock keys its inline parts and the detached metadata of the
+/// target by this path. A pull requests the files of a delta below it with
+/// the names as written. Modified base64 replaces `/` with `_` and keeps `+`,
+/// which is a path character, so no escape is added here. The `ostree`
+/// command was observed to request these paths with `+` unencoded.
+pub(crate) fn delta_format_dir(from: Option<&Checksum>, to: &Checksum) -> String {
+    format!(
+        "{DELTAS_DIR}/{}",
+        delta_subdir_in(DeltaLayout::Base64, from, to)
+    )
+}
+
+/// Returns the directory of a delta in the repository, relative to
+/// `deltas/`: `<fanout>/<rest>`, by the rule of
+/// [`static_delta_relative_dir`].
 pub(crate) fn delta_subdir(from: Option<&Checksum>, to: &Checksum) -> String {
-    let to_b64 = to.to_base64_modified();
+    delta_subdir_in(DeltaLayout::LOCAL, from, to)
+}
+
+/// Returns the directory of a delta, relative to `deltas/`, in `layout`:
+/// `<fanout>/<rest>`.
+fn delta_subdir_in(layout: DeltaLayout, from: Option<&Checksum>, to: &Checksum) -> String {
+    let to_name = layout.encode(to);
     match from {
         Some(from) => {
-            let from_b64 = from.to_base64_modified();
-            let (fanout, rest) = from_b64.split_at(2);
-            format!("{fanout}/{rest}-{to_b64}")
+            let from_name = layout.encode(from);
+            let (fanout, rest) = from_name.split_at(2);
+            format!("{fanout}/{rest}-{to_name}")
         }
         None => {
-            let (fanout, rest) = to_b64.split_at(2);
+            let (fanout, rest) = to_name.split_at(2);
             format!("{fanout}/{rest}")
         }
     }
+}
+
+/// Returns the path in the repository of the delta file that a client
+/// requests at `path`, relative to the repository root, in the layout of
+/// this build.
+///
+/// See [`delta_path_in`].
+pub(crate) fn local_delta_path(path: String) -> Option<String> {
+    delta_path_in(DeltaLayout::LOCAL, path)
+}
+
+/// Returns the path in `layout` of the delta file that a client requests at
+/// `path`.
+///
+/// `path` names a delta file in modified base64:
+/// `deltas/<fanout>/<rest>/<file>` or `delta-indexes/<fanout>/<rest>.index`.
+/// In [`DeltaLayout::Base64`] the result is `path` as given, and the call
+/// parses nothing. In [`DeltaLayout::Hex`] the call parses the checksums of
+/// `path` and gives the same file with its checksums in hex. A path that
+/// does not parse, a fanout that is not two characters long included, gives
+/// `None`.
+fn delta_path_in(layout: DeltaLayout, path: String) -> Option<String> {
+    if layout == DeltaLayout::Base64 {
+        return Some(path);
+    }
+    if let Some(rest) = path.strip_prefix("deltas/") {
+        let mut parts = rest.splitn(3, '/');
+        let (fanout, leaf, file) = (parts.next()?, parts.next()?, parts.next()?);
+        if fanout.len() != 2 {
+            return None;
+        }
+        let (from, to) = crate::delta::parse_delta_dir(DeltaLayout::Base64, fanout, leaf).ok()?;
+        let dir = delta_subdir_in(layout, from.as_ref(), &to);
+        return Some(format!("{DELTAS_DIR}/{dir}/{file}"));
+    }
+    let (fanout, name) = path.strip_prefix("delta-indexes/")?.split_once('/')?;
+    let rest = name.strip_suffix(INDEX_SUFFIX)?;
+    if fanout.len() != 2 {
+        return None;
+    }
+    let to = DeltaLayout::Base64
+        .decode(&format!("{fanout}{rest}"))
+        .ok()?;
+    Some(delta_index_path_in(layout, &to))
 }
 
 /// Returns the superblock timestamp: the explicit value, else the current time.
@@ -2535,7 +2679,7 @@ fn delta_digests_blocking(root: &RepoDir, to: Option<&Checksum>) -> Result<Vec<D
     crate::delta::walk_deltas(root, |fan, fanout, leaves| {
         for leaf in leaves {
             let superblock = format!("{leaf}/{SUPERBLOCK_FILE}");
-            let parsed = crate::delta::parse_delta_dir(fanout, leaf);
+            let parsed = crate::delta::parse_delta_dir(DeltaLayout::LOCAL, fanout, leaf);
             if let Some(to) = to {
                 match &parsed {
                     Ok((_, target)) if target != to => continue,
@@ -2621,7 +2765,9 @@ fn superblock_digest(fan: &RepoDir, path: &str) -> Result<Option<Checksum>> {
 /// write.
 ///
 /// `written` holds the `<fanout>/<rest>.index` names that the pass wrote. The
-/// call leaves each name that does not end in [`INDEX_SUFFIX`]. A symlink or
+/// call reads the fanout name of the listing by [`DeltaLayout::fanout`]
+/// before it compares the name. The call leaves each name that does not end
+/// in [`INDEX_SUFFIX`]. A symlink or
 /// a regular file at a fanout fails the pass, so the pass unlinks nothing
 /// outside `delta-indexes/`. The pass skips an entry of each other type that
 /// is not a directory. An entry with an index name that is not a directory
@@ -2641,12 +2787,15 @@ fn prune_delta_indexes(indexes: &RepoDir, written: &BTreeSet<String>, fsync: boo
             continue;
         };
         let fan = indexes.open_dir(&fanout)?;
+        let written_fanout = DeltaLayout::LOCAL.fanout(&fanout);
         let mut removed = false;
         for entry in fan.list()? {
             let Ok(name) = String::from_utf8(entry.name) else {
                 continue;
             };
-            if !name.ends_with(INDEX_SUFFIX) || written.contains(&format!("{fanout}/{name}")) {
+            if !name.ends_with(INDEX_SUFFIX)
+                || written.contains(&format!("{written_fanout}/{name}"))
+            {
                 continue;
             }
             removed |= fan.remove_file(&name, false)?;
@@ -2662,6 +2811,7 @@ fn prune_delta_indexes(indexes: &RepoDir, written: &BTreeSet<String>, fsync: boo
 /// Walks `delta-indexes/<fanout>/` and collects the target of each index file,
 /// by the rule of [`Repo::list_static_delta_indexes`].
 fn list_delta_indexes_blocking(root: &RepoDir) -> Result<Vec<Checksum>> {
+    let layout = DeltaLayout::LOCAL;
     let Some(indexes) = root.open_layout(RepoLayout::DeltaIndexes).optional()? else {
         return Ok(Vec::new());
     };
@@ -2674,6 +2824,7 @@ fn list_delta_indexes_blocking(root: &RepoDir) -> Result<Vec<Checksum>> {
             continue;
         };
         let fan = indexes.open_dir(&fanout)?;
+        let name_fanout = layout.fanout(&fanout);
         for entry in fan.list()? {
             if entry.file_type != FileType::RegularFile {
                 continue;
@@ -2681,13 +2832,13 @@ fn list_delta_indexes_blocking(root: &RepoDir) -> Result<Vec<Checksum>> {
             let Some(rest) = entry.name.strip_suffix(INDEX_SUFFIX.as_bytes()) else {
                 continue;
             };
-            if rest.len() != 41 {
+            if rest.len() != layout.name_len() - 2 {
                 continue;
             }
             let Ok(rest) = std::str::from_utf8(rest) else {
                 continue;
             };
-            if let Ok(to) = Checksum::from_base64_modified(&format!("{fanout}{rest}")) {
+            if let Ok(to) = layout.decode(&format!("{name_fanout}{rest}")) {
                 out.push(to);
             }
         }
@@ -2918,7 +3069,7 @@ mod tests {
 
     /// Checks the two path shapes against the paths that the `ostree` command
     /// was observed to write and to request. A pull requests the same names on
-    /// the wire.
+    /// the wire, on each platform.
     #[test]
     fn delta_paths_take_the_base64_fanout() {
         let to = checksum(0x11);
@@ -2927,17 +3078,175 @@ mod tests {
         let from_b64 = from.to_base64_modified();
 
         assert_eq!(
-            delta_relative_dir(None, &to),
+            delta_format_dir(None, &to),
             format!("deltas/{}/{}", &to_b64[..2], &to_b64[2..])
         );
         assert_eq!(
-            delta_relative_dir(Some(&from), &to),
+            delta_format_dir(Some(&from), &to),
             format!("deltas/{}/{}-{to_b64}", &from_b64[..2], &from_b64[2..])
         );
         assert_eq!(
-            delta_index_relative_path(&to),
+            delta_index_format_path(&to),
             format!("delta-indexes/{}/{}.index", &to_b64[..2], &to_b64[2..])
         );
+        assert_eq!(
+            delta_subdir_in(DeltaLayout::Base64, Some(&from), &to),
+            format!("{}/{}-{to_b64}", &from_b64[..2], &from_b64[2..])
+        );
+        assert_eq!(
+            delta_index_path_in(DeltaLayout::Base64, &to),
+            delta_index_format_path(&to)
+        );
+    }
+
+    /// The hex layout writes each checksum as 64 lowercase hex characters,
+    /// with the same fanout rule.
+    #[test]
+    fn delta_paths_take_the_hex_fanout() {
+        let to = Checksum::from_hex(&"Ab".repeat(32)).unwrap();
+        let from = checksum(0xcd);
+        let (to_hex, from_hex) = (to.to_hex(), from.to_hex());
+        assert_eq!(to_hex, "ab".repeat(32));
+
+        assert_eq!(
+            delta_subdir_in(DeltaLayout::Hex, None, &to),
+            format!("{}/{}", &to_hex[..2], &to_hex[2..])
+        );
+        assert_eq!(
+            delta_subdir_in(DeltaLayout::Hex, Some(&from), &to),
+            format!("{}/{}-{to_hex}", &from_hex[..2], &from_hex[2..])
+        );
+        assert_eq!(
+            delta_index_path_in(DeltaLayout::Hex, &to),
+            format!("delta-indexes/{}/{}.index", &to_hex[..2], &to_hex[2..])
+        );
+    }
+
+    /// The repository of this build takes the layout of the platform. The
+    /// public path and the crate paths agree with it.
+    #[test]
+    fn the_local_layout_follows_the_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            DeltaLayout::Hex
+        } else {
+            DeltaLayout::Base64
+        };
+        assert_eq!(DeltaLayout::LOCAL, expected);
+        let (to, from) = (checksum(0x11), checksum(0x22));
+        assert_eq!(
+            static_delta_relative_dir(Some(&from), &to),
+            format!("deltas/{}", delta_subdir_in(expected, Some(&from), &to))
+        );
+        assert_eq!(
+            delta_index_relative_path(&to),
+            delta_index_path_in(expected, &to)
+        );
+    }
+
+    /// Each layout parses the directory names that it writes, and refuses the
+    /// names of the other layout.
+    #[test]
+    fn a_delta_directory_parses_in_its_own_layout() {
+        let to = Checksum::from_bytes([0xfb; 32]);
+        let from = checksum(0x01);
+        for layout in [DeltaLayout::Base64, DeltaLayout::Hex] {
+            let other = match layout {
+                DeltaLayout::Base64 => DeltaLayout::Hex,
+                DeltaLayout::Hex => DeltaLayout::Base64,
+            };
+            for from in [None, Some(&from)] {
+                let dir = delta_subdir_in(layout, from, &to);
+                let (fanout, leaf) = dir.split_once('/').unwrap();
+                assert_eq!(
+                    crate::delta::parse_delta_dir(layout, fanout, leaf).unwrap(),
+                    (from.copied(), to)
+                );
+                assert!(crate::delta::parse_delta_dir(other, fanout, leaf).is_err());
+            }
+        }
+        let upper = "AB".repeat(32);
+        assert!(crate::delta::parse_delta_dir(DeltaLayout::Hex, &upper[..2], &upper[2..]).is_err());
+        // The hex layout reads a fanout name in upper case as its lowercase
+        // form. The leaf stays lowercase hex.
+        let lower = upper.to_ascii_lowercase();
+        assert_eq!(
+            crate::delta::parse_delta_dir(DeltaLayout::Hex, &upper[..2], &lower[2..]).unwrap(),
+            (None, Checksum::from_hex(&lower).unwrap())
+        );
+        // The base64 layout reads the fanout name as given.
+        let rest = "A".repeat(41);
+        assert_ne!(
+            crate::delta::parse_delta_dir(DeltaLayout::Base64, "Ab", &rest).unwrap(),
+            crate::delta::parse_delta_dir(DeltaLayout::Base64, "aB", &rest).unwrap()
+        );
+    }
+
+    /// A request path in modified base64 maps to the same delta file in the
+    /// hex layout. Names that differ in case alone map to two paths. The
+    /// base64 layout takes the path as given.
+    #[test]
+    fn a_request_path_maps_to_the_hex_layout() {
+        let to = Checksum::from_bytes([0xfb; 32]);
+        let from = checksum(0x01);
+        let (to_b64, from_b64) = (to.to_base64_modified(), from.to_base64_modified());
+        let (to_hex, from_hex) = (to.to_hex(), from.to_hex());
+        let map = |path: &str| delta_path_in(DeltaLayout::Hex, path.to_owned());
+
+        let scratch = format!("deltas/{}/{}/superblock", &to_b64[..2], &to_b64[2..]);
+        assert_eq!(
+            map(&scratch).unwrap(),
+            format!("deltas/{}/{}/superblock", &to_hex[..2], &to_hex[2..])
+        );
+        let pair = format!("deltas/{}/{}-{to_b64}/3", &from_b64[..2], &from_b64[2..]);
+        assert_eq!(
+            map(&pair).unwrap(),
+            format!("deltas/{}/{}-{to_hex}/3", &from_hex[..2], &from_hex[2..])
+        );
+        let index = format!("delta-indexes/{}/{}.index", &to_b64[..2], &to_b64[2..]);
+        assert_eq!(
+            map(&index).unwrap(),
+            format!("delta-indexes/{}/{}.index", &to_hex[..2], &to_hex[2..])
+        );
+
+        // Two base64 names that differ in case alone are two checksums, and
+        // map to two directories.
+        let upper = checksum(0x11).to_base64_modified();
+        let lower = format!("{}{}", upper[..1].to_ascii_lowercase(), &upper[1..]);
+        assert_ne!(upper, lower);
+        let path = |name: &str| format!("deltas/{}/{}/superblock", &name[..2], &name[2..]);
+        let (a, b) = (map(&path(&upper)).unwrap(), map(&path(&lower)).unwrap());
+        assert_ne!(a.to_ascii_lowercase(), b.to_ascii_lowercase());
+        assert_eq!(
+            b,
+            format!(
+                "deltas/{}/superblock",
+                delta_subdir_in(
+                    DeltaLayout::Hex,
+                    None,
+                    &Checksum::from_base64_modified(&lower).unwrap()
+                )
+            )
+        );
+
+        for bad in [
+            "deltas".to_owned(),
+            "deltas/".to_owned(),
+            format!("deltas/{}/{}", &to_b64[..2], &to_b64[2..]),
+            format!("deltas/{}/{}/superblock", &to_b64[..3], &to_b64[3..]),
+            format!("deltas/{}/{}/superblock", &to_hex[..2], &to_hex[2..]),
+            format!("deltas/{}/{}x/superblock", &to_b64[..2], &to_b64[2..]),
+            "deltas/!!/bad/superblock".to_owned(),
+            format!("delta-indexes/{}/{}.idx", &to_b64[..2], &to_b64[2..]),
+            format!("delta-indexes/{}/{}.index", &to_b64[..3], &to_b64[3..]),
+            format!("delta-indexes/{}/{}.index", &to_hex[..2], &to_hex[2..]),
+            format!("delta-indexes/{}/x/{}.index", &to_b64[..2], &to_b64[2..]),
+            "objects/ab/cd.commit".to_owned(),
+        ] {
+            assert_eq!(map(&bad), None, "{bad}");
+        }
+        for path in [scratch, pair, index, "deltas/ab/cd/superblock".to_owned()] {
+            assert_eq!(delta_path_in(DeltaLayout::Base64, path.clone()), Some(path));
+        }
     }
 
     /// A delta is keyed by hex in the advertisement, whichever shape it has.

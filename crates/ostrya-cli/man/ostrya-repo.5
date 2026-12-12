@@ -56,6 +56,8 @@ A symbolic link is the header alone.
 The inode mode of each object is 0644.
 \fB\%ostrya init\fR writes \fB\%archive\fR as \fB\%archive\-z2\fR.
 An HTTP server can serve the repository as static files.
+On macOS, a static HTTP server serves no static delta of the repository, because the names on disk are in hex and a client requests the base64 names.
+\fB\%ostrya serve\fR serves each delta by its base64 name.
 .TP
 \fB\%bare\-user\-shared\fR
 An ostrya extension for development hosts where a group of users share one repository.
@@ -342,6 +344,7 @@ The section STATIC DELTAS gives the layout.
 .TP
 \fB\%<repo>/delta\-indexes/<to 2>/<to rest>.index\fR
 The index of the static deltas that end at the commit \fB\%<to>\fR.
+The names take the form of the delta directories, as the section STATIC DELTAS states.
 \fB\%ostrya static\-delta reindex\fR writes it.
 Each entry maps a delta name to the SHA\-256 checksum of its superblock.
 .PP
@@ -417,13 +420,25 @@ Such a file at the repository root stays.
 .SH STATIC DELTAS
 A static delta holds the objects that change between two commits, or all the objects of one commit.
 Its path uses a modified base64 form of the commit checksums: standard base64 with \fB\%/\fR changed to \fB\%_\fR and no trailing \fB\%=\fR, 43 characters in all.
+On macOS the path uses the lowercase hex form of the commit checksums, 64 characters in all.
 .TP
 \fB\%deltas/<to 2>/<to rest>/\fR
 A delta that makes the commit \fB\%<to>\fR from no commit.
-\fB\%<to 2>\fR is the first two characters of the base64 form, and \fB\%<to rest>\fR is the other 41.
+\fB\%<to 2>\fR is the first two characters of the form of \fB\%<to>\fR, and \fB\%<to rest>\fR is the other characters.
 .TP
 \fB\%deltas/<from 2>/<from rest>\-<to>/\fR
 A delta from the commit \fB\%<from>\fR to the commit \fB\%<to>\fR.
+.PP
+The base64 form holds upper and lower case letters.
+A file system that does not tell apart names that differ only in letter case, such as APFS by default on macOS, keeps two names such as \fB\%Ab\fR and \fB\%aB\fR in one directory.
+Thus ostrya on macOS reads and writes the hex form alone, and ostrya on each other system reads and writes the base64 form alone, as \fBostree\fR(1) does.
+A repository that is copied between macOS and another system keeps the form of the system that wrote it.
+On macOS, if a delta directory of the base64 form holds a \fB\%superblock\fR, \fB\%ostrya static\-delta list\fR, \fB\%ostrya summary \-u\fR, and \fB\%ostrya static\-delta reindex\fR fail.
+\fB\%ostrya prune\fR keeps such a directory.
+\fB\%ostrya static\-delta reindex\fR removes each index file of the base64 form.
+ostrya on macOS reads a fanout name in another letter case, such as \fB\%E4\fR, as its lowercase form.
+The summary and the index files name each delta by the hex form on each system.
+A client requests the files of a delta by the base64 path on each system, and \fB\%ostrya serve\fR on macOS reads the file at the hex path.
 .PP
 A delta directory holds the file \fB\%superblock\fR and the parts \fB\%0\fR, \fB\%1\fR, and up.
 The superblock holds the metadata of the delta, the target commit, and the list of the parts.
@@ -490,6 +505,8 @@ The \fB\%.filez\fR objects.
 In an archive repository the view serves them as stored, and in another mode it makes them on request.
 .IP \(bu 2
 \fB\%deltas/\fR and \fB\%delta\-indexes/\fR, in an archive repository alone.
+A client names a delta file by its base64 path.
+On macOS the view reads the file at the hex path, and a path that is not the base64 path of a delta file is not found.
 .PP
 The view refuses \fB\%tmp/\fR, \fB\%state/\fR, each name that starts with \fB\%.\fR, and each other path.
 .PP

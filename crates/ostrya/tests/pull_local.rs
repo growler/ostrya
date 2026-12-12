@@ -24,6 +24,7 @@ use ostrya::{
     CreateOptions, DeltaOptions, DeltaSuperblock, Ed25519Signer, Error, FsckOptions, LockKind,
     MutableTree, ObjectName, ObjectType, PullFlags, PullOptions, PullStats, PullVerify, Ref,
     RefSelector, Repo, RepoMode, Signer, SummaryOptions, TimestampCheck, Type, Value,
+    static_delta_relative_dir,
 };
 use ostrya_rt::{block_on, spawn};
 
@@ -5745,11 +5746,11 @@ fn a_required_delta_pull_refuses_a_fifo_or_a_symlink_in_the_source() {
     block_on(async {
         let base = tmp.path();
         let (src_dir, src, _c1, c2, dir) = delta_source(base).await;
-        let b64 = c2.to_base64_modified();
-        let index = src_dir
-            .join("delta-indexes")
-            .join(&b64[..2])
-            .join(format!("{}.index", &b64[2..]));
+        let delta_dir = static_delta_relative_dir(None, &c2);
+        let index = src_dir.join("delta-indexes").join(format!(
+            "{}.index",
+            delta_dir.strip_prefix("deltas/").unwrap()
+        ));
         let files = [
             src_dir.join("summary"),
             dir.join("superblock"),

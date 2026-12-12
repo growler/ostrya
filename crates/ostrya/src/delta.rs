@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bspatch::bspatch;
 use crate::config::repo;
-use crate::deltagen::SUPERBLOCK_FILE;
+use crate::deltagen::{DeltaLayout, SUPERBLOCK_FILE};
 use crate::error::{Error, Result};
 use crate::hashing::HashingReader;
 use crate::pull::{ModeChecks, PullFlags};
@@ -840,7 +840,7 @@ pub(crate) fn prune_delta_dirs(
     walk_deltas(root, |fan, fanout, leaves| {
         let mut removed = false;
         for leaf in leaves {
-            let Ok((_, to)) = parse_delta_dir(fanout, leaf) else {
+            let Ok((_, to)) = parse_delta_dir(DeltaLayout::LOCAL, fanout, leaf) else {
                 continue;
             };
             if !remove(&to) || !has_superblock(fan, &superblock_path(leaf))? {
@@ -914,8 +914,8 @@ pub(crate) fn walk_deltas(
         return Ok(());
     };
     for entry in deltas.list()? {
-        // Delta directory names are base64, so a name that is not UTF-8 is
-        // not a fanout.
+        // Delta directory names are base64 or hex, so a name that is not
+        // UTF-8 is not a fanout.
         let (FileType::Directory, Ok(fanout)) = (entry.file_type, String::from_utf8(entry.name))
         else {
             continue;
@@ -962,26 +962,28 @@ pub(crate) fn has_superblock(dir: &RepoDir, path: &str) -> Result<bool> {
 }
 
 /// Returns the source and target commit of a delta from its
-/// `deltas/<fanout>/<leaf>` directory names. The leaf holds a `-`, which
-/// base64 never holds, if and only if the delta is from a source commit.
-pub(crate) fn parse_delta_dir(fanout: &str, leaf: &str) -> Result<(Option<Checksum>, Checksum)> {
+/// `deltas/<fanout>/<leaf>` directory names in `layout`. The leaf holds a
+/// `-`, which neither form of a checksum holds, if and only if the delta is
+/// from a source commit. The fanout is read by [`DeltaLayout::fanout`].
+pub(crate) fn parse_delta_dir(
+    layout: DeltaLayout,
+    fanout: &str,
+    leaf: &str,
+) -> Result<(Option<Checksum>, Checksum)> {
+    let fanout = layout.fanout(fanout);
     match leaf.split_once('-') {
-        Some((from_rest, to_b64)) => Ok((
-            Some(Checksum::from_base64_modified(&format!(
-                "{fanout}{from_rest}"
-            ))?),
-            Checksum::from_base64_modified(to_b64)?,
+        Some((from_rest, to)) => Ok((
+            Some(layout.decode(&format!("{fanout}{from_rest}"))?),
+            layout.decode(to)?,
         )),
-        None => Ok((
-            None,
-            Checksum::from_base64_modified(&format!("{fanout}{leaf}"))?,
-        )),
+        None => Ok((None, layout.decode(&format!("{fanout}{leaf}"))?)),
     }
 }
 
-/// Returns the hex name of a delta from its `deltas/<fanout>/<leaf>` directory.
+/// Returns the hex name of a delta from its `deltas/<fanout>/<leaf>`
+/// directory in the repository.
 fn delta_name(fanout: &str, leaf: &str) -> Result<String> {
-    let (from, to) = parse_delta_dir(fanout, leaf)?;
+    let (from, to) = parse_delta_dir(DeltaLayout::LOCAL, fanout, leaf)?;
     Ok(delta_hex_name(from.as_ref(), &to))
 }
 
@@ -1094,7 +1096,7 @@ impl DeltaSuperblock {
         let metadata = owned.swap_remove(0);
         let inline_index = index_inline_parts(
             &metadata,
-            &crate::deltagen::delta_relative_dir(from.as_ref(), &to),
+            &crate::deltagen::delta_format_dir(from.as_ref(), &to),
             meta_entries.len(),
         );
 
@@ -1229,12 +1231,17 @@ impl DeltaSuperblock {
         &self.fallbacks
     }
 
-    /// Returns the directory of the delta, relative to the repository root.
+    /// Returns the directory of the delta in modified base64, relative to the
+    /// repository root.
     ///
     /// The path is `deltas/<fanout>/<rest>`, built from the source and target
-    /// commits.
+    /// commits. The superblock keys its inline parts by this path, and a
+    /// client requests the files of the delta below it. On macOS the
+    /// directory in the repository is at
+    /// [`static_delta_relative_dir`](crate::static_delta_relative_dir), in
+    /// hex.
     pub fn relative_dir(&self) -> String {
-        crate::deltagen::delta_relative_dir(self.from.as_ref(), &self.to)
+        crate::deltagen::delta_format_dir(self.from.as_ref(), &self.to)
     }
 
     /// Returns part `index` as the superblock carries it inline: its

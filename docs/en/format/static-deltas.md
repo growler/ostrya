@@ -55,8 +55,10 @@ parts follow in part order (see [Inline
 parts](static-deltas.md "Inline parts")). If the target commit has detached
 metadata, a copy of it follows last, under the key
 `deltas/<fanout>/<rest>/commitmeta`. The key is the relative directory of the
-delta with `/commitmeta` appended. The value is the `a{sv}` of the `.commitmeta`
-file.
+delta in modified base64 with `/commitmeta` appended, also on macOS, where
+Ostrya stores the delta under hex names ([Static delta
+directories](object-store-layout.md "Static delta directories")). The value is
+the `a{sv}` of the `.commitmeta` file.
 
 Observed behavior: a tool pull checks a commit that a delta delivers against
 this copy. It does not check the commit against the `.commitmeta` that it
@@ -82,12 +84,12 @@ signing. An unsigned delta stores the raw `SUPERBLOCK_FORMAT` bytes.
 
 `static-delta generate --inline` puts each part into the metadata dict, under
 the key `deltas/<fanout>/<rest>/<i>`. The key is the relative directory of the
-delta with the part number appended. The value is a `(yay)` variant that holds
-the exact bytes of the part file, the compression byte and the body. The `size`
-of the meta-entry is the length of these bytes. Under `--filename` the key also
-starts with the relative directory of the delta in the repository. The tool
-writes no part file at the repository location, and no part file under
-`--filename`.
+delta in modified base64 with the part number appended. The value is a `(yay)`
+variant that holds the exact bytes of the part file, the compression byte and
+the body. The `size` of the meta-entry is the length of these bytes. Under
+`--filename` the key also starts with the directory of the delta in modified
+base64, relative to the repository root. The tool writes no part file at the
+repository location, and no part file under `--filename`.
 
 The parts are in insertion order with no string sort: `/0` to `/12` over a
 13-part delta. An inline part applies also when a part file of the same number

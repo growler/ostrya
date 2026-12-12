@@ -103,6 +103,7 @@ pub mod mtree;
 mod object;
 mod overlay;
 mod pattern;
+mod platform;
 pub mod prune;
 pub mod pull;
 #[cfg(feature = "push")]

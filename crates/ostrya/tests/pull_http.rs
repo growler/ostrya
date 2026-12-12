@@ -3467,8 +3467,9 @@ fn bareuseronly_files_rejects_a_mode_outside_0775() {
 
 /// Returns the request path of one part of the single delta in a served
 /// repository.
-/// The function walks `deltas/<fanout>/<leaf>/` to find the path. It does not
-/// build the name again.
+/// The function walks `deltas/<fanout>/<leaf>/` to find the delta, and takes
+/// the request directory from its superblock. It does not build the name
+/// from the checksums of the test.
 fn served_part_path(root: &Path, index: usize) -> String {
     let deltas = root.join("deltas");
     let fanout = std::fs::read_dir(&deltas)
@@ -3478,8 +3479,9 @@ fn served_part_path(root: &Path, index: usize) -> String {
         .unwrap()
         .path();
     let leaf = std::fs::read_dir(&fanout).unwrap().next().unwrap().unwrap();
-    let dir = leaf.path().strip_prefix(root).unwrap().to_owned();
-    format!("{}/{index}", dir.display())
+    let bytes = std::fs::read(leaf.path().join("superblock")).unwrap();
+    let dir = DeltaSuperblock::parse(bytes).unwrap().relative_dir();
+    format!("{dir}/{index}")
 }
 
 /// A remote answers a part request with more bytes than the part holds. The
@@ -3520,7 +3522,9 @@ fn a_part_larger_than_the_superblock_declares_is_refused() {
         // The server answers the part request with a body of four times the
         // size that the superblock declares for the part.
         let part = served_part_path(&remote_path, 0);
-        let declared = std::fs::metadata(remote_path.join(&part)).unwrap().len();
+        let declared = std::fs::metadata(remote_path.join(stored_path(&part)))
+            .unwrap()
+            .len();
         let server = RepoServer::start(&remote_path, false).await;
         server.tamper(&part, vec![0u8; declared as usize * 4]);
 
@@ -3848,7 +3852,7 @@ fn a_pull_with_no_summary_takes_a_delta_by_name() {
         assert_eq!(server.statuses_for("summary.sig"), [404]);
         assert_eq!(server.statuses_for("summary"), [404]);
         assert_eq!(server.statuses_for("refs/heads/test/main"), [200]);
-        let scratch = format!("{}/superblock", static_delta_relative_dir(None, &first));
+        let scratch = format!("{}/superblock", delta_request_dir(None, &first));
         assert_eq!(server.statuses_for(&scratch), [404], "{seen:?}");
         assert!(seen.contains(&meta_path(&first, "commit")), "{seen:?}");
         assert_eq!(
@@ -3881,13 +3885,14 @@ fn a_pull_with_no_summary_takes_a_delta_by_name() {
             .await
             .unwrap();
         assert!(!remote_path.join("summary").exists());
-        let delta_dir = static_delta_relative_dir(Some(&first), &second);
-        let mut parts_on_disk: Vec<String> = std::fs::read_dir(remote_path.join(&delta_dir))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.parse::<usize>().is_ok())
-            .map(|name| format!("{delta_dir}/{name}"))
-            .collect();
+        let delta_dir = delta_request_dir(Some(&first), &second);
+        let mut parts_on_disk: Vec<String> =
+            std::fs::read_dir(remote_path.join(static_delta_relative_dir(Some(&first), &second)))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.parse::<usize>().is_ok())
+                .map(|name| format!("{delta_dir}/{name}"))
+                .collect();
         parts_on_disk.sort();
         assert!(!parts_on_disk.is_empty());
 
@@ -4131,11 +4136,13 @@ fn a_tampered_inline_part_fails_discovery_before_any_part_request() {
             )
             .await
             .unwrap();
-        let superblock_path = format!("{}/superblock", relative.display());
+        // The inline key and the request take the modified-base64 directory.
+        let request_dir = delta_request_dir(None, &tip);
+        let superblock_path = format!("{request_dir}/superblock");
         let ty = Type::parse(SUPERBLOCK_SIG).unwrap();
         let Value::Tuple(mut fields) = ostrya::from_bytes(
             &ty,
-            &std::fs::read(remote_path.join(&superblock_path)).unwrap(),
+            &std::fs::read(remote_path.join(&relative).join("superblock")).unwrap(),
         )
         .unwrap() else {
             panic!("a superblock is a tuple");
@@ -4152,7 +4159,7 @@ fn a_tampered_inline_part_fails_discovery_before_any_part_request() {
             panic!("the superblock metadata is a dict");
         };
         dict.push(Value::Tuple(vec![
-            Value::Str(format!("{}/{last}", relative.display())),
+            Value::Str(format!("{request_dir}/{last}")),
             Value::variant(
                 Type::parse("(yay)").unwrap(),
                 Value::Tuple(vec![Value::Byte(part[0]), Value::Bytes(part[1..].to_vec())]),
@@ -6810,7 +6817,7 @@ async fn listed(
         .generate_static_delta(Some(from), to, &opts)
         .await
         .unwrap();
-    let bytes = std::fs::read(remote.path().join(superblock_path(from, to))).unwrap();
+    let bytes = std::fs::read(remote.path().join(stored_path(&superblock_path(from, to)))).unwrap();
     AdvertisedDelta {
         from: Some(*from),
         to: *to,
@@ -6821,14 +6828,14 @@ async fn listed(
 /// Returns the request path of the superblock of the delta from `from` to
 /// `to`.
 fn superblock_path(from: &Checksum, to: &Checksum) -> String {
-    format!("{}/superblock", static_delta_relative_dir(Some(from), to))
+    format!("{}/superblock", delta_request_dir(Some(from), to))
 }
 
 /// Returns the request path of each part file of the delta from `from` to
 /// `to` in `remote`, in part order. The delta holds no inline part.
 fn part_paths(remote: &Repo, from: &Checksum, to: &Checksum) -> Vec<String> {
-    let dir = static_delta_relative_dir(Some(from), to);
-    let bytes = std::fs::read(remote.path().join(superblock_path(from, to))).unwrap();
+    let dir = delta_request_dir(Some(from), to);
+    let bytes = std::fs::read(remote.path().join(stored_path(&superblock_path(from, to)))).unwrap();
     let parts = DeltaSuperblock::parse(bytes).unwrap().parts().len();
     assert!(parts > 0, "{dir} has no part");
     (0..parts).map(|index| format!("{dir}/{index}")).collect()
@@ -7000,7 +7007,7 @@ fn a_later_step_reads_a_fallback_of_an_earlier_step() {
         )
         .await;
         let ab_superblock = DeltaSuperblock::parse(
-            std::fs::read(remote.path().join(superblock_path(&a, &b))).unwrap(),
+            std::fs::read(remote.path().join(stored_path(&superblock_path(&a, &b)))).unwrap(),
         )
         .unwrap();
         let fallbacks: Vec<Checksum> = ab_superblock
@@ -7657,7 +7664,8 @@ fn a_step_superblock_signed_by_an_untrusted_key_fails_discovery() {
             )
             .await
             .unwrap();
-        let bytes = std::fs::read(remote.path().join(superblock_path(&b, &c))).unwrap();
+        let bytes =
+            std::fs::read(remote.path().join(stored_path(&superblock_path(&b, &c)))).unwrap();
         list[1].superblock = Checksum::sha256(&bytes);
         let server = RepoServer::start(remote.path(), false).await;
         drop(dest_holding(dir.path(), &server.url(), &a).await);
@@ -8086,7 +8094,7 @@ fn an_unverified_chain_pull_skips_the_commitmeta_of_a_dropped_commit() {
         for (from, to) in [(a, c), (c, d)] {
             list.push(listed(&remote, &from, &to, DeltaOptions::default()).await);
         }
-        std::fs::remove_file(remote.path().join(superblock_path(&c, &d))).unwrap();
+        std::fs::remove_file(remote.path().join(stored_path(&superblock_path(&c, &d)))).unwrap();
         let path = meta_path(&c, "commitmeta");
         std::fs::write(remote.path().join(&path), b"\x01\x02\x03\x04\x05").unwrap();
         let server = RepoServer::start(remote.path(), false).await;
@@ -10476,7 +10484,7 @@ async fn build_attachment_generations(dir: &Path) -> (Repo, [Checksum; 4]) {
 /// Returns the request path of the superblock of the from-scratch delta to
 /// `to`.
 fn scratch_superblock(to: &Checksum) -> String {
-    format!("{}/superblock", static_delta_relative_dir(None, to))
+    format!("{}/superblock", delta_request_dir(None, to))
 }
 
 /// The pull of T2 takes the delta of its attachment D2 from the paired entry
@@ -11047,7 +11055,7 @@ fn an_attachment_delta_that_gives_another_commit_fails_the_pull() {
         let ty = Type::parse(SUPERBLOCK_SIG).unwrap();
         let Value::Tuple(mut fields) = ostrya::from_bytes(
             &ty,
-            &std::fs::read(remote.path().join(scratch_superblock(&att))).unwrap(),
+            &std::fs::read(remote.path().join(stored_path(&scratch_superblock(&att)))).unwrap(),
         )
         .unwrap() else {
             panic!("a superblock is a tuple");
@@ -11058,7 +11066,8 @@ fn an_attachment_delta_that_gives_another_commit_fails_the_pull() {
         )
         .unwrap();
         let embedded = ostrya_core::to_bytes(&ty, &Value::Tuple(fields)).unwrap();
-        let other = std::fs::read(remote.path().join(scratch_superblock(&donor))).unwrap();
+        let other =
+            std::fs::read(remote.path().join(stored_path(&scratch_superblock(&donor)))).unwrap();
 
         let server = RepoServer::start(remote.path(), false).await;
         for (case, bytes) in [("embedded", embedded), ("other", other)] {
@@ -11153,8 +11162,7 @@ fn an_attachment_delta_signed_by_an_untrusted_key_passes_the_pull() {
 
 /// Returns the request path of the delta index of `to`.
 fn index_path(to: &Checksum) -> String {
-    let dir = static_delta_relative_dir(None, to);
-    format!("{}.index", dir.replacen("deltas/", "delta-indexes/", 1))
+    delta_index_request_path(to)
 }
 
 /// An attachment that the run of the targets reaches gets no search for a
@@ -13510,7 +13518,12 @@ fn a_checksum_operand_takes_no_static_delta() {
         assert_no_refs(&dest).await;
 
         // The list names the delta from scratch to the commit.
-        let superblock = std::fs::read(remote.path().join(scratch_superblock(&second))).unwrap();
+        let superblock = std::fs::read(
+            remote
+                .path()
+                .join(stored_path(&scratch_superblock(&second))),
+        )
+        .unwrap();
         let list = vec![AdvertisedDelta {
             from: None,
             to: second,
@@ -13664,7 +13677,8 @@ fn a_checksum_operand_that_a_chain_makes_keeps_its_checks() {
             )
             .await
             .unwrap();
-        let superblock = std::fs::read(remote.path().join(scratch_superblock(&first))).unwrap();
+        let superblock =
+            std::fs::read(remote.path().join(stored_path(&scratch_superblock(&first)))).unwrap();
         let list = vec![
             AdvertisedDelta {
                 from: None,
@@ -14126,7 +14140,7 @@ fn a_403_or_410_for_an_optional_file_marks_it_absent() {
                     "index" => index_path(&commit),
                     "commitmeta" => meta_path(&commit, "commitmeta"),
                     "superblock" => {
-                        format!("{}/superblock", static_delta_relative_dir(None, &commit))
+                        format!("{}/superblock", delta_request_dir(None, &commit))
                     }
                     file => file.to_owned(),
                 };
@@ -14411,9 +14425,14 @@ fn a_403_or_410_for_a_present_superblock_falls_back_to_objects() {
             let dir = TmpDir::new("pull-http-absent-superblock");
             let (remote, _first, second) = build_remote_two_commits(dir.path()).await;
             publish_delta(&remote, None, &second).await;
-            let delta = static_delta_relative_dir(None, &second);
+            let delta = delta_request_dir(None, &second);
             let superblock = format!("{delta}/superblock");
-            assert!(dir.path().join("remote").join(&superblock).exists());
+            assert!(
+                dir.path()
+                    .join("remote")
+                    .join(stored_path(&superblock))
+                    .exists()
+            );
             let server = RepoServer::start(&dir.path().join("remote"), false).await;
             server.answer_status(&superblock, status);
             let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
@@ -14452,8 +14471,8 @@ fn each_status_for_a_delta_part_names_the_status() {
             let dir = TmpDir::new("pull-http-absent-delta-part");
             let (remote, _first, second) = build_remote_two_commits(dir.path()).await;
             publish_delta(&remote, None, &second).await;
-            let part = format!("{}/0", static_delta_relative_dir(None, &second));
-            assert!(dir.path().join("remote").join(&part).exists());
+            let part = format!("{}/0", delta_request_dir(None, &second));
+            assert!(dir.path().join("remote").join(stored_path(&part)).exists());
             let server = RepoServer::start(&dir.path().join("remote"), false).await;
             server.answer_status(&part, status);
             let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;

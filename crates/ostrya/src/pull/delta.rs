@@ -91,8 +91,8 @@ use crate::delta::{
     concat_to_blob, decode_inline_part, decode_part_stream, inline_part_at, verify_inline_part,
 };
 use crate::deltagen::{
-    STATIC_DELTAS_KEY, SUPERBLOCK_FILE, delta_index_relative_path, delta_name, delta_relative_dir,
-    index_delta_map, parse_delta_name,
+    STATIC_DELTAS_KEY, SUPERBLOCK_FILE, delta_format_dir, delta_index_format_path, delta_name,
+    index_delta_map, local_delta_path, parse_delta_name,
 };
 use crate::error::{Error, Result};
 use crate::fetch::{FetchRequest, Fetched, Fetcher, Priority};
@@ -2103,10 +2103,7 @@ async fn read_local_superblock(
     to: Checksum,
     digest: Option<Checksum>,
 ) -> Result<FetchedDelta> {
-    let path = format!(
-        "{}/{SUPERBLOCK_FILE}",
-        delta_relative_dir(from.as_ref(), &to)
-    );
+    let path = format!("{}/{SUPERBLOCK_FILE}", delta_format_dir(from.as_ref(), &to));
     let bytes = read_local(src, path, MAX_SUPERBLOCK)
         .await?
         .ok_or_else(|| {
@@ -2216,15 +2213,20 @@ impl DeltaSource<'_> {
 /// Reads the whole regular file at `path` in the source repository `repo`, or
 /// `None` if it is absent.
 ///
-/// `path` is relative to the root of `repo`, and starts with `deltas/` or
-/// `delta-indexes/`. The call opens the directory of that kind, and reads the
-/// rest of the path below it with no symlink followed. A FIFO at the path
-/// does not block the open. A file that is not a regular file, a symlink at a
-/// component, and a file of more than `cap` bytes give
-/// [`Error::InvalidFormat`].
+/// `path` is the path by which a client requests the file, relative to the
+/// root of `repo`, and starts with `deltas/` or `delta-indexes/`. The call
+/// reads the file at the path that [`local_delta_path`] gives for it. It
+/// opens the directory of that kind, and reads the rest of the path below it
+/// with no symlink followed. A FIFO at the path does not block the open. A
+/// file that is not a regular file, a symlink at a component, and a file of
+/// more than `cap` bytes give [`Error::InvalidFormat`].
 async fn read_local(repo: &Repo, path: String, cap: u64) -> Result<Option<Vec<u8>>> {
     let root = repo.root_dir().clone();
     ostrya_rt::unblock(move || {
+        // A path that names no delta file names no file of the repository.
+        let Some(path) = local_delta_path(path) else {
+            return Ok(None);
+        };
         let (kind, rest) = if let Some(rest) = path.strip_prefix("deltas/") {
             (RepoLayout::Deltas, rest)
         } else if let Some(rest) = path.strip_prefix("delta-indexes/") {
@@ -2698,10 +2700,7 @@ async fn fetch_job(
     progress: &PullCounters,
     keep: Option<Keep<'_>>,
 ) -> Result<Option<(FetchedDelta, Option<KeptRanges>)>> {
-    let path = format!(
-        "{}/{SUPERBLOCK_FILE}",
-        delta_relative_dir(from.as_ref(), &to)
-    );
+    let path = format!("{}/{SUPERBLOCK_FILE}", delta_format_dir(from.as_ref(), &to));
     let fetched = source.read(&path, MAX_SUPERBLOCK, progress).await?;
     progress.metadata_fetched();
     let Some(bytes) = fetched else {
@@ -2830,7 +2829,7 @@ fn parse_superblock(
         ..
     } = superblock;
     let delta = FetchedDelta {
-        dir: delta_relative_dir(from.as_ref(), &to),
+        dir: delta_format_dir(from.as_ref(), &to),
         name,
         commit_bytes,
         meta_entries,
@@ -2986,7 +2985,7 @@ async fn advertised_map<'a>(
     progress: &PullCounters,
 ) -> Result<Option<Cow<'a, Value>>> {
     if advert.indexed {
-        let path = delta_index_relative_path(to);
+        let path = delta_index_format_path(to);
         let fetched = source.read(&path, MAX_METADATA_SIZE, progress).await?;
         progress.metadata_fetched();
         if let Some(bytes) = fetched {
@@ -3085,9 +3084,11 @@ pub(crate) async fn apply_job_part(
         },
         DeltaSource::Local(repo) => {
             let root = repo.root_dir().clone();
-            let rest = path
-                .strip_prefix("deltas/")
-                .expect("a delta directory is below deltas/")
+            let local = local_delta_path(path);
+            let rest = local
+                .as_deref()
+                .and_then(|local| local.strip_prefix("deltas/"))
+                .expect("a delta file path is below deltas/")
                 .to_owned();
             let opened = ostrya_rt::unblock(move || {
                 let Some(deltas) = root.open_layout(RepoLayout::Deltas).optional()? else {
@@ -3397,7 +3398,10 @@ mod tests {
         fn superblock(&self, from: Option<Checksum>, to: Checksum) -> std::path::PathBuf {
             self.src
                 .path()
-                .join(delta_relative_dir(from.as_ref(), &to))
+                .join(crate::deltagen::static_delta_relative_dir(
+                    from.as_ref(),
+                    &to,
+                ))
                 .join(SUPERBLOCK_FILE)
         }
 
@@ -4422,7 +4426,7 @@ mod tests {
                 .await
                 .unwrap();
             let superblock = |from: Checksum, to: Checksum| {
-                format!("{}/{SUPERBLOCK_FILE}", delta_relative_dir(Some(&from), &to))
+                format!("{}/{SUPERBLOCK_FILE}", delta_format_dir(Some(&from), &to))
             };
             let commitmeta = |commit: &Checksum| {
                 format!(
@@ -4542,7 +4546,7 @@ mod tests {
                 .await
                 .unwrap();
             let superblock = |from: Checksum, to: Checksum| {
-                format!("{}/{SUPERBLOCK_FILE}", delta_relative_dir(Some(&from), &to))
+                format!("{}/{SUPERBLOCK_FILE}", delta_format_dir(Some(&from), &to))
             };
             let commitmeta = |commit: &Checksum| {
                 format!(

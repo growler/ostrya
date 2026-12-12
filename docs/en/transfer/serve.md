@@ -25,7 +25,10 @@ output on this page. The page shows no output of `openssl`.
 
 `ostrya serve` serves the repository over HTTP in the layout of an archive
 repository, also when the repository has a different mode. A client pulls from
-it as from a static HTTP server. The server also has these functions:
+it as from a static HTTP server. On macOS, the repository holds the static
+deltas and the delta indexes under hex names, and the server serves each of
+them by the base64 name that a client requests. The server also has these
+functions:
 
 - The ref listing at `/_ostrya/refs/v1`, which a pull of collection refs reads.
 - The receive endpoint, which takes a push over HTTP. See [Push over HTTP with a

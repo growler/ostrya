@@ -681,13 +681,12 @@ fn static_delta_indexes_skip_what_is_not_an_index() {
             Checksum::from_bytes([0x01; 32]),
         ];
         for to in &targets {
-            let b64 = to.to_base64_modified();
-            std::fs::create_dir_all(indexes.join(&b64[..2])).unwrap();
-            std::fs::write(
-                indexes.join(&b64[..2]).join(format!("{}.index", &b64[2..])),
-                b"",
-            )
-            .unwrap();
+            // An index file takes the names of the delta directory from
+            // scratch.
+            let dir = static_delta_relative_dir(None, to);
+            let file = indexes.join(format!("{}.index", dir.strip_prefix("deltas/").unwrap()));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"").unwrap();
         }
 
         let a41 = "A".repeat(41);
@@ -1426,10 +1425,12 @@ fn delete_static_delta_removes_the_entry_and_keeps_the_fanout() {
         #[cfg(target_os = "linux")]
         std::fs::write(scratch.join(OsStr::from_bytes(b"n\xff\xfe")), b"bytes").unwrap();
 
-        let b64 = c2.to_base64_modified();
-        let index_dir = base.join("repo/delta-indexes").join(&b64[..2]);
-        std::fs::create_dir_all(&index_dir).unwrap();
-        let index = index_dir.join(format!("{}.index", &b64[2..]));
+        // An index file takes the names of the delta directory from scratch.
+        let dir = static_delta_relative_dir(None, &c2);
+        let index = base
+            .join("repo/delta-indexes")
+            .join(format!("{}.index", dir.strip_prefix("deltas/").unwrap()));
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
         std::fs::write(&index, b"index").unwrap();
         std::fs::write(base.join("repo/summary"), b"summary").unwrap();
 

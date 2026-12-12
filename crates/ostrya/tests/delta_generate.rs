@@ -222,6 +222,14 @@ fn delta_name(from: Option<&Checksum>, to: &Checksum) -> String {
     }
 }
 
+/// Returns the directory of a delta from scratch to `to` in modified base64,
+/// relative to the repository root. A superblock keys its inline parts and
+/// the detached metadata of its target by this directory.
+fn key_dir(to: &Checksum) -> String {
+    let to = to.to_base64_modified();
+    format!("deltas/{}/{}", &to[..2], &to[2..])
+}
+
 /// Returns the count that `ostree static-delta show` gives for an operation,
 /// such as `"write="`, as the sum over the parts that it lists.
 fn op_count(show: &str, key: &str) -> u64 {
@@ -689,12 +697,12 @@ fn part_files_carry_the_pinned_xz_settings() {
 
 /// Returns the index file that lists the deltas of a target, with the name
 /// that `reindex` gives it.
+///
+/// The index file takes the names of the delta directory from scratch.
 fn index_path(repo: &Path, to: &Checksum) -> PathBuf {
-    let b64 = to.to_base64_modified();
-    let (fanout, rest) = b64.split_at(2);
-    repo.join("delta-indexes")
-        .join(fanout)
-        .join(format!("{rest}.index"))
+    let dir = static_delta_relative_dir(None, to);
+    let rest = dir.strip_prefix("deltas/").unwrap();
+    repo.join("delta-indexes").join(format!("{rest}.index"))
 }
 
 /// Returns each `.index` file under `delta-indexes/`, sorted.
@@ -2155,7 +2163,7 @@ fn a_delta_carries_the_target_commits_detached_metadata() {
     // The copy for the signed commit holds the bytes of the `.commitmeta`
     // file, under the directory of the delta.
     let superblock = std::fs::read(signed_src.join(&signed_delta).join("superblock")).unwrap();
-    let key = format!("{}/commitmeta", signed_delta.display());
+    let key = format!("{}/commitmeta", key_dir(&signed_commit));
     assert!(
         holds(&superblock, key.as_bytes()),
         "the superblock carries no {key} entry"
@@ -3059,7 +3067,7 @@ fn an_inline_delta_carries_its_parts_in_the_superblock() {
         assert_eq!(dir_names(&delta), ["superblock"]);
 
         let dict = superblock_dict(&delta.join("superblock"));
-        let dir = relative.display().to_string();
+        let dir = key_dir(&commit);
         let parts = dir_names(&files).len() - 1;
         assert!(parts >= 4, "{parts} parts");
         let mut expected = vec!["ostree.endianness".to_owned()];
@@ -3103,7 +3111,7 @@ fn the_inline_key_is_repository_relative_under_every_target() {
     std::fs::create_dir_all(&sb_dir).unwrap();
     block_on(async {
         let (_src, repo, commit) = multi_part_repo(base).await;
-        let dir = static_delta_relative_dir(None, &commit);
+        let dir = key_dir(&commit);
         for opts in [
             DeltaOptions {
                 output_dir: Some(out.clone()),

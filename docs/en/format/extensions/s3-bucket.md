@@ -60,9 +60,11 @@ prefix, a key has no leading `/`. The keys of a bucket repository are:
   [Static delta
   directories](../object-store-layout.md "Static delta directories"), with the
   checksums in modified base64 and the target `superblock` or a part number with
-  no leading zero
+  no leading zero. A bucket keeps this layout also on macOS, because S3 keys
+  tell apart letter case.
 - `delta-indexes/<2>/<41>.index`, the layout of [Static delta index
-  files](../object-store-layout.md "Static delta index files")
+  files](../object-store-layout.md "Static delta index files") in modified
+  base64
 - `state/<64 hex digits>.commitpartial`, in lowercase hex: the partial-commit
   marker of a commit ([The fsck of a bucket
   repository](s3-bucket.md "The fsck of a bucket repository")).

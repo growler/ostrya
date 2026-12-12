@@ -8372,12 +8372,46 @@ fn serve_connection(
 
 /// The file that a request path names under `root`. `None` if the path is
 /// empty, holds a `.` or `..` component, or names no regular file.
+///
+/// A client requests a delta file by its modified-base64 path. The server
+/// reads it at the path of [`ostrya::static_delta_relative_dir`], as `ostrya
+/// serve` does.
 fn served_path(root: &Path, path: &str) -> Option<PathBuf> {
     if path.is_empty() || path.split('/').any(|part| part == ".." || part == ".") {
         return None;
     }
-    let joined = root.join(path);
+    let joined = root.join(stored_delta_path(path).unwrap_or_else(|| path.to_owned()));
     joined.is_file().then_some(joined)
+}
+
+/// Returns the path in the repository of the delta file that a client
+/// requests at the modified-base64 path `path`, or `None` if `path` does not
+/// decode to a delta file.
+fn stored_delta_path(path: &str) -> Option<String> {
+    let decode = |s: &str| Checksum::from_base64_modified(s).ok();
+    if let Some(rest) = path.strip_prefix("deltas/") {
+        let mut parts = rest.splitn(3, '/');
+        let (fanout, leaf, file) = (parts.next()?, parts.next()?, parts.next()?);
+        if fanout.len() != 2 {
+            return None;
+        }
+        let (from, to) = match leaf.split_once('-') {
+            Some((from, to)) => (Some(decode(&format!("{fanout}{from}"))?), decode(to)?),
+            None => (None, decode(&format!("{fanout}{leaf}"))?),
+        };
+        let dir = ostrya::static_delta_relative_dir(from.as_ref(), &to);
+        return Some(format!("{dir}/{file}"));
+    }
+    let (fanout, name) = path.strip_prefix("delta-indexes/")?.split_once('/')?;
+    let name = name.strip_suffix(".index")?;
+    if fanout.len() != 2 {
+        return None;
+    }
+    let dir = ostrya::static_delta_relative_dir(None, &decode(&format!("{fanout}{name}"))?);
+    Some(format!(
+        "delta-indexes/{}.index",
+        dir.strip_prefix("deltas/").unwrap()
+    ))
 }
 
 /// Append `[remote "origin"]` with `url` and the extra keys of `extra` to the
@@ -29626,11 +29660,14 @@ fn shared_repo_delta_modes_do_not_follow_the_umask() {
         for file in ["superblock", "0"] {
             assert_eq!(mode(&delta.join(file)), 0o640, "{mask}: {file}");
         }
-        let b64 = to.to_base64_modified();
-        let fanout = repo.join("delta-indexes").join(&b64[..2]);
+        // The index file takes the names of the delta directory from scratch.
+        let index = repo.join("delta-indexes").join(format!(
+            "{}.index",
+            delta.strip_prefix(repo.join("deltas")).unwrap().display()
+        ));
+        let fanout = index.parent().unwrap().to_owned();
         assert_eq!(mode(&repo.join("delta-indexes")), 0o750, "{mask}");
         assert_eq!(mode(&fanout), 0o2770, "{mask}");
-        let index = fanout.join(format!("{}.index", &b64[2..]));
         assert_eq!(mode(&index), 0o640, "{mask}");
         // The temp files are in `tmp/`, so no temp name is in the directories.
         for dir in [&delta, &fanout] {

@@ -10,7 +10,7 @@ use super::state::{BucketRefs, OwnMirrors, marker_key};
 use super::{BucketRepo, ObjectListing, each_slot, invalid, object_key, release_on_error};
 use crate::config::repo;
 use crate::delta::parse_delta_dir;
-use crate::deltagen::delta_name;
+use crate::deltagen::{DeltaLayout, delta_name};
 use crate::error::{Error, Result};
 use crate::object::MAX_METADATA_SIZE;
 use crate::prune::{PruneOptions, PruneStats, counted};
@@ -755,7 +755,7 @@ fn plan(
         else {
             continue;
         };
-        let Ok((from, to)) = parse_delta_dir(fanout, leaf) else {
+        let Ok((from, to)) = parse_delta_dir(DeltaLayout::Base64, fanout, leaf) else {
             continue;
         };
         if present(&to) || !is_repository_key(key) {

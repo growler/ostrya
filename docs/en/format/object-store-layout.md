@@ -968,6 +968,53 @@ else. This holds for a from-scratch delta, a from->to delta, a four-part delta
 (`--min-fallback-size=1`). A fallback object adds no file here ([Object
 delivery](static-deltas.md "Object delivery")).
 
+Modified base64 holds upper and lower case letters. A file system that does not
+tell apart names that differ only in letter case, such as APFS by default on
+macOS, keeps two fanout names such as `Ab` and `aB` in one directory. On macOS,
+Ostrya thus stores the deltas of each repository in the hex layout. Each name in
+it holds the 64 lowercase hex characters of a checksum. A from-scratch delta is
+at `deltas/<to_hex[0:2]>/<to_hex[2:]>/<target>`, and a from->to delta at
+`deltas/<from_hex[0:2]>/<from_hex[2:]>-<to_hex>/<target>`. The targets are the
+same. The index files take the same layout ([Static delta index
+files](object-store-layout.md "Static delta index files")).
+
+Ostrya on macOS reads and writes the hex layout alone. It reads the name of a
+delta directory of the base64 layout as each other name that does not decode to
+a checksum:
+
+- If such a directory holds a `superblock`, `static-delta list`, the update of
+  the summary, and `static-delta reindex` fail.
+- The prune skips such a directory, and the directory stays.
+- The list of the index files skips each index file of the base64 layout.
+- `static-delta reindex` removes each index file that it did not write, so it
+  removes each index file of the base64 layout.
+
+A fanout directory in another letter case, such as `E4/` of a base64 delta,
+takes the hex entries of the fanout `e4`, because the volume finds `E4/` for
+`e4`. Ostrya on macOS reads a fanout name in another letter case as its
+lowercase form. The name of an entry in a fanout directory decodes only in
+lowercase hex.
+
+Ostrya on each other system reads and writes the base64 layout alone, and so
+does the `ostree` tool. A repository that is copied between macOS and another
+system keeps the delta layout of the system that wrote it.
+
+The hex layout changes no other byte. The summary and each index file name a
+delta by the hex of its commits on each system. A superblock keys its inline
+parts and the detached metadata of its target by the base64 directory of the
+delta ([Superblock fields](static-deltas.md "Superblock fields")). A client
+requests the files of a delta by the base64 path on each system:
+
+- `ostrya serve` on macOS reads a request for
+  `deltas/<fanout>/<rest>/<target>` or `delta-indexes/<fanout>/<rest>.index`
+  in base64 from the file at the hex path. A request path below `deltas/` or
+  `delta-indexes/` that does not decode to the base64 path of a delta file gets
+  404 ([The endpoints of `ostrya serve`](extensions/serve-endpoints.md)).
+- A pull from a local repository, also at a `file://` address, reads the
+  deltas of the source in the layout of the system that runs the pull.
+- An S3 bucket repository keeps the base64 layout on each system ([The S3
+  bucket repository](extensions/s3-bucket.md)).
+
 Outside a `bare-user-shared` repository, the `superblock`, each part file, and
 each index file have mode 0644 at any umask. This applies at the repository
 location and in a `--filename` directory, and to `reindex` with and without
@@ -1049,7 +1096,9 @@ syncs the file with `fdatasync` and the directory after the rename.
 
 ## Static delta index files
 
-An index file is at `delta-indexes/<to_b64[0:2]>/<to_b64[2:]>.index`. It is an
+An index file is at `delta-indexes/<to_b64[0:2]>/<to_b64[2:]>.index`. On macOS,
+Ostrya writes it at `delta-indexes/<to_hex[0:2]>/<to_hex[2:]>.index` ([Static
+delta directories](object-store-layout.md "Static delta directories")). It is an
 `a{sv}` with one entry, `ostree.static-deltas`, whose variant is the `a{sv}` map
 that the summary holds under the same key ([Summary --
 `(a(s(taya{sv}))a{sv})`](summary.md "Summary -- `(a(s(taya{sv}))a{sv})`")). One

@@ -62,6 +62,8 @@ The checksum covers this reduced form.
     The inode mode of each object is 0644.
     `ostrya init` writes `archive` as `archive-z2`.
     An HTTP server can serve the repository as static files.
+    On macOS, a static HTTP server serves no static delta of the repository, because the names on disk are in hex and a client requests the base64 names.
+    `ostrya serve` serves each delta by its base64 name.
 
 [`bare-user-shared`]{#ostrya-repo-5-modes-bare-user-shared}
 :   An ostrya extension for development hosts where a group of users share one repository.
@@ -352,6 +354,7 @@ The error fails the operation.
 
 [`<repo>/delta-indexes/<to 2>/<to rest>.index`]{#ostrya-repo-5-layout-repo-delta-indexes-to-2-to-rest-index}
 :   The index of the static deltas that end at the commit `<to>`.
+    The names take the form of the delta directories, as the section STATIC DELTAS states.
     `ostrya static-delta reindex` writes it.
     Each entry maps a delta name to the SHA-256 checksum of its superblock.
 
@@ -429,13 +432,25 @@ Such a file at the repository root stays.
 
 A static delta holds the objects that change between two commits, or all the objects of one commit.
 Its path uses a modified base64 form of the commit checksums: standard base64 with `/` changed to `_` and no trailing `=`, 43 characters in all.
+On macOS the path uses the lowercase hex form of the commit checksums, 64 characters in all.
 
 [`deltas/<to 2>/<to rest>/`]{#ostrya-repo-5-static-deltas-deltas-to-2-to-rest}
 :   A delta that makes the commit `<to>` from no commit.
-    `<to 2>` is the first two characters of the base64 form, and `<to rest>` is the other 41.
+    `<to 2>` is the first two characters of the form of `<to>`, and `<to rest>` is the other characters.
 
 [`deltas/<from 2>/<from rest>-<to>/`]{#ostrya-repo-5-static-deltas-deltas-from-2-from-rest-to}
 :   A delta from the commit `<from>` to the commit `<to>`.
+
+The base64 form holds upper and lower case letters.
+A file system that does not tell apart names that differ only in letter case, such as APFS by default on macOS, keeps two names such as `Ab` and `aB` in one directory.
+Thus ostrya on macOS reads and writes the hex form alone, and ostrya on each other system reads and writes the base64 form alone, as ostree(1) does.
+A repository that is copied between macOS and another system keeps the form of the system that wrote it.
+On macOS, if a delta directory of the base64 form holds a `superblock`, `ostrya static-delta list`, `ostrya summary -u`, and `ostrya static-delta reindex` fail.
+`ostrya prune` keeps such a directory.
+`ostrya static-delta reindex` removes each index file of the base64 form.
+ostrya on macOS reads a fanout name in another letter case, such as `E4`, as its lowercase form.
+The summary and the index files name each delta by the hex form on each system.
+A client requests the files of a delta by the base64 path on each system, and `ostrya serve` on macOS reads the file at the hex path.
 
 A delta directory holds the file `superblock` and the parts `0`, `1`, and up.
 The superblock holds the metadata of the delta, the target commit, and the list of the parts.
@@ -501,6 +516,8 @@ The view serves these paths:
 - The `.filez` objects.
   In an archive repository the view serves them as stored, and in another mode it makes them on request.
 - `deltas/` and `delta-indexes/`, in an archive repository alone.
+  A client names a delta file by its base64 path.
+  On macOS the view reads the file at the hex path, and a path that is not the base64 path of a delta file is not found.
 
 The view refuses `tmp/`, `state/`, each name that starts with `.`, and each other path.
 

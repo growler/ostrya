@@ -42,7 +42,7 @@ use ostrya::remote::proto::{
 };
 use ostrya::{
     ArchiveAnswer, ArchiveView, Checksum, CreateOptions, Ed25519Signer, Error, ObjectType, Ref,
-    Repo, RepoMode, SummaryOptions, loose_path,
+    Repo, RepoMode, SummaryOptions, loose_path, static_delta_relative_dir,
 };
 use ostrya_rt::block_on;
 
@@ -65,7 +65,27 @@ const SECRET_B64: &str =
 
 /// The delta files of an `archive` repository. The view serves them as
 /// stored, and from another mode it does not find them.
-const DELTA_FILES: [&str; 2] = ["deltas/ab/cdef/superblock", "delta-indexes/ab/cdef.index"];
+///
+/// Each item is the modified-base64 path of the request and the path of the
+/// file in the repository, which [`static_delta_relative_dir`] gives.
+fn delta_files() -> [(String, String); 2] {
+    let to = Checksum::from_bytes([0xab; 32]);
+    let b64 = to.to_base64_modified();
+    let dir = static_delta_relative_dir(None, &to);
+    [
+        (
+            format!("deltas/{}/{}/superblock", &b64[..2], &b64[2..]),
+            format!("{dir}/superblock"),
+        ),
+        (
+            format!("delta-indexes/{}/{}.index", &b64[..2], &b64[2..]),
+            format!(
+                "delta-indexes/{}.index",
+                dir.strip_prefix("deltas/").unwrap()
+            ),
+        ),
+    ]
+}
 
 /// Runs `fut`. If `fut` takes longer than `limit`, the test fails.
 async fn within<T>(limit: Duration, what: &str, fut: impl Future<Output = T>) -> T {
@@ -356,10 +376,10 @@ async fn decorate(path: &Path, repo: &Repo, commit: &Checksum) {
 }
 
 fn write_delta_files(path: &Path) {
-    for file in DELTA_FILES {
-        let full = path.join(file);
+    for (request, stored) in delta_files() {
+        let full = path.join(stored);
         fs::create_dir_all(full.parent().unwrap()).unwrap();
-        fs::write(&full, format!("{file}\n")).unwrap();
+        fs::write(&full, format!("{request}\n")).unwrap();
     }
 }
 
@@ -380,7 +400,7 @@ async fn pull_paths(repo: &Repo, commit: &Checksum) -> Vec<String> {
         paths.push(object_path(name.ty, &name.checksum));
     }
     paths.push(object_path(ObjectType::CommitMeta, commit));
-    paths.extend(DELTA_FILES.map(str::to_owned));
+    paths.extend(delta_files().map(|(request, _)| request));
     paths
 }
 
@@ -445,7 +465,7 @@ fn each_mode_serves_the_files_of_a_commit() {
         for (path_rel, reply) in paths.iter().zip(&replies) {
             let expected = block_on(view_reply(&view, path_rel));
             assert_eq!(reply, &expected, "{mode:?} {path_rel}");
-            let delta = DELTA_FILES.contains(&path_rel.as_str());
+            let delta = delta_files().iter().any(|(request, _)| request == path_rel);
             assert_eq!(
                 reply.found,
                 !delta || mode == RepoMode::Archive,
@@ -488,13 +508,14 @@ fn refused_and_absent_paths_get_the_not_found_reply() {
         loose_path(&file, ObjectType::File, RepoMode::BareUser)
     );
     let absent_commit = object_path(ObjectType::Commit, &Checksum::sha256(b"absent"));
+    let [(delta_request, _), _] = delta_files();
     let absent = [
         "",
         "nothing",
         "refs/heads/absent",
         bare_file.as_str(),
         absent_commit.as_str(),
-        DELTA_FILES[0],
+        delta_request.as_str(),
     ];
     let view = ArchiveView::new(repo.clone());
     block_on(async {

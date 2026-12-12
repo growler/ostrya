@@ -33,7 +33,9 @@ collection refs are in `refs/mirrors/`. See
 
 The mode of a repository sets how the repository stores a file object. The mode
 `archive` compresses the content of each regular file. An HTTP server can serve
-an `archive` repository as static files. The modes `bare`, `bare-user`, and
+an `archive` repository as static files. On macOS, a static HTTP server serves
+no static delta of the repository, and `ostrya serve` serves them. The modes
+`bare`, `bare-user`, and
 `bare-user-only` store each file object uncompressed. A checkout from such a
 repository can make a hard link to a file object. Ostrya adds the modes
 `bare-user-shared` and `bare-user-private`. See

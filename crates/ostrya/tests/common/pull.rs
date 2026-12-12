@@ -41,6 +41,7 @@ use ostrya::fetch::{FetcherOptions, Proxy, TrustRoots};
 use ostrya::{
     AdvertisedDelta, Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions,
     Error, MutableTree, PullOptions, Ref, Repo, RepoMode, SummaryOptions, Type, Value,
+    static_delta_relative_dir,
 };
 use ostrya_rt::{TcpListener, spawn};
 
@@ -556,7 +557,7 @@ pub fn answer(
     }
     let bytes = match replacement {
         Some(bytes) => bytes,
-        None => match std::fs::read(root.join(path)) {
+        None => match std::fs::read(root.join(stored_path(path))) {
             Ok(bytes) => bytes,
             Err(_) => return not_held(),
         },
@@ -579,6 +580,72 @@ pub fn answer(
             chunks: vec![Bytes::from(bytes)],
         })
         .unwrap()
+}
+
+/// Returns the path below the repository root of the file that a client
+/// requests at `path`.
+///
+/// A client requests a delta file by its modified-base64 path. The
+/// repository holds it at the path of [`static_delta_relative_dir`], as
+/// `ostrya serve` reads it. Each other path, and a delta path that does not
+/// decode, is the path as given.
+pub fn stored_path(path: &str) -> String {
+    let decode = |s: &str| Checksum::from_base64_modified(s).ok();
+    if let Some(rest) = path.strip_prefix("deltas/") {
+        let mut parts = rest.splitn(3, '/');
+        if let (Some(fanout), Some(leaf), Some(file)) = (parts.next(), parts.next(), parts.next())
+            && fanout.len() == 2
+        {
+            let decoded = match leaf.split_once('-') {
+                Some((from, to)) => decode(&format!("{fanout}{from}"))
+                    .zip(decode(to))
+                    .map(|(from, to)| (Some(from), to)),
+                None => decode(&format!("{fanout}{leaf}")).map(|to| (None, to)),
+            };
+            if let Some((from, to)) = decoded {
+                return format!("{}/{file}", static_delta_relative_dir(from.as_ref(), &to));
+            }
+        }
+    } else if let Some(rest) = path.strip_prefix("delta-indexes/")
+        && let Some((fanout, name)) = rest.split_once('/')
+        && let Some(name) = name.strip_suffix(".index")
+        && fanout.len() == 2
+        && let Some(to) = decode(&format!("{fanout}{name}"))
+    {
+        return delta_index_path(&to);
+    }
+    path.to_owned()
+}
+
+/// Returns the path of the index file of `to` in the repository, relative to
+/// the repository root. The index file takes the names of the delta
+/// directory from scratch.
+pub fn delta_index_path(to: &Checksum) -> String {
+    let dir = static_delta_relative_dir(None, to);
+    format!(
+        "delta-indexes/{}.index",
+        dir.strip_prefix("deltas/").unwrap()
+    )
+}
+
+/// Returns the modified-base64 directory of a delta, relative to the
+/// repository root, by which a client requests the files of the delta.
+pub fn delta_request_dir(from: Option<&Checksum>, to: &Checksum) -> String {
+    let to = to.to_base64_modified();
+    match from {
+        Some(from) => {
+            let from = from.to_base64_modified();
+            format!("deltas/{}/{}-{to}", &from[..2], &from[2..])
+        }
+        None => format!("deltas/{}/{}", &to[..2], &to[2..]),
+    }
+}
+
+/// Returns the modified-base64 path by which a client requests the index
+/// file of `to`.
+pub fn delta_index_request_path(to: &Checksum) -> String {
+    let to = to.to_base64_modified();
+    format!("delta-indexes/{}/{}.index", &to[..2], &to[2..])
 }
 
 pub fn not_found() -> Response<FileBody> {

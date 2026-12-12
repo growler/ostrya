@@ -60,7 +60,11 @@ path relative to the repository root in this way:
 - The view serves these files as stored: the files under `refs/` and
   `extensions/`, and the `.commit`, `.dirtree`, `.dirmeta`, and `.commitmeta`
   objects. In an `archive` repository, it also serves the `.filez` objects and
-  the files under `deltas/` and `delta-indexes/` as stored. [Read
+  the files under `deltas/` and `delta-indexes/` as stored. A client requests a
+  delta file by its modified-base64 path. On macOS the view reads the file at
+  its hex path, and a path below `deltas/` or `delta-indexes/` that does not
+  decode to the base64 path of a delta file is absent ([Static delta
+  directories](../object-store-layout.md "Static delta directories")). [Read
   access](serve-endpoints.md "Read access") states which of these files a client
   gets. `extensions/ostrya` and each path under it are absent.
 

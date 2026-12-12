@@ -17,6 +17,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 #[cfg(feature = "receive")]
 use std::sync::Arc;
 
@@ -28,10 +30,11 @@ use crate::access::{AccessRules, Namespace, ReadAccess};
 use crate::archive::resolve_alias;
 use crate::config::{remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
+use crate::platform;
 use crate::repo::Repo;
 use crate::repo_fs::{
-    COLLISION_CAUSE, FsError, FsResultExt, OTHER_FORM_CAUSE, Publish, Reason, RepoDir, RepoLayout,
-    TempLink,
+    COLLISION_CAUSE, FsError, FsResultExt, Named, OTHER_FORM_CAUSE, Publish, Reason, RepoDir,
+    RepoLayout, TempLink, open_named_checked,
 };
 use crate::summary::SelectionFloor;
 use crate::transaction::Transaction;
@@ -286,19 +289,55 @@ impl Transaction {
 ///    expectation whose path passes through a file passes when an earlier
 ///    removal of the queue, with or without an expectation, removes a path
 ///    above it at any level, for example `a` for `a/b/c`.
+///
+///    Where [`platform::PRECHECK_REF_NAMES`] is `true`, the check then reads
+///    the stored names of the path of the entry with [`check_ref_names`]: of
+///    a write, and of a removal whose path names a regular file. For a write
+///    whose path names no entry, it reads the directories of the path alone.
+///    An existing directory or leaf whose stored name differs from the name
+///    in the path, in letter case or in Unicode normalization, gives
+///    [`Error::RefNotWritable`] with the reason of [`ref_write_error`]. A
+///    leaf whose existing entry is the path of an earlier removal of the
+///    queue passes, and so does an error other than a collision. The check
+///    opens `refs/` at its first use, and an absent `refs/` passes. It reads
+///    each directory one time for all entries, and reads no ref file. It
+///    reads the ref store as it is before the first write, and does not
+///    compare the entries of the queue with each other. Thus an entry passes
+///    the check if its colliding entry is one that an earlier entry of the
+///    queue writes, for example `foo` after `Foo`. The write or the removal
+///    of the entry then refuses it. Where the constant is `false`, the check
+///    makes no call.
 /// 2. Two entries where the path of one names a directory of the path of the
 ///    other, and one of the two is a write: [`Error::RefNotWritable`]. The
 ///    error names the outer ref. Two removals pass, and so does one path
 ///    queued two times.
-pub(crate) fn check_resolved_refs_blocking(root: &RepoDir, refs: &[ResolvedRef]) -> Result<()> {
+///
+/// On success the call gives the `refs/` that the stored-name check opened:
+/// `None` if the check did not open `refs/`, and `Some(None)` if `refs/` is
+/// absent. A caller that removes refs uses it, and opens `refs/` itself on
+/// `None`.
+pub(crate) fn check_resolved_refs_blocking(
+    root: &RepoDir,
+    refs: &[ResolvedRef],
+) -> Result<Option<Option<RepoDir>>> {
     let not_writable = |r: &ResolvedRef, reason: String| Error::RefNotWritable {
         name: r.name.to_string(),
         reason,
     };
     // The paths of the removals queued so far.
     let mut removed: HashSet<&str> = HashSet::new();
+    // The `refs/` of the stored-name check, open at its first use: `None`
+    // before the open, `Some(None)` if `refs/` is absent.
+    let mut refs_dir: Option<Option<RepoDir>> = None;
+    // The directories below `refs/` that the stored-name check read, and
+    // `true` for each one that exists.
+    let mut checked: HashMap<&str, bool> = HashMap::new();
+    // The directory that the stored-name check opened last, and its path
+    // below `refs/`.
+    let mut last: Option<(&str, OwnedFd)> = None;
     for r in refs {
-        match r.expected {
+        // `true` if a regular file stands at the path of the ref.
+        let is_file = match r.expected {
             None => match lstat_ref_state(root, &r.relpath)? {
                 Some(RefFileState::Alias) => {
                     return Err(not_writable(r, NAMES_AN_ALIAS.to_owned()));
@@ -310,7 +349,7 @@ pub(crate) fn check_resolved_refs_blocking(root: &RepoDir, refs: &[ResolvedRef])
                 {
                     return Err(not_writable(r, reason.to_owned()));
                 }
-                _ => {}
+                state => state.is_none(),
             },
             Some(expected) => {
                 let current = match ref_file_state(root, &r.relpath)? {
@@ -330,6 +369,16 @@ pub(crate) fn check_resolved_refs_blocking(root: &RepoDir, refs: &[ResolvedRef])
                         current,
                     });
                 }
+                current.is_some()
+            }
+        };
+        if platform::PRECHECK_REF_NAMES && (r.checksum.is_some() || is_file) {
+            let opened = match &mut refs_dir {
+                Some(dir) => dir,
+                slot @ None => slot.insert(root.open_layout(RepoLayout::Refs).optional()?),
+            };
+            if let Some(dir) = opened {
+                check_ref_names(dir, r, is_file, &removed, &mut checked, &mut last)?;
             }
         }
         if r.checksum.is_none() {
@@ -348,6 +397,108 @@ pub(crate) fn check_resolved_refs_blocking(root: &RepoDir, refs: &[ResolvedRef])
                 refs[inner].name
             ),
         ));
+    }
+    Ok(refs_dir)
+}
+
+/// Checks the stored name of each existing entry of the path of the
+/// resolved ref `r` below `refs`, the open `refs/` of the repository.
+///
+/// The check opens each component of the path below `refs/` from the top
+/// down, a directory with [`Named::Dir`] and the leaf with [`Named::File`],
+/// through [`open_named_checked`]. It reads no byte of a ref file. If
+/// `leaf_exists` is `false`, the check opens the directories alone, because
+/// the caller found no entry at the path. The write of the ref checks the
+/// leaf again. `checked` holds each directory that a call before read, and
+/// whether it exists, so the check reads each directory one time for all
+/// entries. `last` holds the directory that the check opened last, open,
+/// and its path below `refs/`. The check opens the component after `last`
+/// relative to it, and the component after another directory of `checked`
+/// relative to `refs`, with the full path below `refs/`. Each directory
+/// that the check opens replaces `last`, so the check keeps one open
+/// directory. An absent entry at a component ends the check with success.
+/// Each other error of a component, for example `EACCES` from the open of a
+/// ref file with the mode 000, also ends the check with success: the write
+/// or the removal of the ref checks the path again, and gives its own error.
+///
+/// An entry whose stored name differs from its component, in letter case or
+/// in Unicode normalization, fails the check with [`Error::RefNotWritable`]
+/// for the ref, as [`ref_write_error`] states. The existing entry in the
+/// error is its path relative to the repository root, with its stored name.
+/// A leaf whose existing entry is a ref path in `removed` passes, because
+/// the commit removes that entry before it writes the ref.
+fn check_ref_names<'a>(
+    refs: &RepoDir,
+    r: &'a ResolvedRef,
+    leaf_exists: bool,
+    removed: &HashSet<&str>,
+    checked: &mut HashMap<&'a str, bool>,
+    last: &mut Option<(&'a str, OwnedFd)>,
+) -> Result<()> {
+    let Some(rel) = r.relpath.strip_prefix("refs/") else {
+        return Err(Error::InvalidInput(format!("not a ref path: {}", r.relpath)));
+    };
+    // `true` if the directory of the step before is the one in `last`.
+    let mut in_last = false;
+    let mut start = 0;
+    for component in rel.split('/') {
+        let end = start + component.len();
+        let prefix = &rel[..end];
+        let leaf = end == rel.len();
+        if leaf && !leaf_exists {
+            return Ok(());
+        }
+        if !leaf && let Some(&exists) = checked.get(prefix) {
+            if !exists {
+                return Ok(());
+            }
+            in_last = last.as_ref().is_some_and(|(path, _)| *path == prefix);
+            start = end + 1;
+            continue;
+        }
+        let (base, path) = match &*last {
+            Some((_, fd)) if in_last => (fd.as_fd(), Path::new(component)),
+            _ => (refs.as_fd(), Path::new(prefix)),
+        };
+        let want = if leaf { Named::File } else { Named::Dir };
+        match open_named_checked(base, path, want) {
+            Ok(fd) if !leaf => {
+                checked.insert(prefix, true);
+                *last = Some((prefix, fd));
+                in_last = true;
+            }
+            Ok(_) => {}
+            Err(FsError::Absent { .. }) => {
+                if !leaf {
+                    checked.insert(prefix, false);
+                }
+                return Ok(());
+            }
+            Err(FsError::Collision { existing, .. }) => {
+                let stored = Path::new(&existing)
+                    .file_name()
+                    .map_or(existing.as_str().into(), |n| n.to_string_lossy());
+                let existing = match prefix.rsplit_once('/') {
+                    Some((parent, _)) => format!("refs/{parent}/{stored}"),
+                    None => format!("refs/{stored}"),
+                };
+                if leaf && removed.contains(existing.as_str()) {
+                    return Ok(());
+                }
+                return Err(ref_write_error(
+                    &r.name,
+                    FsError::Collision {
+                        path: format!("refs/{prefix}"),
+                        existing,
+                    },
+                ));
+            }
+            // The write or the removal of the ref reads the entry again, and
+            // gives its own error. The open of an unreadable ref file fails
+            // here, and its write and its removal need no read.
+            Err(_) => return Ok(()),
+        }
+        start = end + 1;
     }
     Ok(())
 }
@@ -1660,12 +1811,13 @@ impl Repo {
     ///   nothing.
     /// - [`Error::RefNotWritable`] if the file system does not tell apart
     ///   names that differ only in letter case or in Unicode normalization,
-    ///   as on macOS by default, the lookup of a ref finds an entry, and that
-    ///   entry or a directory of its path has a name that differs in this
+    ///   as on macOS by default, the lookup of a ref finds a file, and that
+    ///   file or a directory of its path has a name that differs in this
     ///   way, for example `refs/heads/Foo` for the ref `foo`. The reason
     ///   starts with `collides with the existing entry` and names that entry.
-    ///   The call then removes no file for that ref, and the refs removed
-    ///   before it stay removed. A ref whose lookup finds no entry is absent,
+    ///   The check of all refs finds such an entry, so the call removes
+    ///   nothing. A ref whose existing leaf is a ref that an earlier ref of
+    ///   `refs` removes passes. A ref whose lookup finds no entry is absent,
     ///   and gives no error. If a writer outside the update lock changes the
     ///   entry during the check, the call can give [`Error::Io`] with the raw
     ///   errno `EAGAIN`.
@@ -1694,9 +1846,12 @@ impl Repo {
         let fsync = self.config().get::<repo::Fsync>()?;
         self.write_locked(move |repo| {
             let root = repo.root_dir();
-            check_resolved_refs_blocking(root, &resolved)?;
+            let opened = check_resolved_refs_blocking(root, &resolved)?;
             // The call only removes, so an absent `refs/` stays absent.
-            let refs = root.open_layout(RepoLayout::Refs).optional()?;
+            let refs = match opened {
+                Some(refs) => refs,
+                None => root.open_layout(RepoLayout::Refs).optional()?,
+            };
             let mut dirs = Vec::new();
             let removed = resolved.iter().try_for_each(|r| {
                 remove_ref_in_blocking(refs.as_ref(), &r.name, &r.relpath, fsync, &mut dirs)

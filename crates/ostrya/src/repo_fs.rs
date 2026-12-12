@@ -87,7 +87,6 @@ mod write;
 pub(crate) use dir::test_flushes;
 pub(crate) use dir::{flush_drive, list_fd};
 pub(crate) use lock::{try_lock, unlock};
-#[cfg(feature = "verify-gpg")]
 pub(crate) use named::open_named_checked;
 pub(crate) use named::{Named, ensure_named_dir, open_named, put_named, remove_named};
 pub(crate) use os::KERNEL_XATTR;

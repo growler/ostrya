@@ -116,9 +116,16 @@ pub enum Error {
     /// alias at the ref gives `names an alias`. A removal makes this check
     /// only if the lookup of the ref finds an entry, and then removes no
     /// file. The removal of an absent ref gives no error.
-    /// [`Transaction::commit`](crate::Transaction::commit) finds such an
-    /// entry when it writes or removes the ref, so the refs that it wrote or
-    /// removed before stay.
+    /// [`Transaction::commit`](crate::Transaction::commit) and
+    /// [`Repo::remove_refs_immediate`](crate::Repo::remove_refs_immediate)
+    /// check each ref against the ref store before they write or remove the
+    /// first ref, so such an entry fails the call before it changes a ref.
+    /// The check reads the ref store as it is before the call, and does not
+    /// compare the refs of one call with each other. Thus the write or the
+    /// removal of a ref can find an entry that an earlier ref of the call
+    /// wrote, for example `foo` after `Foo`. That write or removal then gives
+    /// the error, and the refs that the call wrote or removed before that ref
+    /// stay.
     ///
     /// On a file system that stores a name in another Unicode
     /// normalization, as HFS+ does, a write of a ref or an alias that makes

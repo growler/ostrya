@@ -221,7 +221,13 @@ The other entries below appear when a command first needs them.
     Each write of a ref or an alias compares the stored name of each directory and ref entry that it makes with the name in the ref.
     A different name makes the write remove the new entry, and gives the error `ref not writable: <ref>: is stored as <path>: the file system stores the name in another form, so the write removes the new entry`.
     For example, on HFS+ a ref whose name is the composed character U+AC00 is refused, and a ref whose name is its decomposed form U+1100 U+1161 is written.
-    A transaction writes and removes its refs in order, so the refs before a refused ref stay written or removed.
+    A transaction checks the names of each of its refs before it writes or removes the first ref.
+    A ref that collides with an existing entry thus fails the transaction, and the transaction changes no ref.
+    A transaction can remove the ref `Foo` and then write the ref `foo`.
+    The check reads the refs as they are before the transaction, and does not compare the refs of one transaction with each other.
+    Thus the write or the removal of a ref can find an entry that an earlier ref of the transaction wrote, for example the ref `foo` after the ref `Foo`, and then fails.
+    A new entry that HFS+ stores in another form is also refused at its write.
+    In these two cases, the refs that the transaction wrote or removed before the refused ref stay.
     On Linux Ostrya makes neither check.
     `ostrya refs --create=foo` reads `refs/heads/Foo` before the write, and gives the error `--create specified but ref foo already exists`.
 

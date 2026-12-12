@@ -211,7 +211,13 @@ A file system that stores each name in one Unicode normalization, such as HFS+, 
 Each write of a ref or an alias compares the stored name of each directory and ref entry that it makes with the name in the ref.
 A different name makes the write remove the new entry, and gives the error \fB\%ref not writable: <ref>: is stored as <path>: the file system stores the name in another form, so the write removes the new entry\fR.
 For example, on HFS+ a ref whose name is the composed character U+AC00 is refused, and a ref whose name is its decomposed form U+1100 U+1161 is written.
-A transaction writes and removes its refs in order, so the refs before a refused ref stay written or removed.
+A transaction checks the names of each of its refs before it writes or removes the first ref.
+A ref that collides with an existing entry thus fails the transaction, and the transaction changes no ref.
+A transaction can remove the ref \fB\%Foo\fR and then write the ref \fB\%foo\fR.
+The check reads the refs as they are before the transaction, and does not compare the refs of one transaction with each other.
+Thus the write or the removal of a ref can find an entry that an earlier ref of the transaction wrote, for example the ref \fB\%foo\fR after the ref \fB\%Foo\fR, and then fails.
+A new entry that HFS+ stores in another form is also refused at its write.
+In these two cases, the refs that the transaction wrote or removed before the refused ref stay.
 On Linux Ostrya makes neither check.
 \fB\%ostrya refs \-\-create=foo\fR reads \fB\%refs/heads/Foo\fR before the write, and gives the error \fB\%\-\-create specified but ref foo already exists\fR.
 .TP

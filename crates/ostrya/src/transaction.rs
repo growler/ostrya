@@ -1528,8 +1528,9 @@ impl Transaction {
     /// 3. The call checks the queued refs against the ref store, as
     ///    [`set_ref`](Transaction::set_ref) states. It also compares each
     ///    entry of [`set_ref_expecting`](Transaction::set_ref_expecting) with
-    ///    the ref store. On a refusal the call writes no detached metadata
-    ///    and no ref.
+    ///    the ref store. On macOS it also checks the stored name of each
+    ///    existing entry of the path of each ref. On a refusal the call
+    ///    writes no detached metadata and no ref.
     /// 4. The call writes the queued detached-metadata edits.
     /// 5. The call writes the queued refs. Each ref write is atomic: a temp
     ///    file, then a rename. The set of ref writes is not atomic as a whole.
@@ -1637,18 +1638,27 @@ impl Transaction {
     /// - [`Error::RefNotWritable`] if the check of step 3 refuses a queued
     ///   ref. The published objects stay, and the call writes no detached
     ///   metadata and no ref.
-    /// - [`Error::RefNotWritable`] if the write or the removal of a queued
-    ///   ref finds a directory or a file of the path of the ref with a name
-    ///   that differs only in letter case or in Unicode normalization, on a
-    ///   file system that does not tell apart such names, as on macOS by
-    ///   default. A removal makes this check only if the lookup of the ref
-    ///   finds an entry, and the removal of an absent ref gives no error.
-    ///   The reason starts with `collides with the existing entry` and names
-    ///   that entry. The check is part of the write or the removal, so the
-    ///   refs that the call wrote or removed before that ref stay, and the
-    ///   call writes or removes no later ref. If a writer outside the update
-    ///   lock changes the entry during the check, the call can give
-    ///   [`Error::Io`] with the raw errno `EAGAIN`.
+    /// - [`Error::RefNotWritable`] if a directory or a file of the path of a
+    ///   queued ref exists with a name that differs only in letter case or
+    ///   in Unicode normalization, on a file system that does not tell apart
+    ///   such names, as on macOS by default. The reason starts with
+    ///   `collides with the existing entry` and names that entry. The check
+    ///   of step 3 finds such an entry, and the call then writes no detached
+    ///   metadata and no ref. The check of a removal reads the path only if
+    ///   the lookup of the ref finds a file, and the removal of an absent ref
+    ///   gives no error. A write whose existing leaf is a ref that an earlier
+    ///   entry of the queue removes passes: the commit can remove `Foo` and
+    ///   then write `foo`. The write and the removal of each ref check the
+    ///   path again. The check of step 3 reads the ref store as it is before
+    ///   the first write, and does not compare the queued refs with each
+    ///   other. Thus the write or the removal of a queued ref can find an
+    ///   entry that an earlier ref of the queue wrote, for example `foo`
+    ///   after `Foo`, or `a/y` after `A/x`. That write or removal then gives
+    ///   the error. The refs that the call wrote or removed before that ref
+    ///   stay, and the call writes or removes no later ref. If a writer
+    ///   outside the update lock changes the entry
+    ///   during a check, the call can give [`Error::Io`] with the raw errno
+    ///   `EAGAIN`.
     /// - [`Error::RefNotWritable`] if the file system stores a name in
     ///   another Unicode normalization, as HFS+ does, and the write of a
     ///   queued ref makes a directory or the ref file whose stored name is
@@ -1788,7 +1798,7 @@ impl Transaction {
             #[cfg(test)]
             test_tail::pass(root.as_fd());
             let written = crate::refs::check_resolved_refs_blocking(&root, &refs)
-                .map(|()| {
+                .map(|_| {
                     if record {
                         crate::refs::ref_changes_blocking(&root, &refs)
                     } else {

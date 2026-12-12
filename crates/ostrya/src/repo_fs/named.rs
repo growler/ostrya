@@ -123,7 +123,6 @@ pub(crate) fn open_named(
 /// entry of the checked directory. The path of each error is `path`. If the
 /// check opened no directory, the function opens `path` relative to `base`.
 /// On Linux the check makes no call and opens no directory.
-#[cfg_attr(not(feature = "verify-gpg"), allow(dead_code))]
 pub(crate) fn open_named_checked(
     base: BorrowedFd<'_>,
     path: &Path,

@@ -543,3 +543,183 @@ fn a_removal_by_a_name_in_another_normalization_is_refused() {
     block_on(repo.set_ref_immediate(&Ref::local(decomposed), None)).unwrap();
     assert!(names(&heads).is_empty());
 }
+
+/// Commits one transaction that queues the ref writes and removals `edits`
+/// in order, and the detached metadata `meta` for the commit `checksum(9)`.
+fn commit_refs(
+    repo: &Repo,
+    edits: &[(Ref, Option<Checksum>)],
+    meta: Option<ostrya::Value>,
+) -> ostrya::Result<()> {
+    block_on(async {
+        let txn = repo.transaction().await?;
+        if let Some(meta) = meta {
+            txn.set_commit_detached_metadata(&checksum(9), meta);
+        }
+        for (r, value) in edits {
+            txn.set_ref(r, value.as_ref());
+        }
+        txn.commit().await.map(drop)
+    })
+}
+
+fn note() -> ostrya::Value {
+    let mut builder = ostrya_core::DictBuilder::new();
+    builder.insert_bytes("test.note", b"note");
+    builder.build()
+}
+
+#[test]
+fn a_commit_with_a_colliding_ref_writes_no_ref() {
+    let tmp = TmpDir::new("precheck-leaf");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+
+    let edits = [
+        (Ref::local("bar"), Some(checksum(2))),
+        (Ref::local("foo"), Some(checksum(3))),
+    ];
+    assert_refused(
+        commit_refs(&repo, &edits, Some(note())),
+        "foo",
+        "refs/heads/Foo",
+    );
+    assert_eq!(names(&heads), ["Foo"]);
+    assert_eq!(resolve(&repo, &Ref::local("Foo")), Some(checksum(1)));
+    assert_eq!(
+        block_on(repo.read_commit_detached_metadata(&checksum(9))).unwrap(),
+        None
+    );
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_commit_with_a_ref_below_a_colliding_directory_writes_no_ref() {
+    let tmp = TmpDir::new("precheck-dir");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "A/x", &checksum(1)).unwrap();
+
+    let edits = [
+        (Ref::local("bar"), Some(checksum(2))),
+        (Ref::local("a/y"), Some(checksum(3))),
+    ];
+    assert_refused(commit_refs(&repo, &edits, None), "a/y", "refs/heads/A");
+    assert_eq!(names(&heads), ["A"]);
+    assert_eq!(names(&heads.join("A")), ["x"]);
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_commit_with_a_colliding_ref_removes_no_ref() {
+    let tmp = TmpDir::new("precheck-remove");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+    put_local(&repo, "bar", &checksum(2)).unwrap();
+
+    let edits = [
+        (Ref::local("bar"), None),
+        (Ref::local("foo"), Some(checksum(3))),
+    ];
+    assert_refused(commit_refs(&repo, &edits, None), "foo", "refs/heads/Foo");
+    assert_eq!(names(&heads), ["Foo", "bar"]);
+    assert_eq!(resolve(&repo, &Ref::local("bar")), Some(checksum(2)));
+
+    let refs = [Ref::local("bar"), Ref::local("foo")];
+    assert_refused(
+        block_on(repo.remove_refs_immediate(&refs)),
+        "foo",
+        "refs/heads/Foo",
+    );
+    assert_eq!(names(&heads), ["Foo", "bar"]);
+    assert_eq!(resolve(&repo, &Ref::local("Foo")), Some(checksum(1)));
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_commit_that_removes_a_ref_can_write_it_in_another_case() {
+    let tmp = TmpDir::new("precheck-replace");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+
+    let edits = [
+        (Ref::local("Foo"), None),
+        (Ref::local("foo"), Some(checksum(2))),
+    ];
+    commit_refs(&repo, &edits, None).unwrap();
+    assert_eq!(names(&heads), ["foo"]);
+    assert_eq!(local_refs(&repo), [("foo".to_owned(), checksum(2))]);
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_commit_that_removes_an_absent_ref_below_a_colliding_directory_succeeds() {
+    let tmp = TmpDir::new("precheck-absent");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "A/x", &checksum(1)).unwrap();
+
+    commit_refs(&repo, &[(Ref::local("a/z"), None)], None).unwrap();
+    block_on(repo.remove_refs_immediate(&[Ref::local("a/z")])).unwrap();
+    assert_eq!(names(&heads.join("A")), ["x"]);
+    assert_eq!(resolve(&repo, &Ref::local("A/x")), Some(checksum(1)));
+}
+
+#[test]
+fn a_commit_that_writes_the_same_names_succeeds() {
+    let tmp = TmpDir::new("precheck-same");
+    let path = create(&tmp);
+    let repo = open(&path);
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+    put_local(&repo, "A/x", &checksum(1)).unwrap();
+
+    let edits = [
+        (Ref::local("Foo"), Some(checksum(2))),
+        (Ref::local("bar"), Some(checksum(3))),
+        (Ref::local("A/y"), Some(checksum(4))),
+    ];
+    commit_refs(&repo, &edits, None).unwrap();
+    assert_eq!(
+        local_refs(&repo),
+        [
+            ("A/x".to_owned(), checksum(1)),
+            ("A/y".to_owned(), checksum(4)),
+            ("Foo".to_owned(), checksum(2)),
+            ("bar".to_owned(), checksum(3)),
+        ]
+    );
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_commit_with_a_ref_in_another_normalization_writes_no_ref() {
+    let tmp = TmpDir::new("precheck-nfd");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    let composed = "\u{AC00}";
+    let decomposed = "\u{1100}\u{1161}";
+    // A decomposed name keeps its bytes on APFS and on HFS+.
+    put_local(&repo, decomposed, &checksum(1)).unwrap();
+
+    let edits = [
+        (Ref::local("bar"), Some(checksum(2))),
+        (Ref::local(composed), Some(checksum(3))),
+    ];
+    assert_refused(
+        commit_refs(&repo, &edits, None),
+        composed,
+        &format!("refs/heads/{decomposed}"),
+    );
+    assert_eq!(names(&heads), [decomposed]);
+    assert_eq!(resolve(&repo, &Ref::local(decomposed)), Some(checksum(1)));
+    assert_no_temp_file(&path);
+}

@@ -400,6 +400,11 @@ The temporary files of a write are in `tmp/`, so `deltas/`, `delta-indexes/`, an
     A symbolic link to an absent file is no keyring.
     `ostrya remote gpg-import` replaces a symbolic link with a regular file, and the target keeps its content.
     `ostrya remote delete` removes a symbolic link as the link, and the target stays.
+    On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, such as APFS by default on macOS, the keyring files of the remotes `origin` and `Origin` are one entry.
+    ostrya reads the stored name of the entry before each read, write, and removal of a keyring.
+    A stored name that differs from `<remote>.trustedkeys.gpg` is the keyring of another remote.
+    For the remote `Origin`, a signature check, `ostrya remote gpg-list-keys`, and `ostrya remote gpg-import` then fail with the error `signature: the keyring 'Origin.trustedkeys.gpg' collides with the existing entry 'origin.trustedkeys.gpg': the file system does not tell apart names that differ only in letter case or in Unicode normalization`, and ostrya writes nothing.
+    `ostrya remote delete` then removes no keyring, and removes the remote.
 
 [`<repo>/gpgkeys.gpg`]{#ostrya-repo-5-layout-repo-gpgkeys-gpg}
 :   A keyring that `ostrya show` and `ostrya log` read to check a GPG signature, when `--gpg-verify-remote` is not given.
@@ -410,6 +415,7 @@ The temporary files of a write are in `tmp/`, so `deltas/`, `delta-indexes/`, an
     A read follows the link, opens the file with `O_NONBLOCK`, and then checks that it is a regular file, so a FIFO does not block it.
     ostrya refuses a file that is not a regular file with the error `the keyring 'gpgkeys.gpg' is not a regular file`.
     A symbolic link to an absent file is no keyring.
+    On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, ostrya also refuses an entry whose stored name differs from `gpgkeys.gpg`, for example `GPGKEYS.gpg`, as for `<remote>.trustedkeys.gpg`.
 
 To change `config`, a ref, `summary`, `summary.sig`, a keyring of a remote, a file under `extensions/ostrya/summary/`, a file in `deltas/` or `delta-indexes/`, a `.commitmeta`, or a `.tombstone-commit`, ostrya writes a temporary file `tmp/.ostrya-tmp-<pid>-<6 characters>` and renames it over the target.
 A file under `extensions/ostrya/x509-crl/` is an anonymous temporary file in `tmp/` that ostrya links into place, or a named temporary file where the file system has no `O_TMPFILE`.
@@ -724,6 +730,8 @@ ostrya also reads these files outside the repository, and writes the files of th
     A repository with no remotes directory reads no such file.
     A signature check and `ostrya remote gpg-list-keys` read it.
     A signature check takes it only as a binary OpenPGP keyring, as it takes `<remote>.trustedkeys.gpg` in the repository, and refuses an armored keyring by its path.
+    On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, a file whose stored name differs from `<remote>.trustedkeys.gpg` is the keyring of another remote.
+    The read then fails with an error that names both files, as for the keyring in the repository, and reads no key of the file.
 
 [`<path in a key>`]{#ostrya-repo-5-files-path-in-a-key}
 :   The keys `gpgkeypath`, `verification-ENGINE-file`, `verification-spki-ca-file`, `verification-spki-intermediates-file`, `verification-spki-crl-file`, `tls-ca-path`, `tls-client-cert-path`, `tls-client-key-path`, and `push-token-file` of a remote, `gpgkeypath`, `verification-ENGINE-file`, `verification-spki-ca-file`, `verification-spki-intermediates-file`, and `verification-spki-crl-file` of a trust group, and `secret-key-file`, `certificate-chain-file`, and `crl-file` of a key group name files.

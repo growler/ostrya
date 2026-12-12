@@ -6276,6 +6276,22 @@ then `<name>.trustedkeys.gpg` relative to the descriptor of the repository, and
 makes no sync call. The port removes the keyring first, and then edits or
 removes the `.conf` file.
 
+On a file system that does not tell apart names that differ only in letter case
+or in Unicode normalization, such as APFS by default on macOS, the keyrings of
+the remotes `origin` and `Origin` are one entry. The port reads the stored name
+of the entry before each keyring read, import, and removal. With the remotes
+`origin` and `Origin` in `config` and the file `<repo>/origin.trustedkeys.gpg`,
+`remote gpg-list-keys Origin` and a verification of `Origin` refuse the file at
+exit 1 with `error: signature: the keyring 'Origin.trustedkeys.gpg' collides
+with the existing entry 'origin.trustedkeys.gpg': the file system does not tell
+apart names that differ only in letter case or in Unicode normalization`.
+`remote gpg-import Origin` gives the same error after it reads the offered keys,
+and writes no file. `remote delete Origin` removes the section of `Origin` at
+exit 0, and keeps `origin.trustedkeys.gpg`. A keyring of the remotes directory
+is refused in the same way, and the error names the two files with the path of
+the directory. The port makes no such check on Linux. The behavior of the tool
+on such a file system is not observed.
+
 Three messages the port words for itself, each reporting a condition the tool
 reports through gpgme: `remote gpg-import` with no `--keyring` and no `--stdin`
 (the tool's `GPG: Unable to export keys: GPGME: No data`), a `KEY-ID` naming no

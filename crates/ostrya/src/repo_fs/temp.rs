@@ -371,7 +371,8 @@ impl TempFile {
     /// With `fsync`, the function syncs the parent directory after it puts
     /// the file in place. [`Published::Existed`] syncs nothing.
     ///
-    /// On a `dir` of [`RepoLayout::Refs`](super::RepoLayout::Refs), an entry
+    /// On a `dir` of [`RepoLayout::Refs`](super::RepoLayout::Refs), and for a
+    /// keyring of [`write_root_file`](RepoDir::write_root_file), an entry
     /// at the leaf whose stored name differs from the leaf, in letter case or
     /// in Unicode normalization, gives [`FsError::Collision`] before the
     /// placement, also with [`Publish::KeepExisting`]. The drop of the file
@@ -388,11 +389,26 @@ impl TempFile {
     /// the leaf. A writer that makes such an entry after the check is not
     /// detected.
     pub(crate) fn publish(
+        self,
+        dir: &RepoDir,
+        path: &str,
+        how: Publish,
+        fsync: bool,
+    ) -> Result<Published, FsError> {
+        self.publish_with(dir, path, how, fsync, dir.checks_names())
+    }
+
+    /// Publishes the file at `path` below `dir` as
+    /// [`publish`](TempFile::publish) does. With `check_names`, the function
+    /// runs the checks of the stored name of the leaf on each kind of `dir`,
+    /// and without it on no kind.
+    pub(super) fn publish_with(
         mut self,
         dir: &RepoDir,
         path: &str,
         how: Publish,
         fsync: bool,
+        check_names: bool,
     ) -> Result<Published, FsError> {
         dir.check_path(path)?;
         if !self.mode_set {
@@ -404,7 +420,7 @@ impl TempFile {
         }
         let (parent, leaf) = open_parent(dir, path)?;
         let at = parent.as_ref().map_or(dir.as_fd(), AsFd::as_fd);
-        let new = check_leaf(dir, path, at, leaf)?;
+        let new = check_leaf(dir, path, at, leaf, check_names)?;
         let published = self.place(at, leaf, how, fsync && !new)?;
         let check = new && published == Published::Created;
         check_new_leaf(dir, path, at, leaf, check, fsync)?;
@@ -591,7 +607,7 @@ impl TempLink {
         dir.check_path(path)?;
         let (parent, leaf) = open_parent(dir, path)?;
         let at = parent.as_ref().map_or(dir.as_fd(), AsFd::as_fd);
-        let new = check_leaf(dir, path, at, leaf)?;
+        let new = check_leaf(dir, path, at, leaf, dir.checks_names())?;
         let entry = &mut self.entry;
         let published = place_named(
             entry.home.as_fd(),
@@ -684,10 +700,10 @@ pub(super) fn open_parent<'p>(
     Ok((Some(fd), leaf))
 }
 
-/// On a `dir` that [`checks_names`](RepoDir::checks_names), refuses an entry
-/// at `leaf` of `parent` whose stored name is not `leaf`, with
-/// [`FsError::Collision`] for `path`. `parent` is the directory of `path`
-/// below `dir`. Each other `dir` makes no call.
+/// With `check_names`, refuses an entry at `leaf` of `parent` whose stored
+/// name is not `leaf`, with [`FsError::Collision`] for `path`. `parent` is
+/// the directory of `path` below `dir`. Without `check_names`, the function
+/// makes no call.
 ///
 /// The result is `true` if [`os::leaf_name`] found no entry at `leaf`, so
 /// [`check_new_leaf`] checks the entry that the publish makes.
@@ -696,8 +712,9 @@ fn check_leaf(
     path: &str,
     parent: BorrowedFd<'_>,
     leaf: &str,
+    check_names: bool,
 ) -> Result<bool, FsError> {
-    if !dir.checks_names() {
+    if !check_names {
         return Ok(false);
     }
     match os::leaf_name(parent, leaf).map_err(io_error)? {

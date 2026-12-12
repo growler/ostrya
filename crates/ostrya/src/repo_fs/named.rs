@@ -103,6 +103,57 @@ pub(crate) fn open_named(
     Ok(fd)
 }
 
+/// Opens the entry `want` at `path` relative to `base`, as [`open_named`]
+/// does, after a check of the stored name of the leaf of `path`.
+///
+/// A relative `path` with a `..` component gives [`Reason::ParentDir`]
+/// before each other call. The check is [`os::named_leaf_name`]: it opens
+/// the parent directory of the leaf, with a follow of a symlink at each
+/// component, and reads the stored name of the leaf with no follow. A stored
+/// name that differs from the leaf, in letter case or in Unicode
+/// normalization, gives [`FsError::Collision`]. The check reads no byte of
+/// that entry, and the function gives no descriptor of it. The path of the
+/// error is `path` as the caller gives it, and the existing entry is `path`
+/// with the stored name as its leaf. No entry at the leaf gives
+/// [`FsError::Absent`]. An error of the open of the parent maps as an error
+/// of [`open_named`] does.
+///
+/// The function then opens the leaf relative to the parent directory that
+/// the check opened, by the rules of [`open_named`], so the leaf is the
+/// entry of the checked directory. The path of each error is `path`. If the
+/// check opened no directory, the function opens `path` relative to `base`.
+/// On Linux the check makes no call and opens no directory.
+#[cfg_attr(not(feature = "verify-gpg"), allow(dead_code))]
+pub(crate) fn open_named_checked(
+    base: BorrowedFd<'_>,
+    path: &Path,
+    want: Named,
+) -> Result<OwnedFd, FsError> {
+    refuse_parent_dir(path)?;
+    match os::named_leaf_name(base, path) {
+        Ok((LeafName::Other(stored), _)) => Err(FsError::Collision {
+            path: path.display().to_string(),
+            existing: path.with_file_name(stored).display().to_string(),
+        }),
+        Ok((LeafName::Absent, _)) => Err(FsError::Absent {
+            path: path.display().to_string(),
+        }),
+        Ok((LeafName::Same, Some((parent, leaf)))) => open_named(parent.as_fd(), leaf, want)
+            .map_err(|e| match e {
+                FsError::Absent { .. } => FsError::Absent {
+                    path: path.display().to_string(),
+                },
+                FsError::Invalid { reason, .. } => FsError::Invalid {
+                    path: path.display().to_string(),
+                    reason,
+                },
+                other => other,
+            }),
+        Ok((LeafName::Same, None)) => open_named(base, path, want),
+        Err(e) => Err(root_error(e, path)),
+    }
+}
+
 /// Writes `bytes` to the file `name` of the directory open at `dir` in one
 /// atomic step, by the rule `how`, and gives the result.
 ///
@@ -956,6 +1007,94 @@ mod tests {
             assert_eq!(result.unwrap(), Published::Created);
         }
         assert_eq!(names_with(dir.path(), ""), [decomposed]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_named_checked_refuses_a_leaf_stored_under_another_name() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("named-open-case");
+        assert_case_insensitive(&dir);
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("origin.trustedkeys.gpg"), b"keys").unwrap();
+        symlink("real", dir.path().join("link")).unwrap();
+        let composed = "\u{AC00}.gpg";
+        let decomposed = "\u{1100}\u{1161}.gpg";
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        std::fs::write(real.join(decomposed), b"form").unwrap();
+        let open = |path: &Path| open_named_checked(dir.fd(), path, Named::File);
+        let absolute = real.join("Origin.trustedkeys.gpg");
+        let composed_path = format!("real/{composed}");
+
+        for (path, want) in [
+            (
+                Path::new("real/Origin.trustedkeys.gpg"),
+                "real/origin.trustedkeys.gpg".to_owned(),
+            ),
+            (
+                Path::new("link/Origin.trustedkeys.gpg"),
+                "link/origin.trustedkeys.gpg".to_owned(),
+            ),
+            (
+                absolute.as_path(),
+                real.join("origin.trustedkeys.gpg").display().to_string(),
+            ),
+            (Path::new(&composed_path), format!("real/{decomposed}")),
+        ] {
+            match open(path) {
+                Err(FsError::Collision { path: p, existing }) => {
+                    assert_eq!(p, path.display().to_string());
+                    assert_eq!(existing, want);
+                }
+                other => panic!("{}: {other:?}", path.display()),
+            }
+        }
+        let real_fd = open_named(dir.fd(), Path::new("real"), Named::Dir).unwrap();
+        match open_named_checked(
+            real_fd.as_fd(),
+            Path::new("ORIGIN.trustedkeys.gpg"),
+            Named::File,
+        ) {
+            Err(FsError::Collision { path, existing }) => {
+                assert_eq!(path, "ORIGIN.trustedkeys.gpg");
+                assert_eq!(existing, "origin.trustedkeys.gpg");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        assert_eq!(
+            content(open(Path::new("link/origin.trustedkeys.gpg")).unwrap()),
+            b"keys"
+        );
+        assert_eq!(
+            content(open(&real.join("origin.trustedkeys.gpg")).unwrap()),
+            b"keys"
+        );
+        assert_eq!(
+            content(open(Path::new(&format!("real/{decomposed}"))).unwrap()),
+            b"form"
+        );
+        assert!(matches!(
+            open(Path::new("real/absent.gpg")),
+            Err(FsError::Absent { .. })
+        ));
+        assert!(matches!(
+            open(Path::new("absent/x.gpg")),
+            Err(FsError::Absent { .. })
+        ));
+
+        // The open of the leaf in the parent directory names the full path.
+        std::fs::create_dir(real.join("sub.gpg")).unwrap();
+        symlink("missing", real.join("dangling.gpg")).unwrap();
+        let (path, reason) = invalid(open(Path::new("link/sub.gpg")));
+        assert_eq!(path, "link/sub.gpg");
+        assert!(matches!(reason, Reason::NotRegular(FileType::Directory)));
+        match open(Path::new("link/dangling.gpg")) {
+            Err(FsError::Absent { path }) => assert_eq!(path, "link/dangling.gpg"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[cfg(debug_assertions)]

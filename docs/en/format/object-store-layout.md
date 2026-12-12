@@ -324,6 +324,13 @@ alias`. A removal of the ref `foo` through the Ostrya library, with the ref
 `Foo`, gives the same error. `ostrya refs --delete foo` selects the refs that
 start with `foo` byte for byte, so it finds no ref and removes nothing.
 
+The trusted keyring of a remote, `<remote>.trustedkeys.gpg` at the repository
+root, gets the same check of its stored name on such a file system. The
+keyrings of the remotes `origin` and `Origin` are one entry there. A read and an
+import of the keyring of `Origin` refuse the file `origin.trustedkeys.gpg`, and
+a removal of that keyring removes nothing. [GPG](signing.md "GPG") gives the
+rules.
+
 A file system that stores each name in one Unicode normalization, such as HFS+,
 stores a composed name in the decomposed form. On such a file system Ostrya
 compares the stored name of each directory and ref entry that a write makes

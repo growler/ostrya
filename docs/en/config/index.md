@@ -98,6 +98,15 @@ the decomposed form. On such a file system, `ostrya remote add` refuses a remote
 whose file name the file system stores in another form, and removes the new
 file. The error names the file and its stored name.
 
+A file system that does not tell apart names that differ only in letter case,
+such as APFS by default on macOS, keeps two keyrings in one file. An example is
+the keyrings `origin.trustedkeys.gpg` and `Origin.trustedkeys.gpg`. The file
+`origin.trustedkeys.gpg` is not the keyring of the remote `Origin`. Thus, a
+signature check of `Origin` and `ostrya remote gpg-list-keys Origin` refuse that
+file in the remotes directory and at the repository root. The error names the
+two files. At the repository root, `ostrya remote gpg-import Origin` also
+refuses the file, and `ostrya remote delete Origin` keeps it.
+
 ## Paths in keys {#config-paths}
 
 The keys that name a file take an absolute or a relative path, for example

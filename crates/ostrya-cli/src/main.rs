@@ -2250,6 +2250,10 @@ enum RemoteCommand {
     /// a `.conf` file then holds no remote section, the command removes the
     /// file. It prints nothing. If the remote does not exist, the command
     /// fails, unless --if-exists is given.
+    ///
+    /// If the file system does not tell apart names that differ only in
+    /// letter case or in Unicode normalization, a keyring stored under another
+    /// name stays.
     Delete(RemoteDeleteArgs),
     /// List the configured remote names, sorted.
     ///
@@ -2334,6 +2338,11 @@ enum RemoteCommand {
     /// A key that the keyring holds stays as it is. The command replaces it
     /// only for a key revocation that it can verify, or for a later expiry
     /// time of the key.
+    ///
+    /// If the file system does not tell apart names that differ only in
+    /// letter case or in Unicode normalization, the command refuses a keyring
+    /// stored under another name, and writes no file. The error names both
+    /// files.
     #[command(name = "gpg-import")]
     GpgImport(RemoteGpgImportArgs),
     /// List the GPG keys in the trusted keyring of a remote.
@@ -2344,6 +2353,10 @@ enum RemoteCommand {
     /// fingerprint, a `Created:` line with the creation time in UTC, and one
     /// `UID:` line for each user id. If neither file exists, the command
     /// prints nothing.
+    ///
+    /// If the file system does not tell apart names that differ only in
+    /// letter case or in Unicode normalization, the command refuses a keyring
+    /// stored under another name. The error names both files.
     #[command(name = "gpg-list-keys")]
     GpgListKeys(RemoteNameArgs),
 }

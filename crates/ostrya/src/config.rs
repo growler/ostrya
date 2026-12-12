@@ -2007,7 +2007,14 @@ impl Repo {
     ///
     /// The file is `<remote>.trustedkeys.gpg`. If the keyring is absent, the
     /// call succeeds. For a symlink, the call removes the link, and the
-    /// target stays. The keyring belongs to the config section of the remote,
+    /// target stays. On a file system that does not tell apart names that
+    /// differ only in letter case or in Unicode normalization, as on macOS,
+    /// the call checks the stored name of the keyring before the removal. An
+    /// entry whose stored name differs from `<remote>.trustedkeys.gpg` is the
+    /// keyring of another remote, such as `origin.trustedkeys.gpg` for the
+    /// remote `Origin`. The call then removes nothing and succeeds, as for an
+    /// absent keyring. On Linux the call makes no such check. The keyring
+    /// belongs to the config section of the remote,
     /// so a deletion of the section also deletes this file. With `[core]
     /// fsync` on, the call syncs the repository directory with `fsync` after
     /// the removal.
@@ -2038,12 +2045,14 @@ impl Repo {
                 "invalid remote name: {remote}"
             )));
         }
-        let name = remote_keyring_name(remote);
+        let file = RootFile::Keyring(remote_keyring_name(remote));
         let fsync = self.config().get::<repo::Fsync>()?;
-        self.write_locked(move |repo| {
-            repo.root_dir().remove_file(&name, fsync)?;
-            Ok(())
-        })
+        self.write_locked(
+            move |repo| match repo.root_dir().remove_root_file(&file, fsync) {
+                Ok(_) | Err(FsError::Collision { .. }) => Ok(()),
+                Err(err) => Err(err.into()),
+            },
+        )
         .await
     }
 }

@@ -524,6 +524,28 @@ writes a temp file and renames it to that path. So a symlink at that path
 becomes a regular file, and the target of the symlink does not change. These are
 the rules of Ostrya.
 
+The remotes `origin` and `Origin` are two remotes, and their keyrings are
+`origin.trustedkeys.gpg` and `Origin.trustedkeys.gpg`. A file system that does
+not tell apart names that differ only in letter case or in Unicode
+normalization, such as APFS by default on macOS, keeps the two names in one
+entry. On such a file system, Ostrya reads the stored name of the entry before
+each read, import, and removal of a keyring in the repo, and before each read
+of a keyring of the remotes directory. A stored name that differs from
+`<remote>.trustedkeys.gpg` is the keyring of another remote:
+
+- A verification and `remote gpg-list-keys` refuse the keyring with
+  `signature: the keyring 'Origin.trustedkeys.gpg' collides with the existing
+  entry 'origin.trustedkeys.gpg': the file system does not tell apart names
+  that differ only in letter case or in Unicode normalization`. They read no
+  key of the file. A keyring of the remotes directory is refused in the same
+  way, and the error names the two files with the path of the directory.
+- An import gives the same error, and writes no file.
+- `remote delete` removes no keyring, and removes the section of the remote.
+  The removal of the keyring through the Ostrya library removes no file and
+  gives no error.
+
+The same check applies to `gpgkeys.gpg`. On Linux, Ostrya makes no such check.
+
 The `<remote>.trustedkeys.gpg` keyring and each file of the global directory
 must be a binary OpenPGP packet stream. If such a keyring holds other bytes,
 Ostrya refuses it, and the error message names the keyring. Armor, a GnuPG

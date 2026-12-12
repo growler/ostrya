@@ -553,7 +553,12 @@ pub enum TimestampCheck {
 ///   when that file is absent, the `<remote>.trustedkeys.gpg` of the remotes
 ///   directory of the handle ([`Repo::remotes_dir`]). The global trusted
 ///   directory takes part only when neither `<remote>.trustedkeys.gpg`
-///   exists.
+///   exists. On a file system that does not tell apart names that differ
+///   only in letter case or in Unicode normalization, as on macOS, a
+///   keyring file whose stored name differs from `<remote>.trustedkeys.gpg`
+///   is the keyring of another remote. The GPG check then fails with
+///   [`Error::Signature`], which names both entries, and reads no key of
+///   that file.
 /// - The sign api: a value of `sign-verify` is a boolean or a list of engine
 ///   names. The keys of an engine are its `verification-<engine>-key` and
 ///   `verification-<engine>-file` entries and the system key store, less the

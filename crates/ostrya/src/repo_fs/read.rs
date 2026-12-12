@@ -34,6 +34,7 @@ use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::dir::{io_error, is_component, open_beneath, require};
+use super::os::LeafName;
 use super::{
     FsError, ObjectEntry, Opened, Reason, RepoDir, RepoLayout, RootFile, Stat, os, stat_fd,
 };
@@ -111,6 +112,16 @@ impl RepoDir {
     /// with no driver, one `statx` that follows the symlink reads the type.
     /// Each other errno, also `ELOOP` and `ENOTDIR`, gives [`FsError::Io`].
     ///
+    /// Before the open of a keyring, the function reads the stored name of
+    /// the entry at the name with [`os::leaf_name`], with no follow. So for a
+    /// symlink, the check reads the name of the link itself. A stored name
+    /// that differs from the name, in letter case or in Unicode
+    /// normalization, gives [`FsError::Collision`]. The check reads no byte of
+    /// that entry, and the function gives no descriptor of it. No entry at the
+    /// name gives [`FsError::Absent`]. On Linux the check makes no call. On
+    /// macOS it costs one `fstatat` and, for an existing entry, one open, one
+    /// `F_GETPATH`, and one close, as [`os::other_name`] states.
+    ///
     /// A call on a handle other than the root is a defect of the caller: it
     /// fails a debug assertion, and gives an `InvalidInput` error in a release
     /// build.
@@ -128,6 +139,15 @@ impl RepoDir {
                 path: self.err_path(name),
                 reason: Reason::Escape,
             });
+        }
+        match os::leaf_name(self.as_fd(), name).map_err(io_error)? {
+            LeafName::Other(stored) => return Err(self.collision(name, &stored)),
+            LeafName::Absent => {
+                return Err(FsError::Absent {
+                    path: self.err_path(name),
+                });
+            }
+            LeafName::Same => {}
         }
         match rustix::fs::openat(self, name.as_str(), KEYRING_OPEN, Mode::empty()) {
             Ok(fd) => self.finish(fd, name),
@@ -1265,6 +1285,48 @@ mod tests {
         let (path, file_type) = not_regular(result);
         assert_eq!(path, "fifo.gpg");
         assert_eq!(file_type, FileType::Fifo);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_root_file_refuses_a_keyring_stored_under_another_name() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("read-keyring-case");
+        assert_case_insensitive(&dir);
+        let other = TestDir::new("read-keyring-case-other");
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("origin.trustedkeys.gpg"), b"origin").unwrap();
+        std::fs::write(other.path().join("keys.gpg"), b"keys").unwrap();
+        symlink(other.path().join("keys.gpg"), at("Link.gpg")).unwrap();
+        let composed = "\u{AC00}.gpg";
+        let decomposed = "\u{1100}\u{1161}.gpg";
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        std::fs::write(at(decomposed), b"form").unwrap();
+        let repo = root(&dir);
+        let keyring = |name: &str| repo.open_root_file(RootFile::Keyring(name.to_owned()));
+
+        for (name, want) in [
+            ("Origin.trustedkeys.gpg", "origin.trustedkeys.gpg"),
+            ("ORIGIN.TRUSTEDKEYS.GPG", "origin.trustedkeys.gpg"),
+            ("link.gpg", "Link.gpg"),
+            (composed, decomposed),
+        ] {
+            match keyring(name) {
+                Err(FsError::Collision { path, existing }) => {
+                    assert_eq!((path.as_str(), existing.as_str()), (name, want));
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            content(&keyring("origin.trustedkeys.gpg").unwrap().file),
+            b"origin"
+        );
+        assert_eq!(content(&keyring("Link.gpg").unwrap().file), b"keys");
+        assert_eq!(content(&keyring(decomposed).unwrap().file), b"form");
+        assert_eq!(absent(keyring("absent.gpg")), "absent.gpg");
     }
 
     #[test]

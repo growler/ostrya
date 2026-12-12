@@ -665,6 +665,74 @@ pub(super) fn leaf_name(parent: BorrowedFd<'_>, name: &str) -> Result<LeafName, 
     }
 }
 
+/// The parent directory that [`named_leaf_name`] opened, and the leaf as a
+/// path of one component.
+pub(super) type LeafParent<'p> = Option<(OwnedFd, &'p Path)>;
+
+/// Returns the stored name of the leaf of `path` relative to `base`, as
+/// [`leaf_name`] does in the parent directory of the leaf, and the parent
+/// directory that the check opened. An absolute `path` ignores `base`.
+///
+/// The second value is the descriptor of the parent directory and the leaf
+/// as a path of one component, or `None` if the check opened no directory.
+/// For `None`, the caller opens `path` relative to `base`.
+///
+/// On Linux the function makes no call and gives [`LeafName::Same`] and
+/// `None`.
+#[cfg(target_os = "linux")]
+pub(super) fn named_leaf_name<'p>(
+    base: BorrowedFd<'_>,
+    path: &'p Path,
+) -> Result<(LeafName, LeafParent<'p>), Errno> {
+    let _ = (base, path);
+    Ok((LeafName::Same, None))
+}
+
+/// Returns the stored name of the leaf of `path` relative to `base`, as
+/// [`leaf_name`] does in the parent directory of the leaf, and the parent
+/// directory that the check opened. An absolute `path` ignores `base`.
+///
+/// The second value is the descriptor of the parent directory and the leaf
+/// as a path of one component, or `None` if the check opened no directory.
+/// For `None`, the caller opens `path` relative to `base`.
+///
+/// On macOS a `path` of one component is checked in `base`, and the second
+/// value is `None`. For each other `path`, the function opens the parent
+/// directory of the leaf with one `openat` with `O_SEARCH`, which follows a
+/// symlink at each component. The errors of that open are the result. The
+/// function then calls [`leaf_name`] on the leaf, and gives the descriptor
+/// of the parent with each [`LeafName`]. A leaf that is empty, `.`, or `..`,
+/// or that is not UTF-8, gives [`LeafName::Same`] and `None` with no call.
+#[cfg(target_os = "macos")]
+pub(super) fn named_leaf_name<'p>(
+    base: BorrowedFd<'_>,
+    path: &'p Path,
+) -> Result<(LeafName, LeafParent<'p>), Errno> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    let (parent, leaf) = match bytes.iter().rposition(|&b| b == b'/') {
+        Some(0) => (Some(&b"/"[..]), &bytes[1..]),
+        Some(at) => (Some(&bytes[..at]), &bytes[at + 1..]),
+        None => (None, bytes),
+    };
+    let Ok(leaf) = std::str::from_utf8(leaf) else {
+        return Ok((LeafName::Same, None));
+    };
+    if matches!(leaf, "" | "." | "..") {
+        return Ok((LeafName::Same, None));
+    }
+    match parent {
+        Some(parent) => {
+            let fd = rustix::fs::openat(base, OsStr::from_bytes(parent), WALK_OPEN, Mode::empty())?;
+            let name = leaf_name(fd.as_fd(), leaf)?;
+            Ok((name, Some((fd, Path::new(leaf)))))
+        }
+        None => Ok((leaf_name(base, leaf)?, None)),
+    }
+}
+
 /// Returns the stored name of the directory `name` of `parent`, open at
 /// `dir`, if that name is not `name` byte for byte. The caller has just made
 /// the directory with the name `name`.

@@ -53,7 +53,10 @@
 //!   [`RepoDir::remove_file`] on a directory of [`RepoLayout::Refs`], and
 //!   [`TempFile::publish`] and [`TempLink::publish`] into such a directory
 //!   compare the stored name with `F_GETPATH`, and read the directory only
-//!   when the names differ. An entry of a different name gives
+//!   when the names differ. [`RepoDir::open_root_file`],
+//!   [`RepoDir::write_root_file`], and [`RepoDir::remove_root_file`] do the
+//!   same for a [`RootFile::Keyring`], and `open_named_checked` does it for
+//!   the leaf of its path. An entry of a different name gives
 //!   [`FsError::Collision`]. On Linux the check makes no call.
 //! - A file system that stores each name in one Unicode normalization, such
 //!   as HFS+, stores a new entry under a name in another form. A later
@@ -84,6 +87,8 @@ mod write;
 pub(crate) use dir::test_flushes;
 pub(crate) use dir::{flush_drive, list_fd};
 pub(crate) use lock::{try_lock, unlock};
+#[cfg(feature = "verify-gpg")]
+pub(crate) use named::open_named_checked;
 pub(crate) use named::{Named, ensure_named_dir, open_named, put_named, remove_named};
 pub(crate) use os::KERNEL_XATTR;
 pub(crate) use read::{link_xattrs_at, verity_digest, xattr, xattrs};
@@ -133,8 +138,8 @@ pub(crate) enum FsError {
     /// The lookup of the path found an entry whose stored name differs from
     /// the last component of the path, in letter case or in Unicode
     /// normalization. The file system does not tell apart the two names, so
-    /// a write or a removal at the path changes or removes the existing
-    /// entry.
+    /// a read, a write, or a removal at the path reads, changes, or removes
+    /// the existing entry.
     Collision {
         /// The path of the entry.
         path: String,

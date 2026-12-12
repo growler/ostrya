@@ -903,6 +903,15 @@ impl UpdateGuard {
     /// file system is not an error, because no file can have that name. The
     /// call does not remove a keyring of the remotes directory.
     ///
+    /// On a file system that does not tell apart names that differ only in
+    /// letter case or in Unicode normalization, as on macOS, the call checks
+    /// the stored name of the keyring before the removal. An entry whose
+    /// stored name differs from `<name>.trustedkeys.gpg` is the keyring of
+    /// another remote, such as `origin.trustedkeys.gpg` for the remote
+    /// `Origin`. The call removes no keyring then, as for an absent keyring,
+    /// and still removes the group of the remote. On Linux the call makes no
+    /// such check.
+    ///
     /// In a `.conf` file of the remotes directory, the call removes the group.
     /// If the file then holds no `[remote "NAME"]` group, the call removes the
     /// file, together with each other group of it. For a symlink, it removes
@@ -938,7 +947,7 @@ impl UpdateGuard {
         let dir = self.repo().remotes_dir().cloned();
         self.with_config_lock(move |root, fsync, dirs| {
             let group = remote_group(&name);
-            let keyring = remote_keyring_name(&name);
+            let keyring = RootFile::Keyring(remote_keyring_name(&name));
             match Source::read(root, dir.as_ref(), fsync, &name)? {
                 Source::Config(mut keyfile) => {
                     keyfile.remove_group(&group);
@@ -1195,15 +1204,19 @@ fn put_config_blocking(
     Ok(())
 }
 
-/// Removes the trusted keyring `name` at the repository root, and returns
+/// Removes the trusted keyring `keyring` at the repository root, and returns
 /// `true` if a file was removed. For a symlink, the call removes the link,
 /// and the target stays. An absent file is not an error. A name that is too
 /// long for the file system is not an error, because no file can have that
-/// name. The call syncs nothing: the caller records the root for the sync of
-/// [`UpdateGuard::finish`].
-fn remove_keyring_blocking(root: &RepoDir, name: &str) -> Result<bool> {
-    match root.remove_file(name, false) {
+/// name. An entry whose stored name differs from the name of `keyring` in
+/// letter case or in Unicode normalization is the keyring of another remote,
+/// so the call removes nothing and gives `false`, as for an absent file. On
+/// Linux the call makes no such check. The call syncs nothing: the caller
+/// records the root for the sync of [`UpdateGuard::finish`].
+fn remove_keyring_blocking(root: &RepoDir, keyring: &RootFile) -> Result<bool> {
+    match root.remove_root_file(keyring, false) {
         Ok(removed) => Ok(removed),
+        Err(FsError::Collision { .. }) => Ok(false),
         Err(FsError::Io(e)) if e.raw_os_error() == Some(Errno::NAMETOOLONG.raw_os_error()) => {
             Ok(false)
         }

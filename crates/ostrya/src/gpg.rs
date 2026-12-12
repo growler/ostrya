@@ -41,7 +41,10 @@ use crate::config::{
 use crate::error::{Error, Result};
 use crate::remotes_dir;
 use crate::repo::{RemotesDir, Repo};
-use crate::repo_fs::{FsError, Named, Publish, Reason, RepoDir, RootFile, list_fd, open_named};
+use crate::repo_fs::{
+    COLLISION_CAUSE, FsError, Named, Publish, Reason, RepoDir, RootFile, list_fd, open_named,
+    open_named_checked,
+};
 use crate::sign::read_key_source;
 
 #[cfg(feature = "sign-gpg")]
@@ -140,6 +143,14 @@ pub trait FromOstreeKeyrings: Sized {
     ///   a directory. The message names the keyring. The call reads the
     ///   keyrings of the remote before the other sources, so this error comes
     ///   first.
+    /// - [`Error::Signature`] if the stored name of a keyring file of the
+    ///   remote differs from `<remote>.trustedkeys.gpg` in letter case or in
+    ///   Unicode normalization. This occurs on a file system that does not
+    ///   tell apart such names, as on macOS: the file
+    ///   `origin.trustedkeys.gpg` of the remote `origin` is not the keyring of
+    ///   the remote `Origin`. The message names the keyring and the existing
+    ///   entry, and the call reads no key of that file. On Linux the call
+    ///   makes no such check.
     /// - The errors of
     ///   [`for_remote_keyrings`](FromOstreeKeyrings::for_remote_keyrings),
     ///   except the refusal of a `keypath` path of the caller.
@@ -249,6 +260,12 @@ pub trait FromOstreeKeyrings: Sized {
     ///   other than its absence, is not a regular file, cannot be read, or is
     ///   over [`MAX_KEYRING`]. The message names the keyring as `the keyring
     ///   'gpgkeys.gpg'`.
+    /// - [`Error::Signature`] if the stored name of the entry at
+    ///   `gpgkeys.gpg` differs from that name in letter case or in Unicode
+    ///   normalization, on a file system that does not tell apart such names,
+    ///   as on macOS. The message names the keyring and the existing entry,
+    ///   and the call reads no key of that file. On Linux the call makes no
+    ///   such check.
     /// - The errors of [`add_keyring`](GpgVerifier::add_keyring), with the
     ///   subject `the keyring 'gpgkeys.gpg'`.
     fn for_repo_in(repo: &Repo) -> Result<Self>;
@@ -376,12 +393,21 @@ impl RemoteKeyring {
 /// no driver. Each other error of the open, for example `EACCES` for a
 /// device on a `nodev` mount, gives the error "cannot be opened".
 ///
+/// On a file system that does not tell apart names that differ only in
+/// letter case or in Unicode normalization, as on macOS, the read checks the
+/// stored name of each keyring before its open. The keyring of the remote
+/// `Origin` is then not the file `origin.trustedkeys.gpg`. A stored name
+/// that differs from the name gives [`Error::Signature`], which names the
+/// keyring and the existing entry, and the call reads no byte of that entry.
+/// On Linux the check makes no call.
+///
 /// The read refuses a remote name that [`valid_remote_name`] refuses with
 /// [`Error::InvalidInput`], before it opens a file. Each other refusal is
 /// [`Error::Signature`], and it names the keyring: a file that cannot be
-/// opened for a reason other than its absence, a file that is not a regular
-/// file, a file that cannot be read, and a file over [`MAX_KEYRING`]. The
-/// call blocks the calling thread.
+/// opened for a reason other than its absence, a file whose stored name
+/// differs from its name, a file that is not a regular file, a file that
+/// cannot be read, and a file over [`MAX_KEYRING`]. The call blocks the
+/// calling thread.
 pub(crate) fn read_remote_keyring(
     root: &RepoDir,
     dir: Option<&RemotesDir>,
@@ -408,7 +434,17 @@ pub(crate) fn read_remote_keyring(
         "the keyring '{}' of the remotes directory",
         display.display()
     );
-    let opened = open_named(base, &at, Named::File).map(std::fs::File::from);
+    let opened = match open_named_checked(base, &at, Named::File) {
+        Ok(fd) => Ok(std::fs::File::from(fd)),
+        Err(FsError::Collision { path, existing }) => {
+            let stored = Path::new(&existing).file_name().unwrap_or_default();
+            Err(FsError::Collision {
+                path,
+                existing: display.with_file_name(stored).display().to_string(),
+            })
+        }
+        Err(err) => Err(err),
+    };
     Ok(read_keyring(opened, &subject)?.map(|bytes| RemoteKeyring { bytes, subject }))
 }
 
@@ -587,6 +623,21 @@ impl Repo {
     /// - [`Error::Signature`] if the keyring cannot be opened or read for a
     ///   reason other than its absence, or is not a regular file. The message
     ///   names the keyring.
+    /// - [`Error::Signature`] if the stored name of the entry at
+    ///   `<remote>.trustedkeys.gpg` differs from that name in letter case or
+    ///   in Unicode normalization, on a file system that does not tell apart
+    ///   such names, as on macOS. An example is the file
+    ///   `origin.trustedkeys.gpg` of the remote `origin` for an import of keys
+    ///   for the remote `Origin`. The message names the keyring and the
+    ///   existing entry. The call writes no file. If a writer outside the
+    ///   locks makes such an entry after the read, the write of the keyring
+    ///   gives [`Error::Io`] of kind
+    ///   [`AlreadyExists`](std::io::ErrorKind::AlreadyExists). On Linux the
+    ///   call makes no such check.
+    /// - [`Error::Io`] of kind
+    ///   [`InvalidFilename`](std::io::ErrorKind::InvalidFilename) if the file
+    ///   system stores a new keyring under a name in another Unicode
+    ///   normalization, as HFS+ does. The call removes the new keyring.
     /// - [`Error::Signature`] if the keyring is over 4 MiB, or the streams of
     ///   `keys` together are over 4 MiB. The call refuses the size of the
     ///   keyring before it reads the keyring.
@@ -687,6 +738,10 @@ impl Repo {
     ///   reason other than its absence, or is not a regular file. The message
     ///   names the keyring. A keyring of the remotes directory is named as
     ///   [`for_remote_in`](FromOstreeKeyrings::for_remote_in) names it.
+    /// - [`Error::Signature`] if the stored name of a keyring file differs
+    ///   from `<remote>.trustedkeys.gpg` in letter case or in Unicode
+    ///   normalization, as
+    ///   [`for_remote_in`](FromOstreeKeyrings::for_remote_in) states.
     /// - [`Error::Signature`] if the keyring is over 4 MiB, is a GnuPG keybox,
     ///   holds more than 256 certificates, or does not parse as an OpenPGP
     ///   keyring.
@@ -894,7 +949,8 @@ fn keypath_refusal(key: &str, entry: &Path, e: &std::io::Error) -> Error {
 
 /// Reads the keyring `name` at the root of the repository of the root handle
 /// `root`, as [`read_keyring`] reads it. The open follows a symlink at
-/// `name`.
+/// `name`. An entry whose stored name differs from `name` gives
+/// [`Error::Signature`], and the call reads no byte of that entry.
 fn read_root_keyring(root: &RepoDir, name: &str, subject: &str) -> Result<Option<Vec<u8>>> {
     let opened = root
         .open_root_file(RootFile::Keyring(name.to_owned()))
@@ -909,7 +965,8 @@ fn read_root_keyring(root: &RepoDir, name: &str, subject: &str) -> Result<Option
 /// `O_NONBLOCK`, so a FIFO does not block it, and the type check of the
 /// open refuses each entry that is not a regular file. The reader accepts
 /// only a regular file, up to [`MAX_KEYRING`]. A refusal names `subject`,
-/// so an operator can find the keyring.
+/// so an operator can find the keyring. A [`FsError::Collision`] gives a
+/// refusal that also names the existing entry.
 ///
 /// A keyring has its own limit, because it holds certificates and no base64
 /// lines. The call refuses a keyring over the limit by name, and does not read
@@ -926,6 +983,11 @@ fn read_keyring(
             reason: Reason::NotRegular(_),
             ..
         }) => return Err(Error::Signature(format!("{subject} is not a regular file"))),
+        Err(FsError::Collision { existing, .. }) => {
+            return Err(Error::Signature(format!(
+                "{subject} collides with the existing entry '{existing}': {COLLISION_CAUSE}"
+            )));
+        }
         Err(FsError::Io(e)) => e.to_string(),
         Err(FsError::Invalid { path, reason }) => format!("{path} {reason}"),
         Err(other) => Error::from(other).to_string(),

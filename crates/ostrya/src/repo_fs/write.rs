@@ -139,6 +139,16 @@ impl RepoDir {
     /// A [`RootFile::Keyring`] name that is not one path component gives
     /// [`Reason::Escape`] before each other call.
     ///
+    /// For a [`RootFile::Keyring`], the publish checks the stored name of the
+    /// leaf, as [`TempFile::publish`] does on a directory of
+    /// [`RepoLayout::Refs`]. An entry at the name whose stored name differs
+    /// from the name, in letter case or in Unicode normalization, gives
+    /// [`FsError::Collision`] before the placement. The file keeps its
+    /// content, and the drop of the temp file removes it from `tmp/`. A new
+    /// entry that the file system stores under a name in another form is
+    /// unlinked, and gives [`FsError::OtherForm`]. On Linux the checks make
+    /// no call.
+    ///
     /// A call on a handle other than the root, and a call for
     /// [`RootFile::Lock`] or [`RootFile::UpdateLock`], are defects of the
     /// caller: a new file at the name of a lock does not hold the lock of
@@ -158,7 +168,8 @@ impl RepoDir {
                 filled(TempFile::create(self)?, bytes, mode, fsync)?
             }
         };
-        temp.publish(self, file.name(), how, fsync)
+        let check_names = self.checks_names() || matches!(file, RootFile::Keyring(_));
+        temp.publish_with(self, file.name(), how, fsync, check_names)
     }
 
     /// Writes `bytes` to a new named temp file for an atomic write of the
@@ -310,6 +321,52 @@ impl RepoDir {
             Err(Errno::NOENT) => Ok(false),
             Err(e) => Err(FsError::at(e, self.err_path(path))),
         }
+    }
+
+    /// Unlinks the root file `file`, and gives `true`. An absent entry gives
+    /// `false`. The call is on the root handle.
+    ///
+    /// The unlink, the sync of `fsync`, and the errors are those of
+    /// [`remove_file`](RepoDir::remove_file) for the name of `file`. A
+    /// symlink at the name is unlinked, and its target stays.
+    ///
+    /// A [`RootFile::Keyring`] name that is not one path component gives
+    /// [`Reason::Escape`] before each other call. Before the unlink of a
+    /// keyring, the function reads the stored name of the entry at the name
+    /// with [`os::leaf_name`], with no follow. No entry gives `false`. A
+    /// stored name that differs from the name, in letter case or in Unicode
+    /// normalization, gives [`FsError::Collision`], and the function unlinks
+    /// nothing. On Linux the check makes no call. On macOS it costs what the
+    /// check of the leaf of [`remove_file`](RepoDir::remove_file) costs on a
+    /// handle of [`RepoLayout::Refs`].
+    ///
+    /// A call on a handle other than the root, and a call for
+    /// [`RootFile::Lock`] or [`RootFile::UpdateLock`], are defects of the
+    /// caller. Each fails a debug assertion, and gives an `InvalidInput`
+    /// error in a release build.
+    pub(crate) fn remove_root_file(&self, file: &RootFile, fsync: bool) -> Result<bool, FsError> {
+        require(
+            (self.kind == RepoLayout::Root).then_some(()),
+            "remove_root_file needs the root handle",
+        )?;
+        require(
+            (!matches!(file, RootFile::Lock | RootFile::UpdateLock)).then_some(()),
+            "remove_root_file never removes a lock file",
+        )?;
+        if let RootFile::Keyring(name) = file {
+            if !is_component(name.as_bytes()) {
+                return Err(FsError::Invalid {
+                    path: self.err_path(name),
+                    reason: Reason::Escape,
+                });
+            }
+            match os::leaf_name(self.as_fd(), name).map_err(io_error)? {
+                LeafName::Other(stored) => return Err(self.collision(name, &stored)),
+                LeafName::Absent => return Ok(false),
+                LeafName::Same => {}
+            }
+        }
+        self.remove_file(file.name(), fsync)
     }
 
     /// On a handle that [`checks_names`](RepoDir::checks_names), checks the
@@ -1249,6 +1306,113 @@ mod tests {
                 .unwrap()
         );
         assert!(names_with(&heads, "").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn write_root_file_refuses_a_keyring_stored_under_another_name() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("write-keyring-case");
+        assert_case_insensitive(&dir);
+        let repo = root(&dir);
+        let keyring = dir.path().join("origin.trustedkeys.gpg");
+        std::fs::write(&keyring, b"old").unwrap();
+        let _record = record_syncs();
+
+        for how in [Publish::Replace, Publish::KeepExisting] {
+            let file = RootFile::Keyring("Origin.trustedkeys.gpg".into());
+            match repo.write_root_file(file, b"new", how, true) {
+                Err(FsError::Collision { path, existing }) => {
+                    assert_eq!(path, "Origin.trustedkeys.gpg");
+                    assert_eq!(existing, "origin.trustedkeys.gpg");
+                }
+                other => panic!("{how:?}: {other:?}"),
+            }
+            assert!(temp_names(&dir).is_empty(), "{how:?}");
+        }
+        assert!(take_synced().is_empty());
+        assert_eq!(std::fs::read(&keyring).unwrap(), b"old");
+        assert!(names_with(dir.path(), "").contains(&"origin.trustedkeys.gpg".to_owned()));
+
+        let file = RootFile::Keyring("origin.trustedkeys.gpg".into());
+        let result = repo.write_root_file(file, b"new", Publish::Replace, false);
+        assert_eq!(result.unwrap(), Published::Created);
+        assert_eq!(std::fs::read(&keyring).unwrap(), b"new");
+        assert!(temp_names(&dir).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn write_root_file_removes_a_new_keyring_stored_in_another_form() {
+        use super::super::keeps_composed_names;
+
+        let dir = TestDir::new("write-keyring-form");
+        let repo = root(&dir);
+        let composed = "\u{AC00}.trustedkeys.gpg";
+        let decomposed = "\u{1100}\u{1161}.trustedkeys.gpg";
+        let keeps = keeps_composed_names(&dir);
+        let gpg_names = || {
+            let mut names = names_with(dir.path(), "");
+            names.retain(|name| name.ends_with(".gpg"));
+            names
+        };
+
+        let file = RootFile::Keyring(composed.into());
+        let result = repo.write_root_file(file, b"new", Publish::Replace, true);
+        if keeps {
+            assert_eq!(result.unwrap(), Published::Created);
+            assert_eq!(gpg_names(), [composed]);
+        } else {
+            match result {
+                Err(FsError::OtherForm { path, stored }) => {
+                    assert_eq!((path.as_str(), stored.as_str()), (composed, decomposed));
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(gpg_names().is_empty());
+        }
+        assert!(temp_names(&dir).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn remove_root_file_refuses_a_keyring_stored_under_another_name() {
+        use super::super::assert_case_insensitive;
+
+        let dir = TestDir::new("remove-keyring-case");
+        assert_case_insensitive(&dir);
+        let repo = root(&dir);
+        let keyring = dir.path().join("origin.trustedkeys.gpg");
+        std::fs::write(&keyring, b"keys").unwrap();
+        let composed = "\u{AC00}.gpg";
+        let decomposed = "\u{1100}\u{1161}.gpg";
+        // A decomposed name keeps its bytes on APFS and on HFS+.
+        std::fs::write(dir.path().join(decomposed), b"form").unwrap();
+        let _record = record_syncs();
+        let remove = |name: &str| repo.remove_root_file(&RootFile::Keyring(name.to_owned()), true);
+
+        for (name, want) in [
+            ("Origin.trustedkeys.gpg", "origin.trustedkeys.gpg"),
+            (composed, decomposed),
+        ] {
+            match remove(name) {
+                Err(FsError::Collision { path, existing }) => {
+                    assert_eq!((path.as_str(), existing.as_str()), (name, want));
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert!(!remove("absent.gpg").unwrap());
+        assert!(take_synced().is_empty());
+        assert_eq!(std::fs::read(&keyring).unwrap(), b"keys");
+        assert_eq!(std::fs::read(dir.path().join(decomposed)).unwrap(), b"form");
+
+        assert!(remove("origin.trustedkeys.gpg").unwrap());
+        assert_eq!(take_synced(), [id_of(dir.path())]);
+        assert!(is_gone(&keyring));
+        assert!(remove(decomposed).unwrap());
+        assert!(!remove("origin.trustedkeys.gpg").unwrap());
     }
 
     #[test]

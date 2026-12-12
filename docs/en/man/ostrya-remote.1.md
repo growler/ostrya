@@ -339,6 +339,8 @@ Delete a remote repository and its trusted GPG keyring.
 
 The command removes the keyring `NAME.trustedkeys.gpg` at the root of the repository, and then the `[remote "NAME"]` section from the file that holds it: `config` or a `.conf` file of the remotes directory. If a `.conf` file then holds no remote section, the command removes the file. It prints nothing. If the remote does not exist, the command fails, unless --if-exists is given.
 
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, a keyring stored under another name stays.
+
 ```text
 ostrya remote delete [OPTIONS] [NAME]
 ```
@@ -557,6 +559,8 @@ The keyring is the file `NAME.trustedkeys.gpg` at the root of the repository. Th
 
 A key that the keyring holds stays as it is. The command replaces it only for a key revocation that it can verify, or for a later expiry time of the key.
 
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, the command refuses a keyring stored under another name, and writes no file. The error names both files.
+
 ```text
 ostrya remote gpg-import [OPTIONS] [NAME] [KEY_IDS]...
 ```
@@ -588,6 +592,8 @@ Options:
 List the GPG keys in the trusted keyring of a remote.
 
 The command reads the file `NAME.trustedkeys.gpg` at the root of the repository, or, when that file is absent, in the remotes directory of the repository. For each key, it prints a `Key:` line with the fingerprint, a `Created:` line with the creation time in UTC, and one `UID:` line for each user id. If neither file exists, the command prints nothing.
+
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, the command refuses a keyring stored under another name. The error names both files.
 
 ```text
 ostrya remote gpg-list-keys [OPTIONS] [NAME]

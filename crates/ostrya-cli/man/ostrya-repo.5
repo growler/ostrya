@@ -390,6 +390,11 @@ Each other error of the open, for example \fBEACCES\fR for a device on a \fB\%no
 A symbolic link to an absent file is no keyring.
 \fB\%ostrya remote gpg\-import\fR replaces a symbolic link with a regular file, and the target keeps its content.
 \fB\%ostrya remote delete\fR removes a symbolic link as the link, and the target stays.
+On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, such as APFS by default on macOS, the keyring files of the remotes \fB\%origin\fR and \fB\%Origin\fR are one entry.
+ostrya reads the stored name of the entry before each read, write, and removal of a keyring.
+A stored name that differs from \fB\%<remote>.trustedkeys.gpg\fR is the keyring of another remote.
+For the remote \fB\%Origin\fR, a signature check, \fB\%ostrya remote gpg\-list\-keys\fR, and \fB\%ostrya remote gpg\-import\fR then fail with the error \fB\%signature: the keyring 'Origin.trustedkeys.gpg' collides with the existing entry 'origin.trustedkeys.gpg': the file system does not tell apart names that differ only in letter case or in Unicode normalization\fR, and ostrya writes nothing.
+\fB\%ostrya remote delete\fR then removes no keyring, and removes the remote.
 .TP
 \fB\%<repo>/gpgkeys.gpg\fR
 A keyring that \fB\%ostrya show\fR and \fB\%ostrya log\fR read to check a GPG signature, when \fB\%\-\-gpg\-verify\-remote\fR is not given.
@@ -400,6 +405,7 @@ It can be a symbolic link, also to a file outside the repository.
 A read follows the link, opens the file with \fB\%O_NONBLOCK\fR, and then checks that it is a regular file, so a FIFO does not block it.
 ostrya refuses a file that is not a regular file with the error \fB\%the keyring 'gpgkeys.gpg' is not a regular file\fR.
 A symbolic link to an absent file is no keyring.
+On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, ostrya also refuses an entry whose stored name differs from \fB\%gpgkeys.gpg\fR, for example \fB\%GPGKEYS.gpg\fR, as for \fB\%<remote>.trustedkeys.gpg\fR.
 .PP
 To change \fB\%config\fR, a ref, \fB\%summary\fR, \fB\%summary.sig\fR, a keyring of a remote, a file under \fB\%extensions/ostrya/summary/\fR, a file in \fB\%deltas/\fR or \fB\%delta\-indexes/\fR, a \fB\%.commitmeta\fR, or a \fB\%.tombstone\-commit\fR, ostrya writes a temporary file \fB\%tmp/.ostrya\-tmp\-<pid>\-<6 characters>\fR and renames it over the target.
 A file under \fB\%extensions/ostrya/x509\-crl/\fR is an anonymous temporary file in \fB\%tmp/\fR that ostrya links into place, or a named temporary file where the file system has no \fB\%O_TMPFILE\fR.
@@ -713,6 +719,8 @@ ostrya reads it only when \fB\%<repo>/<remote>.trustedkeys.gpg\fR is absent, and
 A repository with no remotes directory reads no such file.
 A signature check and \fB\%ostrya remote gpg\-list\-keys\fR read it.
 A signature check takes it only as a binary OpenPGP keyring, as it takes \fB\%<remote>.trustedkeys.gpg\fR in the repository, and refuses an armored keyring by its path.
+On a file system that does not tell apart names that differ only in letter case or in Unicode normalization, a file whose stored name differs from \fB\%<remote>.trustedkeys.gpg\fR is the keyring of another remote.
+The read then fails with an error that names both files, as for the keyring in the repository, and reads no key of the file.
 .TP
 \fB\%<path in a key>\fR
 The keys \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, \fB\%verification\-spki\-crl\-file\fR, \fB\%tls\-ca\-path\fR, \fB\%tls\-client\-cert\-path\fR, \fB\%tls\-client\-key\-path\fR, and \fB\%push\-token\-file\fR of a remote, \fB\%gpgkeypath\fR, \fB\%verification\-ENGINE\-file\fR, \fB\%verification\-spki\-ca\-file\fR, \fB\%verification\-spki\-intermediates\-file\fR, and \fB\%verification\-spki\-crl\-file\fR of a trust group, and \fB\%secret\-key\-file\fR, \fB\%certificate\-chain\-file\fR, and \fB\%crl\-file\fR of a key group name files.

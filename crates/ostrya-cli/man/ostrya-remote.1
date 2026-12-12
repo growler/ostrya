@@ -321,6 +321,8 @@ Delete a remote repository and its trusted GPG keyring.
 .PP
 The command removes the keyring \fB\%NAME.trustedkeys.gpg\fR at the root of the repository, and then the \fB\%[remote "NAME"]\fR section from the file that holds it: \fB\%config\fR or a \fB\%\&.conf\fR file of the remotes directory. If a \fB\%\&.conf\fR file then holds no remote section, the command removes the file. It prints nothing. If the remote does not exist, the command fails, unless \%\-\-if\-exists is given.
 .PP
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, a keyring stored under another name stays.
+.PP
 .nf
 ostrya remote delete [OPTIONS] [NAME]
 .fi
@@ -529,6 +531,8 @@ The keyring is the file \fB\%NAME.trustedkeys.gpg\fR at the root of the reposito
 .PP
 A key that the keyring holds stays as it is. The command replaces it only for a key revocation that it can verify, or for a later expiry time of the key.
 .PP
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, the command refuses a keyring stored under another name, and writes no file. The error names both files.
+.PP
 .nf
 ostrya remote gpg\-import [OPTIONS] [NAME] [KEY_IDS]...
 .fi
@@ -558,6 +562,8 @@ The input is at most \%4 MiB. This option conflicts with \%\-\-keyring.
 List the GPG keys in the trusted keyring of a remote.
 .PP
 The command reads the file \fB\%NAME.trustedkeys.gpg\fR at the root of the repository, or, when that file is absent, in the remotes directory of the repository. For each key, it prints a \fB\%Key:\fR line with the fingerprint, a \fB\%Created:\fR line with the creation time in UTC, and one \fB\%UID:\fR line for each user id. If neither file exists, the command prints nothing.
+.PP
+If the file system does not tell apart names that differ only in letter case or in Unicode normalization, the command refuses a keyring stored under another name. The error names both files.
 .PP
 .nf
 ostrya remote gpg\-list\-keys [OPTIONS] [NAME]

@@ -317,9 +317,9 @@ A write writes no ref and makes no directory below that entry. A removal makes
 the check only if the lookup of the ref finds an entry, and then removes no
 file. The removal of an absent ref removes nothing and gives no error, also if a
 directory on its path has a stored name that differs. The other checks of the
-path come first. For example, with the ref
-`Foo`, `commit -b foo/bar` gives `passes through a file`, `refs --create=Foo/x`
-gives `refs/heads/Foo is not a directory`, and an alias at `foo` gives `names an
+path come first. For example, with the ref `Foo`, `commit -b foo/bar` gives
+`passes through a file`, `refs --create=Foo/x` gives
+`refs/heads/Foo is not a directory`, and an alias at `foo` gives `names an
 alias`. A removal of the ref `foo` through the Ostrya library, with the ref
 `Foo`, gives the same error. `ostrya refs --delete foo` selects the refs that
 start with `foo` byte for byte, so it finds no ref and removes nothing.
@@ -328,30 +328,30 @@ On such a file system Ostrya checks the names of each ref of a transaction
 before it writes or removes the first ref. A ref that collides with an existing
 entry thus fails the transaction, and the transaction changes no ref. A
 transaction can remove the ref `Foo` and then write the ref `foo`. The check
-reads the refs as they are before the transaction, and does not compare the
-refs of one transaction with each other. Thus the write or the removal of a ref
-can find an entry that an earlier ref of the transaction wrote, for example the
-ref `foo` after the ref `Foo`. That write or removal then fails, and the refs
-that the transaction wrote or removed before that ref stay.
+reads the refs as they are before the transaction, and does not compare the refs
+of one transaction with each other. Thus the write or the removal of a ref can
+find an entry that an earlier ref of the transaction wrote, for example the ref
+`foo` after the ref `Foo`. That write or removal then fails, and the refs that
+the transaction wrote or removed before that ref stay.
 
 The trusted keyring of a remote, `<remote>.trustedkeys.gpg` at the repository
-root, gets the same check of its stored name on such a file system. The
-keyrings of the remotes `origin` and `Origin` are one entry there. A read and an
-import of the keyring of `Origin` refuse the file `origin.trustedkeys.gpg`, and
-a removal of that keyring removes nothing. [GPG](signing.md "GPG") gives the
+root, gets the same check of its stored name on such a file system. The keyrings
+of the remotes `origin` and `Origin` are one entry there. A read and an import
+of the keyring of `Origin` refuse the file `origin.trustedkeys.gpg`, and a
+removal of that keyring removes nothing. [GPG](signing.md "GPG") gives the
 rules.
 
 A file system that stores each name in one Unicode normalization, such as HFS+,
 stores a composed name in the decomposed form. On such a file system Ostrya
-compares the stored name of each directory and ref entry that a write makes
-with the component of the name. A different name makes Ostrya remove the new
-entry and refuse the write with `ref not writable: <name>: is stored as <path>:
+compares the stored name of each directory and ref entry that a write makes with
+the component of the name. A different name makes Ostrya remove the new entry
+and refuse the write with `ref not writable: <name>: is stored as <path>:
 the file system stores the name in another form, so the write removes the new
 entry`. For example, on HFS+ a write of a ref whose name is the composed
 character U+AC00 fails, and a write of a ref whose name is its decomposed form
-U+1100 U+1161 succeeds. Ostrya makes this check at the write of each ref, so
-the refs that a transaction wrote before the refused ref stay. On Linux Ostrya
-makes neither check.
+U+1100 U+1161 succeeds. Ostrya makes this check at the write of each ref, so the
+refs that a transaction wrote before the refused ref stay. On Linux Ostrya makes
+neither check.
 
 ## Revision syntax
 
@@ -1017,15 +1017,15 @@ parts and the detached metadata of its target by the base64 directory of the
 delta ([Superblock fields](static-deltas.md "Superblock fields")). A client
 requests the files of a delta by the base64 path on each system:
 
-- `ostrya serve` on macOS reads a request for
-  `deltas/<fanout>/<rest>/<target>` or `delta-indexes/<fanout>/<rest>.index`
-  in base64 from the file at the hex path. A request path below `deltas/` or
-  `delta-indexes/` that does not decode to the base64 path of a delta file gets
-  404 ([The endpoints of `ostrya serve`](extensions/serve-endpoints.md)).
-- A pull from a local repository, also at a `file://` address, reads the
-  deltas of the source in the layout of the system that runs the pull.
-- An S3 bucket repository keeps the base64 layout on each system ([The S3
-  bucket repository](extensions/s3-bucket.md)).
+- `ostrya serve` on macOS reads a request for `deltas/<fanout>/<rest>/<target>`
+  or `delta-indexes/<fanout>/<rest>.index` in base64 from the file at the hex
+  path. A request path below `deltas/` or `delta-indexes/` that does not decode
+  to the base64 path of a delta file gets 404 ([The endpoints of
+  `ostrya serve`](extensions/serve-endpoints.md)).
+- A pull from a local repository, also at a `file://` address, reads the deltas
+  of the source in the layout of the system that runs the pull.
+- An S3 bucket repository keeps the base64 layout on each system ([The S3 bucket
+  repository](extensions/s3-bucket.md)).
 
 Outside a `bare-user-shared` repository, the `superblock`, each part file, and
 each index file have mode 0644 at any umask. This applies at the repository

@@ -47,9 +47,8 @@ from the output on this page.
 
 The commit records the owner, the mode, and the extended attributes of each
 file. A symbolic link records the mode 0777 on each platform. On macOS the
-commit does not record the extended attribute `com.apple.provenance`, which
-the kernel adds to each new file. See
-[ostrya-commit(1)](../man/ostrya-commit.1.md).
+commit does not record the extended attribute `com.apple.provenance`, which the
+kernel adds to each new file. See [ostrya-commit(1)](../man/ostrya-commit.1.md).
 
 ## Commit a tar archive {#guide-commit-tar}
 

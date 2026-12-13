@@ -180,12 +180,12 @@ Each mode has one use:
   file.
 - `archive`: for a repository that an HTTP server serves as static files. The
   content of each regular file is compressed, and a checkout never makes a hard
-  link to a file object. On macOS, the names of the static delta directories
-  and of the delta index files are in hex, and a client requests them by their
+  link to a file object. On macOS, the names of the static delta directories and
+  of the delta index files are in hex, and a client requests them by their
   base64 names. A static HTTP server then serves no static delta. Use [`ostrya
-  serve`](../transfer/serve.md#transfer-serve-concept), which serves each
-  delta by its base64 name. An Ostrya pull that does not require static deltas
-  fetches the objects when the server does not have the delta.
+  serve`](../transfer/serve.md#transfer-serve-concept), which serves each delta
+  by its base64 name. An Ostrya pull that does not require static deltas fetches
+  the objects when the server does not have the delta.
 - `bare-user-shared`: an Ostrya extension for a development host where a group
   of users share one repository.
 - `bare-user-private`: an Ostrya extension for the host repository of a host

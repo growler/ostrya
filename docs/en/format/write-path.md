@@ -29,9 +29,9 @@ Inode permission bits, by object class and repository mode:
   its `bare` object, with and without `--owner-uid` and `--owner-gid`. Ostrya
   gives the same commit checksum.
 
-  On macOS, a content object that records the xattr `com.apple.provenance`
-  gives an error before Ostrya writes a file for it, so the repository gets no
-  object ([Extended attributes](xattrs.md)).
+  On macOS, a content object that records the xattr `com.apple.provenance` gives
+  an error before Ostrya writes a file for it, so the repository gets no object
+  ([Extended attributes](xattrs.md)).
 
 - `bare-user`: the inode mode of a regular-file content object is `(logical_perm
   & 0o775) | 0o400`. The owner bits and the group and other read and execute
@@ -55,8 +55,8 @@ Inode permission bits, by object class and repository mode:
   no special bit stays (`0664` stores as `0644`, `0666` as `0644`, `0775` as
   `0755`). The uid/gid are discarded and no xattrs are stored. A symlink is a
   real symlink. The reduction does not change the mode of a symlink. On macOS
-  the symlink object has the permission bits of that mode. On Linux each
-  symlink has the mode `0777`.
+  the symlink object has the permission bits of that mode. On Linux each symlink
+  has the mode `0777`.
 
   This mode stores no header. The identity of an object covers the reduced
   header that [Checksum computation](checksums.md) states, and the dirmeta of a
@@ -147,14 +147,14 @@ write.
 A symlink object of `bare` and `bare-user-only` is always a temp symlink
 `.ostrya-tmp-<pid>-XXXXXX`, which Ostrya moves to its staging name in the same
 way. In `bare`, the temp symlink gets the owner and the xattrs before its move.
-In the two modes, the temp symlink then gets the permission bits of the
-recorded mode before its move. On macOS this is one `fchmodat` with
+In the two modes, the temp symlink then gets the permission bits of the recorded
+mode before its move. On macOS this is one `fchmodat` with
 `AT_SYMLINK_NOFOLLOW`, and the load reads this mode with `lstat`. The mode goes
-on after the owner and the xattrs. On macOS, a change of the owner by a user
-who is not root clears the setuid and setgid bits. An xattr write opens the
-symlink itself, and for a user who is not root, a mode with no owner write bit
-makes the write fail. On Linux each symlink has the mode `0777`, and this step
-makes no call.
+on after the owner and the xattrs. On macOS, a change of the owner by a user who
+is not root clears the setuid and setgid bits. An xattr write opens the symlink
+itself, and for a user who is not root, a mode with no owner write bit makes the
+write fail. On Linux each symlink has the mode `0777`, and this step makes no
+call.
 
 On macOS, `readlink` and an open of a symlink itself check the read permission
 of the symlink. If the recorded mode of a symlink object has no owner read bit
@@ -165,11 +165,11 @@ staging directory, and the owner 0 is root.
 
 On macOS, `fchmodat` with `AT_SYMLINK_NOFOLLOW` clears the setgid bit and gives
 no error if the user is not in the group of the symlink. A new symlink gets the
-group of its directory, and in `bare` it gets the group of the header. So if
-the recorded mode has the setgid bit, Ostrya reads the staged symlink with
-`lstat` after its move. If the permission bits differ from the recorded mode,
-Ostrya removes the staged symlink and gives an `Unsupported` error. For each
-other mode, Ostrya makes no `lstat`.
+group of its directory, and in `bare` it gets the group of the header. So if the
+recorded mode has the setgid bit, Ostrya reads the staged symlink with `lstat`
+after its move. If the permission bits differ from the recorded mode, Ostrya
+removes the staged symlink and gives an `Unsupported` error. For each other
+mode, Ostrya makes no `lstat`.
 
 When the transaction already staged an entry under the staging name, that entry
 stays, and Ostrya removes the new temp file.

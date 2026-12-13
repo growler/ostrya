@@ -52,8 +52,13 @@
 //!   lookup. [`put_named`], [`RepoDir::ensure_dir`] and
 //!   [`RepoDir::remove_file`] on a directory of [`RepoLayout::Refs`], and
 //!   [`TempFile::publish`] and [`TempLink::publish`] into such a directory
-//!   compare the stored name with `F_GETPATH`, and read the directory only
-//!   when the names differ. [`RepoDir::open_root_file`],
+//!   compare the stored name with the name. One `getattrlistat` reads the
+//!   stored name of a leaf with no open of the leaf, and one `F_GETPATH`
+//!   reads the path of an open directory. If the stored name of an entry
+//!   that is not a directory differs, one read of the directory confirms
+//!   the name, because some volumes, for example exFAT, give the name of
+//!   the first lookup since the mount. They also read the directory after
+//!   an unexpected error. [`RepoDir::open_root_file`],
 //!   [`RepoDir::write_root_file`], and [`RepoDir::remove_root_file`] do the
 //!   same for a [`RootFile::Keyring`], and `open_named_checked` does it for
 //!   the leaf of its path. An entry of a different name gives

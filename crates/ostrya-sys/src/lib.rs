@@ -2,7 +2,7 @@
 
 //! Wrappers for the Linux fs-verity ioctls, a read-only memory map, the loop
 //! device, a sealed memory file, namespace descriptors, ID-mapped mounts,
-//! and socket credentials.
+//! socket credentials, and the stored name of a directory entry on macOS.
 //!
 //! A caller seals a file with fs-verity and reads the digest and the
 //! parameters that the kernel holds for the sealed file. The seal has the
@@ -11,12 +11,13 @@
 //! give `ENOTSUP` and make no call. A caller can also map a file read-only. On
 //! Linux, a caller attaches a file to a loop device, and writes bytes to a
 //! memory file that it then seals.
-//! It reads the type and the owner of a namespace, gives a thread its own
-//! file system attributes, sets an ID mapping on a detached mount, reads the
-//! groups of the peer of a Unix socket, and takes the socket that systemd
-//! passes. The crate depends on `rustix`. On Linux it also depends on
-//! `libc`, for the two calls that `rustix` does not give: `mount_setattr`
-//! and `SO_PEERGROUPS`.
+//! It reads the type and the owner of a namespace, gives a thread its own file
+//! system attributes, sets an ID mapping on a detached mount, reads the groups
+//! of the peer of a Unix socket, and takes the socket that systemd passes. On
+//! macOS, a caller reads the name that the volume stores for a directory
+//! entry. The crate depends on `rustix`. On Linux and on macOS it also depends
+//! on `libc`, for the calls that `rustix` does not give: `mount_setattr` and
+//! `SO_PEERGROUPS` on Linux, and `getattrlistat` on macOS.
 //!
 //! # Entry points
 //!
@@ -41,6 +42,10 @@
 //! - [`peer_groups`] returns the supplementary groups of the peer of a Unix
 //!   socket. Linux only.
 //! - [`systemd_listen_fd`] takes the one socket that systemd passes. Linux
+//!   only.
+//! - `stored_name` returns the name that the volume stores for an entry of a
+//!   directory, and does not open the entry. It writes the reply of the
+//!   kernel to a `NameBuf` of the caller, and makes no allocation. macOS
 //!   only.
 //!
 //! # Examples
@@ -70,8 +75,8 @@
 // All other library crates of ostrya are `#![forbid(unsafe_code)]`. This crate
 // holds the `rustix` calls that need `unsafe` and that no safe `rustix` wrapper
 // gives. The crate root is `#![deny(unsafe_code)]`. Each of the modules `imp`
-// of Linux, `mmap`, `loop_dev`, `ns`, and `sock` has a scoped
-// `#![allow(unsafe_code)]`, so the audited `unsafe` code stays in these five
+// of Linux, `mmap`, `loop_dev`, `ns`, `sock`, and `name` of macOS has a scoped
+// `#![allow(unsafe_code)]`, so the audited `unsafe` code stays in these six
 // modules. The fs-verity ioctls are Linux-only. On other targets the module
 // `imp` holds no `unsafe` code, and each of its functions gives `ENOTSUP`.
 
@@ -627,6 +632,8 @@ pub use loop_dev::{
 };
 #[cfg(target_os = "linux")]
 pub use memfd::{seal_contents, sealable_memfd};
+#[cfg(target_os = "macos")]
+pub use name::{NameBuf, stored_name};
 #[cfg(target_os = "linux")]
 pub use ns::{mount_setattr_idmap, ns_owner_userns, ns_type, unshare_fs};
 #[cfg(target_os = "linux")]
@@ -1280,6 +1287,139 @@ mod sock {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod name {
+    #![allow(unsafe_code)]
+
+    use std::ffi::CStr;
+    use std::io;
+    use std::os::fd::{AsRawFd, BorrowedFd};
+
+    /// The longest name of a directory entry in UTF-16 code units, which is
+    /// also the limit in bytes of the file systems that store bytes.
+    const NAME_MAX: usize = 255;
+
+    /// The size of the reply buffer in bytes: the `u32` length of the
+    /// attribute set, one `attrreference_t`, and a name of `NAME_MAX` UTF-16
+    /// code units as UTF-8, at most 3 bytes for each unit, with its NUL. The
+    /// kernel pads the reply to a multiple of 4 bytes, and gives `EIO` if
+    /// the padded reply does not fit, so the size is rounded up to a
+    /// multiple of 4.
+    const REPLY_LEN: usize =
+        (4 + size_of::<libc::attrreference_t>() + NAME_MAX * 3 + 1).next_multiple_of(4);
+
+    /// The buffer that [`stored_name`] writes the reply of the kernel to.
+    ///
+    /// It holds less than 1 KiB, aligned to 4 bytes, and needs no
+    /// allocation. A caller can keep it on the stack and use it for each
+    /// call.
+    #[repr(C, align(4))]
+    pub struct NameBuf([u8; REPLY_LEN]);
+
+    impl NameBuf {
+        /// Returns a buffer of zero bytes.
+        pub const fn new() -> NameBuf {
+            NameBuf([0; REPLY_LEN])
+        }
+    }
+
+    impl Default for NameBuf {
+        fn default() -> NameBuf {
+            NameBuf::new()
+        }
+    }
+
+    impl std::fmt::Debug for NameBuf {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("NameBuf").finish_non_exhaustive()
+        }
+    }
+
+    /// Returns the name that the volume stores for the entry `name` of the
+    /// directory `dir`, as bytes with no NUL. The result is a part of `buf`.
+    ///
+    /// The call is one `getattrlistat` with `ATTR_CMN_NAME` and
+    /// `FSOPT_NOFOLLOW`. It does not open the entry, and does not follow a
+    /// symlink at `name`. It needs search permission on `dir` alone, and no
+    /// permission on the entry. A volume that does not tell apart names that
+    /// differ only in letter case or in Unicode normalization finds an entry
+    /// for a variant of its name, and the result is the stored name of that
+    /// entry. Where an inode has more than one name (a hard link), the result
+    /// can be another name of the inode. On some volumes, for example exFAT
+    /// and msdos, the result is the name of the first lookup of the entry
+    /// since the mount, and not the name on the disk. A directory listing
+    /// gives the name on the disk.
+    ///
+    /// The function makes no allocation. The kernel writes its reply to
+    /// `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - `ENOENT` if no entry has the name `name`.
+    /// - `EACCES` if the process has no search permission on `dir`.
+    /// - `EIO` if the reply does not hold one name that ends with NUL.
+    /// - Another error of `getattrlistat`.
+    pub fn stored_name<'b>(
+        dir: BorrowedFd<'_>,
+        name: &CStr,
+        buf: &'b mut NameBuf,
+    ) -> io::Result<&'b [u8]> {
+        let mut request = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: libc::ATTR_CMN_NAME,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        // SAFETY: `name` is a NUL-terminated string that lives for the call.
+        // `request` is an `attrlist` that lives for the call, and the kernel
+        // only reads it. `buf` holds `REPLY_LEN` bytes, is aligned to 4
+        // bytes, and is borrowed for the call. The kernel writes at most
+        // `REPLY_LEN` bytes to it.
+        let ret = unsafe {
+            libc::getattrlistat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                (&raw mut request).cast(),
+                buf.0.as_mut_ptr().cast(),
+                REPLY_LEN,
+                libc::c_ulong::from(libc::FSOPT_NOFOLLOW),
+            )
+        };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        parse_reply(&buf.0).ok_or_else(|| io::Error::from_raw_os_error(libc::EIO))
+    }
+
+    /// Returns the name of the reply `reply` of an `ATTR_CMN_NAME` request
+    /// with no NUL, or `None` if the reply is not valid.
+    ///
+    /// The reply starts with its length as a `u32`, then one
+    /// `attrreference_t`. Its offset is relative to the start of the
+    /// `attrreference_t`, and its length counts the NUL at the end of the
+    /// name.
+    pub(crate) fn parse_reply(reply: &[u8]) -> Option<&[u8]> {
+        const REF_AT: usize = 4;
+        let word = |at: usize| -> Option<[u8; 4]> { reply.get(at..at + 4)?.try_into().ok() };
+        let len = usize::try_from(u32::from_ne_bytes(word(0)?)).ok()?;
+        let offset = usize::try_from(i32::from_ne_bytes(word(REF_AT)?)).ok()?;
+        let name_len = usize::try_from(u32::from_ne_bytes(word(REF_AT + 4)?)).ok()?;
+        if len < REF_AT + size_of::<libc::attrreference_t>() || len > reply.len() {
+            return None;
+        }
+        let start = REF_AT.checked_add(offset)?;
+        let end = start.checked_add(name_len)?;
+        if start < REF_AT + size_of::<libc::attrreference_t>() || end > len {
+            return None;
+        }
+        let (&nul, name) = reply[start..end].split_last()?;
+        (nul == 0 && !name.contains(&0)).then_some(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1777,5 +1917,132 @@ mod ns_sock_tests {
         let flags = rustix::io::fcntl_getfd(&fd).unwrap();
         assert!(flags.contains(FdFlags::CLOEXEC));
         assert_eq!(systemd_listen_fd().unwrap_err(), Errno::ALREADY);
+    }
+}
+
+/// Tests of the stored name of a directory entry on macOS.
+///
+/// The tests need a volume that does not tell apart names that differ only
+/// in letter case, such as APFS by default, at the temp directory.
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use std::ffi::{CStr, CString};
+
+    use super::name::parse_reply;
+    use super::{NameBuf, stored_name};
+
+    /// A directory below the temp directory that the drop removes.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        let path = std::env::temp_dir().join(format!("ostrya-sys-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        TempDir(path)
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn stored_name_gives_the_name_that_the_volume_stores() {
+        let dir = temp_dir("stored-name");
+        let base = &dir.0;
+        std::fs::write(base.join("Foo"), b"x").unwrap();
+        std::fs::write(base.join("Locked"), b"x").unwrap();
+        std::fs::create_dir(base.join("Dir")).unwrap();
+        set_mode(&base.join("Locked"), 0o000);
+        set_mode(&base.join("Dir"), 0o000);
+        let fd = std::fs::File::open(base).unwrap();
+        let fd = fd.as_fd();
+
+        let mut buf = NameBuf::new();
+        let mut read = |name: &CStr| {
+            stored_name(fd, name, &mut buf)
+                .map(<[u8]>::to_vec)
+                .map_err(|e| e.raw_os_error())
+        };
+        let found: Vec<_> = [c"Foo", c"foo", c"FOO", c"locked", c"dir"]
+            .into_iter()
+            .map(&mut read)
+            .collect();
+        let absent = read(c"absent");
+        set_mode(&base.join("Locked"), 0o600);
+        set_mode(&base.join("Dir"), 0o700);
+
+        let want: [&[u8]; 5] = [b"Foo", b"Foo", b"Foo", b"Locked", b"Dir"];
+        let want: Vec<_> = want.into_iter().map(|name| Ok(name.to_vec())).collect();
+        assert_eq!(found, want);
+        assert_eq!(absent, Err(Some(libc::ENOENT)));
+    }
+
+    #[test]
+    fn stored_name_gives_a_name_of_the_longest_lengths() {
+        let dir = temp_dir("stored-long");
+        let base = &dir.0;
+        // Names of 254 and 255 characters, of 762 to 765 bytes as UTF-8.
+        // Each of "\u{3042}" and "\u{4e00}" has 3 bytes, and "\u{0436}" has 2.
+        let stem = "\u{3042}".repeat(254);
+        let names = [
+            stem.clone(),
+            format!("{stem}A"),
+            format!("{stem}\u{0436}"),
+            format!("{stem}\u{4e00}"),
+        ];
+        let fd = std::fs::File::open(base).unwrap();
+        let fd = fd.as_fd();
+        let mut buf = NameBuf::new();
+        for (name, len) in names.iter().zip(762..=765) {
+            assert_eq!(name.len(), len);
+            std::fs::write(base.join(name), b"x").unwrap();
+            let c_name = CString::new(name.as_str()).unwrap();
+            let found = stored_name(fd, &c_name, &mut buf).map_err(|e| e.raw_os_error());
+            assert_eq!(found, Ok(name.as_bytes()), "{len} bytes");
+        }
+        // A lookup of a case variant gives the stored name.
+        let lower = CString::new(format!("{stem}a")).unwrap();
+        let found = stored_name(fd, &lower, &mut buf).map_err(|e| e.raw_os_error());
+        assert_eq!(found, Ok(names[1].as_bytes()));
+    }
+
+    #[test]
+    fn parse_reply_refuses_a_reference_outside_the_reply() {
+        /// A reply of `len` bytes with the reference `offset`, `name_len`,
+        /// and the name `name` after the reference.
+        fn reply(len: u32, offset: i32, name_len: u32, name: &[u8]) -> Vec<u8> {
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&len.to_ne_bytes());
+            reply.extend_from_slice(&offset.to_ne_bytes());
+            reply.extend_from_slice(&name_len.to_ne_bytes());
+            reply.extend_from_slice(name);
+            reply
+        }
+        assert_eq!(parse_reply(&reply(16, 8, 4, b"Foo\0")), Some(&b"Foo"[..]));
+        assert_eq!(
+            parse_reply(&reply(16, 8, 4, b"Foo\0\0\0\0")),
+            Some(&b"Foo"[..])
+        );
+        // A length past the buffer, an offset into the reference or past the
+        // reply, a negative offset, a name with no NUL, an empty name with no
+        // NUL, and a short reply.
+        assert_eq!(parse_reply(&reply(17, 8, 4, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, 4, 4, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, 8, 5, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, -4, 4, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, 8, 3, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, 8, 0, b"Foo\0")), None);
+        assert_eq!(parse_reply(&reply(16, 8, 4, b"F\0o\0")), None);
+        assert_eq!(parse_reply(&[0; 8]), None);
     }
 }

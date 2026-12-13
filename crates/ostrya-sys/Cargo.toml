@@ -1,6 +1,6 @@
 [package]
 name = "ostrya-sys"
-description = "Audited unsafe syscall wrappers for ostrya (fs-verity ioctls, read-only mmap, loop device, sealed memfd, namespaces, idmapped mounts, socket credentials)"
+description = "Audited unsafe syscall wrappers for ostrya (fs-verity ioctls, read-only mmap, loop device, sealed memfd, namespaces, idmapped mounts, socket credentials, stored entry names on macOS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,8 @@ rustix = { version = "1", default-features = false, features = [
     "thread",
 ] }
 
-# `mount_setattr` for an ID-mapped mount and `SO_PEERGROUPS`. rustix gives
-# neither call. Each call into libc is in this crate.
-[target.'cfg(target_os = "linux")'.dependencies]
+# On Linux, `mount_setattr` for an ID-mapped mount and `SO_PEERGROUPS`. On
+# macOS, `getattrlistat` for the stored name of a directory entry. rustix gives
+# none of these calls. Each call into libc is in this crate.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = { version = "0.2.186", default-features = false }

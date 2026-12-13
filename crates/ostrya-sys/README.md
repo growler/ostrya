@@ -5,9 +5,10 @@ known as _ironwood tree_\] is a complete system for ostree repositories,
 written in Rust: an async library, a command, an HTTP server, and a
 mount daemon.
 
-Wrappers for the Linux fs-verity ioctls, a read-only memory map, the loop
-device, a sealed memory file, namespace descriptors, ID-mapped mounts,
-and socket credentials.
+Wrappers for the Linux fs-verity ioctls, a read-only memory map, the
+loop device, a sealed memory file, namespace descriptors, ID-mapped
+mounts, socket credentials, and the stored name of a directory entry on
+macOS.
 
 A caller seals a file with fs-verity and reads the digest and the
 parameters that the kernel holds for the sealed file. The seal has the
@@ -17,11 +18,13 @@ give `ENOTSUP` and make no call. A caller can also map a file read-only. On
 Linux, a caller attaches a file to a loop device, and writes bytes to a
 memory file that it then seals.
 It reads the type and the owner of a namespace, gives a thread its own
-file system attributes, sets an ID mapping on a detached mount, reads the
-groups of the peer of a Unix socket, and takes the socket that systemd
-passes. The crate depends on `rustix`. On Linux it also depends on
-`libc`, for the two calls that `rustix` does not give: `mount_setattr`
-and `SO_PEERGROUPS`.
+file system attributes, sets an ID mapping on a detached mount, reads
+the groups of the peer of a Unix socket, and takes the socket that
+systemd passes. On macOS, a caller reads the name that the volume stores
+for a directory entry. The crate depends on `rustix`. On Linux and on
+macOS it also depends on `libc`, for the calls that `rustix` does not
+give: `mount_setattr` and `SO_PEERGROUPS` on Linux, and `getattrlistat`
+on macOS.
 
 API documentation: <https://docs.rs/ostrya-sys>
 
@@ -48,6 +51,10 @@ API documentation: <https://docs.rs/ostrya-sys>
 - `peer_groups` returns the supplementary groups of the peer of a Unix
   socket. Linux only.
 - `systemd_listen_fd` takes the one socket that systemd passes. Linux
+  only.
+- `stored_name` returns the name that the volume stores for an entry of
+  a directory, and does not open the entry. It writes the reply of the
+  kernel to a `NameBuf` of the caller, and makes no allocation. macOS
   only.
 
 ## Examples

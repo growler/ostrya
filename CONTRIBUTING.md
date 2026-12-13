@@ -84,6 +84,17 @@ The test `create_on_an_exfat_volume_refuses_each_mode` in
 `crates/ostrya/tests/repo.rs` uses the same image and the same rule. It
 creates a repository of each mode on the volume, and expects a refusal.
 
+The unit test
+`the_name_checks_read_the_directory_on_a_volume_that_keeps_the_name_of_the_first_lookup`
+in `crates/ostrya/src/repo_fs/os.rs` uses an exFAT image and the same rule.
+It detaches the image and attaches it again, looks up a name in another
+letter case first, and then checks the stored name of the entry:
+
+```sh
+OSTRYA_REQUIRE_HDIUTIL=1 cargo test -p ostrya --lib -- \
+    the_name_checks_read_the_directory_on_a_volume
+```
+
 The tests in `crates/ostrya/tests/clone_macos.rs` run on macOS. They check
 the `fclonefileat` clone of a copy checkout and of a local pull. The tests
 that measure the free space of a volume make a sparse APFS disk image of
@@ -834,8 +845,8 @@ test:
   "Tests").
 - `OSTRYA_REQUIRE_HDIUTIL` -- macOS with `hdiutil` that can create and
   attach exFAT, HFS+, and APFS disk images, for the copy checkout onto an
-  exFAT volume, for the create on it, and for the clone tests on APFS and
-  HFS+ volumes (see "Tests").
+  exFAT volume, for the create and the name checks on it, and for the clone
+  tests on APFS and HFS+ volumes (see "Tests").
 - `OSTRYA_REQUIRE_ROOT` -- root, for the tests that need root and call the
   helper `running_as_root()` in `crates/ostrya/tests/common/mod.rs`, in
   `crates/ostrya/src/test_support.rs`, or in

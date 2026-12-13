@@ -529,29 +529,28 @@ pub(super) fn other_name(
 ///
 /// A lookup in a file system that does not tell apart names that differ
 /// only in letter case or in Unicode normalization finds an entry of such a
-/// name. On macOS the function first opens a regular file, a directory, or
-/// a symlink at `name` with `O_SYMLINK`, `O_RDONLY`, `O_NONBLOCK`, and
-/// `O_NOCTTY`, and reads its path with `F_GETPATH`. The close of that
-/// descriptor drops each record lock of the process on the entry. A last
-/// component of the path that is `name` gives `None`, and the function makes
-/// no other call. The function does not open an entry of each other type.
-/// For a directory, a last component that is not `name` is the result, and
-/// the function makes no other call: a directory of a repository has one
-/// name, so its path gives its stored name.
+/// name. On macOS the function reads the stored name of the entry at `name`
+/// with [`read_stored`]: one `getattrlistat`, which opens no entry. So the
+/// check does not drop a record lock of the process on the entry, needs no
+/// permission on the entry, and works on each type of entry and on a path
+/// of each length. A stored name that is `name` gives `None`, and the
+/// function makes no other call. An absent entry also gives `None`. For a
+/// directory, a stored name that is not `name` is the result, and the
+/// function makes no other call: a directory of a repository has one name.
 ///
-/// If the names of an entry that is not a directory differ, or if the open
-/// or `F_GETPATH` fails, the function reads the directory with `readdir`,
-/// and the listing gives the answer. `F_GETPATH` fails for a path longer
-/// than `MAXPATHLEN`, 1024 bytes, so on such a path each call reads the
-/// directory. An entry with the name `name` stops the read and gives `None`.
-/// Else the name of the entry with the inode `ino` is the result, or the
-/// name from `F_GETPATH` if no entry has that inode. For a directory, the
-/// entry with the inode `ino` stops the read: the lookup of `name` found
-/// that directory, so an entry with the name `name` is that entry. If
-/// neither name is known, one `fstatat` reads `name` again: an absent entry
-/// gives `None`, and an entry gives `EAGAIN`. That occurs only if a writer
-/// changes the entry during the check. The read keeps one name at a time,
-/// and holds no list of the directory.
+/// For each other type, a stored name that is not `name` is not the answer
+/// yet. An inode with more than one name (a hard link) can give another
+/// name of the inode. Some volumes, for example exFAT and msdos, give the
+/// name of the first lookup of the entry since the mount, and not the name
+/// on the disk. So the function reads the directory with `readdir` to
+/// confirm the name, as [`settle_name`] states. It also reads the directory
+/// after each error of `getattrlistat` other than `ENOENT`.
+///
+/// A name with a NUL byte gives `EINVAL`, and the function makes no call.
+///
+/// The cost of a check is one `getattrlistat`. Only an entry that is not a
+/// directory and whose stored name differs adds a read of `parent`, which
+/// has a cost that increases with the number of entries of `parent`.
 #[cfg(target_os = "macos")]
 pub(super) fn other_name(
     parent: BorrowedFd<'_>,
@@ -559,24 +558,72 @@ pub(super) fn other_name(
     ty: FileType,
     ino: u64,
 ) -> Result<Option<String>, Errno> {
-    let path = match ty {
-        FileType::RegularFile | FileType::Directory | FileType::Symlink => {
-            match rustix::fs::openat(parent, name, LINK_XATTR_OPEN, Mode::empty()) {
-                Ok(fd) => rustix::fs::getpath(&fd).ok(),
-                Err(Errno::NOENT) => return Ok(None),
-                Err(_) => None,
-            }
-        }
-        _ => None,
-    };
-    let stored = path.as_ref().map(|path| last_component(path.to_bytes()));
-    settle_name(parent, name, ty, ino, stored)
+    let mut buf = ostrya_sys::NameBuf::new();
+    match read_stored(parent, name, &mut buf)? {
+        StoredName::Absent => Ok(None),
+        StoredName::Read(stored) => settle_name(parent, name, ty, ino, Some(stored)),
+        StoredName::Unknown => settle_name(parent, name, ty, ino, None),
+    }
+}
+
+/// The result of [`read_stored`].
+#[cfg(target_os = "macos")]
+enum StoredName<'b> {
+    /// No entry has the name.
+    Absent,
+    /// The name that the volume gave for the entry.
+    Read(&'b [u8]),
+    /// `getattrlistat` failed with an error other than `ENOENT`.
+    Unknown,
+}
+
+/// Reads the stored name of the entry `name` of `parent` into `buf`, with
+/// one `getattrlistat` with `ATTR_CMN_NAME` and `FSOPT_NOFOLLOW`
+/// ([`ostrya_sys::stored_name`]).
+///
+/// The call needs search permission on `parent` alone. The function makes
+/// the C string of a name shorter than 256 bytes on the stack, so it makes
+/// no allocation for such a name. A name with a NUL byte gives `EINVAL`,
+/// and the function makes no call.
+#[cfg(target_os = "macos")]
+fn read_stored<'b>(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    buf: &'b mut ostrya_sys::NameBuf,
+) -> Result<StoredName<'b>, Errno> {
+    use rustix::path::Arg;
+
+    if name.as_bytes().contains(&0) {
+        return Err(Errno::INVAL);
+    }
+    let read = name.into_with_c_str(|c_name| {
+        ostrya_sys::stored_name(parent, c_name, buf)
+            .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))
+    });
+    Ok(match read {
+        Ok(stored) => StoredName::Read(stored),
+        Err(Errno::NOENT) => StoredName::Absent,
+        Err(_) => StoredName::Unknown,
+    })
 }
 
 /// Gives the result of [`other_name`] for the entry `name` of `parent`, of
-/// the type `ty` and the inode `ino`. `stored` is the last component of the
-/// path that `F_GETPATH` gave for the entry, or `None` if the function has
-/// no such path.
+/// the type `ty` and the inode `ino`. `stored` is the name that
+/// `getattrlistat` gave for the entry, or `None` if the function has no such
+/// name.
+///
+/// A `stored` that is `name` gives `None`, and a `stored` of a directory is
+/// the result. Else the function reads `parent` with `readdir`, and the
+/// listing gives the answer. An entry with the name `name` stops the read and
+/// gives `None`. Else the name of the entry with the inode `ino` is the
+/// result, or `stored` if no entry has that inode. For a directory, the
+/// entry with the inode `ino` stops the read: the lookup of `name` found that
+/// directory, so an entry with the name `name` is that entry. If the process
+/// has no read permission on `parent`, the open of `parent` gives `EACCES`,
+/// and `stored` is the result. If neither name is known, one `fstatat` reads
+/// `name` again: an absent entry gives `None`, and an entry gives `EAGAIN`.
+/// That occurs only if a writer changes the entry during the check. The read
+/// keeps one name at a time, and holds no list of the directory.
 #[cfg(target_os = "macos")]
 fn settle_name(
     parent: BorrowedFd<'_>,
@@ -591,7 +638,14 @@ fn settle_name(
         Some(stored) if is_dir => return Ok(Some(lossy(stored))),
         _ => {}
     }
-    let fd = rustix::fs::openat(parent, c".", LIST_OPEN, Mode::empty())?;
+    let fd = match (
+        rustix::fs::openat(parent, c".", LIST_OPEN, Mode::empty()),
+        stored,
+    ) {
+        (Ok(fd), _) => fd,
+        (Err(Errno::ACCESS), Some(stored)) => return Ok(Some(lossy(stored))),
+        (Err(e), _) => return Err(e),
+    };
     let mut dir = rustix::fs::Dir::new(fd)?;
     let mut same_inode = None;
     while let Some(entry) = dir.read() {
@@ -649,20 +703,42 @@ pub(super) fn leaf_name(parent: BorrowedFd<'_>, name: &str) -> Result<LeafName, 
 }
 
 /// Returns the stored name of the entry `name` of the directory `parent`, as
-/// [`other_name`] does, after one stat of `name` with no follow.
+/// [`other_name`] does. The function reads the type and the inode of the
+/// entry with one stat of `name` with no follow when it needs them.
 ///
-/// On macOS the stat is one `fstatat` with `AT_SYMLINK_NOFOLLOW`. An absent
-/// entry gives [`LeafName::Absent`].
+/// On macOS the function first reads the stored name with one
+/// `getattrlistat`, as [`read_stored`] states. An absent entry gives
+/// [`LeafName::Absent`], and a stored name that is `name` gives
+/// [`LeafName::Same`], with no other call. Only for a stored name that
+/// differs, the stat is one `fstatat` with `AT_SYMLINK_NOFOLLOW`, and the
+/// function then gives the answer as [`other_name`] does: a directory gives
+/// its stored name, and for each other type one read of `parent` confirms
+/// the name. An entry that the `fstatat` does not find went away during the
+/// check, and gives [`LeafName::Same`]. After an error of `getattrlistat`
+/// other than `ENOENT`, the `fstatat` comes next: an absent entry gives
+/// [`LeafName::Absent`], an error of the `fstatat` is the result, and else
+/// the function reads `parent`.
 #[cfg(target_os = "macos")]
 pub(super) fn leaf_name(parent: BorrowedFd<'_>, name: &str) -> Result<LeafName, Errno> {
-    match stat_at(parent, name, false) {
-        Ok(stat) => Ok(match other_name(parent, name, stat.file_type, stat.ino)? {
+    let mut buf = ostrya_sys::NameBuf::new();
+    let stored = match read_stored(parent, name, &mut buf)? {
+        StoredName::Absent => return Ok(LeafName::Absent),
+        StoredName::Read(stored) if stored == name.as_bytes() => return Ok(LeafName::Same),
+        StoredName::Read(stored) => Some(stored),
+        StoredName::Unknown => None,
+    };
+    let stat = match stat_at(parent, name, false) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) if stored.is_some() => return Ok(LeafName::Same),
+        Err(Errno::NOENT) => return Ok(LeafName::Absent),
+        Err(e) => return Err(e),
+    };
+    Ok(
+        match settle_name(parent, name, stat.file_type, stat.ino, stored)? {
             Some(stored) => LeafName::Other(stored),
             None => LeafName::Same,
-        }),
-        Err(Errno::NOENT) => Ok(LeafName::Absent),
-        Err(e) => Err(e),
-    }
+        },
+    )
 }
 
 /// The parent directory that [`named_leaf_name`] opened, and the leaf as a
@@ -758,8 +834,10 @@ pub(super) fn other_dir_name(
 /// HFS+, stores a name in another form. On macOS the function reads the path
 /// of `dir` with one `F_GETPATH`, and its last component gives the answer.
 /// If `F_GETPATH` fails, for example for a path longer than `MAXPATHLEN`,
-/// one `fstat` of `dir` reads the inode, and the function reads `parent` as
-/// [`other_name`] does.
+/// 1024 bytes, one `getattrlistat` of `name` in `parent` gives the answer,
+/// as [`read_stored`] states. Only after an error of `getattrlistat` other
+/// than `ENOENT`, one `fstat` of `dir` reads the inode, and the function
+/// reads `parent` as [`settle_name`] does.
 #[cfg(target_os = "macos")]
 pub(super) fn other_dir_name(
     parent: BorrowedFd<'_>,
@@ -772,8 +850,15 @@ pub(super) fn other_dir_name(
             Ok((stored != name.as_bytes()).then(|| lossy(stored)))
         }
         Err(_) => {
-            let ino = rustix::fs::fstat(dir)?.st_ino;
-            settle_name(parent, name, FileType::Directory, ino, None)
+            let mut buf = ostrya_sys::NameBuf::new();
+            match read_stored(parent, name, &mut buf)? {
+                StoredName::Absent => Ok(None),
+                StoredName::Read(stored) => Ok((stored != name.as_bytes()).then(|| lossy(stored))),
+                StoredName::Unknown => {
+                    let ino = rustix::fs::fstat(dir)?.st_ino;
+                    settle_name(parent, name, FileType::Directory, ino, None)
+                }
+            }
         }
     }
 }
@@ -808,8 +893,9 @@ pub(super) fn other_component(
 /// `F_GETPATH` fails, for example for a path longer than `MAXPATHLEN`, 1024
 /// bytes, the function goes through the components from the first. It opens
 /// each parent below `base` as [`open_beneath`] does, and checks each
-/// component with [`leaf_name`]. `F_GETPATH` on each component then also
-/// fails, so each check reads the directory of the component.
+/// component with [`leaf_name`]: one `getattrlistat` for each component,
+/// and one `fstatat` more for the component whose stored name differs. A
+/// component is a directory, so the check reads no directory.
 #[cfg(target_os = "macos")]
 pub(super) fn other_component(
     base: BorrowedFd<'_>,
@@ -1735,9 +1821,7 @@ mod tests {
     }
 
     #[test]
-    fn other_name_reads_the_directory_for_a_hard_link_and_a_socket() {
-        use std::os::unix::net::UnixListener;
-
+    fn other_name_reads_the_directory_for_a_hard_link() {
         use super::super::{TestDir, assert_case_insensitive};
 
         let dir = TestDir::new("os-other-list");
@@ -1745,22 +1829,158 @@ mod tests {
         let base = dir.path();
         std::fs::write(base.join("Foo"), b"x").unwrap();
         std::fs::hard_link(base.join("Foo"), base.join("bar")).unwrap();
-        // The path of a socket has a short length limit, so the bind uses a
-        // short path and a rename moves the socket into place.
-        let short = base.join("s");
-        let _socket = UnixListener::bind(&short).unwrap();
-        std::fs::rename(&short, base.join("Sock")).unwrap();
 
-        // `F_GETPATH` can give the other name of the inode. The read of the
-        // directory finds the name of the lookup.
+        // `getattrlistat` can give the other name of the inode. The read of
+        // the directory finds the name of the lookup.
         assert_eq!(other(&dir, "bar"), None);
         assert_eq!(other(&dir, "Foo"), None);
         let found = other(&dir, "foo").unwrap();
         assert!(found == "Foo" || found == "bar", "{found}");
 
-        // A socket does not open, so the read of the directory answers.
-        assert_eq!(other(&dir, "Sock"), None);
-        assert_eq!(other(&dir, "sock").as_deref(), Some("Sock"));
+        // A symlink with two names, a temp name and the final name. A publish
+        // that keeps an existing entry renames with `RENAME_EXCL`. On a volume
+        // that refuses the flag, it puts the entry in place with `linkat`, and
+        // the two names share the inode until the unlink of the temp name.
+        // A writer out of band can also make such a link.
+        std::os::unix::fs::symlink("target", base.join("tmp-link")).unwrap();
+        rustix::fs::linkat(
+            dir.fd(),
+            "tmp-link",
+            dir.fd(),
+            "Link",
+            rustix::fs::AtFlags::empty(),
+        )
+        .unwrap();
+        assert_eq!(leaf_name(dir.fd(), "Link").unwrap(), LeafName::Same);
+        assert_eq!(leaf_name(dir.fd(), "tmp-link").unwrap(), LeafName::Same);
+        let found = other(&dir, "link").unwrap();
+        assert!(found == "Link" || found == "tmp-link", "{found}");
+    }
+
+    /// Opens the directory `name` of `dir` for a walk.
+    fn walk_open(dir: BorrowedFd<'_>, name: &str) -> OwnedFd {
+        rustix::fs::openat(dir, name, WALK_OPEN, Mode::empty()).unwrap()
+    }
+
+    /// Sets the mode of the entry `name` of `dir`.
+    fn set_mode(dir: BorrowedFd<'_>, name: &str, mode: rustix::fs::RawMode) {
+        rustix::fs::chmodat(
+            dir,
+            name,
+            Mode::from_raw_mode(mode),
+            rustix::fs::AtFlags::empty(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn other_name_needs_no_permission_on_the_entry_and_no_read_of_the_parent() {
+        use std::os::unix::net::UnixListener;
+
+        use super::super::{TestDir, assert_case_insensitive};
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: the root user reads a directory whatever its mode");
+            return;
+        }
+        let dir = TestDir::new("os-other-locked");
+        assert_case_insensitive(&dir);
+        let base = dir.path().join("x");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("Foo"), b"x").unwrap();
+        std::fs::create_dir(base.join("Dir")).unwrap();
+        crate::test_support::mkfifo(&base.join("Fifo"));
+        // The path of a socket has a short length limit, so the bind uses a
+        // short path and a rename moves the socket into place.
+        let short = dir.path().join("s");
+        let _socket = UnixListener::bind(&short).unwrap();
+        std::fs::rename(&short, base.join("Sock")).unwrap();
+        let x = walk_open(dir.fd(), "x");
+        set_mode(x.as_fd(), "Foo", 0o000);
+        set_mode(x.as_fd(), "Dir", 0o000);
+        // Search permission alone: a read of the directory fails.
+        set_mode(dir.fd(), "x", 0o100);
+
+        let names = ["Foo", "Dir", "Fifo", "Sock"];
+        let found: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let lower = name.to_lowercase();
+                (leaf_name(x.as_fd(), name), leaf_name(x.as_fd(), &lower))
+            })
+            .collect();
+        let absent = leaf_name(x.as_fd(), "absent");
+        set_mode(dir.fd(), "x", 0o700);
+        set_mode(x.as_fd(), "Foo", 0o600);
+        set_mode(x.as_fd(), "Dir", 0o700);
+
+        for (name, (same, lower)) in names.iter().zip(found) {
+            assert_eq!(same, Ok(LeafName::Same), "{name}");
+            assert_eq!(lower, Ok(LeafName::Other((*name).to_owned())), "{name}");
+        }
+        assert_eq!(absent, Ok(LeafName::Absent));
+    }
+
+    /// Makes a chain of directories below `dir` whose path is longer than
+    /// `MAXPATHLEN`, 1024 bytes, and returns the last directory, open.
+    fn long_chain(dir: &super::super::TestDir) -> OwnedFd {
+        let component = "d".repeat(200);
+        let mut at = walk_open(dir.fd(), ".");
+        for _ in 0..6 {
+            rustix::fs::mkdirat(&at, component.as_str(), Mode::from_raw_mode(0o755)).unwrap();
+            at = walk_open(at.as_fd(), &component);
+        }
+        assert!(rustix::fs::getpath(&at).is_err());
+        at
+    }
+
+    #[test]
+    fn the_name_checks_work_below_a_path_longer_than_maxpathlen() {
+        use super::super::{TestDir, assert_case_insensitive};
+
+        let dir = TestDir::new("os-other-long");
+        assert_case_insensitive(&dir);
+        let deep = long_chain(&dir);
+        let deep = deep.as_fd();
+        let fd = rustix::fs::openat(
+            deep,
+            "Foo",
+            OFlags::CREATE | OFlags::WRONLY,
+            Mode::from_raw_mode(0o644),
+        )
+        .unwrap();
+        drop(fd);
+        rustix::fs::mkdirat(deep, "A", Mode::from_raw_mode(0o755)).unwrap();
+        rustix::fs::mkdirat(
+            walk_open(deep, "A").as_fd(),
+            "B",
+            Mode::from_raw_mode(0o755),
+        )
+        .unwrap();
+
+        assert_eq!(leaf_name(deep, "Foo").unwrap(), LeafName::Same);
+        assert_eq!(
+            leaf_name(deep, "foo").unwrap(),
+            LeafName::Other("Foo".to_owned())
+        );
+        assert_eq!(leaf_name(deep, "absent").unwrap(), LeafName::Absent);
+
+        let a = walk_open(deep, "A");
+        assert!(rustix::fs::getpath(&a).is_err());
+        assert_eq!(other_dir_name(deep, "A", a.as_fd()).unwrap(), None);
+        assert_eq!(
+            other_dir_name(deep, "a", a.as_fd()).unwrap().as_deref(),
+            Some("A")
+        );
+
+        let check = |path: &str| {
+            let opened = rustix::fs::openat(deep, path, WALK_OPEN, Mode::empty()).unwrap();
+            other_component(deep, path, opened.as_fd()).unwrap()
+        };
+        assert_eq!(check("A/B"), None);
+        assert_eq!(check("A"), None);
+        assert_eq!(check("a/B"), Some((1, "A".to_owned())));
+        assert_eq!(check("A/b"), Some((3, "B".to_owned())));
     }
 
     #[test]
@@ -1782,6 +2002,149 @@ mod tests {
         assert_eq!(check("a/b"), Some((3, "B".to_owned())));
         assert_eq!(check("A/b/C"), Some((1, "a".to_owned())));
         assert_eq!(check("a/B/C"), Some((5, "c".to_owned())));
+    }
+
+    /// An exFAT disk image that `hdiutil` attaches at the directory `mnt` of
+    /// a temp directory. The drop detaches it.
+    struct ExfatImage {
+        /// The directory of the image file and of the mount point.
+        dir: super::super::TestDir,
+        /// The device node of the attached image, for example `/dev/disk4`.
+        device: Option<String>,
+    }
+
+    impl ExfatImage {
+        /// Makes an exFAT disk image of 32 MiB and attaches it. If `hdiutil`
+        /// fails, the function writes a note and gives `None`, and the
+        /// caller skips the test. If `OSTRYA_REQUIRE_HDIUTIL` is set, a
+        /// failure of `hdiutil` fails the test.
+        fn new() -> Option<ExfatImage> {
+            let dir = super::super::TestDir::new("os-exfat");
+            std::fs::create_dir(dir.path().join("mnt")).unwrap();
+            let image = dir.path().join("image.dmg");
+            let mut made = ExfatImage { dir, device: None };
+            let created = hdiutil(
+                &[
+                    "create",
+                    "-quiet",
+                    "-size",
+                    "32m",
+                    "-fs",
+                    "ExFAT",
+                    "-volname",
+                    "ostrya-test",
+                ],
+                &image,
+            );
+            created.and_then(|_| made.attach()).map_or_else(
+                |e| {
+                    assert!(
+                        std::env::var_os("OSTRYA_REQUIRE_HDIUTIL").is_none(),
+                        "OSTRYA_REQUIRE_HDIUTIL is set and hdiutil fails: {e}"
+                    );
+                    eprintln!("skipped: hdiutil does not attach a disk image: {e}");
+                    None
+                },
+                |()| Some(made),
+            )
+        }
+
+        /// Attaches the image at the mount point.
+        fn attach(&mut self) -> Result<(), String> {
+            let point = self.point();
+            let out = hdiutil(
+                &[
+                    "attach",
+                    "-nobrowse",
+                    "-mountpoint",
+                    point.to_str().unwrap(),
+                ],
+                &self.dir.path().join("image.dmg"),
+            )?;
+            // The first word of the output is the device node of the image.
+            self.device = out.split_whitespace().next().map(str::to_owned);
+            Ok(())
+        }
+
+        /// Detaches the image and attaches it again, so that the kernel
+        /// keeps no name of an entry of the volume.
+        fn remount(&mut self) {
+            assert!(self.detach(), "hdiutil does not detach the image");
+            if let Err(e) = self.attach() {
+                panic!("hdiutil does not attach the image again: {e}");
+            }
+        }
+
+        /// Unmounts the volume and detaches the image. The result is `false`
+        /// if the image stays attached.
+        fn detach(&mut self) -> bool {
+            let Some(device) = self.device.take() else {
+                return true;
+            };
+            let ok = |command: &mut std::process::Command| {
+                command.output().is_ok_and(|o| o.status.success())
+            };
+            (ok(std::process::Command::new("umount").arg(self.point()))
+                && ok(std::process::Command::new("hdiutil").args(["detach", &device])))
+                || ok(std::process::Command::new("hdiutil").args(["detach", "-force", &device]))
+        }
+
+        /// Returns the mount point.
+        fn point(&self) -> std::path::PathBuf {
+            self.dir.path().join("mnt")
+        }
+    }
+
+    impl Drop for ExfatImage {
+        fn drop(&mut self) {
+            if !self.detach() {
+                eprintln!("note: hdiutil does not detach {}", self.point().display());
+            }
+        }
+    }
+
+    /// Runs `hdiutil` with the arguments `args` and then `path`, and gives
+    /// its standard output, or its standard error after a failure.
+    fn hdiutil(args: &[&str], path: &Path) -> Result<String, String> {
+        let output = std::process::Command::new("hdiutil")
+            .args(args)
+            .arg(path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).into_owned())
+        }
+    }
+
+    #[test]
+    fn the_name_checks_read_the_directory_on_a_volume_that_keeps_the_name_of_the_first_lookup() {
+        let Some(mut image) = ExfatImage::new() else {
+            return;
+        };
+        std::fs::write(image.point().join("Bar"), b"x").unwrap();
+        std::fs::create_dir(image.point().join("Dir")).unwrap();
+        image.remount();
+        let point = image.point();
+        let fd = rustix::fs::open(&point, WALK_OPEN, Mode::empty()).unwrap();
+        // The first lookup after the mount uses the name in lower case. The
+        // volume then gives that name for the entry until the unmount, and
+        // the listing of the directory gives the name on disk.
+        rustix::fs::statat(&fd, "bar", rustix::fs::AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        let stat = rustix::fs::statat(&fd, "Bar", rustix::fs::AtFlags::SYMLINK_NOFOLLOW).unwrap();
+
+        assert_eq!(leaf_name(fd.as_fd(), "Bar").unwrap(), LeafName::Same);
+        assert_eq!(
+            other_name(fd.as_fd(), "Bar", FileType::RegularFile, stat.st_ino).unwrap(),
+            None
+        );
+        assert_eq!(
+            leaf_name(fd.as_fd(), "BAR").unwrap(),
+            LeafName::Other("Bar".to_owned())
+        );
+        assert_eq!(leaf_name(fd.as_fd(), "Dir").unwrap(), LeafName::Same);
+        assert_eq!(leaf_name(fd.as_fd(), "absent").unwrap(), LeafName::Absent);
     }
 
     #[test]

@@ -382,12 +382,14 @@ impl TempFile {
     /// stored name that is not the leaf makes the function unlink the new
     /// entry and give [`FsError::OtherForm`]. The sync of `fsync` then comes
     /// after that check. On Linux the checks make no call. On macOS each
-    /// check costs one `fstatat` of the leaf and, for an existing leaf, one
-    /// open, one `F_GETPATH`, and one close, as [`os::leaf_name`] and
-    /// [`os::other_name`] state. For a path longer than `MAXPATHLEN`, 1024
-    /// bytes, `F_GETPATH` fails, and each check also reads the directory of
-    /// the leaf. A writer that makes such an entry after the check is not
-    /// detected.
+    /// check costs one `getattrlistat` of the leaf, as [`os::leaf_name`]
+    /// states. The check opens no entry, and the cost does not change with
+    /// the length of the path. If the stored name differs, the check adds
+    /// one `fstatat`, and for an entry that is not a directory one read of
+    /// the directory of the leaf to confirm the name, because some volumes
+    /// give the name of the first lookup since the mount. A check also reads
+    /// that directory after an unexpected error of `getattrlistat`. A writer
+    /// that makes such an entry after the check is not detected.
     pub(crate) fn publish(
         self,
         dir: &RepoDir,

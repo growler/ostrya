@@ -187,11 +187,14 @@ pub(crate) fn open_named_checked(
 /// Unicode normalization. A stored name that is not `name` makes the
 /// function unlink the new file and give [`FsError::OtherForm`]. On Linux
 /// the checks make no call. On macOS the check of an existing entry costs
-/// one open, one `F_GETPATH`, and one close of the entry, and a read of
-/// `dir` only if the names differ or the entry does not open, as
-/// [`os::other_name`] states. The check of a new file adds one `fstatat`,
-/// as [`os::leaf_name`] states. A writer that makes such an entry after the
-/// check is not detected.
+/// one `getattrlistat`, and opens no entry. If the stored name differs and
+/// the entry is not a directory, one read of `dir` confirms the name,
+/// because some volumes give the name of the first lookup since the mount.
+/// The check also reads `dir` after an unexpected error of `getattrlistat`,
+/// as [`os::other_name`] states. The check of a new file adds one
+/// `getattrlistat`, and one `fstatat` and the read of `dir` more if its
+/// stored name differs, as [`os::leaf_name`] states. A writer that makes
+/// such an entry after the check is not detected.
 ///
 /// The caller holds all of `bytes` in memory, so the function is for a file
 /// whose size the caller caps.

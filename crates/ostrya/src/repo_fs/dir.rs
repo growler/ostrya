@@ -244,8 +244,11 @@ impl RepoDir {
     /// and on each new directory, as [`os::other_component`],
     /// [`os::other_name`], and [`os::other_dir_name`] state. For a path
     /// longer than `MAXPATHLEN`, 1024 bytes, `F_GETPATH` fails, and each
-    /// check also reads the directory of the component. A writer that makes
-    /// such a component after the check is not detected.
+    /// check reads the stored name of the component with one
+    /// `getattrlistat` in its place, and one `fstatat` more for a component
+    /// whose stored name differs. A check reads the directory of the
+    /// component only after an unexpected error of `getattrlistat`. A writer
+    /// that makes such a component after the check is not detected.
     pub(crate) fn ensure_dir(&self, path: &str, fsync: bool) -> Result<RepoDir, FsError> {
         let below = require(
             self.kind.rules().below_mode,

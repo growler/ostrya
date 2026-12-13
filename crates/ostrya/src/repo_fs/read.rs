@@ -119,8 +119,11 @@ impl RepoDir {
     /// normalization, gives [`FsError::Collision`]. The check reads no byte of
     /// that entry, and the function gives no descriptor of it. No entry at the
     /// name gives [`FsError::Absent`]. On Linux the check makes no call. On
-    /// macOS it costs one `fstatat` and, for an existing entry, one open, one
-    /// `F_GETPATH`, and one close, as [`os::other_name`] states.
+    /// macOS it costs one `getattrlistat`. If the stored name differs, it
+    /// adds one `fstatat`, and for an entry that is not a directory one read
+    /// of the root directory to confirm the name, because some volumes give
+    /// the name of the first lookup since the mount, as [`os::leaf_name`]
+    /// states.
     ///
     /// A call on a handle other than the root is a defect of the caller: it
     /// fails a debug assertion, and gives an `InvalidInput` error in a release

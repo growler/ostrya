@@ -723,3 +723,185 @@ fn a_commit_with_a_ref_in_another_normalization_writes_no_ref() {
     assert_eq!(resolve(&repo, &Ref::local(decomposed)), Some(checksum(1)));
     assert_no_temp_file(&path);
 }
+
+/// Sets the mode of the file at `path`.
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Returns `true` if the process runs as the root user, and prints the skip
+/// of the test.
+fn skipped_as_root() -> bool {
+    let root = rustix::process::geteuid().is_root();
+    if root {
+        eprintln!("skipped: the root user opens a file whatever its mode");
+    }
+    root
+}
+
+#[test]
+fn a_commit_updates_and_removes_refs_with_the_mode_000() {
+    if skipped_as_root() {
+        return;
+    }
+    let tmp = TmpDir::new("locked-update");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    for name in ["Foo", "bar", "baz", "A/x"] {
+        put_local(&repo, name, &checksum(1)).unwrap();
+        set_mode(&heads.join(name), 0o000);
+    }
+
+    let edits = [
+        (Ref::local("Foo"), Some(checksum(2))),
+        (Ref::local("bar"), Some(checksum(3))),
+        (Ref::local("A/x"), None),
+    ];
+    commit_refs(&repo, &edits, None).unwrap();
+    block_on(repo.remove_refs_immediate(&[Ref::local("baz")])).unwrap();
+
+    assert_eq!(names(&heads), ["A", "Foo", "bar"]);
+    assert!(names(&heads.join("A")).is_empty());
+    assert_eq!(
+        local_refs(&repo),
+        [
+            ("Foo".to_owned(), checksum(2)),
+            ("bar".to_owned(), checksum(3)),
+        ]
+    );
+    assert_no_temp_file(&path);
+}
+
+#[test]
+fn a_collision_with_a_ref_with_the_mode_000_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if skipped_as_root() {
+        return;
+    }
+    let tmp = TmpDir::new("locked-collision");
+    let path = create(&tmp);
+    let repo = open(&path);
+    let heads = path.join("refs/heads");
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+    set_mode(&heads.join("Foo"), 0o000);
+
+    assert_refused(
+        put_local(&repo, "foo", &checksum(2)),
+        "foo",
+        "refs/heads/Foo",
+    );
+    assert_refused(
+        put_in_transaction(&repo, &Ref::local("foo"), &checksum(2)),
+        "foo",
+        "refs/heads/Foo",
+    );
+    let edits = [
+        (Ref::local("bar"), Some(checksum(2))),
+        (Ref::local("foo"), Some(checksum(3))),
+    ];
+    assert_refused(commit_refs(&repo, &edits, None), "foo", "refs/heads/Foo");
+    for way in 0..REMOVAL_WAYS - 1 {
+        let result = remove_by(&repo, &Ref::local("foo"), &checksum(1), way);
+        assert_refused(result, "foo", "refs/heads/Foo");
+    }
+    // The removal with an expected state reads the ref first, and the mode
+    // 000 refuses the read.
+    match remove_by(&repo, &Ref::local("foo"), &checksum(1), REMOVAL_WAYS - 1) {
+        Err(Error::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {}
+        other => panic!("{other:?}"),
+    }
+
+    assert_eq!(names(&heads), ["Foo"]);
+    let mode = std::fs::symlink_metadata(heads.join("Foo"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0);
+    set_mode(&heads.join("Foo"), 0o644);
+    assert_eq!(resolve(&repo, &Ref::local("Foo")), Some(checksum(1)));
+    assert_no_temp_file(&path);
+}
+
+/// Makes a chain of directories below `dir` whose path is longer than
+/// `MAXPATHLEN`, 1024 bytes, and returns the last directory, open. The
+/// kernel then gives no path of a directory below it.
+fn long_chain(dir: &Path) -> std::os::fd::OwnedFd {
+    use rustix::fs::{Mode, OFlags};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let component = "d".repeat(200);
+    let mut at = rustix::fs::open(dir, flags, Mode::empty()).unwrap();
+    for _ in 0..6 {
+        rustix::fs::mkdirat(&at, component.as_str(), Mode::from_raw_mode(0o755)).unwrap();
+        at = rustix::fs::openat(&at, component.as_str(), flags, Mode::empty()).unwrap();
+    }
+    assert!(rustix::fs::getpath(&at).is_err());
+    at
+}
+
+#[test]
+fn the_ref_checks_work_below_a_path_longer_than_maxpathlen() {
+    use std::os::fd::AsFd;
+
+    let tmp = TmpDir::new("long-path");
+    assert_case_insensitive(tmp.path());
+    let deep = long_chain(tmp.path());
+    let opts = CreateOptions::new(RepoMode::BareUser);
+    let repo = block_on(Repo::create_at(deep.as_fd(), Path::new("repo"), opts)).unwrap();
+    put_local(&repo, "Foo", &checksum(1)).unwrap();
+    put_local(&repo, "A/x", &checksum(1)).unwrap();
+
+    assert_refused(
+        put_local(&repo, "foo", &checksum(2)),
+        "foo",
+        "refs/heads/Foo",
+    );
+    assert_refused(
+        put_in_transaction(&repo, &Ref::local("foo"), &checksum(2)),
+        "foo",
+        "refs/heads/Foo",
+    );
+    assert_refused(put_local(&repo, "a/y", &checksum(2)), "a/y", "refs/heads/A");
+    let edits = [
+        (Ref::local("bar"), Some(checksum(2))),
+        (Ref::local("a/y"), Some(checksum(3))),
+    ];
+    assert_refused(commit_refs(&repo, &edits, None), "a/y", "refs/heads/A");
+    for way in 0..REMOVAL_WAYS {
+        let result = remove_by(&repo, &Ref::local("foo"), &checksum(1), way);
+        assert_refused(result, "foo", "refs/heads/Foo");
+        let result = remove_by(&repo, &Ref::local("a/x"), &checksum(1), way);
+        assert_refused(result, "a/x", "refs/heads/A");
+    }
+    assert_eq!(
+        local_refs(&repo),
+        [
+            ("A/x".to_owned(), checksum(1)),
+            ("Foo".to_owned(), checksum(1)),
+        ]
+    );
+
+    let edits = [
+        (Ref::local("Foo"), Some(checksum(2))),
+        (Ref::local("A/y"), Some(checksum(3))),
+    ];
+    commit_refs(&repo, &edits, None).unwrap();
+    assert_eq!(resolve(&repo, &Ref::local("Foo")), Some(checksum(2)));
+    for way in 0..REMOVAL_WAYS {
+        put_local(&repo, "Foo", &checksum(2)).unwrap();
+        remove_by(&repo, &Ref::local("Foo"), &checksum(2), way)
+            .unwrap_or_else(|e| panic!("{way}: {e:?}"));
+        assert_eq!(resolve(&repo, &Ref::local("Foo")), None, "{way}");
+    }
+    assert_eq!(
+        local_refs(&repo),
+        [
+            ("A/x".to_owned(), checksum(1)),
+            ("A/y".to_owned(), checksum(3)),
+        ]
+    );
+}

@@ -286,20 +286,19 @@ impl RepoDir {
     /// the leaf. The first component whose stored name differs from its name
     /// in `path`, in letter case or in Unicode normalization, gives
     /// [`FsError::Collision`], and the function unlinks nothing. On Linux the
-    /// checks make no call. On macOS an absent leaf costs one `fstatat`. A
-    /// leaf that is a directory, or a regular file or a symlink whose stored
-    /// name is its name in `path`, costs one `fstatat`, one open, one
-    /// `F_GETPATH`, and one close, as [`os::leaf_name`] and
-    /// [`os::other_name`] state. For each other leaf, the check also reads
-    /// the parent directory, one entry at a time. Examples are a FIFO, a
-    /// socket, or a device, which the check does not open, a file whose
-    /// `F_GETPATH` gives another name, because its stored name differs or
-    /// it has another hard link, and a leaf whose open or `F_GETPATH` fails. A path with more than one component
-    /// then also costs one `F_GETPATH` on the parent directory, as
-    /// [`os::other_component`] states. For a path longer than `MAXPATHLEN`,
-    /// 1024 bytes, `F_GETPATH` fails, and each check also reads the directory
-    /// of the component. A writer that changes such an entry after the check
-    /// is not detected.
+    /// checks make no call. On macOS the check of the leaf costs one
+    /// `getattrlistat`, as [`os::leaf_name`] states, and opens no entry. If
+    /// the stored name of the leaf differs, the check adds one `fstatat`,
+    /// and for a leaf that is not a directory one read of the parent
+    /// directory, one entry at a time, to confirm the name, because some
+    /// volumes give the name of the first lookup since the mount. The check
+    /// also reads the parent directory after an unexpected error of
+    /// `getattrlistat`. A path with more than one component then also costs
+    /// one `F_GETPATH` on the parent directory, as [`os::other_component`]
+    /// states. For a path longer than `MAXPATHLEN`, 1024 bytes, `F_GETPATH`
+    /// fails, and the check of each component costs one `getattrlistat` in
+    /// its place. A writer that changes such an entry after the check is not
+    /// detected.
     pub(crate) fn remove_file(&self, path: &str, fsync: bool) -> Result<bool, FsError> {
         self.check_path(path)?;
         let (parent, leaf) = match open_parent(self, path) {

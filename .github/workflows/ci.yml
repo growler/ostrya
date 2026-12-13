@@ -593,7 +593,7 @@ jobs:
           tests='
           crates/ostrya lib:ostrya file::sealed_verity_tests::a_bare_object_keeps_its_file_capability_as_root repo_fs::temp::tests::set_owner_sets_the_owner_of_a_temp_file_and_a_temp_link
           crates/ostrya test:checkout a_faithful_checkout_keeps_a_file_capability_as_root
-          crates/ostrya test:receive_session bare_refuses_privileged_content_unless_the_policy_allows_it privileged_content_follows_the_client_group
+          crates/ostrya test:receive_session bare_refuses_privileged_content_unless_the_policy_allows_it privileged_content_follows_the_client_group bare_refuses_the_provenance_xattr_as_mode_refused
           crates/ostrya test:pull_http pulls_an_archive_remote_into_every_destination_mode
           crates/ostrya test:push_repo the_content_bytes_end_at_the_byte_total
           crates/ostrya test:receive_commit the_fixture_commit_lands_in_each_mode

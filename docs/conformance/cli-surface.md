@@ -8431,12 +8431,16 @@ it.
   which the kernel sets on each file; a bare repository cannot store this
   xattr`. The `bsdtar` command of macOS writes the xattr into an archive for
   each file that carries it. A one-way `receive`, from `--input` or from
-  standard input, fails at exit 1 with the same error and writes no wire error.
-  A push to a `bare` repository through a `receive` session or through `serve`
-  fails, and the client gets the wire error `internal`. `media import` refuses
-  the ref with the line `error: <ref>: unsupported: ...`, continues with the
-  next ref, and exits 1 after the other refs. The other modes store the name in
-  the header of the object and accept it.
+  standard input, fails at exit 1 with `error: mode-refused: content object
+  <checksum>: the header records the xattr com.apple.provenance, which the
+  kernel sets on each file; a bare repository cannot store this xattr` and
+  writes no wire error. A push to a `bare` repository through a `receive`
+  session or through `serve` fails, and the client gets the wire error
+  `mode-refused`. `serve` answers with the status 422. The key
+  `allow-privileged` does not change this refusal. `media import` refuses the
+  ref with the line `error: <ref>: unsupported: ...`, continues with the next
+  ref, and exits 1 after the other refs. The other modes store the name in the
+  header of the object and accept it.
 - `com.apple.provenance` in a checkout. A checkout with no `-U` does not apply a
   recorded value of the name. Each entry keeps the value of the kernel, and the
   checkout succeeds. On Linux, a checkout with no `-U` applies a recorded value

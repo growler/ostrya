@@ -346,11 +346,10 @@ impl ReceiveService {
     /// - [`remote::Error::ChecksumMismatch`] if the bytes of an object do not
     ///   hash to its checksum.
     /// - [`remote::Error::ModeRefused`] if an object breaks the content rules of
-    ///   the repository mode or of the policy.
-    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
-    ///   object records the xattr `com.apple.provenance`. The kernel sets this
-    ///   xattr on each file with its own value. The call returns this
-    ///   error as it is.
+    ///   the repository mode or of the policy. On macOS a `bare` repository
+    ///   refuses a content object that records the xattr
+    ///   `com.apple.provenance`, also if the policy allows privileged
+    ///   content. The kernel sets this xattr on each file with its own value.
     /// - The wire code of the frame decoder, if it refuses a frame.
     /// - [`Error::Io`] if `input` fails with an I/O error that is not an end
     ///   of file.

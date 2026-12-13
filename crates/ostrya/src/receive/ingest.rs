@@ -27,7 +27,7 @@ use crate::pull::http::{
 };
 use crate::remote;
 use crate::transaction::Transaction;
-use crate::write::{COPY_CHUNK, FileMeta, check_archive_payload};
+use crate::write::{COPY_CHUNK, FileMeta, check_archive_payload, check_kernel_xattr};
 
 use super::session::Failure;
 
@@ -64,7 +64,21 @@ impl ModeRules {
     /// The function refuses a content object that the repository mode cannot
     /// store, and privileged content that the policy does not allow. The
     /// failure is `mode-refused`.
+    ///
+    /// On macOS a `bare` repository cannot store a content object whose header
+    /// records the xattr `com.apple.provenance` ([`check_kernel_xattr`]). The
+    /// function refuses such an object also if the policy allows privileged
+    /// content.
     fn check_content(&self, checksum: &Checksum, meta: &FileMeta) -> Result<(), Failure> {
+        check_kernel_xattr(
+            self.mode,
+            &meta.xattrs,
+            format_args!("content object {checksum}"),
+        )
+        .map_err(|e| match e {
+            Error::Unsupported(message) => mode_refused(message),
+            other => Failure::Internal(other),
+        })?;
         if self.guards_privileged() {
             if meta.mode & 0o6000 != 0 {
                 return Err(mode_refused(format!(
@@ -565,6 +579,53 @@ mod tests {
         ));
         let meta = with_xattr(FileMeta::regular(0, 0, 0o644), b"user.x\0");
         assert!(refused(rules.check_content(&csum(), &meta)));
+    }
+
+    /// On macOS `bare` refuses a content object whose header records the
+    /// xattr `com.apple.provenance`, also if the policy allows privileged
+    /// content. The other modes keep the xattrs in the header and accept it.
+    /// On Linux the name has no special meaning, and each mode accepts it.
+    #[test]
+    fn bare_refuses_the_provenance_xattr_on_macos() {
+        let expect = cfg!(target_os = "macos");
+        let name = b"com.apple.provenance\0";
+        let regular = with_xattr(FileMeta::regular(0, 0, 0o644), name);
+        let symlink = with_xattr(
+            FileMeta {
+                uid: 0,
+                gid: 0,
+                mode: 0o120777,
+                xattrs: Xattrs::empty(),
+            },
+            name,
+        );
+        for meta in [&regular, &symlink] {
+            for allow_privileged in [false, true] {
+                let rules = ModeRules::new(RepoMode::Bare, allow_privileged);
+                match rules.check_content(&csum(), meta) {
+                    Err(Failure::Wire(remote::Error::ModeRefused(m))) => {
+                        assert!(expect, "{m}");
+                        assert!(m.contains(&csum().to_string()), "{m}");
+                        assert!(m.contains("com.apple.provenance"), "{m}");
+                    }
+                    Ok(()) => assert!(!expect, "{:o} {allow_privileged}", meta.mode),
+                    Err(_) => panic!("{:o} {allow_privileged}: not mode-refused", meta.mode),
+                }
+            }
+            for mode in [
+                RepoMode::Archive,
+                RepoMode::BareUser,
+                RepoMode::BareUserShared,
+                RepoMode::BareUserPrivate,
+            ] {
+                let rules = ModeRules::new(mode, false);
+                assert!(
+                    rules.check_content(&csum(), meta).is_ok(),
+                    "{mode:?} {:o}",
+                    meta.mode
+                );
+            }
+        }
     }
 
     #[test]

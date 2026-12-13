@@ -205,6 +205,11 @@ object:
   The key `allow-privileged` of the client group turns this check off
   (`ostrya-config(1)`, "Client keys").
 
+- On macOS, in a `bare` repository, a regular file or a symlink whose header
+  records the xattr `com.apple.provenance` is `mode-refused`. The kernel sets
+  this xattr on each file with its own value, so a `bare` repository cannot
+  store this xattr. The key `allow-privileged` does not change this check.
+
 - In a `bare-user-only` repository, a file that the canonical rule of the mode
   does not allow is `mode-refused` ([Repository modes and on-disk
   storage](../modes.md)).

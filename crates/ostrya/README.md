@@ -140,7 +140,9 @@ macOS the crate has these differences:
 - The kernel adds the xattr `com.apple.provenance` to each new file. The
   walk of `Transaction::write_dfd_to_mtree` does not record it. In a
   `bare` repository, the store of an object that records it gives
-  `Error::Unsupported`. A checkout does not apply a recorded value.
+  `Error::Unsupported`. A push session refuses such an object before
+  the store, with the wire error `mode-refused`. A checkout does not
+  apply a recorded value.
 
 ## Examples
 

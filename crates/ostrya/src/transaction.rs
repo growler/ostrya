@@ -1313,7 +1313,11 @@ impl Transaction {
         unpacked: u64,
     ) -> Result<()> {
         let mode = self.repo.mode();
-        check_kernel_xattr(mode, &header, format_args!("content object {checksum}"))?;
+        check_kernel_xattr(
+            mode,
+            &header.xattrs,
+            format_args!("content object {checksum}"),
+        )?;
         let (fsync, per_object_fsync) = self.fsync_flags();
         let verity = self.verity().await?;
         let objects = self.repo.objects().clone();

@@ -1024,6 +1024,54 @@ fn bare_refuses_privileged_content_unless_the_policy_allows_it() {
     }
 }
 
+/// On macOS a `bare` repository refuses a content object whose header records
+/// the xattr `com.apple.provenance` as `mode-refused`, in each encoding and
+/// also if the policy allows privileged content. The repository gets no
+/// object.
+#[cfg(target_os = "macos")]
+#[test]
+fn bare_refuses_the_provenance_xattr_as_mode_refused() {
+    if !common::running_as_root() {
+        return;
+    }
+    let xattrs = Xattrs::new([(
+        b"com.apple.provenance\0".to_vec(),
+        b"\x01\x02\x00\xf1\xd3\x09\x9e\xa7\xf6\xbd\x9b".to_vec(),
+    )])
+    .unwrap();
+    let mut file = header(0, 0, 0o100644);
+    file.xattrs = xattrs.clone();
+    let mut link = header(0, 0, 0o120777);
+    link.symlink_target = "target".into();
+    link.xattrs = xattrs;
+    let mut allowing = policy();
+    allowing.allow_privileged = true;
+    for (h, data) in [(&file, &b"data"[..]), (&link, &b""[..])] {
+        let (sum, raw) = raw_object(h, data);
+        let (_, deflated) = deflate_object(h, data);
+        for (encoding, bytes) in [(Encoding::Raw, raw), (Encoding::Deflate, deflated)] {
+            let tmp = TmpDir::new("recv-provenance");
+            let repo = new_repo(&tmp, RepoMode::Bare, "");
+            let before = file_inventory(repo.path(), "objects");
+            let (result, error) = session(&repo, &allowing, |mut c| async move {
+                c.hello_reply(&[]).await;
+                let _ = c.object(ObjectType::File, sum, encoding, &bytes).await;
+                c.error().await
+            });
+            assert_eq!(
+                error.code,
+                ErrorCode::ModeRefused,
+                "{:o} {encoding:?}: {error:?}",
+                h.mode
+            );
+            assert_eq!(returned_code(&result), Some(ErrorCode::ModeRefused));
+            assert!(error.message.contains(&sum.to_string()), "{error:?}");
+            assert!(error.message.contains("com.apple.provenance"), "{error:?}");
+            assert_nothing_published(&repo, &before);
+        }
+    }
+}
+
 /// `allow-privileged` comes from the client group of the session. Of two
 /// groups in one config, the session under the group with the key stages a
 /// setuid file, and the session under the other group refuses it.

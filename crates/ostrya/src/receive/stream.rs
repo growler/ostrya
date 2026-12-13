@@ -113,11 +113,11 @@ impl Repo {
     ///   malformed.
     /// - The errors of an object stream that [`Repo::receive`] lists:
     ///   `checksum-mismatch`, `mode-refused`, `limit-exceeded`, `protocol`,
-    ///   and the wire code of the frame decoder.
-    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
-    ///   object records the xattr `com.apple.provenance`. The kernel sets this
-    ///   xattr on each file with its own value. The call returns this
-    ///   error as it is.
+    ///   and the wire code of the frame decoder. On macOS a `bare` repository
+    ///   refuses a content object that records the xattr
+    ///   `com.apple.provenance` as `mode-refused`, also if the policy allows
+    ///   privileged content. The kernel sets this xattr on each file with its
+    ///   own value.
     /// - [`remote::Error::Protocol`] if an update of `Commit` expects a commit
     ///   or has no new commit, if `Commit` holds a server commit, or if a byte
     ///   follows `Commit`.

@@ -469,8 +469,10 @@ impl Transaction {
         let mode = self.repo().mode();
         let header = canonical_header(mode, meta.regular_header());
         match expected {
-            Some(c) => check_kernel_xattr(mode, &header, format_args!("content object {c}"))?,
-            None => check_kernel_xattr(mode, &header, "regular file object")?,
+            Some(c) => {
+                check_kernel_xattr(mode, &header.xattrs, format_args!("content object {c}"))?
+            }
+            None => check_kernel_xattr(mode, &header.xattrs, "regular file object")?,
         }
         // Check the regular-file mode, and seed the identity with the framed
         // uncompressed header.
@@ -726,7 +728,11 @@ impl Transaction {
                 actual: checksum,
             });
         }
-        check_kernel_xattr(mode, &header, format_args!("symlink object {checksum}"))?;
+        check_kernel_xattr(
+            mode,
+            &header.xattrs,
+            format_args!("symlink object {checksum}"),
+        )?;
         check_link_mode_readable(self, &checksum, &header).await?;
         self.stage_symlink(checksum, header).await
     }
@@ -1395,9 +1401,9 @@ pub(crate) fn stage_symlink_blocking(
     })
 }
 
-/// Refuses the store of `object` with the header `header` in a repository of
-/// the mode `mode` if the header records the xattr name that the kernel adds
-/// to each file ([`repo_fs::KERNEL_XATTR`]).
+/// Refuses the store of `object` with the xattrs `xattrs` of its header in a
+/// repository of the mode `mode` if `xattrs` holds the xattr name that the
+/// kernel adds to each file ([`repo_fs::KERNEL_XATTR`]).
 ///
 /// On macOS the name is `com.apple.provenance`. In `bare` the store sets each
 /// recorded xattr on the object file. The kernel keeps its own value of this
@@ -1405,22 +1411,19 @@ pub(crate) fn stage_symlink_blocking(
 /// load of the object cannot give the recorded value. The function then
 /// gives [`Error::Unsupported`], and the store writes no object. The other
 /// modes keep the xattrs in the header of the object and accept the name.
+/// A push session applies the same rule to each content object before the
+/// store, and refuses the object as `mode-refused`.
 ///
 /// On Linux there is no such name, and the function makes no check.
 pub(crate) fn check_kernel_xattr(
     mode: RepoMode,
-    header: &FileHeader,
+    xattrs: &Xattrs,
     object: impl std::fmt::Display,
 ) -> Result<()> {
     let Some(name) = repo_fs::KERNEL_XATTR else {
         return Ok(());
     };
-    if mode != RepoMode::Bare
-        || !header
-            .xattrs
-            .iter()
-            .any(|(n, _)| n == name.to_bytes_with_nul())
-    {
+    if mode != RepoMode::Bare || !xattrs.iter().any(|(n, _)| n == name.to_bytes_with_nul()) {
         return Ok(());
     }
     Err(Error::Unsupported(format!(

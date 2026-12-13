@@ -89,9 +89,9 @@ reference, or reading material.
    `commit --tar-pathname-filter` expression the tool also compiles with
    PCRE2; that crate sets `publish = false`, so no published crate links it,
    and CI holds the rule that no other manifest may name `pcre2`. Nothing
-   else links C. A macOS or Windows build of the portable crates also links
-   system libraries of the operating system (see "Exception: system
-   libraries of macOS and Windows").
+   else links C. A macOS build of the workspace and a Windows build of the
+   portable crates also link system libraries of the operating system (see
+   "Exception: system libraries of macOS and Windows").
    `rustix` handles the syscalls a portable async file API cannot express
    (fd-relative opens and metadata, xattrs, statx, FICLONE reflink, O_TMPFILE +
    linkat, `fcntl` record locks); streaming file I/O goes through the runtime's 
@@ -137,13 +137,21 @@ so the advisory is closed for the version in the graph.
 
 ## Exception: system libraries of macOS and Windows
 
-A macOS or Windows build of the portable crates links system libraries of the
-operating system:
+A macOS build of the workspace and a Windows build of the portable crates link
+system libraries of the operating system:
 
 - On macOS, `ostrya-fetch` reads the trust store of the operating system
   through `rustls-native-certs`. `security-framework`,
   `security-framework-sys`, `core-foundation`, and `core-foundation-sys` link
-  Security.framework and CoreFoundation.
+  Security.framework and CoreFoundation. The `libc` crate names `iconv` in a
+  link attribute on Apple targets, so each binary that links `libc` links
+  `/usr/lib/libiconv.2.dylib`. No code of Ostrya uses it.
+  `crates/ostrya-cli/build.rs` passes `-Wl,-dead_strip_dylibs` to the link of
+  the `ostrya` binary, so that binary links `libSystem.B.dylib`,
+  Security.framework, and CoreFoundation.framework alone. The test binaries
+  and each binary of a caller that links the library keep `libiconv`.
+  `getrandom` 0.4.3 reads `getentropy` of `libSystem` and adds no system
+  library.
 - On Windows, `ostrya-rt` reaches `windows-sys` under both runtime backends:
   through `async-io`, `polling`, and `rustix` under `smol`, and through `mio`,
   `socket2`, and `tokio` under `tokio`. `ostrya-fetch` adds `schannel`, which
@@ -1083,9 +1091,10 @@ system. Each term below is measured on the resolved dependency graph.
   `getrandom 0.3.4` in the dependency list of `ostrya-server`, and
   `graviola` goes from 0.4.1 to 0.4.5. `getrandom` 0.3.4, `r-efi` 5.3.0,
   `wasip2` 1.0.4+wasi-0.2.12, and `wit-bindgen` 0.57.1 leave `Cargo.lock`.
-- `ostrya-server` builds on Linux alone. "Exception: system libraries of
-  macOS and Windows" names the paths of `ostrya-fetch` and `ostrya-sign`
-  to `getrandom` 0.4.3 on Windows.
+- `ostrya-server` builds on Linux and macOS. On macOS `getrandom` reads
+  `getentropy` of `libSystem` and adds no system library. "Exception: system
+  libraries of macOS and Windows" names the paths of `ostrya-fetch` and
+  `ostrya-sign` to `getrandom` 0.4.3 on Windows.
 
 ### Authorized: the `indicatif` crate
 

@@ -225,6 +225,13 @@ error: ref not writable: ExampleOS/stable: collides with the existing entry refs
 The command writes no ref. The new commit stays in the repository with no ref,
 until `ostrya prune` removes it. Use one spelling for each part of a name.
 
+A read of a ref makes no such check. On such a file system, a read by a name
+that differs from the name of a ref only in letter case or in Unicode
+normalization reads that ref. For example, `ostrya rev-parse --repo=repo
+ExampleOS/stable` prints the commit of `exampleos/stable`. `ostrya refs
+--delete` selects the refs whose names start with its operand byte for byte, so
+`ostrya refs --repo=repo --delete ExampleOS` removes no ref.
+
 A file system that stores each name in one Unicode normalization, such as HFS+,
 stores a composed character, such as U+AC00, in the decomposed form, such as
 U+1100 U+1161. On such a file system Ostrya refuses a ref whose name the file

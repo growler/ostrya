@@ -18,7 +18,8 @@
 //! authenticates the requests itself. The server also answers `GET /_ostrya/refs/v1` with the bytes of
 //! [`ostrya::Repo::build_ref_listing`] for the ref patterns of its query, of
 //! the local refs and of the collection refs, and the read rights of its
-//! client. The crate builds on Linux alone.
+//! client. The crate builds on Linux and on macOS 15.4 or later. On macOS,
+//! the tests run on Apple silicon.
 //!
 //! # Entry points
 //!

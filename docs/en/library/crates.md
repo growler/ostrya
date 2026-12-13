@@ -9,7 +9,8 @@ the crates that it uses:
   on-disk format primitives, and the typed config of ostree.
 - [`ostrya-sys`](../../../crates/ostrya-sys/README.md): wrappers for the Linux
   fs-verity ioctls, a read-only memory map, the loop device, a sealed memory
-  file, namespace descriptors, ID-mapped mounts, and socket credentials.
+  file, namespace descriptors, ID-mapped mounts, socket credentials, and the
+  stored name of a directory entry on macOS.
 - [`ostrya-rt`](../../../crates/ostrya-rt/README.md): the async runtime layer of
   ostrya, over a `smol` or a `tokio` backend.
 - [`ostrya-composefs`](../../../crates/ostrya-composefs/README.md): a byte-exact

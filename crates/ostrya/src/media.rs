@@ -432,7 +432,9 @@ impl Repo {
     ///
     /// A read of the current ref that fails refuses its ref, and so does a
     /// pull that fails. The import then continues with the next ref.
-    /// [`MediaImportReport::refused`] holds the error.
+    /// [`MediaImportReport::refused`] holds the error. For example, on macOS
+    /// in a `bare` repository, a pull gives [`Error::Unsupported`] if a
+    /// content object records the xattr `com.apple.provenance`.
     ///
     /// # Errors
     ///

@@ -37,10 +37,10 @@ functions, which ostree does not have:
   array into it. Ostrya found a use for it: a commit names other commits as
   its attachments, the commit checksum and each signature cover them, and a
   push or a pull carries them with the commit.
-- composefs mounts. `mount -t ostrya` mounts a commit as a read-only tree.
-  The kernel reads each file in place from the object store, and nothing is
-  copied. The daemon `ostrya-mountd` does the mount for a caller that is not
-  root.
+- composefs mounts. On Linux, `mount -t ostrya` mounts a commit as a
+  read-only tree. The kernel reads each file in place from the object store,
+  and nothing is copied. The daemon `ostrya-mountd` does the mount for a
+  caller that is not root.
 - Signatures. Ed25519, GPG, and X.509 certificate chains with ECDSA, RSA, and
   the post-quantum ML-DSA and SLH-DSA keys.
 - Two repository modes of its own: `bare-user-shared`, for a group of users
@@ -97,7 +97,8 @@ fn main() -> ostrya::Result<()> {
 ```
 
 `Repo`, `Transaction`, and the content readers and writers are `Send + Sync`.
-The library builds on Linux and needs Rust 1.97.1 or later. Each crate forbids
+The library builds on Linux and on macOS 15.4 or later, and needs Rust 1.97.1
+or later. On macOS, the tests run on Apple silicon. Each crate forbids
 `unsafe` code, except one small crate of audited system calls and one test
 harness. The library links one C library, liblzma, for the xz of static deltas.
 

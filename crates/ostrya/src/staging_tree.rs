@@ -435,6 +435,9 @@ impl<'txn> StagingTree<'txn> {
     ///   symlink mode.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of a staged dirmeta object fails.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::InsufficientFreeSpace`] if a staged dirmeta object needs more
@@ -486,6 +489,9 @@ impl<'txn> StagingTree<'txn> {
     ///   symlink mode.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of the object fails.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the
@@ -826,6 +832,9 @@ impl<'txn> StagingTree<'txn> {
     ///   a component that is not UTF-8.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   fs-verity seal of a staged object fails.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
+    ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
+    ///   on each file with its own value.
     /// - [`Error::ObjectNotFound`] if a symlink object or a committed dirtree that
     ///   the walk loads is not in the repository.
     /// - [`Error::Staging`] if a concurrent operation removes a directory on the

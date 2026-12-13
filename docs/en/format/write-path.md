@@ -223,6 +223,47 @@ or is not a directory.
 Ostrya stages the `.commitmeta` of a pull in the same way: a named temp file in
 the staging directory, moved to its staging name with one `renameat`.
 
+On macOS, a plain `fsync` leaves the data in the drive cache. A full fsync, one
+`fcntl` with `F_FULLFSYNC`, drains the drive cache to the device and orders the
+writes before it. On macOS the sequence has these changes. Each full fsync in
+the list runs only when fsync is on.
+
+- macOS has no `O_TMPFILE`. Each temp file of an object is a named file
+  `.ostrya-tmp-<pid>-XXXXXX`. Ostrya moves it to its staging name with
+  `renameatx_np` and `RENAME_EXCL`.
+- When fsync is on, each staged file gets `fsync` when its write ends.
+  `[core] per-object-fsync` has no effect. A symlink object of `bare` and
+  `bare-user-only` and an object that Ostrya hardlinks from another repository
+  get no `fsync` of their own.
+- Where Linux runs `syncfs`, Ostrya runs one full fsync. A full fsync flushes
+  the cache of the full drive. At the start of publication and in a push session
+  before it takes the update lock, Ostrya runs it on the repository root. In the
+  step that installs the `.commitmeta` of a pull, Ostrya runs it on the staging
+  directory, if the publication step ran none.
+- At the commit of a transaction with a ref or a detached edit, Ostrya runs one
+  full fsync after the syncs of the fanout directories and of the detached
+  metadata, before the first ref rename. It runs one more full fsync after the
+  last sync of a ref directory ([Ref durability](object-store-layout.md "Ref
+  durability")).
+- A call of `Transaction::commit` with no ref and no detached edit runs at most
+  two full fsyncs. The first is the full fsync at the start of publication. The
+  second runs after the syncs of the fanout directories, if a fanout directory
+  got a new entry. If no object is staged, the call runs no full fsync.
+- A `.commitmeta` write outside a transaction ends with one full fsync, and so
+  does a `.tombstone-commit` write. A prune and `fsck --add-tombstones` write
+  each tombstone with no full fsync, and run one full fsync after the last
+  tombstone ([Prune removal order](object-store-layout.md "Prune removal
+  order")).
+- A file system that does not support `F_FULLFSYNC` gives `ENOTSUP`,
+  `EOPNOTSUPP`, `ENOTTY`, or `EINVAL`. Ostrya then runs `fsync` in place of the
+  full fsync.
+
+On macOS, a write of one file outside a transaction runs `fsync` on the file,
+renames it, runs `fsync` on its directory, and then runs one full fsync.
+Examples are a ref, `config`, `summary`, a keyring, and a delta index file. A
+crash before the full fsync can keep the new name while the data of the file is
+not yet on the media.
+
 The layout of the staging directory is transient, and the on-disk format does
 not include it ([Repository lock and
 staging](object-store-layout.md "Repository lock and staging") gives its place).

@@ -2159,6 +2159,10 @@ impl Repo {
     ///   of the tree reads from a source, does not hash to its name. Also if a
     ///   delta superblock does not match its advertised digest or its digest
     ///   in the list.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
+    ///   object records the xattr `com.apple.provenance`. The kernel sets this
+    ///   xattr on each file with its own value. The pull stores no such
+    ///   object.
     /// - [`Error::InsufficientFreeSpace`] if an imported object needs more
     ///   space than the free-space budget of the transaction holds.
     /// - [`Error::LockTimeout`] if the wait for the repository lock or the

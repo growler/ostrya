@@ -36,9 +36,10 @@ The inode modes:
   the umask, as in `bare-user`.
 
 Ostrya writes a content object in this order: `user.ostreemeta`, then the
-fs-verity seal, then the mode 0400. The kernel checks a `user.*` xattr and
-`FS_IOC_ENABLE_VERITY` against the write permission of the inode. Root passes
-that check.
+fs-verity seal on Linux, then the mode 0400. macOS has no fs-verity, so on macOS
+the write makes no seal ([Write path: fs-verity](../fs-verity.md)). The kernel
+checks a `user.*` xattr and `FS_IOC_ENABLE_VERITY` against the write permission
+of the inode. Root passes that check.
 
 On btrfs, these calls give `EACCES` to the owner of a 0400 file:
 
@@ -66,11 +67,11 @@ check fails. The kernel setting `fs.protected_hardlinks` also refuses the link
 of a 0400 file to that user. The pull then reads the object to write it again.
 The open of the source object gives `EACCES`.
 
-A composefs mount of a commit works. The mount shows the modes and the owners of
-the image. The overlay reads the objects with the credentials of the process
-that mounts the image, so that process must be the owner of the objects or root.
-A mount by root in the process passes. A mount through the mount daemon also
-passes for a client that is not root. This includes a client in a user
+On Linux, a composefs mount of a commit works. The mount shows the modes and the
+owners of the image. The overlay reads the objects with the credentials of the
+process that mounts the image, so that process must be the owner of the objects
+or root. A mount by root in the process passes. A mount through the mount daemon
+also passes for a client that is not root. This includes a client in a user
 namespace.
 
 A checkout never hardlinks an object of this mode. It copies or reflinks each

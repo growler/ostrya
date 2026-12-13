@@ -470,6 +470,10 @@ impl Repo {
     /// - [`Error::Io`] if an xz body does not decode.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
     ///   seal of an object fails.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
+    ///   object records the xattr `com.apple.provenance`. The kernel sets this
+    ///   xattr on each file with its own value. The call stores no such
+    ///   object.
     /// - The errors of [`Repo::transaction`], before the call writes an
     ///   object.
     /// - The errors of [`Transaction::commit`](crate::Transaction::commit).

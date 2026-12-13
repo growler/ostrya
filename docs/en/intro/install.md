@@ -7,9 +7,13 @@ man pages.
 
 ## Conditions {#intro-install-conditions}
 
-- A Linux host. The library uses Linux system calls, so the command builds on
-  Linux alone. The Nix flake and the Debian packages cover `x86_64` and
-  `aarch64`.
+- A Linux host, or a macOS host with macOS 15.4 or later. On macOS, the tests
+  run on Apple silicon. On macOS, `ostrya-mountd` and `mount.ostrya` build.
+  `ostrya-mountd` writes `ostrya-mountd: this program runs on Linux alone` to
+  standard error and exits with the status 1. `mount.ostrya` writes
+  `mount.ostrya: this program runs on Linux alone` to standard error and exits
+  with the status 1. The Nix flake and the Debian packages cover Linux on
+  `x86_64` and `aarch64` alone.
 - Rust 1.97.1 or later, from the stable channel.
 - A C compiler. A build with the default features compiles liblzma and PCRE2
   from their sources.
@@ -61,8 +65,10 @@ and `--features` select a different set.
 
 ## Libraries that the binary links {#intro-install-libraries}
 
-The binary of a build with the default features links only `libc`, `libm`, and
-`libgcc_s` at run time.
+On Linux, the binary of a build with the default features links only `libc`,
+`libm`, and `libgcc_s` at run time. On macOS, it links only `libSystem.B.dylib`,
+`Security.framework`, and `CoreFoundation.framework`. The command reads the
+trust store of macOS through the two frameworks.
 
 - liblzma gives xz in static deltas. The feature `lzma-static` compiles it from
   source and links it statically. Without the feature, the binary links the

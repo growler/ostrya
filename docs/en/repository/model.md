@@ -168,7 +168,10 @@ Each mode has one use:
 
 - `bare`: the inode of each file object has the owner, the group, the mode, and
   the extended attributes of the committed file. A checkout can thus make a hard
-  link with the correct metadata. A write of the correct owner needs root.
+  link with the correct metadata. A write of the correct owner needs root. On
+  macOS, the kernel sets the extended attribute `com.apple.provenance` on each
+  file with its own value. A `bare` repository on macOS thus refuses a file
+  object that records this attribute, and writes no object for it.
 - `bare-user`: for a user with no root privilege. The extended attribute
   `user.ostreemeta` holds the metadata of the committed file, and the writing
   user owns each object. With the option
@@ -190,7 +193,8 @@ Each mode has one use:
   of users share one repository.
 - `bare-user-private`: an Ostrya extension for the host repository of a host
   that mounts its deployments with composefs. Only the owner of a file object
-  and root can read it.
+  and root can read it. On macOS, the mode works with no fs-verity seal and no
+  composefs mount.
 
 The `ostree` command refuses to open a repository in the mode `bare-user-shared`
 or `bare-user-private`. See [Modes](../man/ostrya-repo.5.md#ostrya-repo-5-modes)

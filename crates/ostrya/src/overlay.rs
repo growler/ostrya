@@ -112,6 +112,9 @@ impl Transaction {
     ///   mode of a symlink has no owner read bit and the process is not root,
     ///   or if the mode has the setgid bit and macOS clears it. See
     ///   [`write_symlink`](Transaction::write_symlink).
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if the xattr
+    ///   callback gives an entry the xattr `com.apple.provenance`. See
+    ///   [`write_content`](Transaction::write_content).
     /// - [`Error::UnsupportedOverlayFeature`] if an upper entry has an
     ///   `overlay.metacopy` or `overlay.redirect` xattr in one of the two
     ///   namespaces.

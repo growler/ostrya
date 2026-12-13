@@ -27,13 +27,22 @@ the checkout mode, the policy for entries that exist, and a subpath of the tree.
 - `CheckoutMode::None` applies the owner, the mode, and the extended attributes
   of each file. It needs the rights to set them. On macOS, it does not apply the
   extended attribute `com.apple.provenance`, and each file keeps the value of
-  the kernel.
+  the kernel. On macOS, it applies each other recorded extended attribute,
+  `security.*` and `trusted.*` included, as a plain name with no meaning for the
+  kernel. On macOS, each symlink that it creates gets the recorded permission
+  bits. In a `bare` repository, each symlink gets the mode of the stored object.
+  A `bare-user-only` repository always gets `CheckoutMode::User`, so its
+  symlinks get no recorded mode.
 - `CheckoutMode::User` applies the mode alone. A process with no special rights
   uses this mode.
 
 Where the repository mode allows it, the checkout makes each file a hard link to
 its object. Do not change such a file in place, because the change also changes
-the object. To copy each file, set `force_copy`.
+the object. To copy each file, set `force_copy`. Outside an `archive`
+repository, the copy first tries a clone of the object. On macOS the clone is an
+`fclonefileat` clone, which shares the blocks of the object on the volume of the
+repository. For a destination on another volume, for an `archive` repository,
+and for an immutable or append-only object, the copy writes the bytes.
 
 ```rust no_run
 use std::os::fd::AsFd;

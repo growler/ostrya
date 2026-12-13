@@ -8286,12 +8286,13 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
   `find-remotes`, records the differences from the tool.
 - Without `--mount`, the command reads the mount table of the process.
   `--mount=PATH` probes the directory PATH alone, and PATH need not be a mount
-  point. On each mount, the command probes each entry of `.ostree/repos.d/`,
-  then `.ostree/repo`, `ostree/repo`, and `var/lib/flatpak/repo`. The media
-  repository of a mount is the first candidate whose summary lists a collection
-  ref. The command skips a candidate on another file system than the mount, a
-  candidate that it cannot read, and the client repository. It needs exactly one
-  media repository.
+  point. On macOS the command reads no mount table, so without `--mount` it
+  fails at exit 1 with `error: no media repository found`. On each mount, the
+  command probes each entry of `.ostree/repos.d/`, then `.ostree/repo`,
+  `ostree/repo`, and `var/lib/flatpak/repo`. The media repository of a mount is
+  the first candidate whose summary lists a collection ref. The command skips a
+  candidate on another file system than the mount, a candidate that it cannot
+  read, and the client repository. It needs exactly one media repository.
 - The operand forms:
   - `NAME` is the ref `@OWN:NAME` on the media, where `OWN` is the `[core]
     collection-id` of the repository. A repository with no collection id refuses
@@ -8378,6 +8379,73 @@ restrict,command="ostrya receive --repo=/srv/repo" ssh-ed25519 AAAA...
 - sshd runs the `command=` string through the login shell of the user, with
   `-c`. The shell and its startup files must write nothing to standard output,
   because standard output carries the frames of the session.
+
+## Differences on macOS
+
+The port builds and runs on macOS 15.4 or later. Each entry below states a
+behavior of the port on macOS that differs from the port on Linux. The behavior
+of the tool on macOS is not observed for any entry, so no matrix cell compares
+it.
+
+- fs-verity. macOS has no fs-verity. With `[ex-integrity] fsverity=yes`, the
+  store of the first object fails at exit 1 with `error: unsupported: fsverity
+  required but could not be enabled: macOS has no fs-verity`, and the command
+  writes no loose object. With `fsverity=maybe`, the port writes no seal and
+  makes no probe (`../en/format/fs-verity.md`).
+- `checkout --process-passthrough-whiteouts`. macOS has no overlayfs whiteout
+  device. The port refuses the option at exit 1 with `error: unsupported:
+  process_passthrough_whiteouts: macOS has no overlayfs whiteout device`, before
+  it touches the destination.
+- Name collisions. APFS by default does not tell apart names that differ only in
+  letter case or in Unicode normalization. The port refuses a new name that
+  differs from an existing entry only in this way:
+  - A ref write and a ref removal fail with `error: ref not writable: <name>:
+    collides with the existing entry <path>: the file system does not tell
+    apart names that differ only in letter case or in Unicode normalization`. A
+    transaction checks each ref before its first ref write, so a collision
+    writes no ref (`../en/format/object-store-layout.md`, "Ref name
+    validation").
+  - A checkout with `--union`, `--union-add`, or `--union-identical` refuses a
+    destination entry whose name collides with an existing entry. The message
+    starts with `checkout:` and names the path. It also names the existing entry
+    when the read of the directory finds it.
+  - A write of a file of the remotes directory refuses a collision with an
+    `i/o error` of the kind `AlreadyExists`.
+  - The keyring of a remote, `<repo>/<name>.trustedkeys.gpg`, gets the same
+    check ("P3", the paragraph on the keyrings of the remotes `origin` and
+    `Origin`).
+- A removal by a folded name. The removal of the ref `foo` with the ref `Foo`
+  through the library of the port fails with the collision error above.
+  `ostrya refs --delete foo` selects the refs that start with `foo` byte for
+  byte. On APFS it finds no ref, removes nothing, and exits 0.
+- A read by a folded name. A read makes no check of the stored name. With the
+  ref `Foo` on APFS, `ostrya rev-parse foo` and `ostrya log foo` read the commit
+  of `Foo` at exit 0. `ostrya refs --create=foo REV` fails at exit 1 with
+  `error: --create specified but ref foo already exists`.
+- `com.apple.provenance` in a `bare` repository. The kernel adds this xattr to
+  each new file and keeps its own value, so a `bare` repository cannot store a
+  recorded value. The port refuses each content object that records the name,
+  before it writes a file for the object. `pull`, `pull-local`, `static-delta
+  apply-offline`, and `commit --tree=tar=` fail at exit 1 with `error:
+  unsupported: <object>: the header records the xattr com.apple.provenance,
+  which the kernel sets on each file; a bare repository cannot store this
+  xattr`. The `bsdtar` command of macOS writes the xattr into an archive for
+  each file that carries it. A one-way `receive`, from `--input` or from
+  standard input, fails at exit 1 with the same error and writes no wire error.
+  A push to a `bare` repository through a `receive` session or through `serve`
+  fails, and the client gets the wire error `internal`. `media import` refuses
+  the ref with the line `error: <ref>: unsupported: ...`, continues with the
+  next ref, and exits 1 after the other refs. The other modes store the name in
+  the header of the object and accept it.
+- `com.apple.provenance` in a checkout. A checkout with no `-U` does not apply a
+  recorded value of the name. Each entry keeps the value of the kernel, and the
+  checkout succeeds. On Linux, a checkout with no `-U` applies a recorded value
+  of the name with `fsetxattr`, as it applies each other xattr. The kernel
+  refuses the name, so the checkout fails at exit 1 at the first entry that
+  records the name. The behavior of the tool is not observed.
+- Static deltas. The names of the delta directories and of the delta index files
+  hold the checksum in lowercase hex (`../en/format/object-store-layout.md`,
+  "Static delta directories").
 
 ## Global conventions
 

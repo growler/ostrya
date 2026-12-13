@@ -302,7 +302,9 @@ as [Commit a directory](write.md#library-write-commit) states.
 This program imports the refs of the volume into the repository `host`. With no
 ref and no collection in `MediaImportOptions`, the import takes each ref of a
 collection that a remote of `host` names. The field `mount` gives the directory
-of the volume. Without it, the import reads the mount table of the process.
+of the volume. Without it, the import reads the mount table of the process. On
+macOS the import reads no mount table, so give `mount`. Without `mount`, the
+import on macOS gives `Error::MediaNotFound`.
 
 ```rust no_run
 use std::path::Path;

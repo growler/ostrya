@@ -1029,6 +1029,10 @@ impl Repo {
     ///   than declared, or has bytes after its end. A malformed static delta,
     ///   and a delta part whose xz stream needs more than 128 MiB of decoder
     ///   memory, have the same error.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
+    ///   object records the xattr `com.apple.provenance`. The kernel sets this
+    ///   xattr on each file with its own value. The pull stores no such
+    ///   object.
     /// - [`Error::InsufficientFreeSpace`] if a stored object needs more space
     ///   than the free-space budget of the transaction holds.
     ///

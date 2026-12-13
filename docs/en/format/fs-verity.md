@@ -51,6 +51,13 @@ repository links the objects of the source. A repository with `no` does the
 same. A linked object shares the inode of the source object. A later change of
 that inode in place is thus visible in both repositories.
 
+macOS has no fs-verity. On macOS, `maybe` makes no probe and no temp file, and
+the effective `fsverity` of each transaction is `no`. A local pull into such a
+repository thus links the objects of the source, as under `no`. Under `yes`, the
+write of the first object fails with an `Unsupported` error that states
+`macOS has no fs-verity`, and the transaction puts no loose object in place. A
+`bare-user-private` repository on macOS thus has no sealed object.
+
 `FS_IOC_ENABLE_VERITY` needs write permission on the inode. This applies also
 when the call uses a read-only descriptor. Without this permission, the kernel
 returns `EACCES`. A caller with `CAP_DAC_OVERRIDE` passes the check. For a

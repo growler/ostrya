@@ -510,6 +510,10 @@ impl Repo {
     ///   and its label callback gives no label for a member.
     /// - An error from the staging write of an object, as
     ///   [`Transaction::write_content`] lists.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a regular
+    ///   file or symlink member records the xattr `com.apple.provenance`. The
+    ///   kernel sets this xattr on each file with its own value. The `bsdtar`
+    ///   command of macOS records it for each file that carries it.
     /// - An error from the load of a committed subdirectory of `mtree`. For
     ///   example, [`Error::ObjectNotFound`] if its dirtree is not in the
     ///   object store.

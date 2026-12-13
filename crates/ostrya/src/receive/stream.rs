@@ -114,6 +114,10 @@ impl Repo {
     /// - The errors of an object stream that [`Repo::receive`] lists:
     ///   `checksum-mismatch`, `mode-refused`, `limit-exceeded`, `protocol`,
     ///   and the wire code of the frame decoder.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
+    ///   object records the xattr `com.apple.provenance`. The kernel sets this
+    ///   xattr on each file with its own value. The call returns this
+    ///   error as it is.
     /// - [`remote::Error::Protocol`] if an update of `Commit` expects a commit
     ///   or has no new commit, if `Commit` holds a server commit, or if a byte
     ///   follows `Commit`.

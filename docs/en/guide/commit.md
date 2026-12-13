@@ -76,6 +76,19 @@ command puts each source on top of the sources before it.
 The command reads the owner and the mode of each file from the archive. See
 [tar](../format/tar.md) for the rules of the import.
 
+On macOS, the `tar` command of the system (`bsdtar`) writes the extended
+attribute `com.apple.provenance` of each file into the archive. It also adds a
+member `._NAME` for each file that has extended attributes. The commit records
+the attribute and these members. The commit of such an archive into a `bare`
+repository fails. To leave them out, make the archive with these options:
+
+```sh
+COPYFILE_DISABLE=1 tar --no-xattrs -C rootfs -cf rootfs.tar .
+```
+
+`COPYFILE_DISABLE=1` leaves out the `._NAME` members. `--no-xattrs` leaves out
+each extended attribute of the files.
+
 ## Change the metadata of the committed files {#guide-commit-modifiers}
 
 The commit modifier options change what the commit records for each file. For

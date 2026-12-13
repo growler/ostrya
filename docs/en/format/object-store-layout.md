@@ -37,7 +37,10 @@ Ostrya reads each loose object with one `openat2` relative to `objects/`, with
 `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `O_NONBLOCK`, in each open mode.
 One `statx` on the open file then refuses each entry that is not a regular file,
 with the message `<path> is not a regular file`. The open of a FIFO does not
-wait for a writer. Three accesses of a `.file` object start in a different way:
+wait for a writer. On macOS Ostrya uses other calls in place of `openat2` and
+`statx` ([Opens, renames, removals, and syncs on
+macOS](object-store-layout.md "Opens, renames, removals, and syncs on macOS")).
+Three accesses of a `.file` object start in a different way:
 
 - In the `bare-user-only` mode, a load of the object metadata starts with an
   `openat2` with `O_PATH` and `O_NOFOLLOW`, and one `statx` on that descriptor.
@@ -116,6 +119,47 @@ of 134217728 bytes`, at the open and during a streamed read. A `bare-user`
 symlink object holds its target and one NUL byte as content. Ostrya reads at
 most 65536 bytes of this content, and a larger content fails the read with the
 message `<path> is larger than its cap of 65536 bytes`.
+
+## Opens, renames, removals, and syncs on macOS
+
+The other sections of this chapter name the system calls of Ostrya on Linux. On
+macOS, Ostrya uses these calls in their place:
+
+- An open below a directory, which is one `openat2` with `RESOLVE_BENEATH` and
+  `RESOLVE_NO_SYMLINKS` on Linux, is one `openat` with `O_NOFOLLOW_ANY` and
+  `O_RESOLVE_BENEATH`. A symlink at a component gives `ELOOP`. A path that
+  leaves the directory gives `EXDEV` from macOS 26.0, and `EACCES` on macOS 15.4
+  to 15.6. From macOS 26.0 the kernel gives `ENOTCAPABLE`, and Ostrya gives it
+  as `EXDEV`. Ostrya gives each other errno as it is. The errno on macOS 15.7 is
+  not checked.
+- The status of an open file, which is one `statx` on Linux, is one `fstat`.
+- macOS has no `O_PATH`. Where Linux opens an entry with `O_PATH` and
+  `O_NOFOLLOW`, Ostrya opens the parent directory of the entry and reads the
+  status of the entry with one `fstatat` with `AT_SYMLINK_NOFOLLOW`.
+- An open that refuses a mount point, which adds `RESOLVE_NO_XDEV` on Linux,
+  compares the `st_dev` of the opened entry with the device of the directory. A
+  different device gives `EXDEV`.
+- A move that keeps an existing entry, which is `renameat2` with
+  `RENAME_NOREPLACE` on Linux, is `renameatx_np` with `RENAME_EXCL`. A file
+  system with no `RENAME_EXCL`, such as exFAT, gives `ENOTSUP`. Ostrya then puts
+  the entry in place with `linkat`, as on a Linux file system that refuses
+  `RENAME_NOREPLACE`.
+- macOS has no `O_TMPFILE`, so each temp file that Linux opens with `O_TMPFILE`
+  has a name `.ostrya-tmp-<pid>-XXXXXX`.
+- A removal of a directory tree reads each directory again until a read finds no
+  entry to remove. On macOS, `readdir` can skip an entry while the reader
+  unlinks entries of the same directory.
+- A flush of the drive cache, where Linux runs `syncfs`, is one `fcntl` with
+  `F_FULLFSYNC` ([Durability and staging](write-path.md "Durability and
+  staging")).
+- A check of a stored name reads the name that the volume stores for an entry
+  with one `getattrlistat` ([Ref name validation](object-store-layout.md "Ref
+  name validation")). A check of the components of an open directory path is one
+  `F_GETPATH` on the directory. If `F_GETPATH` fails, for a path longer than
+  1024 bytes, each component costs one `getattrlistat`. An entry that is not a
+  directory and that has a different stored name adds one read of its parent
+  directory. An error of `getattrlistat` other than `ENOENT` also adds one read
+  of the parent directory.
 
 ## Ref files
 
@@ -323,6 +367,12 @@ path come first. For example, with the ref `Foo`, `commit -b foo/bar` gives
 alias`. A removal of the ref `foo` through the Ostrya library, with the ref
 `Foo`, gives the same error. `ostrya refs --delete foo` selects the refs that
 start with `foo` byte for byte, so it finds no ref and removes nothing.
+
+A read makes no check of the stored name. On such a file system, a read by a
+name that differs from the stored name only in letter case or in Unicode
+normalization reads the stored ref. With the ref `Foo` on APFS, `rev-parse foo`
+prints the commit of `Foo`, and `refs --create=foo` fails with `--create
+specified but ref foo already exists`.
 
 On such a file system Ostrya checks the names of each ref of a transaction
 before it writes or removes the first ref. A ref that collides with an existing
@@ -605,6 +655,15 @@ two new directories under one parent sync that parent two times. Each ref file
 gets `fsync` before its rename. The objects and the detached metadata that the
 refs name are durable before the first rename. So the order guarantee is the
 same as for one ref.
+
+On macOS a plain `fsync` leaves the data in the drive cache ([Durability and
+staging](write-path.md "Durability and staging")). With fsync on, Ostrya runs
+one full fsync (`F_FULLFSYNC`) after the last directory sync of each of these
+operations: a ref write, a ref removal, an alias write, an alias removal, the
+release of an update guard, and the removal of weak refs by a prune. A
+transaction also runs one full fsync before its first ref rename. A crash before
+the full fsync can keep the new ref name while the content of the ref file is
+not yet on the media.
 
 `fsync=false` makes all of these syncs no-ops. The syscall sequence carries no
 byte-exact requirement, and the ref bytes are identical either way.
@@ -911,6 +970,14 @@ A `--delete-commit` run removes the named commit in the order of the commit
 phase. It syncs the fanout directory of the commit before the other phases
 start.
 
+On macOS, with `[core] fsync` true, a run that writes tombstones first writes
+the tombstone of each doomed commit. Then it runs one full fsync (`F_FULLFSYNC`)
+and unlinks the commits and their `.commitmeta` files. The barrier also ends
+with one full fsync, and so does the removal of the named commit of a
+`--delete-commit` run. `fsck --add-tombstones` uses the same order: it writes
+each tombstone, runs one full fsync, and then unlinks the commits. On Linux the
+run writes the tombstone and unlinks the commit for each commit in turn.
+
 No phase before the leftover sweep removes a `state/<commit>.commitpartial`
 marker. The commit can already be partial. If a crash makes the unlink of the
 marker durable and not the unlink of the commit, a partial commit looks
@@ -1104,7 +1171,24 @@ older from the delta directory.
 
 In a `--filename` or `--output-dir` directory, Ostrya writes each file through a
 temp name `.<name>.tmp-<pid>-<n>` in that directory, and with `[core] fsync` it
-syncs the file with `fdatasync` and the directory after the rename.
+syncs the file with `fdatasync` and the directory after the rename. On macOS it
+syncs each file with `fsync` in place of `fdatasync`.
+
+On macOS, with `[core] fsync`, a write of a delta also runs one full fsync
+(`F_FULLFSYNC`) at these steps:
+
+- after the removal of an old superblock;
+- if the delta has part files, before the superblock gets its name, so the parts
+  are durable before the superblock names them. At the repository location the
+  full fsync runs before the write of the superblock. In a `--filename` or
+  `--output-dir` directory it runs after the write and the `fsync` of the temp
+  file of the superblock, before its rename;
+- at the end of the write: after the cleanup of the delta directory at the
+  repository location, and after the sync of the directory that holds the
+  superblock in a `--filename` or `--output-dir` directory.
+
+A write of an index file and a removal of an index file also end with one full
+fsync.
 
 ## Static delta index files
 

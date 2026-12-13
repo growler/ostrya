@@ -159,7 +159,8 @@ point of the volume in place of `usb`.
 Without [`--mount`](../man/ostrya-media.1.md#ostrya-media-1-import-opt-mount),
 the import reads the mount table of the process, and probes each mount for a
 media repository. It skips a mount whose directory each user can write, such as
-`/tmp`.
+`/tmp`. On macOS the import reads no mount table, so give `--mount`. Without
+`--mount`, the import on macOS fails with `error: no media repository found`.
 
 The `ostree` command also reads the media that `ostrya media export` writes. See
 [Removable media](../format/extensions/removable-media.md).

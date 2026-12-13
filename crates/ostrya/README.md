@@ -115,6 +115,33 @@ API documentation: <https://docs.rs/ostrya>
 - `lzma-static`: xz built from source and linked statically, with no runtime
   liblzma.
 
+## Platforms
+
+The crate builds on Linux and on macOS 15.4 or later. On macOS, the tests
+run on Apple silicon. Each repository mode works on both platforms. On
+macOS the crate has these differences:
+
+- macOS has no fs-verity. If `config::ex_integrity::Fsverity` is `yes`,
+  the store of an object gives `Error::Unsupported`. If it is `maybe`,
+  the store writes no seal.
+- `Repo::checkout_at` refuses
+  `CheckoutOptions::process_passthrough_whiteouts` with
+  `Error::Unsupported` before it touches the destination.
+- `Repo::import_media` reads no mount table, so it needs
+  `MediaImportOptions::mount`.
+- The default volume does not tell apart names that differ only in letter
+  case or in Unicode normalization. A ref write, a ref removal, a keyring
+  write, a write to the remotes directory, and a checkout union refuse a
+  name that differs from an existing entry only in this way. A ref read by
+  such a name reads the existing ref: `resolve_rev("foo")` reads
+  `refs/heads/Foo`.
+- The names of the static delta directories and of the delta index files
+  hold each checksum in lowercase hex (`static_delta_relative_dir`).
+- The kernel adds the xattr `com.apple.provenance` to each new file. The
+  walk of `Transaction::write_dfd_to_mtree` does not record it. In a
+  `bare` repository, the store of an object that records it gives
+  `Error::Unsupported`. A checkout does not apply a recorded value.
+
 ## Examples
 
 ```rust
@@ -144,7 +171,9 @@ project.
   `sign::verify_all` run it in the calling thread.
 - `rustix` makes the namespace and metadata syscalls: the opens relative to a
   descriptor, stat, link, rename, the xattrs, reflink and clone, `O_TMPFILE`
-  with `linkat`, the record locks, and the syncs. These calls are synchronous.
+  with `linkat`, the record locks, and the syncs. On macOS, a temp file has a
+  name, `renameatx_np` with `RENAME_EXCL` puts it in place, and `fcntl` with
+  `F_FULLFSYNC` flushes the drive cache. These calls are synchronous.
   They run on the blocking pool of `ostrya-rt` in steps that each group several
   calls, and not one step for each call. The content of a file streams through
   the `File` and `FileReader` of `ostrya-rt`, over a descriptor that the

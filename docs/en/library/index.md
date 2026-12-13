@@ -20,8 +20,17 @@ select the `tokio` backend, give the feature `tokio` and no default features:
 cargo add ostrya --no-default-features --features tokio
 ```
 
-The library needs Rust 1.97.1 or later. It builds on Linux. See [Runtime,
-cancellation, and errors](runtime.md) for the two backends.
+The library needs Rust 1.97.1 or later. It builds on Linux and on macOS 15.4 or
+later. On macOS, the tests run on Apple silicon. On macOS, the library has no
+fs-verity and no overlayfs whiteouts. A media import reads no mount table. The
+library refuses a new name that differs from an existing entry only in letter
+case or in Unicode normalization. The section
+[Platforms](../../../crates/ostrya/README.md "Platforms") of the page of
+`ostrya` lists each difference. [Opens, renames, removals, and syncs on
+macOS](../format/object-store-layout.md "Opens, renames, removals, and syncs on macOS")
+and [Durability and staging](../format/write-path.md "Durability and staging")
+give the system calls on macOS. See [Runtime, cancellation, and
+errors](runtime.md) for the two backends.
 
 ## Features {#library-features}
 

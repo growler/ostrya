@@ -429,6 +429,10 @@ impl Repo {
     ///   hash to its checksum.
     /// - [`remote::Error::ModeRefused`] if an object breaks the content rules of
     ///   the repository mode or of `policy`.
+    /// - [`Error::Unsupported`] on macOS in a `bare` repository if a content
+    ///   object records the xattr `com.apple.provenance`. The kernel sets this
+    ///   xattr on each file with its own value. The session sends
+    ///   this error to the client as `internal`.
     /// - [`remote::Error::LimitExceeded`] if a metadata object is larger than
     ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE), or if the header of
     ///   a content object is larger than its limit.

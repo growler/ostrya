@@ -436,7 +436,10 @@ fn check_ref_names<'a>(
     last: &mut Option<(&'a str, OwnedFd)>,
 ) -> Result<()> {
     let Some(rel) = r.relpath.strip_prefix("refs/") else {
-        return Err(Error::InvalidInput(format!("not a ref path: {}", r.relpath)));
+        return Err(Error::InvalidInput(format!(
+            "not a ref path: {}",
+            r.relpath
+        )));
     };
     // `true` if the directory of the step before is the one in `last`.
     let mut in_last = false;

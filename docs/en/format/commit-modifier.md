@@ -25,14 +25,14 @@ observed. Observed behavior: the tool gives these results.
   `0644`. `0775`, `0777`, and `04755` become `0755`. `0640`, `0600`, `0644`,
   `0700`, and `0755` do not change. For directories, `0775`, `0777`, and `02755`
   become `0755`, and `0700` does not change.
-- The reduction does not change the mode of a symlink. The walk records the
-  mode `S_IFLNK | 0o777` for a symlink on each platform, whatever the mode of
-  the symlink on disk. Linux gives each symlink this mode. On macOS a symlink
-  has its own permission bits, and the walk does not record them. If a
+- The reduction does not change the mode of a symlink. The walk records the mode
+  `S_IFLNK | 0o777` for a symlink on each platform, whatever the mode of the
+  symlink on disk. Linux gives each symlink this mode. On macOS a symlink has
+  its own permission bits, and the walk does not record them. If a
   `--statoverride` entry for the symlink ran first, the symlink keeps the mode
   that the entry set. This includes the bits that the reduction removes from a
-  regular file: `=448 /link` gives `l00700` and `2048 /link` gives `l04777`.
-  The three mode modifiers run in this order: `--mode-ro-executables`, then
+  regular file: `=448 /link` gives `l00700` and `2048 /link` gives `l04777`. The
+  three mode modifiers run in this order: `--mode-ro-executables`, then
   `--statoverride`, then the reduction.
 - The reduction records the file type that the walk found. `--statoverride` is
   the one modifier that can set file-type bits. When an entry changes the file

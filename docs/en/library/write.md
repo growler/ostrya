@@ -64,10 +64,10 @@ The procedure:
 1. Begin a transaction with `Repo::transaction`.
 2. Read the directory into a `MutableTree` with
    `Transaction::write_dfd_to_mtree`. The walk records the mode
-   `S_IFLNK | 0o777` for each symlink on each platform. On macOS the walk
-   does not record the extended attribute `com.apple.provenance`, which the
-   kernel adds to each new file. A `CommitModifier` changes the metadata of
-   each entry and selects the entries.
+   `S_IFLNK | 0o777` for each symlink on each platform. On macOS the walk does
+   not record the extended attribute `com.apple.provenance`, which the kernel
+   adds to each new file. A `CommitModifier` changes the metadata of each entry
+   and selects the entries.
 3. Write the tree with `Transaction::write_mtree`. The result is the root of the
    tree.
 4. Write the commit object with `Transaction::write_commit`. The metadata of the

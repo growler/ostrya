@@ -299,9 +299,9 @@ each one is made.
   against `rclone serve s3`. The test of `ostrya remote summary -u` on rclone
   covers the update.
 - No test runs `ostrya receive --one-way` on a virtio-serial port. The end of
-  input at once on a port whose host side is not connected is not probed. The
-  CI job on Linux does not run as root, so the test of `--allow-privileged`
-  skips in that job. The CI job on macOS runs the test as root.
+  input at once on a port whose host side is not connected is not probed. The CI
+  job on Linux does not run as root, so the test of `--allow-privileged` skips
+  in that job. The CI job on macOS runs the test as root.
 - `cargo clippy -p ostrya-cli --all-targets` with a feature set other than the
   default set fails in `crates/ostrya-cli/src/man.rs` on items with no use. CI
   does not run it.

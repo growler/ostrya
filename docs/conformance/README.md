@@ -136,8 +136,7 @@ tier at which the tree can be built.
   name holding a newline, a name holding a quote and a backslash, and a path 40
   levels deep. Tier T0.
 - `C11` unsupported types, unprivileged -- a fifo and a unix socket. Tier T0,
-  Linux alone.
-  Both implementations refuse the commit.
+  Linux alone. Both implementations refuse the commit.
 - `C12` unsupported types, privileged -- a character device and a block device.
   Tier T3, Linux alone. The expected outcome is a refusal from both
   implementations.

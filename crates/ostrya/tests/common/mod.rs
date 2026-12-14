@@ -989,6 +989,50 @@ pub fn file_inventory(root: &Path, sub: &str) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Returns the directory of a delta in modified base64, as the format
+/// states, relative to the repository root.
+///
+/// A bucket repository holds the files of a delta below this directory, and
+/// a repository that the `ostree` command writes holds them there too. A
+/// local repository of Ostrya on macOS holds them below a directory in
+/// lowercase hex, which `static_delta_relative_dir` gives.
+pub fn format_delta_dir(from: Option<&ostrya::Checksum>, to: &ostrya::Checksum) -> String {
+    let to = to.to_base64_modified();
+    match from {
+        Some(from) => {
+            let from = from.to_base64_modified();
+            format!("deltas/{}/{}-{to}", &from[..2], &from[2..])
+        }
+        None => format!("deltas/{}/{}", &to[..2], &to[2..]),
+    }
+}
+
+/// Returns the key in a bucket repository of the file at `path` of a local
+/// repository, relative to the repository root.
+///
+/// A path below a delta directory in lowercase hex gives the path below the
+/// directory of [`format_delta_dir`]. Each other path is the key as given.
+pub fn bucket_key(path: &str) -> String {
+    let hex = |s: &str| ostrya::Checksum::from_hex_lower(s).ok();
+    if let Some(rest) = path.strip_prefix("deltas/") {
+        let mut parts = rest.splitn(3, '/');
+        if let (Some(fanout), Some(leaf), Some(file)) = (parts.next(), parts.next(), parts.next())
+            && fanout.len() == 2
+        {
+            let decoded = match leaf.split_once('-') {
+                Some((from, to)) => hex(&format!("{fanout}{from}"))
+                    .zip(hex(to))
+                    .map(|(from, to)| (Some(from), to)),
+                None => hex(&format!("{fanout}{leaf}")).map(|to| (None, to)),
+            };
+            if let Some((from, to)) = decoded {
+                return format!("{}/{file}", format_delta_dir(from.as_ref(), &to));
+            }
+        }
+    }
+    path.to_owned()
+}
+
 /// Marks `commit` as partial in `repo`, as a stopped pull leaves it.
 pub fn mark_partial(repo: &ostrya::Repo, commit: &ostrya::Checksum) {
     std::fs::write(

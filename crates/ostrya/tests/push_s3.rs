@@ -3085,26 +3085,26 @@ fn the_ostree_command_checks_and_pulls_a_push_on_seaweedfs() {
 /// part of the delta into the bucket and writes the summary, which lists the
 /// one delta. Returns the commit and the name of the delta.
 async fn push_delta_with_a_plus(repo: &Repo, url: &str, first: Checksum) -> (Checksum, String) {
-    // The name of a delta holds the modified base64 of its two commits.
-    // `commit` sets a fixed timestamp, so the checksums and the name are
-    // fixed too, and the name of the first delta holds a `+`. The loop is a
+    // The key of a delta holds the modified base64 of its two commits.
+    // `commit` sets a fixed timestamp, so the checksums and the key are
+    // fixed too, and the key of the first delta holds a `+`. The loop is a
     // guard for a change to the commits.
     let mut n = 0;
-    let (second, delta) = loop {
+    let (second, local, delta) = loop {
         let second = commit(repo, "main", Some(first), &format!("second {n}"), None).await;
-        let delta = repo
+        let local = repo
             .generate_static_delta(Some(&first), &second, &ostrya::DeltaOptions::default())
             .await
             .unwrap();
-        let delta = delta.to_str().unwrap().to_owned();
+        let delta = common::format_delta_dir(Some(&first), &second);
         if delta.contains('+') {
-            break (second, delta);
+            break (second, local, delta);
         }
         n += 1;
     };
     push(repo, url, opts(&["main"])).await.unwrap();
     let bucket = BucketRepo::open(&endpoint(url, ADDRESS)).await.unwrap();
-    for entry in std::fs::read_dir(repo.path().join(&delta)).unwrap() {
+    for entry in std::fs::read_dir(repo.path().join(&local)).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
         let bytes = std::fs::read(entry.path()).unwrap();

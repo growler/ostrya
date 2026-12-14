@@ -127,10 +127,11 @@ impl Fixture {
         self.copy("deltas");
     }
 
-    /// Copies each file under `sub` of the local repository into the bucket.
+    /// Copies each file under `sub` of the local repository into the bucket,
+    /// at the key that `common::bucket_key` gives.
     fn copy(&self, sub: &str) {
         for (name, bytes) in common::file_inventory(self.local.path(), sub) {
-            self.put(&name, &bytes);
+            self.put(&common::bucket_key(&name), &bytes);
         }
     }
 

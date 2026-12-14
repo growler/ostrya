@@ -180,8 +180,9 @@ fn bare_commit_as_root_keeps_each_owner() {
 /// A user who is not root stores a regular file and a symlink with the xattrs
 /// `user.a` and `security.selinux` in a `bare` repository. The load of each
 /// object gives these two xattrs alone, and fsck passes. The object file
-/// also has `com.apple.provenance`, which the kernel adds and the load
-/// leaves out.
+/// can also have `com.apple.provenance`, which the kernel adds and the load
+/// leaves out. The kernel of a GitHub macOS runner adds no such xattr, so the
+/// test accepts an object file without it.
 #[test]
 fn a_bare_object_loads_without_the_provenance_xattr() {
     let tmp = TmpDir::new("bare-macos-provenance");
@@ -206,10 +207,13 @@ fn a_bare_object_loads_without_the_provenance_xattr() {
             let path =
                 root.join("objects")
                     .join(loose_path(&checksum, ObjectType::File, RepoMode::Bare));
-            let names = raw_xattr_names(&path);
-            assert!(
-                names.contains(&b"com.apple.provenance\0".to_vec()),
-                "the kernel added no com.apple.provenance to {checksum}: {names:?}"
+            let mut names = raw_xattr_names(&path);
+            names.retain(|name| name.as_slice() != b"com.apple.provenance\0");
+            names.sort();
+            assert_eq!(
+                names,
+                [b"security.selinux\0".to_vec(), b"user.a\0".to_vec()],
+                "the xattrs of the object file {checksum}"
             );
         }
         let report = repo.fsck(&FsckOptions::new()).await.unwrap();

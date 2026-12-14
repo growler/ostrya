@@ -619,7 +619,9 @@ impl StandIn {
 
     /// Writes each key under `prefix/` under `dir`, with the directories of
     /// a repository, so `Repo::open` and the `ostree` command open it. Keys
-    /// under `extensions/` stay out.
+    /// under `extensions/` stay out. Each file of a delta goes below the
+    /// directory that `static_delta_relative_dir` gives, which holds
+    /// lowercase hex on macOS.
     pub fn dump(&self, prefix: &str, dir: &Path) {
         let start = format!("{prefix}/");
         let state = self.state();
@@ -630,7 +632,7 @@ impl StandIn {
             if rel.starts_with("extensions/") {
                 continue;
             }
-            let path = dir.join(rel);
+            let path = dir.join(local_path(rel));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &stored.bytes).unwrap();
         }
@@ -638,6 +640,34 @@ impl StandIn {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
     }
+}
+
+/// Returns the path in a local repository of the key `rel` of a bucket
+/// repository, relative to the repository root.
+///
+/// A key below a delta directory in modified base64 gives the path below the
+/// directory that `static_delta_relative_dir` gives. Each other key, and a
+/// delta key that does not decode, is the path as given.
+fn local_path(rel: &str) -> String {
+    let decode = |s: &str| ostrya::Checksum::from_base64_modified(s).ok();
+    if let Some(rest) = rel.strip_prefix("deltas/") {
+        let mut parts = rest.splitn(3, '/');
+        if let (Some(fanout), Some(leaf), Some(file)) = (parts.next(), parts.next(), parts.next())
+            && fanout.len() == 2
+        {
+            let decoded = match leaf.split_once('-') {
+                Some((from, to)) => decode(&format!("{fanout}{from}"))
+                    .zip(decode(to))
+                    .map(|(from, to)| (Some(from), to)),
+                None => decode(&format!("{fanout}{leaf}")).map(|to| (None, to)),
+            };
+            if let Some((from, to)) = decoded {
+                let dir = ostrya::static_delta_relative_dir(from.as_ref(), &to);
+                return format!("{dir}/{file}");
+            }
+        }
+    }
+    rel.to_owned()
 }
 
 /// The directories of a repository that a dump of a bucket makes, so a

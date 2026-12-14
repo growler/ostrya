@@ -163,10 +163,11 @@ impl Fixture {
         (f, loose)
     }
 
-    /// Copies each file under `sub` of the local repository into the bucket.
+    /// Copies each file under `sub` of the local repository into the bucket,
+    /// at the key that `common::bucket_key` gives.
     fn copy(&self, sub: &str) {
         for (name, bytes) in common::file_inventory(self.local.path(), sub) {
-            self.put(&name, &bytes);
+            self.put(&common::bucket_key(&name), &bytes);
         }
     }
 
@@ -399,7 +400,7 @@ async fn prune_as_local(f: &Fixture, opts: &PruneOptions, case: &str) -> BucketP
     for sub in ["objects", "deltas", "state"] {
         let local: BTreeSet<String> = common::file_inventory(&copy, sub)
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(name, _)| common::bucket_key(&name))
             .collect();
         assert_eq!(f.keys(sub), local, "{case}: {sub}");
     }
@@ -561,7 +562,7 @@ fn a_run_deletes_what_the_local_prune_deletes() {
             for sub in ["objects", "deltas", "state"] {
                 let local: BTreeSet<String> = common::file_inventory(&copy, sub)
                     .into_iter()
-                    .map(|(name, _)| name)
+                    .map(|(name, _)| common::bucket_key(&name))
                     .collect();
                 assert_eq!(f.keys(sub), local, "{case}: {sub}");
             }
@@ -601,7 +602,7 @@ fn a_run_deletes_what_the_local_prune_deletes() {
         for sub in ["objects", "deltas", "state"] {
             let mut local: BTreeSet<String> = common::file_inventory(&copy, sub)
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(name, _)| common::bucket_key(&name))
                 .collect();
             if sub == "objects" {
                 for sidecar in &sidecars {

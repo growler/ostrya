@@ -133,12 +133,12 @@ fn commitmeta_path() -> String {
     format!("objects/{}/{}.commitmeta", &COMMIT[..2], &COMMIT[2..])
 }
 
-/// Reads the signed superblock of the delta in the repository `root`.
-/// Returns the superblock bytes that the signatures sign, and the spki
-/// blobs.
+/// Reads the signed superblock of the delta in the fixture repository
+/// `root`, which the `ostree` command wrote. Returns the superblock bytes
+/// that the signatures sign, and the spki blobs.
 fn read_signed_superblock(root: &std::path::Path) -> (Vec<u8>, Vec<Vec<u8>>) {
     let path = root
-        .join(static_delta_relative_dir(None, &commit()))
+        .join(common::format_delta_dir(None, &commit()))
         .join("superblock");
     let bytes = std::fs::read(path).unwrap();
     let value = ostrya::from_bytes(&ostrya::Type::parse("(taya{sv})").unwrap(), &bytes).unwrap();
@@ -440,7 +440,7 @@ fn assert_tool_delta_verifies(ty: &str, stranger: &[u8]) {
     block_on(async {
         let root = fixture_dir(ty).join("repo");
         let repo = Repo::open(&root).await.unwrap();
-        let dir = root.join(static_delta_relative_dir(None, &commit()));
+        let dir = root.join(common::format_delta_dir(None, &commit()));
         let outcome = repo
             .verify_static_delta(&dir, &[Arc::new(fixture_verifier(ty))])
             .await
@@ -596,7 +596,7 @@ mod p256 {
         block_on(async {
             let root = fixture_dir(TYPE).join("repo");
             let repo = Repo::open(&root).await.unwrap();
-            let dir = root.join(static_delta_relative_dir(None, &commit()));
+            let dir = root.join(common::format_delta_dir(None, &commit()));
             let outcome = repo
                 .verify_static_delta(&dir, &[Arc::new(fixture_verifier(TYPE))])
                 .await
@@ -749,7 +749,7 @@ mod p384 {
         block_on(async {
             let root = fixture_dir(TYPE).join("repo");
             let repo = Repo::open(&root).await.unwrap();
-            let dir = root.join(static_delta_relative_dir(None, &commit()));
+            let dir = root.join(common::format_delta_dir(None, &commit()));
             let outcome = repo
                 .verify_static_delta(&dir, &[Arc::new(fixture_verifier(TYPE))])
                 .await
@@ -886,7 +886,7 @@ mod ed25519 {
         block_on(async {
             let root = fixture_dir(TYPE).join("repo");
             let repo = Repo::open(&root).await.unwrap();
-            let dir = root.join(static_delta_relative_dir(None, &commit()));
+            let dir = root.join(common::format_delta_dir(None, &commit()));
             let outcome = repo
                 .verify_static_delta(&dir, &[Arc::new(fixture_verifier(TYPE))])
                 .await
@@ -1075,7 +1075,7 @@ mod rsa {
         block_on(async {
             let root = fixture_dir(TYPE).join("repo");
             let repo = Repo::open(&root).await.unwrap();
-            let dir = root.join(static_delta_relative_dir(None, &commit()));
+            let dir = root.join(common::format_delta_dir(None, &commit()));
             let outcome = repo
                 .verify_static_delta(&dir, &[Arc::new(fixture_verifier(TYPE))])
                 .await

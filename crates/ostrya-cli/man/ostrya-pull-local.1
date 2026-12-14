@@ -82,6 +82,8 @@ This switch changes no byte that the pull writes.
 Sync the file of each content object when the pull stages it.
 .IP
 The pull does not sync metadata objects or hardlinked objects one by one. Without this switch, \fB\%[core] per\-object\-fsync\fR applies. \%\-\-disable\-fsync and \fB\%[core] fsync=false\fR win over this switch.
+.IP
+On macOS the switch has no effect, because with fsync on the pull syncs each regular file that it writes for an object, a metadata object included. \%ostrya\-config(1) states the key.
 .TP
 \fB\-\-gpg\-verify\fR
 Require a GPG signature on the commits that the pull carries.

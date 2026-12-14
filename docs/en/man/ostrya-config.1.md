@@ -165,10 +165,28 @@ The keys of the group `[core]`.
 :   Sync each write to disk before it completes.
     `ostrya commit --fsync=false`, and `--disable-fsync` of `ostrya pull` and `ostrya pull-local`, turn the sync off for one command.
     The summary that a command writes under `auto-update-summary` follows this key alone.
+    On macOS, fsync(2) leaves the data in the drive cache.
+    A full fsync, one fcntl(2) with `F_FULLFSYNC`, writes the data of the drive cache to the device.
+    With this key true on macOS, each regular file that a transaction writes for an object gets fsync(2) when its write ends.
+    `per-object-fsync` gives the exceptions.
+    Where ostrya runs syncfs(2) on Linux, it runs one full fsync on macOS.
+    A transaction with a ref or a change of detached metadata runs one more full fsync after it writes the detached metadata and before it renames the first ref.
+    A transaction that writes or removes a ref runs one more full fsync after it syncs the directories of the refs.
+    A transaction with no ref and no change of detached metadata runs one more full fsync if a directory `objects/<xx>` got a new entry.
+    This full fsync comes after the sync of each such directory and of `objects/`.
+    Each write outside a transaction, such as a ref, `config`, the summary files, a keyring, or a delta index file, ends with one full fsync.
+    A crash before that full fsync can keep the new name of a file while its data is not yet on the device.
+    If the file system does not support `F_FULLFSYNC`, ostrya runs fsync(2) in its place.
+    With false, ostrya on macOS also runs no full fsync.
+    The create of a repository is an exception: it always syncs `config` and runs one full fsync.
 
 [`per-object-fsync` (boolean, default false)]{#ostrya-config-1-core-keys-per-object-fsync}
 :   Sync each content object when it is staged.
     `--per-object-fsync` of `ostrya pull` and `ostrya pull-local` turns it on for one command.
+    On macOS this key and `--per-object-fsync` change no sync.
+    On each platform, ostrya refuses a value of the key that is not a boolean.
+    With `fsync` true, each object that a transaction stages gets fsync(2) when its write ends, a metadata object included.
+    A symbolic link object of `bare` and `bare-user-only` and an object that ostrya stages as a hard link get no fsync(2) of their own.
 
 [`locking` (boolean, default true)]{#ostrya-config-1-core-keys-locking}
 :   Take the repository lock `.lock`.
@@ -264,6 +282,10 @@ Each key takes `no`, `maybe`, or `yes`, and ostrya refuses any other value.
     With `yes`, the write fails.
     With `yes`, the lookup of a composefs image commit also requires a sealed `/root.cfs`.
     If the key is absent and `composefs` is `maybe` or `yes`, the default is `maybe`.
+    macOS has no fs-verity.
+    On macOS, `maybe` seals no object and makes no probe file.
+    On macOS, ostrya accepts the value `yes`, and the write of the first new loose object that is a regular file fails with the error `unsupported: fsverity required but could not be enabled: macOS has no fs-verity`.
+    The transaction then puts no loose object in place.
 
 [`composefs` (default no)]{#ostrya-config-1-integrity-keys-composefs}
 :   Sets the default of `fsverity`.

@@ -58,14 +58,20 @@ If PATH names a directory, the destination root gets the metadata of that direct
 Keep existing directories, overwrite existing files, add new entries.
 .IP
 An existing entry that the tree does not hold stays in place. An existing directory where the tree holds a file or a symlink is an error, and so is an existing regular file where the tree holds a directory. With \%\-\-whiteouts, the checkout removes such an entry and writes the tree entry in its place. Without a union option, an existing entry at the path of a tree entry is an error. If the command line holds two union options, the command fails.
+.IP
+On macOS, each union option first compares the name of an existing entry with the name of the tree entry, byte for byte. APFS by default does not tell apart names that differ only in letter case or in Unicode normalization. On such a file system, the tree entry \fB\%Aa\fR can find the existing entry \fB\%aa\fR\&. A different name is an error, and the checkout does not change the existing entry. The message starts with \fB\%checkout:\fR, names the path of the tree entry, and names the existing entry when the checkout can read its name. The entries that the checkout wrote before the error stay. The check also applies to the entry that a \fB\%\&.wh.<name>\fR marker of \%\-\-whiteouts removes. It does not apply to DESTINATION. The check reads the names of the directory that holds the existing entry, so the checkout needs read permission on such a directory.
 .TP
 \fB\-\-union\-add\fR
 Keep every existing entry, and add only the entries that do not exist.
+.IP
+On macOS, the name check of \%\-\-union applies first. An existing entry whose name is not the name of the tree entry, byte for byte, is an error.
 .TP
 \fB\-\-union\-identical\fR
 Add new entries, and keep an existing entry that matches the tree.
 .IP
 An existing entry that does not match is an error. A regular file matches if it is the inode of the loose object. It also matches if it has the file object checksum and the permission bits of the object. A symlink matches if its target is the same. An existing directory stays with no comparison. This switch requires \fB\%\-H/\-\-require\-hardlinks\fR\&.
+.IP
+On macOS, the name check of \%\-\-union applies before the comparison.
 .TP
 \fB\-\-whiteouts\fR
 Process \%Docker\-style whiteout entries.
@@ -76,6 +82,8 @@ A \fB\%\&.wh.<name>\fR entry removes \fB\%<name>\fR from the destination, and a 
 Turn a \fB\%\&.ostree\-wh.<name>\fR entry into an overlayfs whiteout.
 .IP
 The whiteout is a character device \%0:0 at \fB\%<name>\fR, with the permission bits of the marker. The checkout does not write the marker under its own name. A marker named \fB\%\&.ostree\-wh.\fR alone is an error.
+.IP
+macOS has no overlayfs whiteout device. On macOS the command refuses this switch before it writes an entry: it prints \fB\%error: unsupported: process_passthrough_whiteouts: macOS has no overlayfs whiteout device\fR and exits \%1. With \%\-\-composefs, the command refuses this switch on each platform as incompatible with \%\-\-composefs.
 .TP
 \fB\-\-allow\-noent\fR
 If \fB\%\-\-subpath\fR names nothing, write nothing and exit \%0.

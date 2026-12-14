@@ -13,6 +13,8 @@ In this page, \fB\%<repo>\fR is the repository directory.
 The key \fB\%core.mode\fR of \fB\%config\fR sets the mode of the repository.
 \fB\%ostrya init \-\-mode\fR writes the key, and the default mode is \fB\%bare\fR.
 ostrya refuses to make or to open a repository in the mode \fB\%bare\-split\-xattrs\fR of the \fB\%ostree\fR tool.
+On Linux and on macOS, ostrya makes and opens a repository in each of the six modes below, \fB\%bare\fR included.
+A mode with a difference on macOS states it.
 The mode controls how a file object is stored.
 An object has the same checksum in each mode other than \fB\%bare\-user\-only\fR.
 In \fB\%bare\-user\-only\fR an object records no owner, no group, and no extended attributes, and the permission bits of a regular file or a directory are masked with 0755.
@@ -69,7 +71,9 @@ The section PERMISSIONS gives the modes of the directories and the lock files.
 An ostrya extension for a host that mounts its deployments with composefs.
 A file object has the bytes and the \fB\%user.ostreemeta\fR attribute of \fB\%bare\-user\fR, and the same checksums.
 The inode mode of each file object is 0400, a symbolic link included.
-ostrya sets the attribute, then the \%fs\-verity seal, then the mode.
+ostrya sets the attribute, then the \%fs\-verity seal on Linux, then the mode.
+macOS has no \%fs\-verity, so on macOS the write makes no seal.
+With \fB\%[ex\-integrity] fsverity=yes\fR, the write fails on macOS, as \fB\%ostrya\-config\fR(1) states.
 A process that reads a file object must run as the owner of the object or as root.
 The load of a file object reads it, for example in \fB\%ostrya ls\fR, \fB\%ostrya cat\fR, \fB\%ostrya static\-delta generate\fR, and \fB\%ostrya composefs\-image\fR.
 A checkout, \fB\%ostrya fsck\fR, \fB\%ostrya export\fR, \fB\%ostrya serve\fR, \fB\%ostrya send\fR, and a local pull from the repository also read file objects.
@@ -132,6 +136,9 @@ The byte layout of each object type is in \fB\%docs/en/format/index.md\fR of the
 It refuses a path that holds an entry \fB\%config\fR of any type with \fB\%repository exists: PATH\fR, exits 1, and writes nothing.
 In a directory that has entries and no \fB\%config\fR, it keeps each entry.
 It refuses a symbolic link and an entry that is not a directory at each directory that it makes, and then writes no \fB\%config\fR.
+If the file system does not support an operation that the write of \fB\%config\fR needs, the create fails in each mode with \fB\%unsupported: PATH: the file system does not support an operation that the write of config needs: <cause>\fR.
+The create then writes no \fB\%config\fR, and the directories that it made stay.
+An example is exFAT on macOS, which has no exclusive rename and no hard link.
 Where the file system has \fB\%O_TMPFILE\fR, it links the new \fB\%config\fR into place through \fB\%/proc/self/fd\fR, so it needs \fB\%/proc\fR.
 The other entries below appear when a command first needs them.
 .TP
@@ -174,7 +181,8 @@ A listing of the objects, the device and inode cache of \fB\%ostrya commit \-\-l
 Each write of an object, of a \fB\%.commitmeta\fR, and of a \fB\%.tombstone\-commit\fR refuses a symbolic link and an entry that is not a directory at \fB\%objects/<xx>\fR.
 The commit of a transaction keeps an object that \fB\%objects/\fR holds, also when another writer put it there after the transaction wrote the object.
 A transaction moves each object into \fB\%objects/<xx>\fR with \fB\%renameat2\fR and \fB\%RENAME_NOREPLACE\fR, or with a hard link where the file system refuses the flag.
-On a file system with no \fB\%RENAME_NOREPLACE\fR and no hard links, each object write fails.
+On macOS the move is \fB\%renameatx_np\fR with \fB\%RENAME_EXCL\fR.
+On a file system with neither such a rename nor hard links, each object write fails.
 .TP
 \fB\%<repo>/refs/heads/<ref>\fR
 A local ref.
@@ -256,7 +264,9 @@ Each read, write, and removal of a marker refuses a symbolic link at \fB\%state\
 .TP
 \fB\%<repo>/tmp/\fR
 The staging area.
-Each transaction makes a directory \fB\%tmp/staging\-<boot\-id>\-<6 characters>/\fR and a lock file with the same name and the suffix \fB\%\-lock\fR.
+Each transaction makes a staging directory and a lock file with the same name and the suffix \fB\%\-lock\fR.
+On Linux the staging directory is \fB\%tmp/staging\-<boot\-id>\-<6 characters>/\fR, where \fB\%<boot\-id>\fR is the boot id that \fB\%/proc/sys/kernel/random/boot_id\fR holds.
+On macOS the staging directory is \fB\%tmp/staging\-<6 characters>/\fR.
 A transaction writes its objects there and moves them into \fB\%objects/\fR when it commits.
 Where the file system has no \fB\%O_TMPFILE\fR, the temporary file of an object in a staging directory is \fB\%.ostrya\-tmp\-<pid>\-<6 characters>\fR.
 A symbolic link object of a \fB\%bare\fR or \fB\%bare\-user\-only\fR repository and a \fB\%.commitmeta\fR that a pull stages always use such a temporary name.
@@ -808,12 +818,22 @@ An empty file, or a file of white space only, adds no CRL.
 ostrya refuses a file with a block of another label, a block that does not decode, or no block, and a file with a CRL that the path check does not use: a CRL with no \fB\%cRLNumber\fR, a \fB\%cRLNumber\fR longer than 20 octets, or an issuing distribution point, or a CRL that the parser refuses.
 The error is \fB\%the CRL file '<path>': x509 CRL <n>: <reason>\fR.
 .TP
+\fB\%/proc/sys/kernel/random/boot_id\fR
+The boot id of the system.
+ostrya reads it on Linux alone, at the start of a transaction, and keeps the id for each later transaction of the process.
+ostrya puts the id in the name of each staging directory.
+If the read fails or gives an empty id, the transaction fails at its start.
+The removal of a stale staging directory does not read it.
+macOS has no such file.
+.TP
 \fB\%/proc/self/mountinfo\fR
 The mount table of the process.
 The media finder reads the mount point and the file system type of each mount, and refuses a table larger than 16 MiB.
 For each mount point, it uses the last line of the table alone.
 It skips the root mount, the pseudo file systems, and the network file systems.
 It also skips a mount whose directory any user can write, with or without the sticky bit, such as \fB\%/tmp\fR, \fB\%/dev/shm\fR, or a tmpfs with the mode 1777.
+ostrya reads it on Linux alone.
+On macOS the media finder reads no mount table, so \fB\%ostrya media import\fR finds a media repository only with \fB\%\-\-mount\fR.
 .TP
 \fB\%~/.aws/credentials\fR, \fB\%~/.aws/config\fR
 The shared AWS credentials file and config file of a command that reads or writes a bucket repository at an \fB\%s3://\fR address.

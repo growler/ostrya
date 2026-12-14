@@ -111,6 +111,8 @@ This switch changes no byte that the pull writes. It wins over \%\-\-per\-object
 Sync the file of each content object when the pull stages it.
 .IP
 The switch applies whatever \fB\%[core] per\-object\-fsync\fR says. The pull does not sync metadata objects one by one. \%\-\-disable\-fsync and \fB\%[core] fsync=false\fR win over this switch.
+.IP
+On macOS the switch has no effect, because with fsync on the pull syncs each regular file that it writes for an object, a metadata object included. \%ostrya\-config(1) states the key.
 .TP
 \fB\-\-http\-header\fR \fINAME=VALUE\fR
 Send \%NAME=VALUE as an HTTP header with every request.

@@ -120,6 +120,8 @@ After a pull that creates or moves a ref that is not a remote ref, the command r
 
     The switch applies whatever `[core] per-object-fsync` says. The pull does not sync metadata objects one by one. --disable-fsync and `[core] fsync=false` win over this switch.
 
+    On macOS the switch has no effect, because with fsync on the pull syncs each regular file that it writes for an object, a metadata object included. [ostrya-config(1)](ostrya-config.1.md) states the key.
+
 [`--http-header NAME=VALUE`]{#ostrya-pull-1-opt-http-header}
 :   Send NAME=VALUE as an HTTP header with every request.
 

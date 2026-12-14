@@ -22,6 +22,8 @@ In this page, `<repo>` is the repository directory.
 The key `core.mode` of `config` sets the mode of the repository.
 `ostrya init --mode` writes the key, and the default mode is `bare`.
 ostrya refuses to make or to open a repository in the mode `bare-split-xattrs` of the `ostree` tool.
+On Linux and on macOS, ostrya makes and opens a repository in each of the six modes below, `bare` included.
+A mode with a difference on macOS states it.
 The mode controls how a file object is stored.
 An object has the same checksum in each mode other than `bare-user-only`.
 In `bare-user-only` an object records no owner, no group, and no extended attributes, and the permission bits of a regular file or a directory are masked with 0755.
@@ -78,7 +80,9 @@ The checksum covers this reduced form.
 :   An ostrya extension for a host that mounts its deployments with composefs.
     A file object has the bytes and the `user.ostreemeta` attribute of `bare-user`, and the same checksums.
     The inode mode of each file object is 0400, a symbolic link included.
-    ostrya sets the attribute, then the fs-verity seal, then the mode.
+    ostrya sets the attribute, then the fs-verity seal on Linux, then the mode.
+    macOS has no fs-verity, so on macOS the write makes no seal.
+    With `[ex-integrity] fsverity=yes`, the write fails on macOS, as [ostrya-config(1)](ostrya-config.1.md) states.
     A process that reads a file object must run as the owner of the object or as root.
     The load of a file object reads it, for example in `ostrya ls`, `ostrya cat`, `ostrya static-delta generate`, and `ostrya composefs-image`.
     A checkout, `ostrya fsck`, `ostrya export`, `ostrya serve`, `ostrya send`, and a local pull from the repository also read file objects.
@@ -145,6 +149,9 @@ The byte layout of each object type is in `docs/en/format/index.md` of the ostry
 It refuses a path that holds an entry `config` of any type with `repository exists: PATH`, exits 1, and writes nothing.
 In a directory that has entries and no `config`, it keeps each entry.
 It refuses a symbolic link and an entry that is not a directory at each directory that it makes, and then writes no `config`.
+If the file system does not support an operation that the write of `config` needs, the create fails in each mode with `unsupported: PATH: the file system does not support an operation that the write of config needs: <cause>`.
+The create then writes no `config`, and the directories that it made stay.
+An example is exFAT on macOS, which has no exclusive rename and no hard link.
 Where the file system has `O_TMPFILE`, it links the new `config` into place through `/proc/self/fd`, so it needs `/proc`.
 The other entries below appear when a command first needs them.
 
@@ -187,7 +194,8 @@ The other entries below appear when a command first needs them.
     Each write of an object, of a `.commitmeta`, and of a `.tombstone-commit` refuses a symbolic link and an entry that is not a directory at `objects/<xx>`.
     The commit of a transaction keeps an object that `objects/` holds, also when another writer put it there after the transaction wrote the object.
     A transaction moves each object into `objects/<xx>` with `renameat2` and `RENAME_NOREPLACE`, or with a hard link where the file system refuses the flag.
-    On a file system with no `RENAME_NOREPLACE` and no hard links, each object write fails.
+    On macOS the move is `renameatx_np` with `RENAME_EXCL`.
+    On a file system with neither such a rename nor hard links, each object write fails.
 
 [`<repo>/refs/heads/<ref>`]{#ostrya-repo-5-layout-repo-refs-heads-ref}
 :   A local ref.
@@ -269,7 +277,9 @@ The other entries below appear when a command first needs them.
 
 [`<repo>/tmp/`]{#ostrya-repo-5-layout-repo-tmp}
 :   The staging area.
-    Each transaction makes a directory `tmp/staging-<boot-id>-<6 characters>/` and a lock file with the same name and the suffix `-lock`.
+    Each transaction makes a staging directory and a lock file with the same name and the suffix `-lock`.
+    On Linux the staging directory is `tmp/staging-<boot-id>-<6 characters>/`, where `<boot-id>` is the boot id that `/proc/sys/kernel/random/boot_id` holds.
+    On macOS the staging directory is `tmp/staging-<6 characters>/`.
     A transaction writes its objects there and moves them into `objects/` when it commits.
     Where the file system has no `O_TMPFILE`, the temporary file of an object in a staging directory is `.ostrya-tmp-<pid>-<6 characters>`.
     A symbolic link object of a `bare` or `bare-user-only` repository and a `.commitmeta` that a pull stages always use such a temporary name.
@@ -818,12 +828,22 @@ ostrya also reads these files outside the repository, and writes the files of th
     ostrya refuses a file with a block of another label, a block that does not decode, or no block, and a file with a CRL that the path check does not use: a CRL with no `cRLNumber`, a `cRLNumber` longer than 20 octets, or an issuing distribution point, or a CRL that the parser refuses.
     The error is `the CRL file '<path>': x509 CRL <n>: <reason>`.
 
+[`/proc/sys/kernel/random/boot_id`]{#ostrya-repo-5-files-proc-sys-kernel-random-boot-id}
+:   The boot id of the system.
+    ostrya reads it on Linux alone, at the start of a transaction, and keeps the id for each later transaction of the process.
+    ostrya puts the id in the name of each staging directory.
+    If the read fails or gives an empty id, the transaction fails at its start.
+    The removal of a stale staging directory does not read it.
+    macOS has no such file.
+
 [`/proc/self/mountinfo`]{#ostrya-repo-5-files-proc-self-mountinfo}
 :   The mount table of the process.
     The media finder reads the mount point and the file system type of each mount, and refuses a table larger than 16 MiB.
     For each mount point, it uses the last line of the table alone.
     It skips the root mount, the pseudo file systems, and the network file systems.
     It also skips a mount whose directory any user can write, with or without the sticky bit, such as `/tmp`, `/dev/shm`, or a tmpfs with the mode 1777.
+    ostrya reads it on Linux alone.
+    On macOS the media finder reads no mount table, so `ostrya media import` finds a media repository only with `--mount`.
 
 [`~/.aws/credentials`, `~/.aws/config`]{#ostrya-repo-5-files-aws-credentials}
 :   The shared AWS credentials file and config file of a command that reads or writes a bucket repository at an `s3://` address.

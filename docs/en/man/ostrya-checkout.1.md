@@ -67,13 +67,19 @@ The command writes the tree of COMMIT into DESTINATION. It applies the owner, th
 
     An existing entry that the tree does not hold stays in place. An existing directory where the tree holds a file or a symlink is an error, and so is an existing regular file where the tree holds a directory. With --whiteouts, the checkout removes such an entry and writes the tree entry in its place. Without a union option, an existing entry at the path of a tree entry is an error. If the command line holds two union options, the command fails.
 
+    On macOS, each union option first compares the name of an existing entry with the name of the tree entry, byte for byte. APFS by default does not tell apart names that differ only in letter case or in Unicode normalization. On such a file system, the tree entry `Aa` can find the existing entry `aa`. A different name is an error, and the checkout does not change the existing entry. The message starts with `checkout:`, names the path of the tree entry, and names the existing entry when the checkout can read its name. The entries that the checkout wrote before the error stay. The check also applies to the entry that a `.wh.<name>` marker of --whiteouts removes. It does not apply to DESTINATION. The check reads the names of the directory that holds the existing entry, so the checkout needs read permission on such a directory.
+
 [`--union-add`]{#ostrya-checkout-1-opt-union-add}
 :   Keep every existing entry, and add only the entries that do not exist.
+
+    On macOS, the name check of --union applies first. An existing entry whose name is not the name of the tree entry, byte for byte, is an error.
 
 [`--union-identical`]{#ostrya-checkout-1-opt-union-identical}
 :   Add new entries, and keep an existing entry that matches the tree.
 
     An existing entry that does not match is an error. A regular file matches if it is the inode of the loose object. It also matches if it has the file object checksum and the permission bits of the object. A symlink matches if its target is the same. An existing directory stays with no comparison. This switch requires `-H/--require-hardlinks`.
+
+    On macOS, the name check of --union applies before the comparison.
 
 [`--whiteouts`]{#ostrya-checkout-1-opt-whiteouts}
 :   Process Docker-style whiteout entries.
@@ -84,6 +90,8 @@ The command writes the tree of COMMIT into DESTINATION. It applies the owner, th
 :   Turn a `.ostree-wh.<name>` entry into an overlayfs whiteout.
 
     The whiteout is a character device 0:0 at `<name>`, with the permission bits of the marker. The checkout does not write the marker under its own name. A marker named `.ostree-wh.` alone is an error.
+
+    macOS has no overlayfs whiteout device. On macOS the command refuses this switch before it writes an entry: it prints `error: unsupported: process_passthrough_whiteouts: macOS has no overlayfs whiteout device` and exits 1. With --composefs, the command refuses this switch on each platform as incompatible with --composefs.
 
 [`--allow-noent`]{#ostrya-checkout-1-opt-allow-noent}
 :   If `--subpath` names nothing, write nothing and exit 0.

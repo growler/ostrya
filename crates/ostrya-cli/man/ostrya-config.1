@@ -164,10 +164,28 @@ In the \fB\%config\fR of a bucket repository, \fB\%ostrya remote init \-\-collec
 Sync each write to disk before it completes.
 \fB\%ostrya commit \-\-fsync=false\fR, and \fB\%\-\-disable\-fsync\fR of \fB\%ostrya pull\fR and \fB\%ostrya pull\-local\fR, turn the sync off for one command.
 The summary that a command writes under \fB\%auto\-update\-summary\fR follows this key alone.
+On macOS, \fBfsync\fR(2) leaves the data in the drive cache.
+A full fsync, one \fBfcntl\fR(2) with \fB\%F_FULLFSYNC\fR, writes the data of the drive cache to the device.
+With this key true on macOS, each regular file that a transaction writes for an object gets \fBfsync\fR(2) when its write ends.
+\fB\%per\-object\-fsync\fR gives the exceptions.
+Where ostrya runs \fBsyncfs\fR(2) on Linux, it runs one full fsync on macOS.
+A transaction with a ref or a change of detached metadata runs one more full fsync after it writes the detached metadata and before it renames the first ref.
+A transaction that writes or removes a ref runs one more full fsync after it syncs the directories of the refs.
+A transaction with no ref and no change of detached metadata runs one more full fsync if a directory \fB\%objects/<xx>\fR got a new entry.
+This full fsync comes after the sync of each such directory and of \fB\%objects/\fR.
+Each write outside a transaction, such as a ref, \fB\%config\fR, the summary files, a keyring, or a delta index file, ends with one full fsync.
+A crash before that full fsync can keep the new name of a file while its data is not yet on the device.
+If the file system does not support \fB\%F_FULLFSYNC\fR, ostrya runs \fBfsync\fR(2) in its place.
+With false, ostrya on macOS also runs no full fsync.
+The create of a repository is an exception: it always syncs \fB\%config\fR and runs one full fsync.
 .TP
 \fB\%per\-object\-fsync\fR (boolean, default false)
 Sync each content object when it is staged.
 \fB\%\-\-per\-object\-fsync\fR of \fB\%ostrya pull\fR and \fB\%ostrya pull\-local\fR turns it on for one command.
+On macOS this key and \fB\%\-\-per\-object\-fsync\fR change no sync.
+On each platform, ostrya refuses a value of the key that is not a boolean.
+With \fB\%fsync\fR true, each object that a transaction stages gets \fBfsync\fR(2) when its write ends, a metadata object included.
+A symbolic link object of \fB\%bare\fR and \fB\%bare\-user\-only\fR and an object that ostrya stages as a hard link get no \fBfsync\fR(2) of their own.
 .TP
 \fB\%locking\fR (boolean, default true)
 Take the repository lock \fB\%.lock\fR.
@@ -259,6 +277,10 @@ If the probe fails, the writes of that open seal no object.
 With \fB\%yes\fR, the write fails.
 With \fB\%yes\fR, the lookup of a composefs image commit also requires a sealed \fB\%/root.cfs\fR.
 If the key is absent and \fB\%composefs\fR is \fB\%maybe\fR or \fB\%yes\fR, the default is \fB\%maybe\fR.
+macOS has no fs\-verity.
+On macOS, \fB\%maybe\fR seals no object and makes no probe file.
+On macOS, ostrya accepts the value \fB\%yes\fR, and the write of the first new loose object that is a regular file fails with the error \fB\%unsupported: fsverity required but could not be enabled: macOS has no fs\-verity\fR.
+The transaction then puts no loose object in place.
 .TP
 \fB\%composefs\fR (default no)
 Sets the default of \fB\%fsverity\fR.

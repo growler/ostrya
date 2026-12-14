@@ -91,6 +91,8 @@ After a pull that creates or moves a ref that is not a remote ref, the command r
 
     The pull does not sync metadata objects or hardlinked objects one by one. Without this switch, `[core] per-object-fsync` applies. --disable-fsync and `[core] fsync=false` win over this switch.
 
+    On macOS the switch has no effect, because with fsync on the pull syncs each regular file that it writes for an object, a metadata object included. [ostrya-config(1)](ostrya-config.1.md) states the key.
+
 [`--gpg-verify`]{#ostrya-pull-local-1-opt-gpg-verify}
 :   Require a GPG signature on the commits that the pull carries.
 

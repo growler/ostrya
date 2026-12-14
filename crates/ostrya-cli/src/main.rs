@@ -1573,9 +1573,27 @@ struct CheckoutArgs {
     /// and writes the tree entry in its place. Without a union option, an
     /// existing entry at the path of a tree entry is an error. If the command
     /// line holds two union options, the command fails.
+    ///
+    /// On macOS, each union option first compares the name of an existing
+    /// entry with the name of the tree entry, byte for byte. APFS by default
+    /// does not tell apart names that differ only in letter case or in
+    /// Unicode normalization. On such a file system, the tree entry `Aa` can
+    /// find the existing entry `aa`. A different name is an error, and the
+    /// checkout does not change the existing entry. The message starts with
+    /// `checkout:`, names the path of the tree entry, and names the existing
+    /// entry when the checkout can read its name. The entries that the
+    /// checkout wrote before the error stay. The check also applies to the
+    /// entry that a `.wh.<name>` marker of --whiteouts removes. It does not
+    /// apply to DESTINATION. The check reads the names of the directory that
+    /// holds the existing entry, so the checkout needs read permission on
+    /// such a directory.
     #[arg(long)]
     union: bool,
     /// Keep every existing entry, and add only the entries that do not exist.
+    ///
+    /// On macOS, the name check of --union applies first. An existing entry
+    /// whose name is not the name of the tree entry, byte for byte, is an
+    /// error.
     #[arg(long)]
     union_add: bool,
     /// Add new entries, and keep an existing entry that matches the tree.
@@ -1585,6 +1603,8 @@ struct CheckoutArgs {
     /// has the file object checksum and the permission bits of the object. A
     /// symlink matches if its target is the same. An existing directory stays
     /// with no comparison. This switch requires `-H/--require-hardlinks`.
+    ///
+    /// On macOS, the name check of --union applies before the comparison.
     #[arg(long)]
     union_identical: bool,
     /// Process Docker-style whiteout entries.
@@ -1601,6 +1621,12 @@ struct CheckoutArgs {
     /// The whiteout is a character device 0:0 at `<name>`, with the permission
     /// bits of the marker. The checkout does not write the marker under its
     /// own name. A marker named `.ostree-wh.` alone is an error.
+    ///
+    /// macOS has no overlayfs whiteout device. On macOS the command refuses
+    /// this switch before it writes an entry: it prints `error: unsupported:
+    /// process_passthrough_whiteouts: macOS has no overlayfs whiteout device`
+    /// and exits 1. With --composefs, the command refuses this switch on each
+    /// platform as incompatible with --composefs.
     #[arg(long)]
     process_passthrough_whiteouts: bool,
     /// If `--subpath` names nothing, write nothing and exit 0.
@@ -4669,6 +4695,10 @@ struct PullArgs {
     /// The switch applies whatever `[core] per-object-fsync` says. The pull
     /// does not sync metadata objects one by one. --disable-fsync and
     /// `[core] fsync=false` win over this switch.
+    ///
+    /// On macOS the switch has no effect, because with fsync on the pull syncs
+    /// each regular file that it writes for an object, a metadata object
+    /// included. ostrya-config(1) states the key.
     #[arg(long)]
     per_object_fsync: bool,
     /// Send NAME=VALUE as an HTTP header with every request.
@@ -5964,6 +5994,9 @@ enum MediaCommand {
     /// anchor ref `ostree-metadata`. The command skips a repository on
     /// another file system than the mount, a repository that it cannot read,
     /// and this repository. The command needs exactly one media repository.
+    /// On macOS the command reads no mount table, so give --mount. Without
+    /// --mount, the command on macOS finds no media repository, prints
+    /// `error: no media repository found`, and exits 1.
     ///
     /// A ref @ID:NAME is on the media when the ref files of the media
     /// repository and its summary both list it. For the collection id that
@@ -6177,6 +6210,10 @@ struct PullLocalArgs {
     /// The pull does not sync metadata objects or hardlinked objects one by
     /// one. Without this switch, `[core] per-object-fsync` applies.
     /// --disable-fsync and `[core] fsync=false` win over this switch.
+    ///
+    /// On macOS the switch has no effect, because with fsync on the pull syncs
+    /// each regular file that it writes for an object, a metadata object
+    /// included. ostrya-config(1) states the key.
     #[arg(long)]
     per_object_fsync: bool,
     /// Require a GPG signature on the commits that the pull carries.

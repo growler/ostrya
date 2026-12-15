@@ -12,8 +12,9 @@ man pages.
   `ostrya-mountd` writes `ostrya-mountd: this program runs on Linux alone` to
   standard error and exits with the status 1. `mount.ostrya` writes
   `mount.ostrya: this program runs on Linux alone` to standard error and exits
-  with the status 1. The Nix flake and the Debian packages cover Linux on
-  `x86_64` and `aarch64` alone.
+  with the status 1. The Debian packages cover Linux on `x86_64` and `aarch64`
+  alone. The Nix flake covers Linux on `x86_64` and `aarch64`, and macOS on
+  Apple silicon. On macOS, the flake gives the package `ostrya` alone.
 - Rust 1.97.1 or later, from the stable channel.
 - A C compiler. A build with the default features compiles liblzma and PCRE2
   from their sources.
@@ -96,8 +97,8 @@ To build the command, run this in the root of the source tree:
 nix build .#ostrya
 ```
 
-The result is `./result/bin/ostrya`. The command `nix build .#ostrya-mountd`
-builds the second package.
+The result is `./result/bin/ostrya`. On Linux, the command
+`nix build .#ostrya-mountd` builds the second package.
 
 The overlay `overlays.default` of the flake adds the two packages to `pkgs`, so
 another flake can use `pkgs.ostrya` and `pkgs.ostrya-mountd`.

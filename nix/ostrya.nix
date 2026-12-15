@@ -32,8 +32,10 @@ rustPlatform.buildRustPackage {
     "ostrya"
   ];
 
-  # The build links no system library, so it needs neither `pkg-config` nor a
-  # `buildInputs` entry. The default feature set of `ostrya-cli` carries
+  # On Linux the build links no system library. On macOS it links
+  # Security.framework and CoreFoundation from the SDK that the Darwin stdenv
+  # supplies. So it needs neither `pkg-config` nor a `buildInputs` entry. The
+  # default feature set of `ostrya-cli` carries
   # `lzma-static`, so `liblzma-sys` compiles the vendored xz sources, and
   # `.cargo/config.toml` sets `PCRE2_SYS_STATIC`, so `pcre2-sys` compiles the
   # vendored PCRE2 sources. Both are linked statically. The rest of the graph
@@ -59,8 +61,6 @@ rustPlatform.buildRustPackage {
     description = cliToml.package.description;
     mainProgram = "ostrya";
     license = lib.licenses.mit;
-    # The library reaches statx, FICLONE, O_TMPFILE and OFD locks through
-    # rustix, so it builds on Linux alone.
-    platforms = lib.platforms.linux;
+    platforms = lib.platforms.linux ++ [ "aarch64-darwin" ];
   };
 }

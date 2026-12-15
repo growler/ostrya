@@ -15,7 +15,8 @@ nix develop
 ```
 
 The shell holds Rust 1.97.1, the `ostree` tool, GnuPG, and the other binaries
-that the test suite runs.
+that the test suite runs. On macOS, the shell has no `ostree`, `setfattr`,
+`strace`, and `unshare`.
 
 ## Tests
 

@@ -21,12 +21,15 @@
     let
       overlays.default = import ./nix/overlay.nix;
     in
-    # Linux alone: the library reaches statx, FICLONE, O_TMPFILE and OFD locks
-    # through rustix, and the conformance suite drives the `ostree` binary.
+    # Linux, and macOS on Apple silicon. Nixpkgs 26.11 does not support
+    # x86_64-darwin. The package `ostrya-mountd` and the NixOS modules are for
+    # Linux alone. On macOS the shell has no `ostree` binary, so the
+    # conformance and interop tests that drive it skip.
     flake-utils.lib.eachSystem
       [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
       ]
       (
         system:
@@ -61,34 +64,39 @@
           # The binaries the test suite and the CI guards run. Each test that
           # needs one of these skips where it is absent, so the shell carries
           # them to run the whole suite rather than a subset.
-          devPackages = with pkgs; [
-            # The reference the conformance and interop tests drive as a black
-            # box. `getBin` selects the binary output, so libostree's headers
-            # and its `.pc` file stay out of the shell.
-            (lib.getBin ostree)
+          devPackages =
+            with pkgs;
+            [
+              # `gpg` signs a commit, `gpgv` checks a signature against a
+              # keyring, and `gpgconf` shuts an agent down between tests.
+              gnupg
 
-            # `gpg` signs a commit, `gpgv` checks a signature against a
-            # keyring, and `gpgconf` shuts an agent down between tests.
-            gnupg
+              # The cross-check in `crates/ostrya/tests/sign_spki.rs` signs
+              # with `openssl` and verifies with Ostrya, and the other way
+              # round.
+              openssl
 
-            # The cross-check in `crates/ostrya/tests/sign_spki.rs` signs with
-            # `openssl` and verifies with Ostrya, and the other way round.
-            openssl
+              # The license and PCRE2 guards in `.github/workflows/ci.yml` read
+              # the `cargo metadata` JSON with jq.
+              jq
+            ]
+            # These packages build for Linux alone.
+            ++ lib.optionals stdenv.hostPlatform.isLinux [
+              # The reference the conformance and interop tests drive as a
+              # black box. `getBin` selects the binary output, so libostree's
+              # headers and its `.pc` file stay out of the shell.
+              (lib.getBin ostree)
 
-            # `setfattr` and `getfattr` for the xattr tests.
-            attr
+              # `setfattr` and `getfattr` for the xattr tests.
+              attr
 
-            # The fsync-ordering assertions in `crates/ostrya-cli/tests/cli.rs`
-            # read an `strace` log.
-            strace
+              # The fsync-ordering assertions in
+              # `crates/ostrya-cli/tests/cli.rs` read an `strace` log.
+              strace
 
-            # `unshare` for the tests that want uid 0 in a user namespace.
-            util-linux
-
-            # The license and PCRE2 guards in `.github/workflows/ci.yml` read
-            # the `cargo metadata` JSON with jq.
-            jq
-          ];
+              # `unshare` for the tests that want uid 0 in a user namespace.
+              util-linux
+            ];
 
           mkDevShell =
             toolchain:
@@ -106,8 +114,11 @@
         in
         {
           packages = {
-            inherit (pkgs) ostrya ostrya-mountd;
+            inherit (pkgs) ostrya;
             default = pkgs.ostrya;
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            inherit (pkgs) ostrya-mountd;
           };
 
           # default pins the version CI enforces, which is the workspace's

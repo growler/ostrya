@@ -694,8 +694,8 @@ impl Transaction {
     ///   The call writes no object.
     /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if
     ///   the recorded mode has the setgid bit and the user is not in the
-    ///   group of the new symlink. macOS then clears the bit. The call
-    ///   removes the staged object.
+    ///   group of the new symlink. macOS 26 then refuses the bit, and macOS
+    ///   27 clears it. The call removes the staged object.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -1291,10 +1291,11 @@ fn stage_new_content(
 ///   temp symlink then gets the permission bits of the recorded mode before
 ///   its publish. On macOS the load reads this mode with `lstat`. On Linux
 ///   each symlink has the mode 0777, and this step makes no call. On macOS,
-///   if the recorded mode has the setgid bit, the function reads the
-///   published entry with `lstat`. If the mode of the entry differs from the
-///   recorded mode, it removes the entry and gives [`Error::Unsupported`]
-///   (see [`check_link_mode_kept`]).
+///   `EPERM` of this step for a mode with the setgid bit gives
+///   [`Error::Unsupported`] (see [`set_link_mode`]). If the recorded mode has
+///   the setgid bit, the function reads the published entry with `lstat`. If
+///   the mode of the entry differs from the recorded mode, it removes the
+///   entry and gives [`Error::Unsupported`] (see [`check_link_mode_kept`]).
 ///   On macOS, [`Transaction::write_symlink`] refuses a mode with no owner
 ///   read bit for a process that is not root, before this function runs.
 /// - In `bare-user` and `bare-user-shared`, it is a regular file that holds
@@ -1328,7 +1329,7 @@ pub(crate) fn stage_symlink_blocking(
                     .iter()
                     .map(|(name, value)| Ok::<_, Error>((xattr_name(name)?, value))),
             )?;
-            link.set_mode(header.mode)?;
+            set_link_mode(&link, checksum, header.mode)?;
             let published =
                 link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
             check_link_mode_kept(ctx.staging, &staging_name, published, checksum, header.mode)?;
@@ -1336,7 +1337,7 @@ pub(crate) fn stage_symlink_blocking(
         }
         RepoMode::BareUserOnly => {
             let link = TempLink::create(ctx.staging, target)?;
-            link.set_mode(header.mode)?;
+            set_link_mode(&link, checksum, header.mode)?;
             let published =
                 link.publish(ctx.staging, &staging_name, Publish::KeepExisting, false)?;
             check_link_mode_kept(ctx.staging, &staging_name, published, checksum, header.mode)?;
@@ -1479,6 +1480,42 @@ async fn check_link_mode_readable(
     )))
 }
 
+/// Sets the recorded mode `mode` on the temp symlink `link` of the symlink
+/// object `checksum`, with [`TempLink::set_mode`].
+///
+/// On Linux an error of the call gives its error.
+#[cfg(target_os = "linux")]
+fn set_link_mode(link: &TempLink, checksum: &Checksum, mode: u32) -> Result<()> {
+    let _ = checksum;
+    Ok(link.set_mode(mode)?)
+}
+
+/// Sets the recorded mode `mode` on the temp symlink `link` of the symlink
+/// object `checksum`, with [`TempLink::set_mode`].
+///
+/// On macOS 26, `fchmodat` with `AT_SYMLINK_NOFOLLOW` gives `EPERM` if
+/// `mode` has the setgid bit and the user is not in the group of the
+/// symlink. On macOS 27 it clears the bit and gives no error, and
+/// [`check_link_mode_kept`] finds the change. So `EPERM` for a mode with the
+/// setgid bit gives [`Error::Unsupported`]. Each other error of the call
+/// gives its error.
+#[cfg(target_os = "macos")]
+fn set_link_mode(link: &TempLink, checksum: &Checksum, mode: u32) -> Result<()> {
+    const S_ISGID: u32 = 0o2000;
+    link.set_mode(mode).map_err(|e| match e {
+        FsError::Io(e)
+            if mode & S_ISGID != 0 && e.raw_os_error() == Some(Errno::PERM.raw_os_error()) =>
+        {
+            Error::Unsupported(format!(
+                "symlink object {checksum}: macOS refused the setgid bit of the mode {:04o}, \
+                 because the user is not in the group of the symlink",
+                mode & PERM_MASK
+            ))
+        }
+        other => other.into(),
+    })
+}
+
 /// Checks that the symlink object `checksum`, which the store published as
 /// `staging_name` in `staging`, has the special bits of the recorded mode
 /// `mode`.
@@ -1501,8 +1538,8 @@ fn check_link_mode_kept(
 /// `staging_name` in `staging`, has the special bits of the recorded mode
 /// `mode`.
 ///
-/// On macOS, `fchmodat` with `AT_SYMLINK_NOFOLLOW` clears the setgid bit and
-/// gives no error if the user is not in the group of the symlink. So if
+/// On macOS 27, `fchmodat` with `AT_SYMLINK_NOFOLLOW` clears the setgid bit
+/// and gives no error if the user is not in the group of the symlink. So if
 /// `mode` has the setgid bit and `published` is [`Published::Created`], the
 /// function reads the staged entry with `lstat`. If its permission bits
 /// differ from those of `mode`, the function removes the entry and gives

@@ -163,13 +163,14 @@ anything, and gives an `Unsupported` error. A user who is not root cannot read
 such an object. Root stores it. Ostrya reads the owner of a new file in the
 staging directory, and the owner 0 is root.
 
-On macOS, `fchmodat` with `AT_SYMLINK_NOFOLLOW` clears the setgid bit and gives
-no error if the user is not in the group of the symlink. A new symlink gets the
-group of its directory, and in `bare` it gets the group of the header. So if the
-recorded mode has the setgid bit, Ostrya reads the staged symlink with `lstat`
-after its move. If the permission bits differ from the recorded mode, Ostrya
-removes the staged symlink and gives an `Unsupported` error. For each other
-mode, Ostrya makes no `lstat`.
+On macOS, `fchmodat` with `AT_SYMLINK_NOFOLLOW` does not keep the setgid bit if
+the user is not in the group of the symlink. macOS 26 gives `EPERM`, and Ostrya
+gives an `Unsupported` error. macOS 27 clears the bit and gives no error. A new
+symlink gets the group of its directory, and in `bare` it gets the group of the
+header. So if the recorded mode has the setgid bit, Ostrya reads the staged
+symlink with `lstat` after its move. If the permission bits differ from the
+recorded mode, Ostrya removes the staged symlink and gives an `Unsupported`
+error. For each other mode, Ostrya makes no `lstat`.
 
 When the transaction already staged an entry under the staging name, that entry
 stays, and Ostrya removes the new temp file.

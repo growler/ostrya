@@ -110,7 +110,7 @@ impl Transaction {
     ///   fs-verity seal of an object fails.
     /// - [`Error::Unsupported`] on macOS in `bare` and `bare-user-only` if the
     ///   mode of a symlink has no owner read bit and the process is not root,
-    ///   or if the mode has the setgid bit and macOS clears it. See
+    ///   or if the mode has the setgid bit and macOS refuses or clears it. See
     ///   [`write_symlink`](Transaction::write_symlink).
     /// - [`Error::Unsupported`] on macOS in a `bare` repository if the xattr
     ///   callback gives an entry the xattr `com.apple.provenance`. See

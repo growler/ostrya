@@ -368,8 +368,8 @@ fn dir_of_a_foreign_group() -> Option<ParentGroupDir> {
 
 /// In `bare-user-only`, the store of a symlink object with the setgid mode
 /// `0o122777` in a repository whose group the user is not in is refused,
-/// because macOS clears the setgid bit. The repository holds no symlink and
-/// no temp entry after the refusal.
+/// because macOS 26 refuses the setgid bit and macOS 27 clears it. The
+/// repository holds no symlink and no temp entry after the refusal.
 ///
 /// In `bare`, the store sets the group of the header first, and a user who is
 /// not root cannot set a group that the user is not in. So this test covers
@@ -385,7 +385,8 @@ fn a_setgid_symlink_mode_that_macos_clears_is_refused() {
     block_on(async {
         let message = refused_link(&dir.0, RepoMode::BareUserOnly, 0o122777).await;
         assert!(
-            message.contains("macOS cleared the setgid bit of the mode 2777"),
+            message.contains("macOS cleared the setgid bit of the mode 2777")
+                || message.contains("macOS refused the setgid bit of the mode 2777"),
             "{message}"
         );
     });

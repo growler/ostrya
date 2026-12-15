@@ -34,8 +34,10 @@ commit](../format/extensions/composefs-image-commit.md).
 - The command `ostrya` is installed. See [Install](../intro/install.md).
 - The working directory is empty. Run each command in this directory.
 - A Linux host, for the seals and for the mounts. On macOS, Ostrya writes no
-  seal. With the key `fsverity` at `yes`, the write of the first object fails.
-  With `maybe`, Ostrya writes the objects with no seal. `commit
+  seal. With the key `fsverity` at `yes`, the store of each new object that the
+  repository stores as a regular file fails before the write. The store of an
+  object that the repository holds succeeds. With `maybe`, Ostrya writes the
+  objects with no seal. `commit
   --generate-composefs` and `checkout --composefs` write the images on macOS
   too. `mount.ostrya` and `ostrya-mountd` exit with the status 1 on macOS.
 - The file system of the working directory accepts user extended attributes and

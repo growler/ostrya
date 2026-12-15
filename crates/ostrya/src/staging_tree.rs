@@ -418,6 +418,9 @@ impl<'txn> StagingTree<'txn> {
     /// symlink. At [`finish`](StagedFileWriter::finish), the file replaces an
     /// existing file or symlink at `path`.
     ///
+    /// On macOS with `[ex-integrity] fsverity=yes`, the writer creates no temp
+    /// file and writes no byte of the payload, as [`ContentWriter`] states.
+    ///
     /// # Errors
     ///
     /// - [`Error::ReplaceDirWithFile`] if a directory is at `path`.
@@ -434,7 +437,9 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::Core`] if the mode in `meta` is not a regular-file mode or a
     ///   symlink mode.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal of a staged dirmeta object fails.
+    ///   fs-verity seal of a staged dirmeta object fails. On macOS, which has
+    ///   no fs-verity, the call gives this error before the write of a dirmeta
+    ///   object that `objects/` does not hold.
     /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
     ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
     ///   on each file with its own value.
@@ -488,7 +493,9 @@ impl<'txn> StagingTree<'txn> {
     /// - [`Error::Core`] if the mode in `meta` is not a regular-file mode or a
     ///   symlink mode.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal of the object fails.
+    ///   fs-verity seal of the object fails. On macOS, which has no fs-verity,
+    ///   the call gives this error before the write of each object that
+    ///   `objects/` does not hold.
     /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
     ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
     ///   on each file with its own value.
@@ -1979,7 +1986,9 @@ impl StagedFileWriter<'_> {
     /// - [`Error::ReplaceDirWithFile`] if a directory is at the path.
     /// - [`Error::Staging`] if a concurrent operation removed the parent directory.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal of the object fails.
+    ///   fs-verity seal of the object fails. On macOS, which has no fs-verity,
+    ///   the call gives this error if `objects/` does not hold the object. The
+    ///   writer wrote no byte of it to disk.
     /// - [`Error::InsufficientFreeSpace`] if a staged object needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::Core`] or [`Error::InvalidFormat`] if a `[core]`, `[archive]`, or

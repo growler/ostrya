@@ -499,6 +499,13 @@ impl Transaction {
     /// before the call returns. In an `archive` repository, the content object
     /// is a `.filez` object.
     ///
+    /// On macOS with `[ex-integrity] fsverity=yes`, step 1 writes the image to
+    /// the temp file of the staging directory, and step 2 hashes the image
+    /// and writes no content object. If `objects/` holds the image object,
+    /// the call records it. Otherwise the call gives [`Error::Unsupported`]
+    /// with the text `fsverity required but could not be enabled: macOS has
+    /// no fs-verity`, as [`write_content`](Transaction::write_content) does.
+    ///
     /// The model of the tree, with the metadata and the xattrs of each node,
     /// stays in memory until step 1 writes the image.
     ///

@@ -280,7 +280,9 @@ If the key is absent and \fB\%composefs\fR is \fB\%maybe\fR or \fB\%yes\fR, the 
 macOS has no fs\-verity.
 On macOS, \fB\%maybe\fR seals no object and makes no probe file.
 On macOS, ostrya accepts the value \fB\%yes\fR, and the write of the first new loose object that is a regular file fails with the error \fB\%unsupported: fsverity required but could not be enabled: macOS has no fs\-verity\fR.
+The write fails before it puts a byte of the object on disk.
 The transaction then puts no loose object in place.
+The write of an object that the repository holds succeeds.
 .TP
 \fB\%composefs\fR (default no)
 Sets the default of \fB\%fsverity\fR.

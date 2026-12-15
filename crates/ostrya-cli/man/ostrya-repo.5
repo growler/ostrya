@@ -76,7 +76,7 @@ A file object has the bytes and the \fB\%user.ostreemeta\fR attribute of \fB\%ba
 The inode mode of each file object is 0400, a symbolic link included.
 ostrya sets the attribute, then the \%fs\-verity seal on Linux, then the mode.
 macOS has no \%fs\-verity, so on macOS the write makes no seal.
-With \fB\%[ex\-integrity] fsverity=yes\fR, the write fails on macOS, as \fB\%ostrya\-config\fR(1) states.
+With \fB\%[ex\-integrity] fsverity=yes\fR on macOS, the store of a new object that is a regular file fails before the write, and the store of an object that the repository holds succeeds, as \fB\%ostrya\-config\fR(1) states.
 A process that reads a file object must run as the owner of the object or as root.
 The load of a file object reads it, for example in \fB\%ostrya ls\fR, \fB\%ostrya cat\fR, \fB\%ostrya static\-delta generate\fR, and \fB\%ostrya composefs\-image\fR.
 A checkout, \fB\%ostrya fsck\fR, \fB\%ostrya export\fR, \fB\%ostrya serve\fR, \fB\%ostrya send\fR, and a local pull from the repository also read file objects.

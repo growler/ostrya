@@ -280,6 +280,12 @@ impl Drop for NamedTemp {
 /// - The inode mode comes from an explicit `fchmod` call, and never from the
 ///   umask. It is the mode observed on the objects that the `ostree` command
 ///   writes. In `bare` mode, the owner comes from an explicit `fchown` call.
+/// - On macOS with `[ex-integrity] fsverity=yes`, a writer makes no temp file
+///   and writes nothing to disk. It hashes the stream alone, in the same way,
+///   and keeps no byte of it. [`finish`](ContentWriter::finish) then records
+///   the object if `objects/` holds it, and refuses it otherwise. A writer
+///   with an expected checksum exists there only for an object that
+///   `objects/` holds.
 pub struct ContentWriter<'txn> {
     txn: &'txn Transaction,
     hasher: Sha256,
@@ -287,9 +293,13 @@ pub struct ContentWriter<'txn> {
     header: FileHeader,
     expected: Option<Checksum>,
     /// The temp file of the object. The sink writes through a second
-    /// descriptor of it.
-    temp: TempFile,
+    /// descriptor of it. `None` with [`Sink::Discard`].
+    temp: Option<TempFile>,
     sink: Sink,
+    /// `true` if [`content_writer`](Transaction::content_writer) found the
+    /// object of `expected` in `objects/`. It is `true` only with
+    /// [`Sink::Discard`].
+    held: bool,
     /// `true` if the payload adds to
     /// [`content_bytes_unpacked`](crate::TransactionStats::content_bytes_unpacked).
     counted: bool,
@@ -301,6 +311,10 @@ enum Sink {
     Plain(RtFile),
     /// The temp file receives a framed archive header then DEFLATE output.
     Archive(DeflateSink<RtFile>),
+    /// No file receives the payload. The writer hashes the payload alone,
+    /// because the stage of a new object fails before its write (see
+    /// [`refuses_seal`]).
+    Discard,
 }
 
 impl ContentWriter<'_> {
@@ -323,6 +337,12 @@ impl ContentWriter<'_> {
     /// and stages nothing. If the staging set of the transaction already holds
     /// the object, the call keeps the staged copy and adds no second one.
     ///
+    /// On macOS with `[ex-integrity] fsverity=yes`, the writer has no temp
+    /// file. The call verifies the digest against the expected checksum, if
+    /// the caller gave one. Then it records the object if `objects/` holds
+    /// it, and refuses it otherwise. The record is the record of an object
+    /// that `objects/` holds, as above.
+    ///
     /// # Errors
     ///
     /// - [`Error::ChecksumMismatch`] if the computed checksum differs from the
@@ -330,7 +350,9 @@ impl ContentWriter<'_> {
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
     ///   the free-space budget of the transaction holds.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal fails.
+    ///   fs-verity seal fails. On macOS, which has no fs-verity, a writer with
+    ///   no expected checksum gives this error if `objects/` does not hold the
+    ///   object.
     /// - [`Error::Core`] if `[core] fsync` or `[core] per-object-fsync` in the
     ///   repository config is malformed.
     /// - [`Error::InvalidFormat`] if `[ex-integrity] fsverity` or
@@ -350,13 +372,14 @@ impl ContentWriter<'_> {
             expected,
             temp,
             sink,
+            held,
             counted,
         } = self;
 
         let file = match sink {
             Sink::Plain(mut file) => {
                 flush(&mut file).await?;
-                file
+                Some(file)
             }
             Sink::Archive(mut enc) => {
                 close(&mut enc).await?;
@@ -367,8 +390,9 @@ impl ContentWriter<'_> {
                 seek(&mut file, SeekFrom::Start(8)).await?;
                 write_all(&mut file, &uncompressed.to_be_bytes()).await?;
                 flush(&mut file).await?;
-                file
+                Some(file)
             }
+            Sink::Discard => None,
         };
 
         let checksum = Checksum::from_bytes(hasher.finalize().into());
@@ -385,6 +409,16 @@ impl ContentWriter<'_> {
         // checked flush above leaves the file idle, so the drop closes the
         // descriptor at once.
         drop(file);
+        let Some(temp) = temp else {
+            // The writer hashed the payload alone, because the stage of a new
+            // object fails before its write. An object that `objects/` holds
+            // needs no seal. `held` is the check of `content_writer`, and the
+            // checksum equals the expected checksum here.
+            if held || txn.holds_content(&checksum).await? {
+                return txn.record_held_content(checksum, counted);
+            }
+            return Err(seal_refusal_error());
+        };
         txn.stage_regular(checksum, header, temp, uncompressed, counted)
             .await
     }
@@ -400,6 +434,7 @@ impl AsyncWrite for ContentWriter<'_> {
         let n = match &mut me.sink {
             Sink::Plain(file) => std::task::ready!(Pin::new(file).poll_write(cx, buf))?,
             Sink::Archive(enc) => std::task::ready!(Pin::new(enc).poll_write(cx, buf))?,
+            Sink::Discard => buf.len(),
         };
         me.hasher.update(&buf[..n]);
         me.uncompressed += n as u64;
@@ -410,6 +445,7 @@ impl AsyncWrite for ContentWriter<'_> {
         match &mut self.get_mut().sink {
             Sink::Plain(file) => Pin::new(file).poll_flush(cx),
             Sink::Archive(enc) => Pin::new(enc).poll_flush(cx),
+            Sink::Discard => Poll::Ready(Ok(())),
         }
     }
 
@@ -451,11 +487,24 @@ impl Transaction {
     /// computed identity against it. [`ContentWriter`] states the identity and
     /// the storage form.
     ///
+    /// On macOS with `[ex-integrity] fsverity=yes`, the seal of a new object
+    /// fails, so the call writes no new object. If `expected` is given and
+    /// `objects/` does not hold the object, the call fails before it creates
+    /// a temp file. In each other case the writer creates no temp file and
+    /// hashes the stream alone. An object that `objects/` holds needs no
+    /// write.
+    ///
     /// # Errors
     ///
     /// - [`Error::Unsupported`] on macOS in a `bare` repository if `meta`
     ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
     ///   on each file with its own value. The call creates no temp file.
+    /// - [`Error::Unsupported`] on macOS if `[ex-integrity] fsverity` is
+    ///   `yes`, `expected` is given, and `objects/` does not hold the object.
+    ///   The call creates no temp file.
+    /// - [`Error::InvalidFormat`] on macOS if `[ex-integrity] fsverity` is
+    ///   `yes`, `expected` is given, and `objects/<xx>` of the object is a
+    ///   symlink or is not a directory.
     /// - [`Error::Core`] if the file-type bits of `meta.mode` name neither a
     ///   regular file nor a symlink.
     /// - [`Error::Core`] if the repository is in archive mode and
@@ -480,19 +529,36 @@ impl Transaction {
         let mut hasher = Sha256::new();
         hasher.update(&framed);
 
-        let (temp, mut file) = self.object_temp().await?;
+        // Where the stage of a new object fails before its write, a known
+        // object that `objects/` does not hold fails here. The payload of a
+        // known object that `objects/` holds, and of an unknown object, goes
+        // to the hash alone. On Linux the check reads only a constant.
+        let discard = self.refuses_new_seal();
+        let mut held = false;
+        if discard && let Some(c) = expected {
+            if !self.holds_content(c).await? {
+                return Err(seal_refusal_error());
+            }
+            held = true;
+        }
 
-        // The transaction holds a deflate level in archive mode alone.
-        let sink = if let Some(level) = self.zlib_level() {
-            // Reserve the region of the archive header. `finish` writes the
-            // uncompressed size into it. The byte length of the region does
-            // not depend on the payload, so the length prefix written here is
-            // final.
-            let placeholder = frame(&header.serialize_archive(0)?)?;
-            write_all(&mut file, &placeholder).await?;
-            Sink::Archive(DeflateSink::new(file, level))
+        let (temp, sink) = if discard {
+            (None, Sink::Discard)
         } else {
-            Sink::Plain(file)
+            let (temp, mut file) = self.object_temp().await?;
+            // The transaction holds a deflate level in archive mode alone.
+            let sink = if let Some(level) = self.zlib_level() {
+                // Reserve the region of the archive header. `finish` writes the
+                // uncompressed size into it. The byte length of the region does
+                // not depend on the payload, so the length prefix written here
+                // is final.
+                let placeholder = frame(&header.serialize_archive(0)?)?;
+                write_all(&mut file, &placeholder).await?;
+                Sink::Archive(DeflateSink::new(file, level))
+            } else {
+                Sink::Plain(file)
+            };
+            (Some(temp), sink)
         };
 
         Ok(ContentWriter {
@@ -503,6 +569,7 @@ impl Transaction {
             expected: expected.copied(),
             temp,
             sink,
+            held,
             counted: true,
         })
     }
@@ -521,7 +588,11 @@ impl Transaction {
     ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
     ///   on each file with its own value. The call writes no object.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal fails.
+    ///   fs-verity seal fails. On macOS, which has no fs-verity, the call gives
+    ///   this error for each object that `objects/` does not hold, before it
+    ///   writes the payload. If `expected` is given, the call reads no byte of
+    ///   `reader`. For an object that `objects/` holds, the call reads and
+    ///   hashes `reader`, and writes no byte of it to disk.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -562,7 +633,10 @@ impl Transaction {
     ///   records the xattr `com.apple.provenance`. The kernel sets this xattr
     ///   on each file with its own value. The call writes no object.
     /// - [`Error::Unsupported`] if `[ex-integrity] fsverity` is `yes` and the
-    ///   fs-verity seal fails.
+    ///   fs-verity seal fails. On macOS, which has no fs-verity, the call gives
+    ///   this error for each object that `objects/` does not hold, before it
+    ///   writes the data. For an object that `objects/` holds, the call hashes
+    ///   the data and writes no byte of it to disk.
     /// - [`Error::ChecksumMismatch`] if `expected` is given and differs from
     ///   the computed checksum.
     /// - [`Error::InsufficientFreeSpace`] if the object needs more space than
@@ -613,6 +687,15 @@ impl Transaction {
     /// The repository must be in archive mode. `header` must not be the
     /// header of a symlink, which has no payload (see
     /// [`write_symlink`](Transaction::write_symlink)).
+    ///
+    /// On macOS with `[ex-integrity] fsverity=yes`, the seal of a new object
+    /// fails. If `objects/` does not hold the object, the call gives
+    /// [`Error::Unsupported`] before it creates the temp file, and reads no
+    /// byte of `payload`. If `objects/` holds the object, the call creates no
+    /// temp file and writes no byte. It reads `payload` with the same checks
+    /// of the trailing bytes, the inflated size, and the checksum, and gives
+    /// the same errors. Then it records the object as an object that
+    /// `objects/` holds.
     pub(crate) async fn write_archive_payload<R: AsyncRead + Unpin>(
         &self,
         expected: &Checksum,
@@ -630,6 +713,17 @@ impl Transaction {
             ));
         }
 
+        // Where the stage of a new object fails before its write, an object
+        // that `objects/` does not hold fails here. An object that it holds
+        // needs no seal, so the payload goes to the checks alone. On Linux the
+        // check reads only a constant.
+        if self.refuses_new_seal() {
+            if !self.holds_content(expected).await? {
+                return Err(seal_refusal_error());
+            }
+            feed_archive_payload(expected, header, declared, payload, buf, None).await?;
+            return self.record_held_content(*expected, true);
+        }
         let (temp, mut file) = self.object_temp().await?;
         write_all(&mut file, framed_header).await?;
 
@@ -655,6 +749,17 @@ impl Transaction {
         let mut temp = self.unblock(move || TempFile::create(&staging)).await?;
         let file = temp.file_mut().try_clone()?;
         Ok((temp, RtFile::from(file)))
+    }
+
+    /// Returns `true` if `objects/` holds the regular-file content object
+    /// `checksum`.
+    ///
+    /// A symlink at `objects/<xx>` and an entry there that is not a directory
+    /// fail the check, as in the stage.
+    async fn holds_content(&self, checksum: &Checksum) -> Result<bool> {
+        let objects = self.repo().objects().clone();
+        let dest = loose_path(checksum, ObjectType::File, self.repo().mode());
+        Ok(self.unblock(move || objects.exists(&dest)).await?)
     }
 
     /// Writes a symlink content object and returns its checksum.
@@ -1304,6 +1409,10 @@ fn stage_new_content(
 ///   it with the steps of [`stage_content_blocking`], which set the mode 0400.
 /// - In archive mode, it is a framed archive header with no payload.
 ///
+/// In the modes that store a regular file, a seal that fails before a write
+/// ([`refuses_seal`]) gives its error before the function creates the temp
+/// file.
+///
 /// The publish in the staging directory keeps an entry that the transaction
 /// staged under the name.
 pub(crate) fn stage_symlink_blocking(
@@ -1365,6 +1474,9 @@ pub(crate) fn stage_symlink_blocking(
             // permission of the inode.
             let mut content = target.clone().into_bytes();
             content.push(0);
+            if refuses_seal(ctx.verity) {
+                return Err(seal_refusal_error());
+            }
             let mut temp = TempFile::create(ctx.staging)?;
             temp.file_mut().write_all(&content)?;
             // The create mode 0 makes the pre-seal step set 0600 if `verity`
@@ -1859,6 +1971,12 @@ fn check_leaf_type(stat: &Stat, ty: ObjectType, src_mode: RepoMode, path: &str) 
 /// is not a regular file, fail the clone with [`Error::InvalidFormat`]. A
 /// FIFO does not block it. An absent source object gives
 /// [`Error::ObjectNotFound`].
+///
+/// Where the seal of a new object fails before a write ([`refuses_seal`]),
+/// the function opens no source object and clones nothing. If `objects/`
+/// holds the object, it gives the outcome of an object that `objects/`
+/// holds, as [`stage_content_blocking`] does. Otherwise it gives the error of
+/// the seal.
 pub(crate) fn stage_clone_content_blocking(
     ctx: &StageCtx<'_>,
     src: &RepoDir,
@@ -1867,6 +1985,14 @@ pub(crate) fn stage_clone_content_blocking(
     header: &FileHeader,
     unpacked: u64,
 ) -> Result<StageOutcome> {
+    if refuses_seal(ctx.verity) {
+        // An object that `objects/` holds needs no seal and no clone.
+        let dest = loose_path(checksum, ObjectType::File, ctx.mode);
+        if ctx.objects.exists(&dest)? {
+            return Ok(dedup(dest));
+        }
+        return Err(seal_refusal_error());
+    }
     let src_path = loose_path(checksum, ObjectType::File, src_mode);
     // If the source object disappeared between the plan and the import,
     // report it as a missing object, as the link path does.
@@ -1933,6 +2059,11 @@ fn clone_into(src: &std::fs::File, size: u64, dir: &RepoDir) -> Result<(TempFile
 /// and a source object that is not a regular file fail the copy with
 /// [`Error::InvalidFormat`], and a FIFO does not block it. An absent source
 /// object gives [`Error::ObjectNotFound`].
+///
+/// A seal that fails before a write ([`refuses_seal`]) gives its error
+/// before the open of the source object. Otherwise the function sets the
+/// mode, seals the copy per `ctx.verity`, runs the sync, and then publishes
+/// the copy.
 fn clone_metadata(
     ctx: &StageCtx<'_>,
     src: &RepoDir,
@@ -1941,18 +2072,21 @@ fn clone_metadata(
     checksum: &Checksum,
     ty: ObjectType,
 ) -> Result<(u64, Blocks)> {
+    if refuses_seal(ctx.verity) {
+        return Err(seal_refusal_error());
+    }
     let opened = src
         .open_regular(src_path)
         .map_err(|e| e.into_object_error(checksum, ty))?;
     let (mut temp, blocks) = clone_into(&opened.file, opened.stat.size, ctx.staging)?;
     temp.set_mode(FIXED_MODE)?;
+    seal_temp(&mut temp, ctx.verity)?;
     // The `syncfs` at the start of publication makes a metadata object
     // durable. The per-object sync covers content objects only. On macOS
     // each metadata object is synced here.
     if ctx.fsync && durability::SYNC_EACH_STAGED {
         temp.sync()?;
     }
-    seal_temp(&mut temp, ctx.verity)?;
     temp.publish(ctx.staging, staging_name, Publish::KeepExisting, false)?;
     Ok((opened.stat.size, blocks))
 }
@@ -2042,7 +2176,7 @@ pub(crate) fn rename_into_fanout(
 }
 
 /// Returns a [`StageOutcome`] for an object that `objects/` already holds.
-fn dedup(dest: String) -> StageOutcome {
+pub(crate) fn dedup(dest: String) -> StageOutcome {
     StageOutcome {
         deduped: true,
         on_disk_size: 0,
@@ -2331,13 +2465,16 @@ impl LinkXattrs {
 /// Writes `content` into a new temp file of the staging directory `staging`
 /// and publishes it at `staging_name`.
 ///
+/// A seal that fails before a write ([`refuses_seal`]) gives its error
+/// before the function creates the temp file.
+///
 /// The temp file is the file of [`TempFile::create`]. Before the publish, the
 /// function does these steps:
 ///
 /// 1. It sets the mode `perm` with `fchmod`.
 /// 2. If `ostreemeta` is given, it sets `user.ostreemeta`.
-/// 3. If `do_fsync` is set, it runs `fsync` on the file.
-/// 4. It seals the file with fs-verity per `verity`.
+/// 3. It seals the file with fs-verity per `verity`.
+/// 4. If `do_fsync` is set, it runs `fsync` on the file.
 ///
 /// The publish keeps an entry that the transaction staged under the name.
 /// The function returns the size on disk. It is for small bodies that the
@@ -2351,17 +2488,20 @@ fn stage_named_regular(
     do_fsync: bool,
     verity: Tristate,
 ) -> Result<u64> {
+    if refuses_seal(verity) {
+        return Err(seal_refusal_error());
+    }
     let mut temp = TempFile::create(staging)?;
     temp.file_mut().write_all(content)?;
     temp.set_mode(perm)?;
     if let Some(meta) = ostreemeta {
         temp.set_xattr(c"user.ostreemeta", meta)?;
     }
+    let size = content.len() as u64;
+    seal_temp(&mut temp, verity)?;
     if do_fsync {
         temp.sync()?;
     }
-    let size = content.len() as u64;
-    seal_temp(&mut temp, verity)?;
     temp.publish(staging, staging_name, Publish::KeepExisting, false)?;
     Ok(size)
 }
@@ -2374,14 +2514,45 @@ fn stage_named_regular(
 /// reopen through `/proc/self/fd`, gives [`Error::Unsupported`] with the
 /// errno in its text. On macOS, which has no fs-verity, [`Tristate::Yes`]
 /// gives [`Error::Unsupported`] and [`Tristate::Maybe`] gives `false`. The
-/// file does not change.
+/// file does not change. A stage path checks [`refuses_seal`] before it
+/// creates the temp file of a new object, and gives the same error there
+/// ([`seal_refusal_error`]), so it writes no byte of an object that it
+/// refuses. The error of this function stays for each path that calls it
+/// with [`Tristate::Yes`] on macOS.
 fn seal_temp(temp: &mut TempFile, verity: Tristate) -> Result<bool> {
     temp.seal(verity).map_err(|e| match e {
-        FsError::Io(e) if verity == Tristate::Yes => {
-            Error::Unsupported(format!("fsverity required but could not be enabled: {e}"))
-        }
+        FsError::Io(e) if verity == Tristate::Yes => seal_error(e),
         other => other.into(),
     })
+}
+
+/// Gives the error of a failed fs-verity seal with [`Tristate::Yes`], for the
+/// I/O error `e` of the seal.
+fn seal_error(e: io::Error) -> Error {
+    Error::Unsupported(format!("fsverity required but could not be enabled: {e}"))
+}
+
+/// Returns `true` if the seal of each new regular-file object fails, so a
+/// stage path refuses the object before its write.
+///
+/// This is the case on a platform with no fs-verity
+/// ([`repo_fs::NO_VERITY`]), such as macOS, with [`Tristate::Yes`]. A stage
+/// path calls this function before it creates the temp file of a new object,
+/// and then gives [`seal_refusal_error`], so it writes no byte of an object
+/// that it refuses. An object that `objects/` holds needs no seal, so its
+/// store succeeds. On Linux the function reads only the constant and gives
+/// `false`.
+pub(crate) fn refuses_seal(verity: Tristate) -> bool {
+    repo_fs::NO_VERITY.is_some() && verity == Tristate::Yes
+}
+
+/// Gives the error of a stage path where [`refuses_seal`] gives `true`.
+///
+/// It is the error that [`seal_temp`] gives for the same seal, with the same
+/// text: [`TempFile::seal`] gives the reason of [`repo_fs::NO_VERITY`] there.
+fn seal_refusal_error() -> Error {
+    let reason = repo_fs::NO_VERITY.unwrap_or_default();
+    seal_error(io::Error::new(io::ErrorKind::Unsupported, reason))
 }
 
 /// Returns `true` if the file system of `tmp/` accepts an fs-verity seal.
@@ -2771,5 +2942,188 @@ mod kernel_xattr_tests {
             inode.is_ok(),
             "the inode set skips the kernel xattr and makes no call, got {inode:?}"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod refusal_tests {
+    use crate::{CreateOptions, Error, FileMeta, Repo, TransactionStats};
+    use futures_io::AsyncRead;
+    use ostrya_core::{Checksum, ObjectType, RepoMode, loose_path};
+    use ostrya_rt::block_on;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// The text of the refusal of `yes` on macOS.
+    const REFUSAL: &str = "fsverity required but could not be enabled: macOS has no fs-verity";
+
+    /// Creates an empty scratch directory for one test.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ostrya-{tag}-{}-{}",
+            std::process::id(),
+            super::unique()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Returns `true` if a temp file is in `root/tmp` or in a staging
+    /// directory there.
+    fn has_temp(root: &Path) -> bool {
+        let tmp = root.join("tmp");
+        let mut dirs = vec![tmp.clone()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(".ostrya-tmp-") {
+                    return true;
+                }
+                if dir == tmp && name.starts_with("staging-") {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+        false
+    }
+
+    /// A reader of a byte slice that counts the bytes that it gives. At each
+    /// read, it records if a temp file is in `root/tmp`.
+    struct ScanReader<'a> {
+        data: &'a [u8],
+        root: &'a Path,
+        read: usize,
+        saw_temp: bool,
+    }
+
+    impl AsyncRead for ScanReader<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            if !self.saw_temp && has_temp(self.root) {
+                self.saw_temp = true;
+            }
+            let n = buf.len().min(self.data.len() - self.read);
+            buf[..n].copy_from_slice(&self.data[self.read..self.read + n]);
+            self.read += n;
+            Poll::Ready(Ok(n))
+        }
+    }
+
+    /// The `.filez` file of `checksum` in the archive repository at `root`.
+    fn filez(root: &Path, checksum: &Checksum) -> Vec<u8> {
+        let path = loose_path(checksum, ObjectType::File, RepoMode::Archive);
+        std::fs::read(root.join("objects").join(path)).unwrap()
+    }
+
+    /// Creates an archive repository at `root` that holds the content objects
+    /// of `payloads`, and gives their checksums.
+    async fn archive_with(root: &Path, payloads: &[&[u8]]) -> Vec<Checksum> {
+        let repo = Repo::create(root, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let mut checksums = Vec::new();
+        for payload in payloads {
+            let meta = FileMeta::regular(0, 0, 0o644);
+            checksums.push(
+                txn.write_regfile_inline(None, &meta, payload)
+                    .await
+                    .unwrap(),
+            );
+        }
+        txn.commit().await.unwrap();
+        checksums
+    }
+
+    /// On macOS with `fsverity=yes`, the store of an archive-form payload
+    /// refuses a new object before it reads the payload. For an object that
+    /// `objects/` holds, it checks the payload, writes no temp file, and
+    /// records the object. A payload that does not hash to the expected
+    /// checksum gives the checksum mismatch.
+    #[test]
+    fn an_archive_payload_with_yes_is_refused_or_checked() {
+        let dir = scratch("archive-payload-yes");
+        block_on(async {
+            let src = dir.join("src");
+            let [alpha, omega] = archive_with(&src, &[b"alpha\n", b"omega\n"]).await[..] else {
+                unreachable!()
+            };
+            let root = dir.join("dst");
+            archive_with(&root, &[b"alpha\n"]).await;
+            let cfg = root.join("config");
+            let mut text = std::fs::read_to_string(&cfg).unwrap();
+            text.push_str("[ex-integrity]\nfsverity=yes\n");
+            std::fs::write(&cfg, text).unwrap();
+            let repo = Repo::open(&root).await.unwrap();
+            let txn = repo.transaction().await.unwrap();
+            let mut buf = Vec::new();
+
+            let mut store = async |expected: &Checksum, bytes: &[u8]| {
+                let (header, declared, framed, body) =
+                    crate::pull::http::read_archive_header(bytes).await.unwrap();
+                let mut reader = ScanReader {
+                    data: body,
+                    root: &root,
+                    read: 0,
+                    saw_temp: false,
+                };
+                let got = txn
+                    .write_archive_payload(
+                        expected,
+                        &header,
+                        &framed,
+                        declared,
+                        &mut reader,
+                        &mut buf,
+                    )
+                    .await;
+                (got, reader.read, body.len(), reader.saw_temp)
+            };
+
+            let alpha_bytes = filez(&src, &alpha);
+            let (got, read, len, saw_temp) = store(&alpha, &alpha_bytes).await;
+            assert_eq!(got.unwrap(), alpha);
+            assert_eq!(read, len);
+            assert!(!saw_temp, "a temp file during the store of a held object");
+
+            let omega_bytes = filez(&src, &omega);
+            let (got, read, _, saw_temp) = store(&omega, &omega_bytes).await;
+            let err = got.unwrap_err();
+            assert!(
+                matches!(&err, Error::Unsupported(m) if m == REFUSAL),
+                "unexpected error: {err:?}"
+            );
+            assert_eq!(read, 0);
+            assert!(!saw_temp);
+
+            let (got, _, _, saw_temp) = store(&alpha, &omega_bytes).await;
+            let err = got.unwrap_err();
+            assert!(
+                matches!(err, Error::ChecksumMismatch { expected, actual }
+                    if expected == alpha && actual == omega),
+                "unexpected error: {err:?}"
+            );
+            assert!(!saw_temp);
+
+            let stats = txn.commit().await.unwrap();
+            assert_eq!(
+                stats,
+                TransactionStats {
+                    content_total: 1,
+                    ..TransactionStats::default()
+                }
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

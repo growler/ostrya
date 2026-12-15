@@ -122,8 +122,10 @@ run on Apple silicon. Each repository mode works on both platforms. On
 macOS the crate has these differences:
 
 - macOS has no fs-verity. If `config::ex_integrity::Fsverity` is `yes`,
-  the store of an object gives `Error::Unsupported`. If it is `maybe`,
-  the store writes no seal.
+  the store of a new object that the repository stores as a regular file
+  gives `Error::Unsupported` before it writes the object. The store of
+  an object that the repository holds succeeds. If it is `maybe`, the
+  store writes no seal.
 - `Repo::checkout_at` refuses
   `CheckoutOptions::process_passthrough_whiteouts` with
   `Error::Unsupported` before it touches the destination.

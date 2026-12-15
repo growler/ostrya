@@ -8388,9 +8388,11 @@ of the tool on macOS is not observed for any entry, so no matrix cell compares
 it.
 
 - fs-verity. macOS has no fs-verity. With `[ex-integrity] fsverity=yes`, the
-  store of the first object fails at exit 1 with `error: unsupported: fsverity
-  required but could not be enabled: macOS has no fs-verity`, and the command
-  writes no loose object. With `fsverity=maybe`, the port writes no seal and
+  store of the first new object that the repository stores as a regular file
+  fails at exit 1 with `error: unsupported: fsverity required but could not be
+  enabled: macOS has no fs-verity`. The store fails before it writes the object,
+  and the command writes no loose object. The store of an object that the
+  repository holds succeeds. With `fsverity=maybe`, the port writes no seal and
   makes no probe (`../en/format/fs-verity.md`).
 - `checkout --process-passthrough-whiteouts`. macOS has no overlayfs whiteout
   device. The port refuses the option at exit 1 with `error: unsupported:

@@ -54,9 +54,17 @@ that inode in place is thus visible in both repositories.
 macOS has no fs-verity. On macOS, `maybe` makes no probe and no temp file, and
 the effective `fsverity` of each transaction is `no`. A local pull into such a
 repository thus links the objects of the source, as under `no`. Under `yes`, the
-write of the first object fails with an `Unsupported` error that states
-`macOS has no fs-verity`, and the transaction puts no loose object in place. A
-`bare-user-private` repository on macOS thus has no sealed object.
+store of a new object that the repository stores as a regular file fails before
+the write, with an `Unsupported` error that states `macOS has no fs-verity`. The
+store writes no byte of the object, and the transaction puts no loose object in
+place. The store of an object that the repository holds succeeds, because that
+object needs no seal, and the store writes no byte of it. A streaming write
+hashes the stream and writes no byte of it to disk. With an expected checksum of
+an object that the repository does not hold, the write fails before it reads the
+stream. Each other streaming write compares the checksum of the stream with the
+expected checksum, if one is given. At its end, the write records the object if
+the repository holds it, and fails otherwise. A `bare-user-private` repository
+on macOS thus has no sealed object.
 
 `FS_IOC_ENABLE_VERITY` needs write permission on the inode. This applies also
 when the call uses a read-only descriptor. Without this permission, the kernel

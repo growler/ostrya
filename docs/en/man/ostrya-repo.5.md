@@ -82,7 +82,7 @@ The checksum covers this reduced form.
     The inode mode of each file object is 0400, a symbolic link included.
     ostrya sets the attribute, then the fs-verity seal on Linux, then the mode.
     macOS has no fs-verity, so on macOS the write makes no seal.
-    With `[ex-integrity] fsverity=yes`, the write fails on macOS, as [ostrya-config(1)](ostrya-config.1.md) states.
+    With `[ex-integrity] fsverity=yes` on macOS, the store of a new object that is a regular file fails before the write, and the store of an object that the repository holds succeeds, as [ostrya-config(1)](ostrya-config.1.md) states.
     A process that reads a file object must run as the owner of the object or as root.
     The load of a file object reads it, for example in `ostrya ls`, `ostrya cat`, `ostrya static-delta generate`, and `ostrya composefs-image`.
     A checkout, `ostrya fsck`, `ostrya export`, `ostrya serve`, `ostrya send`, and a local pull from the repository also read file objects.

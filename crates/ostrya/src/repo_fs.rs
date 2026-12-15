@@ -94,7 +94,7 @@ pub(crate) use dir::{flush_drive, list_fd};
 pub(crate) use lock::{try_lock, unlock};
 pub(crate) use named::open_named_checked;
 pub(crate) use named::{Named, ensure_named_dir, open_named, put_named, remove_named};
-pub(crate) use os::KERNEL_XATTR;
+pub(crate) use os::{KERNEL_XATTR, NO_VERITY};
 pub(crate) use read::{link_xattrs_at, verity_digest, xattr, xattrs};
 pub(crate) use temp::{TempFile, TempLink};
 pub(crate) use write::{Cloned, clone_file, clone_or_copy, link, rename};

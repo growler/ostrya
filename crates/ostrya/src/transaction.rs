@@ -27,7 +27,7 @@ use crate::repo::Repo;
 use crate::repo_fs::{RepoDir, TempFile};
 use crate::staging::StagingDir;
 use crate::write::{
-    Blocks, StageCtx, StageOutcome, check_kernel_xattr, probe_fresh_owner, publish_blocking,
+    Blocks, StageCtx, StageOutcome, check_kernel_xattr, dedup, probe_fresh_owner, publish_blocking,
     stage_clone_content_blocking, stage_content_blocking, stage_import_blocking,
     stage_metadata_blocking, stage_symlink_blocking,
 };
@@ -1144,6 +1144,25 @@ impl Transaction {
         self.record(checksum, ObjectType::File, mode, outcome, counted)
     }
 
+    /// Records the regular-file content object `checksum`, which `objects/`
+    /// holds, and stages nothing.
+    ///
+    /// [`ContentWriter::finish`](crate::ContentWriter::finish) calls it for a
+    /// writer that wrote no temp file, and
+    /// [`write_archive_payload`](Transaction::write_archive_payload) calls it
+    /// for a payload that it wrote to no file. The record is the record of
+    /// [`stage_regular`](Transaction::stage_regular) for an object that
+    /// `objects/` holds, and `counted` is as for that call.
+    pub(crate) fn record_held_content(
+        &self,
+        checksum: Checksum,
+        counted: bool,
+    ) -> Result<Checksum> {
+        let mode = self.repo.mode();
+        let outcome = dedup(ostrya_core::loose_path(&checksum, ObjectType::File, mode));
+        self.record(checksum, ObjectType::File, mode, outcome, counted)
+    }
+
     /// Stages a symlink content object.
     ///
     /// [`write_symlink`](Transaction::write_symlink) calls it.
@@ -1508,6 +1527,17 @@ impl Transaction {
             Tristate::Maybe if !self.repo.probe_seal().await? => Ok(Tristate::No),
             verity => Ok(verity),
         }
+    }
+
+    /// Returns `true` if the stage of each new regular-file object fails
+    /// before its write: on macOS, which has no fs-verity, with
+    /// `[ex-integrity] fsverity=yes`.
+    ///
+    /// [`verity`](Transaction::verity) changes `maybe` alone, so only `yes`
+    /// refuses. The call reads no config and makes no syscall. On Linux it
+    /// reads only a constant and gives `false`.
+    pub(crate) fn refuses_new_seal(&self) -> bool {
+        crate::write::refuses_seal(self.settings.fsverity)
     }
 
     /// Returns the deflate level of an archive content object, or `None`
@@ -2365,6 +2395,68 @@ mod tests {
                 "unexpected error: {err}"
             );
             txn.abort().await.unwrap();
+        });
+    }
+
+    /// On macOS with `fsverity=yes`, the clone path gives the outcome of an
+    /// object that `objects/` holds for such an object, and opens no source
+    /// object: the source repository does not hold the object. A new object
+    /// is refused, and the statistics count the held object alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_clone_of_a_held_object_with_yes_opens_no_source() {
+        let scratch = Scratch::new("clone-held-yes");
+        block_on(async {
+            let src = crate::Repo::create(
+                &scratch.0.join("src"),
+                CreateOptions::new(RepoMode::BareUserShared),
+            )
+            .await
+            .unwrap();
+            let root = scratch.0.join("dst");
+            let dst = crate::Repo::create(&root, CreateOptions::new(RepoMode::BareUser))
+                .await
+                .unwrap();
+            let meta = FileMeta::regular(0, 0, 0o644);
+            let txn = dst.transaction().await.unwrap();
+            let held = txn
+                .write_regfile_inline(None, &meta, b"held\n")
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            drop(dst);
+            let cfg = root.join("config");
+            let mut text = std::fs::read_to_string(&cfg).unwrap();
+            text.push_str("[ex-integrity]\nfsverity=yes\n");
+            std::fs::write(&cfg, text).unwrap();
+            let dst = crate::Repo::open(&root).await.unwrap();
+
+            let txn = dst.transaction().await.unwrap();
+            txn.stage_clone_content(&src, held, meta.regular_header(), 5)
+                .await
+                .unwrap();
+            let err = txn
+                .stage_clone_content(
+                    &src,
+                    Checksum::from_bytes([0x11; 32]),
+                    meta.regular_header(),
+                    5,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::Unsupported(m)
+                    if m == "fsverity required but could not be enabled: macOS has no fs-verity"),
+                "unexpected error: {err:?}"
+            );
+            let stats = txn.commit().await.unwrap();
+            assert_eq!(
+                stats,
+                TransactionStats {
+                    content_total: 1,
+                    ..TransactionStats::default()
+                }
+            );
         });
     }
 

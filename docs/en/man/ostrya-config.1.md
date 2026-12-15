@@ -285,7 +285,9 @@ Each key takes `no`, `maybe`, or `yes`, and ostrya refuses any other value.
     macOS has no fs-verity.
     On macOS, `maybe` seals no object and makes no probe file.
     On macOS, ostrya accepts the value `yes`, and the write of the first new loose object that is a regular file fails with the error `unsupported: fsverity required but could not be enabled: macOS has no fs-verity`.
+    The write fails before it puts a byte of the object on disk.
     The transaction then puts no loose object in place.
+    The write of an object that the repository holds succeeds.
 
 [`composefs` (default no)]{#ostrya-config-1-integrity-keys-composefs}
 :   Sets the default of `fsverity`.

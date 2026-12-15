@@ -55120,6 +55120,7 @@ fn receive_one_way_allow_privileged_as_root() {
     let file = tree.join("tool");
     std::fs::write(&file, b"setuid\n").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4755)).unwrap();
+    std::fs::create_dir(base.join("source")).unwrap();
     let source = create_repo(&base.join("source"), RepoMode::Archive);
     ostrya(
         &[

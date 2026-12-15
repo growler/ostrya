@@ -71,7 +71,9 @@ pub fn fixture_root() -> PathBuf {
 /// directory.
 ///
 /// The returned directory holds the `repo/` of the fixture. The unpack keeps
-/// the xattrs and runs one time for each test process.
+/// the xattrs and runs one time for each test process. On Linux, GNU tar
+/// unpacks the tarball. On macOS, `bsdtar` unpacks it, because GNU tar on
+/// macOS does not write xattrs.
 ///
 /// The bare-user family fixtures store the logical metadata of each file in a
 /// `user.ostreemeta` xattr. Git does not track xattrs, so these fixtures ship
@@ -91,8 +93,15 @@ pub fn unpack_fixture(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create fixture unpack dir");
     let tar = fixture_root().join(format!("{name}.tar"));
-    let status = Command::new("tar")
-        .args(["--xattrs", "--xattrs-include=user.*", "-xf"])
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("tar");
+    #[cfg(target_os = "linux")]
+    cmd.args(["--xattrs", "--xattrs-include=user.*", "-xf"]);
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("bsdtar");
+    #[cfg(target_os = "macos")]
+    cmd.args(["--xattrs", "-xf"]);
+    let status = cmd
         .arg(&tar)
         .arg("-C")
         .arg(&dir)

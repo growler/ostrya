@@ -124,7 +124,11 @@ pub struct FsckOptions {
     /// first finds each commit to delete. It then writes all the tombstones,
     /// each with the syncs of its file and of its fanout directory, runs one
     /// full fsync (`F_FULLFSYNC`) of the drive, and then unlinks the commits.
-    /// Each tombstone is thus durable before the unlink of its commit.
+    /// Each tombstone is thus durable before the unlink of its commit. When
+    /// the step completes with success and unlinked a commit, it runs one more
+    /// full fsync after the last unlink. The unlinks are thus durable when the
+    /// run ends. With `[core] fsync` set to `false`, the step runs no full
+    /// fsync.
     pub add_tombstones: bool,
     /// The switch that checks that the commit of each ref is bound to the ref.
     ///
@@ -1415,9 +1419,11 @@ impl Repo {
     ///
     /// Where [`durability::FLUSHES_DRIVE`] is set and fsync is on, the
     /// function first finds each such commit. It then writes all the
-    /// tombstones, flushes the drive cache one time, and unlinks the commits,
-    /// in one trip to the blocking pool. Else it writes the tombstone and
-    /// unlinks the commit for each commit in turn.
+    /// tombstones, flushes the drive cache, and unlinks the commits. If all
+    /// the unlinks complete with success and one of them unlinked a commit, it
+    /// flushes the drive cache one more time. The steps run in one trip to the
+    /// blocking pool. Else it writes the tombstone and unlinks the commit for
+    /// each commit in turn.
     async fn fsck_add_tombstones(&self, all: &[Checksum], ctx: &mut Ctx) -> Result<()> {
         let present: HashSet<Checksum> = all.iter().copied().collect();
         let fsync = self.config().get::<repo::Fsync>()?;
@@ -1459,12 +1465,17 @@ impl Repo {
                 }
                 // The tombstones are durable before the first commit unlink.
                 repo.objects().flush_drive()?;
+                let mut unlinked = false;
                 for commit in &commits {
-                    unlink_object_blocking(
+                    unlinked |= unlink_object_blocking(
                         &repo,
                         ObjectName::new(*commit, ObjectType::Commit),
                         fsync,
                     )?;
+                }
+                // The unlinks are durable before the step returns.
+                if unlinked {
+                    repo.objects().flush_drive()?;
                 }
                 Ok::<_, Error>(())
             })
@@ -1482,7 +1493,7 @@ impl Repo {
     /// [`Error::InvalidFormat`], and the run stops.
     async fn fsck_unlink_object(&self, name: ObjectName, fsync: bool) -> Result<()> {
         let repo = self.clone();
-        ostrya_rt::unblock(move || unlink_object_blocking(&repo, name, fsync)).await
+        ostrya_rt::unblock(move || unlink_object_blocking(&repo, name, fsync).map(drop)).await
     }
 
     /// Writes the `state/<commit>.commitpartial` marker of each of
@@ -1506,12 +1517,12 @@ impl Repo {
 }
 
 /// Unlinks one loose object of `repo` on the blocking pool, by the rules of
-/// [`Repo::fsck_unlink_object`].
-fn unlink_object_blocking(repo: &Repo, name: ObjectName, fsync: bool) -> Result<()> {
+/// [`Repo::fsck_unlink_object`]. It gives `true` if the call unlinked the
+/// object, and `false` if the object was absent.
+fn unlink_object_blocking(repo: &Repo, name: ObjectName, fsync: bool) -> Result<bool> {
     let path = name.loose_path(repo.mode());
     repo.objects()
         .remove_file(&path, fsync)
-        .map(drop)
         .map_err(|e| crate::read::object_path_error(e, &path).into())
 }
 
@@ -1842,6 +1853,65 @@ mod tests {
         let err = ostrya_rt::block_on(repo.fsck_unlink_object(name, true)).unwrap_err();
         assert!(matches!(err, Error::InvalidFormat(_)), "{err:?}");
         assert_eq!(std::fs::read(outside.join(leaf)).unwrap(), b"object");
+    }
+
+    /// The test counts the drive flushes on `objects/` for the tombstone
+    /// step over three commits. With fsync on, the count is fixed if the step
+    /// unlinks a commit, and zero if no commit has an absent parent. With
+    /// fsync off, the count is zero.
+    #[test]
+    fn the_tombstone_step_counts_its_drive_flushes() {
+        // macOS flushes the drive after the last tombstone and after the
+        // last unlink. Linux records one flush for each tombstone, and the
+        // flush makes no syscall.
+        let on = if cfg!(target_os = "macos") { 2 } else { 3 };
+        for (fsync, orphans, expected) in [(true, true, on), (true, false, 0), (false, true, 0)] {
+            let scratch = Scratch::new("tombstone-flushes");
+            let root = scratch.path.join("repo");
+            repo_in(&scratch.path);
+            ostrya_rt::block_on(async {
+                let repo = crate::OpenOptions::new()
+                    .force::<repo::Fsync>(fsync)
+                    .open(&root)
+                    .await
+                    .unwrap();
+                let txn = repo.transaction().await.unwrap();
+                let dirmeta = ostrya_core::DirMeta {
+                    uid: 0,
+                    gid: 0,
+                    mode: 0o40755,
+                    xattrs: Default::default(),
+                };
+                let dirmeta = txn
+                    .write_metadata(ObjectType::DirMeta, None, &dirmeta.serialize().unwrap())
+                    .await
+                    .unwrap();
+                let mut mtree = crate::MutableTree::new();
+                mtree.set_metadata_checksum(dirmeta);
+                let tree = txn.write_mtree(&mut mtree).await.unwrap();
+                for i in 0..3u8 {
+                    let options = crate::CommitOptions {
+                        parent: orphans.then(|| Checksum::from_bytes([0xa0 + i; 32])),
+                        timestamp: Some(1_700_000_000 + u64::from(i)),
+                        ..crate::CommitOptions::default()
+                    };
+                    txn.write_commit(options, &tree).await.unwrap();
+                }
+                txn.commit().await.unwrap();
+
+                let objects = root.join("objects");
+                let before = crate::repo_fs::test_flushes::count(&objects);
+                let opts = FsckOptions {
+                    add_tombstones: true,
+                    ..FsckOptions::new()
+                };
+                let report = repo.fsck(&opts).await.unwrap();
+                let flushes = crate::repo_fs::test_flushes::count(&objects) - before;
+                let tombstoned = if orphans { 3 } else { 0 };
+                assert_eq!(report.tombstoned.len(), tombstoned, "fsync {fsync}");
+                assert_eq!(flushes, expected, "fsync {fsync}, orphans {orphans}");
+            });
+        }
     }
 
     /// One finding of [`attachment_findings`]: the naming commit, the name

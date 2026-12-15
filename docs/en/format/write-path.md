@@ -254,7 +254,8 @@ the list runs only when fsync is on.
   does a `.tombstone-commit` write. A prune and `fsck --add-tombstones` write
   each tombstone with no full fsync, and run one full fsync after the last
   tombstone ([Prune removal order](object-store-layout.md "Prune removal
-  order")).
+  order")). A run of `fsck --add-tombstones` that completes with success also
+  runs one full fsync after the last unlink of a commit.
 - A file system that does not support `F_FULLFSYNC` gives `ENOTSUP`,
   `EOPNOTSUPP`, `ENOTTY`, or `EINVAL`. Ostrya then runs `fsync` in place of the
   full fsync.

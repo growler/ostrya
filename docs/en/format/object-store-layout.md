@@ -975,8 +975,11 @@ the tombstone of each doomed commit. Then it runs one full fsync (`F_FULLFSYNC`)
 and unlinks the commits and their `.commitmeta` files. The barrier also ends
 with one full fsync, and so does the removal of the named commit of a
 `--delete-commit` run. `fsck --add-tombstones` uses the same order: it writes
-each tombstone, runs one full fsync, and then unlinks the commits. On Linux the
-run writes the tombstone and unlinks the commit for each commit in turn.
+each tombstone, runs one full fsync, and then unlinks the commits. If the
+unlinks complete with success and the run unlinked a commit, it runs one more
+full fsync after the last unlink. The unlinks are thus durable when the command
+exits with success. On Linux the run writes the tombstone and unlinks the commit
+for each commit in turn.
 
 No phase before the leftover sweep removes a `state/<commit>.commitpartial`
 marker. The commit can already be partial. If a crash makes the unlink of the

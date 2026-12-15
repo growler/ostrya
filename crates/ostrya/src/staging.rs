@@ -27,7 +27,10 @@ use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rustix::fs::FileType;
 use rustix::io::Errno;
@@ -95,6 +98,52 @@ fn remove_staging(tmp: &RepoDir, name: &str) {
     let _ = tmp.remove_file(&format!("{name}-lock"), false);
 }
 
+/// The longest time in seconds between two reaps of `tmp/` by one repository
+/// handle.
+const MAX_REAP_INTERVAL_SECS: i64 = 300;
+
+/// Returns the time between two reaps of `tmp/` by one repository handle.
+///
+/// The time is `expiry_secs`, at least zero and at most
+/// [`MAX_REAP_INTERVAL_SECS`]. With `expiry_secs` of zero or less, the time is
+/// zero, so each transaction start reaps.
+fn reap_interval(expiry_secs: i64) -> Duration {
+    Duration::from_secs(expiry_secs.clamp(0, MAX_REAP_INTERVAL_SECS) as u64)
+}
+
+/// The reap schedule of `tmp/` for one repository handle.
+///
+/// All clones of a handle share one schedule. The first transaction start
+/// reaps. A later start reaps only when the time of [`reap_interval`] has
+/// passed since the last reap. The time comes from [`Instant`], which does not
+/// count the time that the system is suspended.
+#[derive(Debug, Default)]
+pub(crate) struct ReapSchedule {
+    /// The time of the last reap. `None` until the first reap.
+    last: Mutex<Option<Instant>>,
+    /// The number of reaps that started, for the unit tests.
+    #[cfg(test)]
+    listings: AtomicUsize,
+}
+
+impl ReapSchedule {
+    /// Returns `true` if a reap is due at `now`, and then records `now` as the
+    /// time of the last reap.
+    ///
+    /// A reap is due if no reap was done, or if `interval` has passed since
+    /// the last reap. The record comes before the reap, so a reap that fails
+    /// waits for the next interval. With a nonzero `interval`, of two
+    /// concurrent calls at most one gets `true`.
+    fn claim(&self, now: Instant, interval: Duration) -> bool {
+        let mut last = self.last.lock().unwrap();
+        if last.is_some_and(|t| now.saturating_duration_since(t) < interval) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+}
+
 /// The staging area of a transaction: the directory, its held sibling lock,
 /// and the handle of the `tmp/` directory that holds them.
 #[derive(Debug)]
@@ -126,17 +175,30 @@ impl StagingDir {
     /// Each call opens `tmp/` again with [`RepoDir::ensure_layout`], which
     /// makes `tmp/` and `tmp/cache` if they are absent and refuses a symlink
     /// at each of them. Thus a `tmp/` that is removed after a transaction
-    /// comes back at the next one. The function removes the stale leftovers
-    /// first. The staging directory comes from [`RepoDir::make_temp_dir`], and
-    /// [`lock_staging`] locks its sibling lock file. If the lock fails, the
-    /// function removes the new directory. Its calls to the file system are
-    /// synchronous, so the caller must run it on the blocking pool.
-    pub(crate) fn create(root: &RepoDir, expiry_secs: i64) -> Result<StagingDir> {
+    /// comes back at the next one. Then the function gets the name prefix. If
+    /// `schedule` has a reap due, the function next removes the stale
+    /// leftovers. The staging directory comes from
+    /// [`RepoDir::make_temp_dir`], and [`lock_staging`] locks its sibling lock
+    /// file. If the lock fails, the function removes the new directory. Its
+    /// calls to the file system are synchronous, so the caller must run it on
+    /// the blocking pool.
+    pub(crate) fn create(
+        root: &RepoDir,
+        expiry_secs: i64,
+        schedule: &ReapSchedule,
+    ) -> Result<StagingDir> {
         let tmp = root.ensure_layout(RepoLayout::Tmp, false)?;
 
-        reap_stale(&tmp, expiry_secs);
-
+        // The prefix comes before the claim of the reap. A failed read of the
+        // prefix then lists nothing and keeps the reap due.
         let prefix = staging_prefix()?;
+
+        if schedule.claim(Instant::now(), reap_interval(expiry_secs)) {
+            #[cfg(test)]
+            schedule.listings.fetch_add(1, Ordering::Relaxed);
+            reap_stale(&tmp, expiry_secs);
+        }
+
         // The claim of a name in `active` comes before the `mkdirat` that
         // publishes the name, so each directory that a reaper of this process
         // can list already has a claim. In one process, the claim is the only
@@ -243,7 +305,8 @@ fn lock_staging(tmp: &RepoDir, lock_name: &str) -> Result<OwnedFd> {
 /// Returns the prefix of the name of a new staging directory.
 ///
 /// On Linux the prefix is `staging-<boot id>-`, with the boot id of
-/// [`boot_id`]. The prefix is made once and cached for the process.
+/// [`boot_id`]. The first successful call caches the prefix for the process.
+/// A failed read caches nothing, so the next call reads the boot id again.
 #[cfg(target_os = "linux")]
 fn staging_prefix() -> io::Result<&'static str> {
     static PREFIX: OnceLock<String> = OnceLock::new();
@@ -264,19 +327,17 @@ fn staging_prefix() -> io::Result<&'static str> {
     Ok("staging-")
 }
 
-/// Returns the current boot id, read once and cached for the process.
+/// Reads the current boot id from `/proc/sys/kernel/random/boot_id`.
+///
+/// An empty boot id gives an error. [`staging_prefix`] caches the result.
 #[cfg(target_os = "linux")]
-fn boot_id() -> io::Result<&'static str> {
-    static BOOT_ID: OnceLock<String> = OnceLock::new();
-    if let Some(id) = BOOT_ID.get() {
-        return Ok(id);
-    }
+fn boot_id() -> io::Result<String> {
     let raw = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let id = raw.trim().to_owned();
     if id.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "empty boot id"));
     }
-    Ok(BOOT_ID.get_or_init(|| id))
+    Ok(id)
 }
 
 /// Removes the leftover entries at the top level of the `tmp/` handle `tmp`.
@@ -287,13 +348,23 @@ fn boot_id() -> io::Result<&'static str> {
 /// [`reap_aged`] removes each other entry, a temp entry of a write in
 /// progress included, if it is older than `expiry_secs`.
 ///
+/// The function reads the listing first, and removes entries after the read.
+/// During the read, it keeps each `staging-*` directory name, and runs the age
+/// test of [`older_than`] on each other entry. Of the other entries, it keeps
+/// only the names of the entries that are older than `expiry_secs`. The memory
+/// that it uses thus grows with the number of candidates for removal. After
+/// the read, it calls [`reap_one`] on each kept staging name, and then
+/// [`reap_aged`] on each kept aged name. [`reap_aged`] does the age test
+/// again just before the removal.
+///
 /// The listing types an entry of unknown type with no follow. If the listing
 /// fails, the function reaps the names that it collected before the error.
 fn reap_stale(tmp: &RepoDir, expiry_secs: i64) {
     // Collect the names first, so that the removals do not change the
-    // directory during the read.
+    // directory during the read. An `lstat` does not change the directory, so
+    // the age test runs during the read.
     let mut staging: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
+    let mut aged: Vec<String> = Vec::new();
     let _ = tmp.for_each_entry(|name, file_type| {
         let Ok(name) = name.to_str() else {
             return ControlFlow::Continue(());
@@ -303,21 +374,26 @@ fn reap_stale(tmp: &RepoDir, expiry_secs: i64) {
         }
         if name.starts_with("staging-") && file_type == FileType::Directory {
             staging.push(name.to_owned());
-        } else {
-            other.push(name.to_owned());
+        } else if older_than(tmp, name, expiry_secs) {
+            aged.push(name.to_owned());
         }
         ControlFlow::Continue(())
     });
     for name in staging {
         reap_one(tmp, &name, expiry_secs);
     }
-    for name in other {
+    for name in aged {
         reap_aged(tmp, &name, expiry_secs);
     }
 }
 
 /// Removes the entry `name` of the `tmp/` handle `tmp` if its mtime is older
 /// than `expiry_secs`.
+///
+/// The function runs `lstat` on the entry just before the removal, and the
+/// result of that `lstat` decides the age and the type. An entry that a
+/// writer changed after the listing of [`reap_stale`] thus stays if its new
+/// mtime is in the window.
 ///
 /// It removes a directory as a whole tree with [`RepoDir::remove_tree`], which
 /// does not go into a mount. It removes each other entry with one `unlinkat`:
@@ -411,5 +487,117 @@ mod tests {
         assert!(claimed(&active, "staging-ABCdef"));
         assert!(!claimed(&active, "staging-abcDEG"));
         assert!(!claimed(&active, "staging-abcDEF0"));
+    }
+
+    /// A scratch directory that the drop removes.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            use std::sync::atomic::AtomicU64;
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("ostrya-staging-{}-{tag}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Creates two staging directories in a new repository, one after the
+    /// other, with one schedule. Returns the number of reaps that started.
+    fn listings_of_two_starts(tag: &str, expiry_secs: i64) -> usize {
+        let scratch = Scratch::new(tag);
+        let root = scratch.0.join("repo");
+        let repo = ostrya_rt::block_on(crate::Repo::create(
+            &root,
+            crate::CreateOptions::new(crate::RepoMode::Archive),
+        ))
+        .unwrap();
+        let schedule = ReapSchedule::default();
+        for _ in 0..2 {
+            let staging = StagingDir::create(repo.root_dir(), expiry_secs, &schedule).unwrap();
+            drop(staging);
+        }
+        schedule.listings.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn two_starts_in_one_interval_list_tmp_once() {
+        assert_eq!(listings_of_two_starts("reap-once", 86400), 1);
+    }
+
+    #[test]
+    fn a_zero_expiry_lists_tmp_at_each_start() {
+        assert_eq!(listings_of_two_starts("reap-each", 0), 2);
+    }
+
+    #[test]
+    fn the_removal_of_an_aged_entry_tests_its_age_again() {
+        let scratch = Scratch::new("reap-again");
+        let root = scratch.0.join("repo");
+        let repo = ostrya_rt::block_on(crate::Repo::create(
+            &root,
+            crate::CreateOptions::new(crate::RepoMode::Archive),
+        ))
+        .unwrap();
+        let tmp = repo
+            .root_dir()
+            .ensure_layout(RepoLayout::Tmp, false)
+            .unwrap();
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+        for name in ["aged", "fresh"] {
+            std::fs::write(root.join("tmp").join(name), b"x").unwrap();
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("tmp/aged"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        // The two names come as aged names from a listing. A writer changed
+        // "fresh" after the listing, so its mtime is in the window.
+        for name in ["aged", "fresh"] {
+            reap_aged(&tmp, name, 86400);
+        }
+        assert!(!root.join("tmp/aged").exists(), "the aged entry goes");
+        assert!(root.join("tmp/fresh").exists(), "the fresh entry stays");
+    }
+
+    #[test]
+    fn a_claim_waits_for_the_interval() {
+        let schedule = ReapSchedule::default();
+        let interval = Duration::from_secs(300);
+        let now = Instant::now();
+        assert!(schedule.claim(now, interval), "the first claim is due");
+        assert!(
+            !schedule.claim(now, interval),
+            "a claim in the interval waits"
+        );
+        assert!(
+            !schedule.claim(now + interval - Duration::from_secs(1), interval),
+            "a claim one second before the end of the interval waits"
+        );
+        assert!(
+            schedule.claim(now + interval, interval),
+            "a claim at the end of the interval is due"
+        );
+    }
+
+    #[test]
+    fn the_reap_interval_is_the_expiry_in_the_range_zero_to_300_seconds() {
+        assert_eq!(reap_interval(-5), Duration::ZERO);
+        assert_eq!(reap_interval(0), Duration::ZERO);
+        assert_eq!(reap_interval(5), Duration::from_secs(5));
+        assert_eq!(reap_interval(300), Duration::from_secs(300));
+        assert_eq!(reap_interval(86400), Duration::from_secs(300));
     }
 }

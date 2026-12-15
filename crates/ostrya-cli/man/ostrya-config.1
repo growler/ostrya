@@ -201,6 +201,9 @@ A value less than \fB\%\-1\fR is refused.
 \fB\%tmp\-expiry\-secs\fR (integer, default 86400)
 The age in seconds after which a transaction removes a temporary entry of \fB\%tmp/\fR.
 A transaction removes a staging directory whose lock is free at any age.
+Each run of an \fB\%ostrya\fR command removes these entries at its first transaction start.
+A command that runs for a long time, such as \fB\%ostrya serve\fR, removes them again at most every \fB\%min(tmp\-expiry\-secs, 300)\fR seconds.
+With a value of 0 or less, each transaction start removes them.
 .TP
 \fB\%min\-free\-space\-size\fR (string)
 The free space that a transaction must leave on the file system.

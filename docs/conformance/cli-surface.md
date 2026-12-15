@@ -9145,9 +9145,13 @@ Observed by running the tool (2026.1).
     of a live transaction that runs longer than `tmp-expiry-secs`, and it can
     remove a directory that another process creates before its lock exists.
   - The port reaps at the start of a transaction, and the tool reaps at the end
-    of a transaction, on a commit and on an abort. A run that opens one
+    of each transaction, on a commit and on an abort. A run that opens one
     transaction therefore reaps before it writes in the port and after it writes
-    in the tool.
+    in the tool. A repository handle of the port reaps at its first transaction
+    start, and again at a later start when `min(tmp-expiry-secs, 300)` seconds
+    have passed since its last reap. With `tmp-expiry-secs` of 0 or less, each
+    start reaps. A process that runs many transactions on one handle, for
+    example `ostrya serve`, therefore reaps less often than the tool.
   - The tool reuses a staging directory of the current boot whose lock it can
     take. The port creates a new staging directory for each transaction and
     reuses none. "P2", in the signing divergences, records what each leaves in

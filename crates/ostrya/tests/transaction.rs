@@ -276,6 +276,80 @@ fn a_transaction_reaps_a_stale_staging_dir() {
     assert_eq!(std::fs::read(&outside_file).unwrap(), b"f");
 }
 
+/// Makes the leftover staging directory `<prefix><suffix>` in `tmp` with a
+/// sibling lock that no process holds. Returns the paths of the directory and
+/// of the lock.
+fn plant_stale(tmp: &Path, suffix: &str) -> (PathBuf, PathBuf) {
+    let stale = format!("{}{suffix}", staging_prefix());
+    let stale_dir = tmp.join(&stale);
+    std::fs::create_dir_all(stale_dir.join("aa")).unwrap();
+    std::fs::write(stale_dir.join("aa").join("leftover"), b"x").unwrap();
+    let stale_lock = tmp.join(format!("{stale}-lock"));
+    std::fs::write(&stale_lock, b"").unwrap();
+    (stale_dir, stale_lock)
+}
+
+/// A handle reaps `tmp/` at its first transaction. A later transaction of the
+/// handle or of a clone in the reap interval does not reap. A new handle of
+/// the same repository reaps at its first transaction.
+#[test]
+fn a_handle_reaps_at_its_first_transaction_and_not_again_in_the_interval() {
+    let (_dir, repo_path) = new_repo("txn-reap-schedule");
+    let tmp = repo_path.join("tmp");
+    let (first_dir, first_lock) = plant_stale(&tmp, "STALE2");
+
+    block_on(async {
+        let repo = Repo::open(&repo_path).await.unwrap();
+        repo.transaction().await.unwrap().commit().await.unwrap();
+        assert!(!first_dir.exists(), "the first transaction reaps");
+        assert!(!first_lock.exists(), "the first transaction reaps the lock");
+
+        let (stale_dir, stale_lock) = plant_stale(&tmp, "STALE3");
+        repo.transaction().await.unwrap().commit().await.unwrap();
+        repo.clone()
+            .transaction()
+            .await
+            .unwrap()
+            .commit()
+            .await
+            .unwrap();
+        assert!(
+            stale_dir.exists(),
+            "the handle and its clone do not reap again in the interval"
+        );
+        assert!(stale_lock.exists(), "the stale lock stays too");
+
+        let fresh = Repo::open(&repo_path).await.unwrap();
+        fresh.transaction().await.unwrap().commit().await.unwrap();
+        assert!(!stale_dir.exists(), "a new handle reaps at its first start");
+        assert!(!stale_lock.exists(), "a new handle reaps the lock too");
+    });
+}
+
+/// With `tmp-expiry-secs=0`, each transaction of one handle reaps `tmp/`.
+#[test]
+fn a_zero_expiry_reaps_at_each_transaction_of_one_handle() {
+    let (_dir, repo_path) = new_repo("txn-reap-zero");
+    let config = repo_path.join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("tmp-expiry-secs=0\n");
+    std::fs::write(&config, text).unwrap();
+    let tmp = repo_path.join("tmp");
+
+    block_on(async {
+        let repo = Repo::open(&repo_path).await.unwrap();
+        repo.transaction().await.unwrap().commit().await.unwrap();
+
+        let (stale_dir, stale_lock) = plant_stale(&tmp, "STALE4");
+        repo.transaction().await.unwrap().commit().await.unwrap();
+        assert!(!stale_dir.exists(), "the second transaction reaps");
+        assert!(
+            !stale_lock.exists(),
+            "the second transaction reaps the lock"
+        );
+    });
+}
+
 /// Runs `f` in a new thread and gives its result. A panic of `f` passes on.
 /// If `f` does not return in 10 seconds, the function opens the FIFO `fifo`
 /// for write with no wait, which releases an open that waits for a writer,
@@ -610,7 +684,10 @@ fn an_aged_lock_of_a_live_transaction_is_kept() {
         stamp(&tmp.join(&name), OLD);
         stamp(&lock, OLD);
 
-        let second = repo.transaction().await.unwrap();
+        // A new handle reaps at its first transaction. The first handle does
+        // not reap again in its reap interval.
+        let other = Repo::open(&repo_path).await.unwrap();
+        let second = other.transaction().await.unwrap();
         assert!(
             lock.exists(),
             "the lock of a live transaction is kept at any age"

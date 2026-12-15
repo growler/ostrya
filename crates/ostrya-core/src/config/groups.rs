@@ -72,9 +72,10 @@ crate::__config_group! {
             default LockTimeout::new_const(300), overridable;
         /// The expiry of a stale entry in `tmp/`, in seconds.
         ///
-        /// The default is `86400`. A read gives
-        /// [`ConfigError::Core`](crate::config::ConfigError::Core) if the value
-        /// is not an integer.
+        /// The value also sets the time between two reaps of `tmp/` by one
+        /// repository handle, at most 300 seconds. The default is `86400`. A
+        /// read gives [`ConfigError::Core`](crate::config::ConfigError::Core)
+        /// if the value is not an integer.
         TmpExpirySecs: i64 = "tmp-expiry-secs", default 86400, overridable;
         /// `true` if the summary announces tombstone commits.
         ///

@@ -240,8 +240,13 @@ struct DetachedQueue {
 /// transaction lives, and the system releases the lock when the owner process
 /// ends.
 ///
-/// When a transaction begins, it removes these stale entries at the top level
-/// of `tmp/`:
+/// A repository handle reaps `tmp/` at its first transaction start, and again
+/// at a later start when `min(tmp-expiry-secs, 300)` seconds have passed since
+/// its last reap. All clones of a handle share one schedule. With
+/// `tmp-expiry-secs` of 0 or less, each transaction start reaps. The time
+/// between two reaps does not count the time that the system is suspended.
+///
+/// The reap removes these stale entries at the top level of `tmp/`:
 ///
 /// - A staging directory whose lock it can take, because no live holder has
 ///   the lock.
@@ -269,8 +274,8 @@ struct DetachedQueue {
 /// applies to such an entry.
 ///
 /// If `tmp-expiry-secs` is very small or negative, a transaction that begins
-/// can remove the entry before its rename. The write then fails with `ENOENT`,
-/// and the ref or the object stays unchanged.
+/// and reaps can remove the entry before its rename. The write then fails
+/// with `ENOENT`, and the ref or the object stays unchanged.
 ///
 /// # Examples
 ///

@@ -293,7 +293,11 @@ The other entries below appear when a command first needs them.
     The lock file of a staging directory opens by the rules of `.lock`.
     A new lock file gets the mode 0600 in place of 0660.
     In a `bare-user-shared` repository, ostrya sets the mode of a new lock file to 0660, as for `.lock`.
-    At the start of each transaction, ostrya removes each staging directory whose lock is free.
+    At the start of a transaction, ostrya can reap `tmp/`: it removes the stale entries.
+    Each run of an `ostrya` command reaps at its first transaction start.
+    A command that runs for a long time, such as `ostrya serve`, reaps again at most every `min(core.tmp-expiry-secs, 300)` seconds.
+    With `core.tmp-expiry-secs` of 0 or less, each transaction start reaps.
+    The reap removes each staging directory whose lock is free.
     It removes a staging directory with no lock file, and each other entry except a staging lock file, when the entry is older than `core.tmp-expiry-secs`.
     A staging directory whose lock name holds a symbolic link, a FIFO, a socket, a device, or a directory stays, and its lock entry stays.
     An entry whose name is not valid UTF-8 stays.

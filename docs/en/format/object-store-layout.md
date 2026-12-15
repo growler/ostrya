@@ -905,8 +905,13 @@ current boot whose lock it can take. It sets the times of that directory with
 `tmp-expiry-secs`. The next transaction then takes that staging directory, which
 now has no lock file, for its own.
 
-Ostrya reaps `tmp/` at the start of each transaction, with the same top-level
-read:
+Ostrya reaps `tmp/` at the start of a transaction. A repository handle reaps at
+its first transaction start, and again at a later start when
+`min(tmp-expiry-secs, 300)` seconds have passed since its last reap. All clones
+of a handle share one schedule. With `tmp-expiry-secs` of 0 or less, each
+transaction start reaps.
+
+The reap of Ostrya uses the same top-level read as the tool:
 
 - It skips `cache`.
 - It applies three rules of the tool to each entry that is not a `staging-*`

@@ -782,6 +782,9 @@ struct RepoInner {
     // `fsverity=maybe`. The first probe sets it, and all clones of this
     // handle share it.
     seal_probe: OnceLock<bool>,
+    // The reap schedule of `tmp/`. A transaction start reads it, and all
+    // clones of this handle share it.
+    reap: crate::staging::ReapSchedule,
 }
 
 impl RepoInner {
@@ -1178,7 +1181,8 @@ impl Repo {
     ///   symlink. If the process cannot open a FIFO, a socket, or a device
     ///   there for write, the error is [`Error::Io`].
     /// - [`Error::Io`] if the call cannot create the lock file or the staging
-    ///   directory, or cannot read the free space of the file system.
+    ///   directory, cannot read the free space of the file system, or cannot
+    ///   read the boot id or reads an empty boot id (Linux).
     pub async fn transaction(&self) -> Result<Transaction> {
         self.transaction_with_lock(LockKind::Shared).await
     }
@@ -1191,9 +1195,14 @@ impl Repo {
     /// repository lock.
     ///
     /// The call creates a new staging directory under `tmp/`. Before that, it
-    /// removes the staging directories of dead transactions and the other
-    /// `tmp/` entries older than `[core] tmp-expiry-secs`. [`Transaction`]
-    /// describes the staging directory.
+    /// can reap `tmp/`: it removes the staging directories of dead
+    /// transactions and the other `tmp/` entries older than
+    /// `[core] tmp-expiry-secs`. The handle reaps at its first transaction
+    /// start, and again at a later start when `min(tmp-expiry-secs, 300)`
+    /// seconds have passed since its last reap. All clones of the handle
+    /// share one schedule. With `tmp-expiry-secs` of 0 or less, each
+    /// transaction start reaps. [`Transaction`] describes the staging
+    /// directory and the reap.
     ///
     /// The transaction starts with a free-space budget. The budget is the
     /// number of bytes available on the file system, less the reserve of
@@ -1228,7 +1237,8 @@ impl Repo {
     ///   symlink. If the process cannot open a FIFO, a socket, or a device
     ///   there for write, the error is [`Error::Io`].
     /// - [`Error::Io`] if the call cannot create the lock file or the staging
-    ///   directory, or cannot read the free space of the file system.
+    ///   directory, cannot read the free space of the file system, or cannot
+    ///   read the boot id or reads an empty boot id (Linux).
     pub async fn transaction_with_lock(&self, kind: LockKind) -> Result<Transaction> {
         // The call parses each `[core]` key that it reads before it takes the
         // lock. So a value that the config cannot carry fails the call before
@@ -1239,8 +1249,10 @@ impl Repo {
         let guard = self.lock_repo(kind).await?;
 
         let repo = self.clone();
-        let staging =
-            ostrya_rt::unblock(move || StagingDir::create(repo.root_dir(), expiry_secs)).await?;
+        let staging = ostrya_rt::unblock(move || {
+            StagingDir::create(repo.root_dir(), expiry_secs, &repo.inner.reap)
+        })
+        .await?;
 
         // The initial free-space budget: the available bytes less the reserve
         // of the config. Each staged object decreases it.
@@ -1454,6 +1466,7 @@ impl Repo {
                 update_lock: Mutex::new(None),
                 implicit_reads: OnceLock::new(),
                 seal_probe: OnceLock::new(),
+                reap: crate::staging::ReapSchedule::default(),
             }),
         }
     }

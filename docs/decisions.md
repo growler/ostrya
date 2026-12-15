@@ -107,6 +107,46 @@ reference count for each repository. The probe of the registry reads the
 never matches a registered lock. `crates/ostrya/src/lock.rs` documents the
 registry.
 
+## The reap schedule of `tmp/`
+
+A transaction start can reap `tmp/`. The reap lists `tmp/` and runs one or more
+syscalls for each entry, so its time grows with the number of entries. It keeps
+in memory only the names of the `staging-*` directories and of the aged entries.
+Each repository handle keeps a reap schedule, and all clones of the handle share
+it:
+
+- The handle reaps at its first transaction start.
+- After that, it reaps at a start only when `min(max(tmp-expiry-secs, 0), 300)`
+  seconds have passed since its last reap.
+- With `tmp-expiry-secs` of 0 or less, each transaction start reaps.
+
+The schedule is a field of the shared state of the handle. Separate opens of one
+repository keep separate schedules. The time comes from `Instant`, which does
+not count the time that the system is suspended. The handle records the time of
+a reap before the listing. After a listing that fails, or that stops before its
+end, the next reap waits for the interval. The reap gives no error to the
+transaction. On Linux, the start reads the boot id for the name prefix before it
+claims the reap. A failed read of the boot id then fails the start before the
+listing and keeps the reap due. The cache of the prefix holds only a prefix that
+was read with success.
+
+Rejected alternatives:
+
+- One reap for each handle, at its first transaction start alone. A long-lived
+  server keeps one handle, and it then never reaps again.
+- An interval equal to `tmp-expiry-secs`, with no upper limit. With the default
+  of 86400, a staging tree that a crashed transaction leaves can hold disk space
+  for a day in a server.
+- A fixed interval with no relation to `tmp-expiry-secs`. A value of 0 then does
+  not give a reap at each transaction start.
+- A process-global map of the reap times, keyed by repository. The map grows
+  with each repository that the process opens, and each start needs one more
+  `stat` to find the key.
+- A record of the time after a reap that succeeds. A listing that fails at each
+  start, for example with `EACCES`, then lists `tmp/` at each start.
+- A new config key for the interval, or a public call that reaps. The schedule
+  above needs neither.
+
 ## The resolve rule of a repository path
 
 Each file operation on a path inside a repository is a primitive of the module
@@ -6741,7 +6781,7 @@ These alternatives were rejected:
   command does. The target of the alias then keeps its old commit, and the
   caller gets no error.
 - One `Transaction` for each set of `Repo::remove_refs_immediate`. A transaction
-  creates a staging directory, scans `tmp/`, and parses `tmp-expiry-secs` and
+  creates a staging directory, can scan `tmp/`, and parses `tmp-expiry-secs` and
   the `min-free-space-*` keys. It can fail with `ENOSPC` on a full disk, where a
   removal frees space.
 - A wider check in the CLI before it removes the refs of a prefix one by one

@@ -202,6 +202,9 @@ The keys of the group `[core]`.
 [`tmp-expiry-secs` (integer, default 86400)]{#ostrya-config-1-core-keys-tmp-expiry-secs}
 :   The age in seconds after which a transaction removes a temporary entry of `tmp/`.
     A transaction removes a staging directory whose lock is free at any age.
+    Each run of an `ostrya` command removes these entries at its first transaction start.
+    A command that runs for a long time, such as `ostrya serve`, removes them again at most every `min(tmp-expiry-secs, 300)` seconds.
+    With a value of 0 or less, each transaction start removes them.
 
 [`min-free-space-size` (string)]{#ostrya-config-1-core-keys-min-free-space-size}
 :   The free space that a transaction must leave on the file system.

@@ -1353,6 +1353,62 @@ fn a_tombstone_is_written_when_the_config_key_is_set() {
     });
 }
 
+/// A run with `[core] tombstone-commits` and `[core] fsync` writes a
+/// tombstone for each commit in more than one fanout directory, and removes
+/// each commit and its detached metadata. Two of the commits share a fanout
+/// directory, so the unlinks of one directory remove more than one commit.
+#[test]
+fn a_tombstone_run_removes_commits_across_fanout_directories() {
+    let tmp = TmpDir::new("prune-tombstone-fanouts");
+    block_on(async {
+        let repo = repo_at(tmp.path()).await;
+        let mut keyfile = repo.config().keyfile().clone();
+        keyfile.set_string("core", "fsync", "false").unwrap();
+        repo.write_config(&keyfile).await.unwrap();
+        let repo = Repo::open(&tmp.path().join("repo")).await.unwrap();
+
+        // Orphan commits, until two of them share a fanout directory and the
+        // commits fill more than one directory.
+        let mut fanouts = std::collections::HashMap::<u8, usize>::new();
+        let mut commits = Vec::new();
+        for step in 0u64.. {
+            let name = format!("orphan{step}");
+            let c = commit(&repo, tmp.path(), &name, BASE_TS + step, None, None).await;
+            repo.write_commit_detached_metadata(&c, None).await.unwrap();
+            *fanouts.entry(c.as_bytes()[0]).or_default() += 1;
+            commits.push(c);
+            if fanouts.len() > 1 && fanouts.values().any(|n| *n > 1) {
+                break;
+            }
+        }
+
+        // The default of `[core] fsync` is `true`. The commits above run with
+        // it off, so only the prune pays the syncs.
+        let mut keyfile = repo.config().keyfile().clone();
+        keyfile
+            .set_string("core", "tombstone-commits", "true")
+            .unwrap();
+        keyfile.set_string("core", "fsync", "true").unwrap();
+        repo.write_config(&keyfile).await.unwrap();
+        let repo = Repo::open(&tmp.path().join("repo")).await.unwrap();
+
+        prune(&repo, |_| {}).await;
+        for c in &commits {
+            assert!(!holds(&repo, c).await, "the run removes {c}");
+            assert!(
+                !repo.has_object(ObjectType::CommitMeta, c).await.unwrap(),
+                "the run removes the detached metadata of {c}"
+            );
+            assert!(
+                repo.has_object(ObjectType::TombstoneCommit, c)
+                    .await
+                    .unwrap(),
+                "the run writes the tombstone of {c}"
+            );
+        }
+    });
+}
+
 /// Returns the default options with the change `shape`.
 fn options_with(shape: impl FnOnce(&mut PruneOptions)) -> PruneOptions {
     let mut opts = PruneOptions::default();

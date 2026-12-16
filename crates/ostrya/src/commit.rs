@@ -1328,6 +1328,27 @@ pub(crate) fn write_detached_blocking(
     Ok(())
 }
 
+/// Writes metadata bytes atomically to the entry `leaf` of `fanout`, the
+/// handle of an `objects/<xx>` directory that exists.
+///
+/// The call does steps 1 and 2 of [`write_detached_blocking`] with no `tmp`,
+/// through `fanout`. The temp file goes in the `tmp/` handle that the
+/// repository handle keeps. With `fsync`, the call runs `fsync` on the temp
+/// file before the move. The call runs no `fsync` on `fanout`, makes no
+/// fan-out directory, and does not flush the drive cache. A writer of a batch
+/// of tombstones syncs each fan-out directory of the batch one time after the
+/// last tombstone, and then flushes the drive cache.
+pub(crate) fn write_metadata_in_fanout(
+    fanout: &RepoDir,
+    leaf: &str,
+    bytes: &[u8],
+    fsync: bool,
+) -> Result<()> {
+    let temp = detached_temp(None, fanout, bytes, fsync)?;
+    temp.publish(fanout, leaf, Publish::Replace, false)?;
+    Ok(())
+}
+
 /// Makes a named temp file that holds the bytes `bytes` of a metadata object,
 /// a `.commitmeta` or a `.tombstone-commit`, with the mode `0644`, in `tmp` or
 /// in the temp home of `objects`. If fsync is on, it runs `fsync` on the file.

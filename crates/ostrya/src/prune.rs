@@ -30,7 +30,7 @@ use crate::lock::LockKind;
 use crate::related::RelationWarning;
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, FsResultExt, RepoDir, RepoLayout};
-use crate::tombstone::write_tombstone;
+use crate::tombstone::{write_tombstone, write_tombstone_in_batch};
 use crate::traverse::{ListedRef, ParentBound, RefSpace, WeakBounds};
 
 /// The callback of a [`WeakRefFilter`]: a verdict on one ref.
@@ -874,13 +874,14 @@ impl Repo {
     /// removes a tombstone-commit marker.
     ///
     /// On macOS, with `[core] fsync` set to `true`, the sweep writes the
-    /// tombstones of all the doomed commits first, each with the syncs of its
-    /// file and of its fanout directory. It then runs one full fsync
-    /// (`F_FULLFSYNC`) of the drive, and then unlinks the commits and their
-    /// detached metadata. Each tombstone is thus durable before the unlink of
-    /// its commit. A [`delete_commit`](PruneOptions::delete_commit) run
-    /// writes the tombstone of the named commit, runs one full fsync of the
-    /// drive, and then unlinks the commit.
+    /// tombstones of all the doomed commits first, each with the sync of its
+    /// file. It then syncs each fanout directory that got a tombstone one
+    /// time, runs one full fsync (`F_FULLFSYNC`) of the drive, and then
+    /// unlinks the commits and their detached metadata. Each tombstone is
+    /// thus durable before the unlink of its commit. A
+    /// [`delete_commit`](PruneOptions::delete_commit) run writes the tombstone
+    /// of the named commit, runs one full fsync of the drive, and then unlinks
+    /// the commit.
     ///
     /// # Lock
     ///
@@ -1501,8 +1502,10 @@ fn sync_dirs(objects: &RepoDir, fanouts: &BTreeSet<u8>) -> Result<()> {
 /// absent, and then the object is absent too.
 ///
 /// The caller keeps the handle for one object alone, and drops it before the
-/// next object. A symlink or an entry that is not a directory at
-/// `objects/<xx>` gives [`Error::InvalidFormat`], which names the object.
+/// next object. The batched commit phase is the exception: it keeps the
+/// handle for the commits of one fanout directory. A symlink or an entry that
+/// is not a directory at `objects/<xx>` gives [`Error::InvalidFormat`], which
+/// names the object.
 fn open_fanout(objects: &RepoDir, path: &str) -> Result<Option<RepoDir>> {
     let fanout = path.split_once('/').map_or(path, |(fanout, _)| fanout);
     objects
@@ -1554,12 +1557,13 @@ fn remove_object(
 ///    metadata whose commit the phase did not remove.
 /// 2. The content phase removes every other doomed object, in any order.
 ///
-/// Where [`durability::FLUSHES_DRIVE`] is set, a run that syncs and writes
-/// tombstones writes the tombstone of each doomed commit first, flushes the
-/// drive cache one time, and then unlinks the commits and their detached
-/// metadata. Each unlink opens the fanout directory of its commit again.
-/// Else the phase writes the tombstone and unlinks the commit for each
-/// commit in turn.
+/// Where [`durability::FLUSHES_DRIVE`] is set, a real run that syncs and
+/// writes tombstones takes the doomed commits in checksum order. It first
+/// stats each commit and writes its tombstone, with the sync of its file and
+/// no sync of its fanout directory. It then syncs each fanout directory that
+/// got a tombstone one time, flushes the drive cache one time, and then
+/// unlinks the commits and their detached metadata. Else the phase writes the
+/// tombstone and unlinks the commit for each commit in turn.
 ///
 /// If the run syncs, the sweep syncs the `objects/` directories that the
 /// commit phase changed between the commit phase and the content phase, and
@@ -1574,8 +1578,10 @@ fn remove_object(
 /// that the commit phase removes with its commit is the exception. A real run
 /// opens the `objects/<xx>` directory of each object, stats and unlinks the
 /// object through that handle, and closes the handle before the next object.
-/// A commit and its detached metadata share one handle. A dry run stats each
-/// object relative to `objects/`. Neither
+/// A commit and its detached metadata share one handle. The batched commit
+/// phase is the exception: it opens each fanout directory one time for the
+/// stats and the tombstones of its commits, and one more time for the
+/// unlinks. A dry run stats each object relative to `objects/`. Neither
 /// number counts detached metadata. The sweep skips an
 /// object that is already absent at its stat and counts it in neither
 /// number.
@@ -1599,10 +1605,64 @@ fn sweep_blocking(repo: &Repo, sweep: &Sweep, doomed: &[ObjectName]) -> Result<(
     let mut touched = BTreeSet::new();
     let mut removed_commits = HashSet::new();
     // Where a flush of the drive is a call of its own, the tombstones of all
-    // the commits come first, then one flush, then the unlinks.
-    let batched = durability::FLUSHES_DRIVE && sweep.tombstones && sweep.fsync;
-    let mut unlinks = Vec::new();
-    for name in doomed.iter().filter(|o| o.ty == ObjectType::Commit) {
+    // the commits come first, then one sync of each fanout directory of a
+    // tombstone, then one flush, then the unlinks.
+    let batched = durability::FLUSHES_DRIVE && sweep.tombstones && sweep.fsync && !sweep.no_prune;
+    if batched {
+        // In checksum order the commits of one fanout directory are next to
+        // each other. Each pass opens each fanout directory one time, and
+        // holds one handle at a time.
+        let mut commits: Vec<Checksum> = doomed
+            .iter()
+            .filter(|o| o.ty == ObjectType::Commit)
+            .map(|o| o.checksum)
+            .collect();
+        commits.sort_unstable();
+        let same_fanout = |a: &Checksum, b: &Checksum| a.as_bytes()[0] == b.as_bytes()[0];
+        let mut unlinks = Vec::with_capacity(commits.len());
+        let mut tombstone_fanouts = BTreeSet::new();
+        for group in commits.chunk_by(same_fanout) {
+            let path = loose_path(&group[0], ObjectType::Commit, sweep.mode);
+            let Some(fanout) = open_fanout(objects, &path)? else {
+                continue;
+            };
+            for commit in group {
+                let path = loose_path(commit, ObjectType::Commit, sweep.mode);
+                let Some(stat) = fanout.lstat(leaf_of(&path)).optional()? else {
+                    continue;
+                };
+                write_tombstone_in_batch(&fanout, commit, sweep.mode, sweep.fsync)?;
+                tombstone_fanouts.insert(commit.as_bytes()[0]);
+                unlinks.push(*commit);
+                removed_commits.insert(*commit);
+                tally(ObjectType::Commit, stat.size);
+            }
+        }
+        if !unlinks.is_empty() {
+            // The tombstones are durable before the first commit unlink.
+            sync_dirs(objects, &tombstone_fanouts)?;
+            objects.flush_drive()?;
+            for group in unlinks.chunk_by(same_fanout) {
+                let path = loose_path(&group[0], ObjectType::Commit, sweep.mode);
+                let Some(fanout) = open_fanout(objects, &path)? else {
+                    continue;
+                };
+                for commit in group {
+                    unlink_commit(
+                        &fanout,
+                        sweep,
+                        commit,
+                        doomed_meta.contains(commit),
+                        &mut touched,
+                    )?;
+                }
+            }
+        }
+    }
+    for name in doomed
+        .iter()
+        .filter(|o| o.ty == ObjectType::Commit && !batched)
+    {
         let path = name.loose_path(sweep.mode);
         let size = if sweep.no_prune {
             objects.lstat(&path).optional()?.map(|stat| stat.size)
@@ -1615,18 +1675,14 @@ fn sweep_blocking(repo: &Repo, sweep: &Sweep, doomed: &[ObjectName]) -> Result<(
                 .optional()?
                 .map(|stat| stat.size);
             if size.is_some() {
-                write_commit_tombstone(objects, sweep, &name.checksum, !batched && sweep.fsync)?;
-                if batched {
-                    unlinks.push(name.checksum);
-                } else {
-                    unlink_commit(
-                        &fanout,
-                        sweep,
-                        &name.checksum,
-                        doomed_meta.contains(&name.checksum),
-                        &mut touched,
-                    )?;
-                }
+                write_commit_tombstone(objects, sweep, &name.checksum, sweep.fsync)?;
+                unlink_commit(
+                    &fanout,
+                    sweep,
+                    &name.checksum,
+                    doomed_meta.contains(&name.checksum),
+                    &mut touched,
+                )?;
             }
             size
         };
@@ -1635,24 +1691,6 @@ fn sweep_blocking(repo: &Repo, sweep: &Sweep, doomed: &[ObjectName]) -> Result<(
         };
         removed_commits.insert(name.checksum);
         tally(name.ty, size);
-    }
-    if !unlinks.is_empty() {
-        // The tombstones are durable before the first commit unlink. Each
-        // unlink opens the fanout directory again, so the pass holds one
-        // handle at a time.
-        objects.flush_drive()?;
-        for commit in &unlinks {
-            let path = loose_path(commit, ObjectType::Commit, sweep.mode);
-            if let Some(fanout) = open_fanout(objects, &path)? {
-                unlink_commit(
-                    &fanout,
-                    sweep,
-                    commit,
-                    doomed_meta.contains(commit),
-                    &mut touched,
-                )?;
-            }
-        }
     }
     // Detached metadata whose commit is absent, which no commit removal took
     // with it.

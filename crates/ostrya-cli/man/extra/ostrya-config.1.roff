@@ -134,7 +134,9 @@ A full fsync, one \fBfcntl\fR(2) with \fB\%F_FULLFSYNC\fR, writes the data of th
 With this key true on macOS, each regular file that a transaction writes for an object gets \fBfsync\fR(2) when its write ends.
 \fB\%per\-object\-fsync\fR gives the exceptions.
 Where ostrya runs \fBsyncfs\fR(2) on Linux, it runs one full fsync on macOS.
+A push session that stages no object runs no such full fsync before it takes the update lock.
 A transaction with a ref or a change of detached metadata runs one more full fsync after it writes the detached metadata and before it renames the first ref.
+It runs this full fsync only if it put an object in \fB\%objects/\fR or wrote detached metadata.
 A transaction that writes or removes a ref runs one more full fsync after it syncs the directories of the refs.
 A transaction with no ref and no change of detached metadata runs one more full fsync if a directory \fB\%objects/<xx>\fR got a new entry.
 This full fsync comes after the sync of each such directory and of \fB\%objects/\fR.

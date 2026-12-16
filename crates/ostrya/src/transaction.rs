@@ -1613,11 +1613,21 @@ impl Transaction {
     /// - Where Linux runs `syncfs`, the call runs one full fsync of the drive.
     /// - After the syncs of the fanout directories and the detached-metadata
     ///   writes, and before the first ref rename, the call runs one full
-    ///   fsync of the drive.
+    ///   fsync of the drive. The call runs this full fsync only if step 2
+    ///   put one or more objects in `objects/` or step 4 wrote a file. An
+    ///   object that is already in `objects/` thus gets no full fsync before
+    ///   a ref names it. Such an object can be from an earlier write with
+    ///   fsync off. It can also be from another writer with fsync on that
+    ///   has not run its full fsync yet: another transaction in this process
+    ///   or in another process. A crash before the last full fsync of this
+    ///   call can then leave the new ref and lose that object.
     /// - After the last sync of a ref directory, the call runs one full fsync
     ///   of the drive.
     /// - A commit with no ref and no detached metadata runs one full fsync of
     ///   the drive after the syncs of the publication.
+    ///
+    /// A commit of refs alone thus runs one full fsync of the drive. A commit
+    /// of new objects and refs runs three.
     ///
     /// On a Mac16,8 (Apple M4 Pro) with macOS 27.0.1, a release build
     /// committed 10 000 regular files of 4 KiB and one ref. The repository was
@@ -1756,14 +1766,14 @@ impl Transaction {
         // With no ref and no detached edit, no later step flushes the drive,
         // so the publication step flushes it after its syncs.
         let (fsync, _) = self.fsync_flags();
-        let synced = self.publish(fsync && no_tail).await?;
+        let published = self.publish(fsync && no_tail).await?;
         if no_tail {
             let stats = self.staged.lock().unwrap().stats;
             self.reap_staging().await;
             return Ok((stats, Vec::new()));
         }
         let held = self.repo.lock_update().await?;
-        self.write_tail(refs, synced, Some(held), record).await
+        self.write_tail(refs, published, Some(held), record).await
     }
 
     /// Commits the transaction as [`commit`](Transaction::commit) does, under
@@ -1778,8 +1788,8 @@ impl Transaction {
         );
         let refs = self.resolve_ref_queue()?;
         self.check_queued_related()?;
-        let synced = self.publish(false).await?;
-        self.write_tail(refs, synced, None, false)
+        let published = self.publish(false).await?;
+        self.write_tail(refs, published, None, false)
             .await
             .map(|(stats, _)| stats)
     }
@@ -1806,10 +1816,13 @@ impl Transaction {
     /// removes the staging directory, and releases the locks, in one trip to
     /// the blocking pool.
     ///
-    /// `synced` is `true` if the publication step ran its `syncfs`. If
-    /// `record` is `true`, the call reads the old commit of each ref after the
-    /// check and before the first write, and returns each ref that changes.
-    /// Else it returns an empty list. The staging
+    /// `published` is what the publication step did. If its `synced` is
+    /// `true`, the detached-metadata job takes the staged files as durable.
+    /// With fsync on, the call flushes the drive before the first ref rename
+    /// only if the publication step put an object in `objects/` or the job
+    /// wrote a file. If `record` is `true`, the call reads the old commit of
+    /// each ref after the check and before the first write, and returns each
+    /// ref that changes. Else it returns an empty list. The staging
     /// directory, the repository lock, and `held`, if given, move into the
     /// blocking closure. The closure releases the update lock after the last
     /// ref write, then removes the staging directory, then releases the
@@ -1820,11 +1833,11 @@ impl Transaction {
     async fn write_tail(
         mut self,
         refs: Vec<crate::refs::ResolvedRef>,
-        synced: bool,
+        published: Publication,
         held: Option<UpdateLockHeld>,
         record: bool,
     ) -> Result<(TransactionStats, Vec<RefChange>)> {
-        let detached = self.detached_job(synced)?;
+        let detached = self.detached_job(published.synced)?;
         let (fsync, _) = self.fsync_flags();
         let root = self.repo.root_dir().clone();
         let stats = self.staged.lock().unwrap().stats;
@@ -1844,11 +1857,13 @@ impl Transaction {
                         Vec::new()
                     }
                 })
-                .and_then(|changed| detached.run().map(|()| changed))
-                .and_then(|changed| {
+                .and_then(|changed| detached.run().map(|wrote| (changed, wrote)))
+                .and_then(|(changed, wrote)| {
                     // The commits and the detached metadata are durable
-                    // before the first ref rename.
-                    if fsync {
+                    // before the first ref rename. If the publication put no
+                    // object in `objects/` and the job wrote no file, no
+                    // write of the commit waits for the flush.
+                    if fsync && (published.placed || wrote) {
                         root.flush_drive()?;
                     }
                     Ok(changed)
@@ -1874,7 +1889,9 @@ impl Transaction {
     /// nothing.
     ///
     /// On macOS the call runs one full fsync of the drive in place of the
-    /// `syncfs`. Each staged file got its `fsync` when its write ended.
+    /// `syncfs`. Each staged file got its `fsync` when its write ended. If no
+    /// object is staged, the call runs no full fsync. The `syncfs` on Linux
+    /// runs also when no object is staged.
     #[cfg(feature = "receive")]
     pub(crate) async fn sync_staged(&self) -> Result<()> {
         let (fsync, _) = self.fsync_flags();
@@ -1884,8 +1901,12 @@ impl Transaction {
         // Each object in the count is in the staging directory before the
         // `syncfs` starts, because an object is recorded after its write.
         let count = self.staged.lock().unwrap().objects.len();
-        let root = self.repo.root_dir().clone();
-        ostrya_rt::unblock(move || durability::sync_staged_files(&root)).await?;
+        // With no staged object, a flush of the drive makes no staged file
+        // durable.
+        if count > 0 || !durability::FLUSHES_DRIVE {
+            let root = self.repo.root_dir().clone();
+            ostrya_rt::unblock(move || durability::sync_staged_files(&root)).await?;
+        }
         self.staged.lock().unwrap().presynced = Some(count);
         Ok(())
     }
@@ -1916,19 +1937,18 @@ impl Transaction {
     /// Renames each staged object into `objects/` on the blocking pool.
     ///
     /// If `flush` is `true`, the step flushes the drive after its directory
-    /// syncs, as [`publish_blocking`] states. Returns `true` if the step ran
-    /// its `syncfs`.
-    async fn publish(&self, flush: bool) -> Result<bool> {
+    /// syncs, as [`publish_blocking`] states. Returns what the step did.
+    async fn publish(&self, flush: bool) -> Result<Publication> {
         let objects = rename_pairs(self.staged.lock().unwrap().objects.values());
         if objects.is_empty() {
-            return Ok(false);
+            return Ok(Publication::default());
         }
         let (fsync, _) = self.fsync_flags();
         let syncfs = self.syncfs_at_publish(fsync);
         let root = self.repo.root_dir().clone();
         let objects_dir = self.repo.objects().clone();
         let staging = self.staging_dir().clone();
-        ostrya_rt::unblock(move || {
+        let placed = ostrya_rt::unblock(move || {
             publish_blocking(
                 &root,
                 &objects_dir,
@@ -1940,7 +1960,10 @@ impl Transaction {
             )
         })
         .await?;
-        Ok(syncfs)
+        Ok(Publication {
+            synced: syncfs,
+            placed,
+        })
     }
 
     /// Removes the staging directory on the blocking pool, if it is still
@@ -1950,6 +1973,15 @@ impl Transaction {
             ostrya_rt::unblock(move || drop(staging)).await;
         }
     }
+}
+
+/// What the publication step of a commit did.
+#[derive(Clone, Copy, Default)]
+struct Publication {
+    /// `true` if the step ran its `syncfs`.
+    synced: bool,
+    /// `true` if the step put one or more objects in `objects/`.
+    placed: bool,
 }
 
 /// Returns the staging name and the destination of each staged entry.
@@ -1991,13 +2023,16 @@ impl DetachedJob {
     ///
     /// Each edit creates its temp file in the `tmp/` that the staging
     /// directory of the transaction opened. The caller holds the update lock.
-    fn run(self) -> Result<()> {
+    ///
+    /// Returns `true` if the call wrote one or more files.
+    fn run(self) -> Result<bool> {
         let staged: Vec<(&Checksum, &str)> = self
             .queued
             .iter()
             .filter_map(|(checksum, edit)| Some((checksum, edit.staged.as_deref()?)))
             .collect();
-        if !staged.is_empty() {
+        let mut wrote = !staged.is_empty();
+        if wrote {
             if self.fsync && !self.staged_durable {
                 durability::sync_staged_files(&self.staging)?;
             }
@@ -2030,8 +2065,11 @@ impl DetachedJob {
                 self.fsync,
                 self.repo_mode,
             )?;
+            // Each merge writes the file, also from an absent file and with
+            // nothing to add.
+            wrote = true;
         }
-        Ok(())
+        Ok(wrote)
     }
 }
 
@@ -2357,6 +2395,44 @@ mod tests {
             txn.sync_staged().await.unwrap();
             assert_eq!(txn.staged.lock().unwrap().presynced, None);
             assert!(!txn.syncfs_at_publish(false));
+            txn.abort().await.unwrap();
+        });
+    }
+
+    /// With no staged object, `sync_staged` runs no flush of the drive, and a
+    /// later commit of a ref alone flushes the drive one time. Linux runs its
+    /// `syncfs`, which the count does not hold. An object staged after the
+    /// call brings the `syncfs` of the publication back.
+    #[cfg(feature = "receive")]
+    #[test]
+    fn sync_staged_with_nothing_staged_flushes_no_drive() {
+        let scratch = Scratch::new("presynced-empty");
+        let root = scratch.0.join("repo");
+        block_on(async {
+            let repo = crate::Repo::create(&root, CreateOptions::new(RepoMode::Archive))
+                .await
+                .unwrap();
+            let before = crate::repo_fs::test_flushes::count(&root);
+            let mut txn = repo.transaction().await.unwrap();
+            txn.set_fsync(true);
+            txn.sync_staged().await.unwrap();
+            assert_eq!(crate::repo_fs::test_flushes::count(&root) - before, 0);
+            assert_eq!(txn.staged.lock().unwrap().presynced, Some(0));
+            assert!(!txn.syncfs_at_publish(true));
+            txn.set_ref(&Ref::local("main"), Some(&Checksum::from_bytes([0x43; 32])));
+            txn.commit().await.unwrap();
+            assert_eq!(crate::repo_fs::test_flushes::count(&root) - before, 1);
+
+            let mut txn = repo.transaction().await.unwrap();
+            txn.set_fsync(true);
+            txn.sync_staged().await.unwrap();
+            txn.write_regfile_inline(None, &FileMeta::regular(0, 0, 0o644), b"one")
+                .await
+                .unwrap();
+            assert!(
+                txn.syncfs_at_publish(true),
+                "a later object needs the syncfs"
+            );
             txn.abort().await.unwrap();
         });
     }
@@ -3091,6 +3167,65 @@ mod tests {
                 assert_eq!(flushes, expected, "fsync {fsync}");
             });
         }
+    }
+
+    /// A commit of one ref and no object flushes the drive one time, after
+    /// the last sync of a ref directory. With fsync off, the count is zero.
+    #[test]
+    fn a_commit_of_a_ref_alone_counts_one_drive_flush() {
+        for (fsync, expected) in [(true, 1), (false, 0)] {
+            let scratch = Scratch::new("ref-alone-flushes");
+            let root = scratch.0.join("repo");
+            block_on(async {
+                let repo = crate::Repo::create(&root, CreateOptions::new(RepoMode::Archive))
+                    .await
+                    .unwrap();
+                let before = crate::repo_fs::test_flushes::count(&root);
+                let mut txn = repo.transaction().await.unwrap();
+                txn.set_fsync(fsync);
+                txn.set_ref(&Ref::local("main"), Some(&Checksum::from_bytes([0x43; 32])));
+                txn.commit().await.unwrap();
+                let flushes = crate::repo_fs::test_flushes::count(&root) - before;
+                assert_eq!(flushes, expected, "fsync {fsync}");
+            });
+        }
+    }
+
+    /// A commit whose staged objects are all in `objects/` when it publishes
+    /// puts no object in place, so it runs no flush of the drive before the
+    /// refs. Another transaction stages the same object and commits it first.
+    #[test]
+    fn a_commit_of_objects_that_exist_flushes_no_drive_before_the_refs() {
+        // macOS flushes the drive at the publication and after the last sync
+        // of a ref directory. Linux runs `syncfs` at the publication.
+        let expected = if cfg!(target_os = "macos") { 2 } else { 1 };
+        let scratch = Scratch::new("existing-flushes");
+        let root = scratch.0.join("repo");
+        block_on(async {
+            let repo = crate::Repo::create(&root, CreateOptions::new(RepoMode::Archive))
+                .await
+                .unwrap();
+            let meta = FileMeta::regular(0, 0, 0o644);
+            let mut first = repo.transaction().await.unwrap();
+            first.set_fsync(true);
+            let mut second = repo.transaction().await.unwrap();
+            second.set_fsync(true);
+            let one = first
+                .write_regfile_inline(None, &meta, b"one")
+                .await
+                .unwrap();
+            second
+                .write_regfile_inline(None, &meta, b"one")
+                .await
+                .unwrap();
+            first.commit().await.unwrap();
+            let before = crate::repo_fs::test_flushes::count(&root);
+            second.set_ref(&Ref::local("main"), Some(&Checksum::from_bytes([0x43; 32])));
+            second.commit().await.unwrap();
+            let flushes = crate::repo_fs::test_flushes::count(&root) - before;
+            assert_eq!(flushes, expected);
+            assert!(repo.has_object(ObjectType::File, &one).await.unwrap());
+        });
     }
 
     /// A conditional write that expects an absent ref refuses a present ref,

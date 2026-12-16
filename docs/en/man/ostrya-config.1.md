@@ -170,7 +170,9 @@ The keys of the group `[core]`.
     With this key true on macOS, each regular file that a transaction writes for an object gets fsync(2) when its write ends.
     `per-object-fsync` gives the exceptions.
     Where ostrya runs syncfs(2) on Linux, it runs one full fsync on macOS.
+    A push session that stages no object runs no such full fsync before it takes the update lock.
     A transaction with a ref or a change of detached metadata runs one more full fsync after it writes the detached metadata and before it renames the first ref.
+    It runs this full fsync only if it put an object in `objects/` or wrote detached metadata.
     A transaction that writes or removes a ref runs one more full fsync after it syncs the directories of the refs.
     A transaction with no ref and no change of detached metadata runs one more full fsync if a directory `objects/<xx>` got a new entry.
     This full fsync comes after the sync of each such directory and of `objects/`.

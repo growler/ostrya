@@ -1,4 +1,4 @@
-//! The `.tombstone-commit` marker and the one function that writes it.
+//! The `.tombstone-commit` marker and the functions that write it.
 //!
 //! A `.tombstone-commit` object marks a deleted commit. Two operations write
 //! the marker, and both write the same bytes:
@@ -36,12 +36,39 @@ pub(crate) fn write_tombstone(
     fsync: bool,
     flush: bool,
 ) -> Result<()> {
+    let bytes = tombstone_bytes(commit)?;
+    let dest = loose_path(commit, ObjectType::TombstoneCommit, mode);
+    crate::commit::write_detached_blocking(None, objects, &dest, &bytes, fsync, flush)
+}
+
+/// Writes the `.tombstone-commit` marker that names `commit`, as
+/// [`write_tombstone`] does with no flush, and with no sync of its fan-out
+/// directory `objects/<xx>`.
+///
+/// `fanout` is the handle of the `objects/<xx>` directory of `commit`. The
+/// write is [`write_metadata_in_fanout`](crate::commit::write_metadata_in_fanout)
+/// of the name of the marker in that directory. With `fsync` set, the call
+/// syncs the file. A writer of a batch of tombstones syncs each fan-out
+/// directory of the batch one time after the last tombstone, and then
+/// flushes the drive cache.
+pub(crate) fn write_tombstone_in_batch(
+    fanout: &RepoDir,
+    commit: &Checksum,
+    mode: RepoMode,
+    fsync: bool,
+) -> Result<()> {
+    let bytes = tombstone_bytes(commit)?;
+    let dest = loose_path(commit, ObjectType::TombstoneCommit, mode);
+    let leaf = dest.split_once('/').map_or(dest.as_str(), |(_, leaf)| leaf);
+    crate::commit::write_metadata_in_fanout(fanout, leaf, &bytes, fsync)
+}
+
+/// Returns the bytes of the `.tombstone-commit` marker that names `commit`.
+fn tombstone_bytes(commit: &Checksum) -> Result<Vec<u8>> {
     let mut payload = commit.to_hex().into_bytes();
     payload.push(0);
     let mut builder = DictBuilder::new();
     builder.insert_bytes(TOMBSTONE_KEY, &payload);
     let ty = Type::parse(TOMBSTONE_SIGNATURE).map_err(ostrya_core::Error::from)?;
-    let bytes = to_bytes(&ty, &builder.build()).map_err(ostrya_core::Error::from)?;
-    let dest = loose_path(commit, ObjectType::TombstoneCommit, mode);
-    crate::commit::write_detached_blocking(None, objects, &dest, &bytes, fsync, flush)
+    Ok(to_bytes(&ty, &builder.build()).map_err(ostrya_core::Error::from)?)
 }

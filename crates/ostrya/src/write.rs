@@ -2113,6 +2113,8 @@ fn clone_metadata(
 /// A caller clears `syncfs` with fsync on only if a `syncfs` after the staging
 /// of the last object already made the objects durable. A caller sets
 /// `flush` if no later step of the commit flushes the drive.
+///
+/// Returns `true` if the function put one or more objects in `objects/`.
 pub(crate) fn publish_blocking(
     root: &RepoDir,
     objects: &RepoDir,
@@ -2121,7 +2123,7 @@ pub(crate) fn publish_blocking(
     syncfs: bool,
     fsync: bool,
     flush: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if syncfs {
         durability::sync_staged_files(root)?;
     }
@@ -2144,7 +2146,7 @@ pub(crate) fn publish_blocking(
             root.flush_drive()?;
         }
     }
-    Ok(())
+    Ok(!fanouts.is_empty())
 }
 
 /// Moves the entry `src_path` of `src` to the loose path `dest` below

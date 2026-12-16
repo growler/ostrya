@@ -248,12 +248,12 @@ the list runs only when fsync is on.
   metadata, before the first ref rename. It runs this full fsync only if the
   publication step put one or more objects in `objects/` or the commit wrote a
   detached-metadata file. An object that is already in `objects/` thus gets no
-  full fsync before a ref names it. The object can be from an earlier write
-  with fsync off. It can also be from another writer with fsync on, in this
-  process or in another process, that has not run its full fsync yet. If a
-  crash occurs before the last full fsync of the commit, the new ref can name
-  an object that is not on the device. Ostrya runs one more full fsync after
-  the last sync of a ref directory ([Ref durability](object-store-layout.md
+  full fsync before a ref names it. The object can be from an earlier write with
+  fsync off. It can also be from another writer with fsync on, in this process
+  or in another process, that has not run its full fsync yet. If a crash occurs
+  before the last full fsync of the commit, the new ref can name an object that
+  is not on the device. Ostrya runs one more full fsync after the last sync of a
+  ref directory ([Ref durability](object-store-layout.md
   "Ref durability")). A commit of refs alone thus runs one full fsync. A commit
   of new objects and refs runs three.
 - A call of `Transaction::commit` with no ref and no detached edit runs at most

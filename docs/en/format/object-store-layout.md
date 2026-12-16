@@ -980,17 +980,17 @@ start.
 
 On macOS, with `[core] fsync` true, a run that writes tombstones takes the
 doomed commits in checksum order. It opens each fanout directory one time, and
-through that handle stats each commit of the directory and writes its
-tombstone, with `fsync` on the file and no sync of the fanout directory. Then
-it runs `fsync` one time on each fanout directory that got a tombstone, and
-one full fsync (`F_FULLFSYNC`). Each tombstone is thus durable before the
-first unlink of a commit. Then the run opens each fanout directory one more
-time, and unlinks its commits and their `.commitmeta` files. The barrier also
-ends with one full fsync, and so does the removal of the named commit of a
-`--delete-commit` run. `fsck --add-tombstones` writes each tombstone with the
-syncs of its file and of its fanout directory, runs one full fsync, and then
-unlinks the commits. If the unlinks complete with success and the run
-unlinked a commit, it runs one more full fsync after the last unlink. The unlinks are thus durable when the command
+through that handle stats each commit of the directory and writes its tombstone,
+with `fsync` on the file and no sync of the fanout directory. Then it runs
+`fsync` one time on each fanout directory that got a tombstone, and one full
+fsync (`F_FULLFSYNC`). Each tombstone is thus durable before the first unlink of
+a commit. Then the run opens each fanout directory one more time, and unlinks
+its commits and their `.commitmeta` files. The barrier also ends with one full
+fsync, and so does the removal of the named commit of a `--delete-commit` run.
+`fsck --add-tombstones` writes each tombstone with the syncs of its file and of
+its fanout directory, runs one full fsync, and then unlinks the commits. If the
+unlinks complete with success and the run unlinked a commit, it runs one more
+full fsync after the last unlink. The unlinks are thus durable when the command
 exits with success. On Linux the run writes the tombstone and unlinks the commit
 for each commit in turn.
 

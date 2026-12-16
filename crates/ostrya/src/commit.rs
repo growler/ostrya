@@ -1294,8 +1294,7 @@ fn read_detached_blocking(objects: &RepoDir, dest: &str) -> Result<Option<Value>
 /// 4. If `flush` is set, the call flushes the drive cache with
 ///    [`RepoDir::flush_drive`], so on macOS the write is durable when the
 ///    call returns. A write at the commit of a transaction leaves the flush
-///    to the commit, and a write of one of many tombstones leaves it to the
-///    end of the batch. On Linux the step makes no call.
+///    to the commit. On Linux the step makes no call.
 ///
 /// A symlink at `objects/<xx>`, and an entry there that is not a directory,
 /// fail the call with [`Error::InvalidFormat`]. A symlink at the target is
@@ -1337,7 +1336,8 @@ pub(crate) fn write_detached_blocking(
 /// file before the move. The call runs no `fsync` on `fanout`, makes no
 /// fan-out directory, and does not flush the drive cache. A writer of a batch
 /// of tombstones syncs each fan-out directory of the batch one time after the
-/// last tombstone, and then flushes the drive cache.
+/// last tombstone in that directory, and flushes the drive cache after the
+/// last tombstone of the batch.
 pub(crate) fn write_metadata_in_fanout(
     fanout: &RepoDir,
     leaf: &str,

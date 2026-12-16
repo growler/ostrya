@@ -9296,8 +9296,11 @@ Observed by running the tool (2026.1).
   - `fsck --delete` runs `fsync` on `objects/<xx>` after the unlink of each
     object. It writes the markers of the run before it unlinks the objects.
     `fsck --add-tombstones` runs `fsync` on `objects/<xx>` after the unlink of
-    each commit that it deletes. The observations below come from `strace` of
-    the tool, libostree 2026.4, on 2026-11-16.
+    each commit that it deletes. On macOS with fsync on, it runs `fsync` one
+    time on each `objects/<xx>` in which it unlinked a commit
+    (`../en/format/object-store-layout.md`, "Prune removal order"). The
+    observations below come from `strace` of the tool, libostree 2026.4, on
+    2026-11-16.
   - `fsck` creates the marker with `openat(repo,
     "state/<checksum>.commitpartial",
     O_WRONLY|O_CREAT|O_EXCL|O_NOCTTY|O_CLOEXEC, 0644)` and writes the byte `f`.

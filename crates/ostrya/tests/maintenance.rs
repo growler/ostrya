@@ -1524,6 +1524,73 @@ fn fsck_add_tombstones_replaces_the_commit() {
     }
 }
 
+/// A run with `[core] fsync` replaces each commit whose parent is absent in
+/// more than one fanout directory. Two of the commits share a fanout
+/// directory, so the run writes and unlinks more than one commit in one
+/// directory.
+#[test]
+fn fsck_add_tombstones_replaces_commits_across_fanout_directories() {
+    let tmp = TmpDir::new("maint-fsck-tombstone-fanouts");
+    block_on(async {
+        let base = tmp.path();
+        write_tree(&base.join("src"), "a.txt", b"a\n");
+        let repo_dir = base.join("repo");
+        let repo = Repo::create(&repo_dir, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let mut keyfile = repo.config().keyfile().clone();
+        keyfile.set_string("core", "fsync", "false").unwrap();
+        repo.write_config(&keyfile).await.unwrap();
+        let repo = Repo::open(&repo_dir).await.unwrap();
+
+        // Commits with an absent parent, until two of them share a fanout
+        // directory and the commits fill more than one directory.
+        let mut fanouts = std::collections::HashMap::<u8, usize>::new();
+        let mut commits = Vec::new();
+        for step in 0u8.. {
+            let parent = Checksum::from_bytes([step; 32]);
+            let c = library_commit(&repo, base, "src", Some(parent)).await;
+            *fanouts.entry(c.as_bytes()[0]).or_default() += 1;
+            commits.push(c);
+            if fanouts.len() > 1 && fanouts.values().any(|n| *n > 1) {
+                break;
+            }
+        }
+
+        // The commits above run with fsync off, so only the fsck pays the
+        // syncs.
+        let mut keyfile = repo.config().keyfile().clone();
+        keyfile.set_string("core", "fsync", "true").unwrap();
+        repo.write_config(&keyfile).await.unwrap();
+        let repo = Repo::open(&repo_dir).await.unwrap();
+
+        let report = repo
+            .fsck(&FsckOptions {
+                add_tombstones: true,
+                ..FsckOptions::new()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sorted(&report.tombstoned),
+            sorted(&commits),
+            "each commit is tombstoned"
+        );
+        for c in &commits {
+            assert!(
+                !repo.has_object(ObjectType::Commit, c).await.unwrap(),
+                "the run removes {c}"
+            );
+            assert!(
+                repo.has_object(ObjectType::TombstoneCommit, c)
+                    .await
+                    .unwrap(),
+                "the run writes the tombstone of {c}"
+            );
+        }
+    });
+}
+
 /// A symlink at `tmp` fails each write of a `.commitmeta` and of a
 /// `.tombstone-commit` with `InvalidFormat`, on a handle that opens the
 /// repository after the change: the write of detached metadata, a signature,

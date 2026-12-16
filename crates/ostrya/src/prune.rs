@@ -1445,23 +1445,18 @@ fn remove_commit(
     meta: bool,
     touched: &mut BTreeSet<u8>,
 ) -> Result<()> {
-    write_commit_tombstone(objects, sweep, commit, sweep.fsync)?;
+    write_commit_tombstone(objects, sweep, commit)?;
     let Some(fanout) = fanout else {
         return Ok(());
     };
     unlink_commit(fanout, sweep, commit, meta, touched)
 }
 
-/// Writes the tombstone of `commit` if the run writes tombstones. If `flush`
-/// is set, the write ends with a flush of the drive cache.
-fn write_commit_tombstone(
-    objects: &RepoDir,
-    sweep: &Sweep,
-    commit: &Checksum,
-    flush: bool,
-) -> Result<()> {
+/// Writes the tombstone of `commit` if the run writes tombstones. If the run
+/// syncs, the write ends with a flush of the drive cache.
+fn write_commit_tombstone(objects: &RepoDir, sweep: &Sweep, commit: &Checksum) -> Result<()> {
     if sweep.tombstones {
-        write_tombstone(objects, commit, sweep.mode, sweep.fsync, flush)?;
+        write_tombstone(objects, commit, sweep.mode, sweep.fsync)?;
     }
     Ok(())
 }
@@ -1675,7 +1670,7 @@ fn sweep_blocking(repo: &Repo, sweep: &Sweep, doomed: &[ObjectName]) -> Result<(
                 .optional()?
                 .map(|stat| stat.size);
             if size.is_some() {
-                write_commit_tombstone(objects, sweep, &name.checksum, sweep.fsync)?;
+                write_commit_tombstone(objects, sweep, &name.checksum)?;
                 unlink_commit(
                     &fanout,
                     sweep,

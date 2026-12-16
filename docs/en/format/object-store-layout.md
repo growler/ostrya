@@ -987,8 +987,12 @@ fsync (`F_FULLFSYNC`). Each tombstone is thus durable before the first unlink of
 a commit. Then the run opens each fanout directory one more time, and unlinks
 its commits and their `.commitmeta` files. The barrier also ends with one full
 fsync, and so does the removal of the named commit of a `--delete-commit` run.
-`fsck --add-tombstones` writes each tombstone with the syncs of its file and of
-its fanout directory, runs one full fsync, and then unlinks the commits. If the
+`fsck --add-tombstones` also takes the commits in checksum order. It opens each
+fanout directory one time, and through that handle writes the tombstone of each
+commit of the directory, with `fsync` on the file. Then it runs `fsync` one time
+on the directory. After the last directory it runs one full fsync. Then it opens
+each fanout directory one more time, unlinks its commits through that handle,
+and runs `fsync` one time on the directory if it unlinked a commit. If the
 unlinks complete with success and the run unlinked a commit, it runs one more
 full fsync after the last unlink. The unlinks are thus durable when the command
 exits with success. On Linux the run writes the tombstone and unlinks the commit

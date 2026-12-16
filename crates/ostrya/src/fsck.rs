@@ -19,7 +19,8 @@ use crate::error::{Error, Result, io_error};
 use crate::refs::CollectionRefEntry;
 use crate::related::{self, RelatedEntry, RelationField, RelationWarning};
 use crate::repo::Repo;
-use crate::tombstone::write_tombstone;
+use crate::repo_fs::FsResultExt;
+use crate::tombstone::{write_tombstone, write_tombstone_in_batch};
 use crate::write::COPY_CHUNK;
 
 /// The one byte that the `ostree` command writes into a `.commitpartial`
@@ -115,20 +116,25 @@ pub struct FsckOptions {
     /// The step writes a `.tombstone-commit` object that names each deleted
     /// commit. [`Repo::fsck`] states when the step runs.
     ///
-    /// The unlink of a commit follows no symlink at `objects/<xx>`. If
-    /// `[core] fsync` is `true`, the step syncs the `objects/<xx>` directory
-    /// after the unlink of each commit.
+    /// The unlink of a commit follows no symlink at `objects/<xx>`.
     ///
-    /// On Linux the step writes the tombstone and unlinks the commit for each
-    /// commit in turn. On macOS, with `[core] fsync` set to `true`, the step
-    /// first finds each commit to delete. It then writes all the tombstones,
-    /// each with the syncs of its file and of its fanout directory, runs one
-    /// full fsync (`F_FULLFSYNC`) of the drive, and then unlinks the commits.
-    /// Each tombstone is thus durable before the unlink of its commit. When
-    /// the step completes with success and unlinked a commit, it runs one more
-    /// full fsync after the last unlink. The unlinks are thus durable when the
-    /// run ends. With `[core] fsync` set to `false`, the step runs no full
-    /// fsync.
+    /// On Linux, and on macOS with `[core] fsync` set to `false`, the step
+    /// writes the tombstone and unlinks the commit for each commit in turn.
+    /// If `[core] fsync` is `true`, the step syncs the `objects/<xx>`
+    /// directory after the unlink of each commit.
+    ///
+    /// On macOS, with `[core] fsync` set to `true`, the step first finds each
+    /// commit to delete, and takes the commits in checksum order. It opens
+    /// each fanout directory one time, writes the tombstone of each commit of
+    /// the directory with a sync of its file, and syncs the directory one
+    /// time. It then runs one full fsync (`F_FULLFSYNC`) of the drive. Each
+    /// tombstone is thus durable before the unlink of its commit. The step
+    /// then opens each fanout directory one more time, unlinks the commits of
+    /// the directory, and syncs the directory one time if it unlinked a
+    /// commit. When the step completes with success and unlinked a commit, it
+    /// runs one more full fsync after the last unlink. The unlinks are thus
+    /// durable when the run ends. With `[core] fsync` set to `false`, the step
+    /// runs no full fsync.
     pub add_tombstones: bool,
     /// The switch that checks that the commit of each ref is bound to the ref.
     ///
@@ -1419,11 +1425,14 @@ impl Repo {
     ///
     /// Where [`durability::FLUSHES_DRIVE`] is set and fsync is on, the
     /// function first finds each such commit. It then writes all the
-    /// tombstones, flushes the drive cache, and unlinks the commits. If all
-    /// the unlinks complete with success and one of them unlinked a commit, it
-    /// flushes the drive cache one more time. The steps run in one trip to the
-    /// blocking pool. Else it writes the tombstone and unlinks the commit for
-    /// each commit in turn.
+    /// tombstones, flushes the drive cache, and unlinks the commits, in
+    /// checksum order. Each of the two passes opens each fanout directory one
+    /// time and syncs it at most one time. If all the unlinks complete with
+    /// success and one of them unlinked a commit, it flushes the drive cache
+    /// one more time. The steps run in one trip to the blocking pool, in
+    /// [`tombstone_batch_blocking`]. Else it writes the tombstone and unlinks
+    /// the commit for each commit in turn, and with fsync it syncs the
+    /// `objects/<xx>` directory after the unlink of each commit.
     async fn fsck_add_tombstones(&self, all: &[Checksum], ctx: &mut Ctx) -> Result<()> {
         let present: HashSet<Checksum> = all.iter().copied().collect();
         let fsync = self.config().get::<repo::Fsync>()?;
@@ -1448,36 +1457,16 @@ impl Repo {
             }
             let mode = self.mode();
             let repo = self.clone();
-            ostrya_rt::unblock(move || {
-                write_tombstone(repo.objects(), &commit, mode, fsync, fsync)
-            })
-            .await?;
+            ostrya_rt::unblock(move || write_tombstone(repo.objects(), &commit, mode, fsync))
+                .await?;
             self.fsck_unlink_object(ObjectName::new(commit, ObjectType::Commit), fsync)
                 .await?;
             ctx.tombstoned.insert(commit);
         }
         if !doomed.is_empty() {
             let repo = self.clone();
-            let commits = doomed.clone();
-            ostrya_rt::unblock(move || {
-                for commit in &commits {
-                    write_tombstone(repo.objects(), commit, repo.mode(), fsync, false)?;
-                }
-                // The tombstones are durable before the first commit unlink.
-                repo.objects().flush_drive()?;
-                let mut unlinked = false;
-                for commit in &commits {
-                    unlinked |= unlink_object_blocking(
-                        &repo,
-                        ObjectName::new(*commit, ObjectType::Commit),
-                        fsync,
-                    )?;
-                }
-                // The unlinks are durable before the step returns.
-                if unlinked {
-                    repo.objects().flush_drive()?;
-                }
-                Ok::<_, Error>(())
+            let doomed = ostrya_rt::unblock(move || {
+                tombstone_batch_blocking(&repo, &doomed, fsync).map(|()| doomed)
             })
             .await?;
             ctx.tombstoned.extend(doomed);
@@ -1493,7 +1482,7 @@ impl Repo {
     /// [`Error::InvalidFormat`], and the run stops.
     async fn fsck_unlink_object(&self, name: ObjectName, fsync: bool) -> Result<()> {
         let repo = self.clone();
-        ostrya_rt::unblock(move || unlink_object_blocking(&repo, name, fsync).map(drop)).await
+        ostrya_rt::unblock(move || unlink_object_blocking(&repo, name, fsync)).await
     }
 
     /// Writes the `state/<commit>.commitpartial` marker of each of
@@ -1517,13 +1506,78 @@ impl Repo {
 }
 
 /// Unlinks one loose object of `repo` on the blocking pool, by the rules of
-/// [`Repo::fsck_unlink_object`]. It gives `true` if the call unlinked the
-/// object, and `false` if the object was absent.
-fn unlink_object_blocking(repo: &Repo, name: ObjectName, fsync: bool) -> Result<bool> {
+/// [`Repo::fsck_unlink_object`].
+fn unlink_object_blocking(repo: &Repo, name: ObjectName, fsync: bool) -> Result<()> {
     let path = name.loose_path(repo.mode());
     repo.objects()
         .remove_file(&path, fsync)
+        .map(drop)
         .map_err(|e| crate::read::object_path_error(e, &path).into())
+}
+
+/// Writes the tombstone of each of `commits` and unlinks each commit of
+/// `repo` on the blocking pool, in the batch of
+/// [`Repo::fsck_add_tombstones`].
+///
+/// `commits` is in checksum order, so the commits of one `objects/<xx>`
+/// directory make one run. The first pass opens each such directory one time,
+/// and makes it if it is absent. Through that handle it writes the tombstone
+/// of each commit of the directory with [`write_tombstone_in_batch`]. With
+/// `fsync`, it then syncs the directory one time. The call then flushes the
+/// drive cache, so each tombstone is durable before the first unlink.
+///
+/// The second pass opens each directory one more time, and unlinks its
+/// commits through that handle. An absent directory or commit counts as a
+/// success. With `fsync`, the pass syncs each directory in which it unlinked
+/// a commit one time. If the pass unlinked a commit, the call flushes the
+/// drive cache one more time, so the unlinks are durable when it returns.
+///
+/// A symlink or an entry that is not a directory at `objects/<xx>` gives
+/// [`Error::InvalidFormat`], and the call stops. An error before the first
+/// flush unlinks no commit.
+fn tombstone_batch_blocking(repo: &Repo, commits: &[Checksum], fsync: bool) -> Result<()> {
+    let objects = repo.objects();
+    let mode = repo.mode();
+    let same_fanout = |a: &Checksum, b: &Checksum| a.as_bytes()[0] == b.as_bytes()[0];
+    for group in commits.chunk_by(same_fanout) {
+        let fanout = objects.ensure_dir(&format!("{:02x}", group[0].as_bytes()[0]), fsync)?;
+        for commit in group {
+            write_tombstone_in_batch(&fanout, commit, mode, fsync)?;
+        }
+        if fsync {
+            fanout.sync()?;
+        }
+    }
+    // The tombstones are durable before the first commit unlink.
+    objects.flush_drive()?;
+    let mut unlinked = false;
+    for group in commits.chunk_by(same_fanout) {
+        let Some(fanout) = objects
+            .open_dir(&format!("{:02x}", group[0].as_bytes()[0]))
+            .optional()
+            .map_err(|e| {
+                let first = ObjectName::new(group[0], ObjectType::Commit).loose_path(mode);
+                crate::read::object_path_error(e, &first)
+            })?
+        else {
+            continue;
+        };
+        let mut touched = false;
+        for commit in group {
+            let path = ObjectName::new(*commit, ObjectType::Commit).loose_path(mode);
+            let leaf = path.split_once('/').map_or(path.as_str(), |(_, leaf)| leaf);
+            touched |= fanout.remove_file(leaf, false)?;
+        }
+        if touched && fsync {
+            fanout.sync()?;
+        }
+        unlinked |= touched;
+    }
+    // The unlinks are durable before the step returns.
+    if unlinked {
+        objects.flush_drive()?;
+    }
+    Ok(())
 }
 
 /// Returns the failure if the binding check of the ref phase refuses this

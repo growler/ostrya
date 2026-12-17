@@ -83,7 +83,7 @@ sudo apt install ./ostrya_0.21.0~ubuntu24.04_amd64.deb
    ```
 
    ```text
-   ostrya 0.20.0
+   ostrya 0.21.0
    ```
 
 ## Features of the command {#intro-install-features}

@@ -1,3 +1,15 @@
+ostrya (0.21.0) unstable; urgency=medium
+
+  * ostrya builds and runs on macOS 15.4 or later. The man pages and
+    the help text state the behavior on macOS.
+  * ostrya-repo(5) states the staging name, the create refusal on
+    exFAT, and the reads of /proc on Linux alone. ostrya-config(1)
+    states the full fsyncs of [core] fsync, per-object-fsync, and
+    fsverity on macOS.
+  * Each GitHub release holds this package for Ubuntu 24.04 on amd64.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Thu, 17 Dec 2026 08:52:58 +0100
+
 ostrya (0.20.0) unstable; urgency=medium
 
   * Each command refuses a repository whose [core] mode is

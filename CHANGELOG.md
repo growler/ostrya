@@ -12,6 +12,69 @@ first.
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
 
+## [0.21.0] - 2026-12-17
+
+### Library
+
+- Each published crate builds on macOS 15.4 or later. On macOS, the tests run
+  on Apple silicon. `ostrya-mount` has no items on macOS.
+- On macOS, `ostrya` keeps the durability rule of Linux with `F_FULLFSYNC`.
+  Each staged file gets its own fsync, and a drive flush takes the place of
+  each `syncfs`. A file system without `F_FULLFSYNC` gets a plain fsync.
+- On macOS, the staging directory of a transaction is `tmp/staging-XXXXXX`,
+  because macOS has no boot id.
+- On macOS, a write or a removal of a ref, a remote ref, a mirror ref, an
+  alias, a file of the remotes directory, or a remote keyring refuses a name
+  that differs from an existing entry only in letter case or in Unicode
+  normalization. A ref gives `Error::RefNotWritable`, and `Transaction::commit`
+  and `Repo::remove_refs_immediate` check each ref before they change the
+  first ref. A union checkout refuses such an entry with `Error::Checkout`.
+- On macOS, a repository stores each static delta and each delta index under a
+  lowercase-hex name, because the base64 fanout mixes letter case.
+  `static_delta_relative_dir` gives the hex path. The superblock keys, the
+  summary, the request paths, and the S3 keys stay base64.
+- On macOS, a copy checkout and the content copy of a local pull make each file
+  as an `fclonefileat` clone of the loose object when the volume can clone it.
+- On macOS, the store of a symlink in `bare` and `bare-user-only` sets the
+  recorded mode on the symlink, and a normal checkout sets the recorded mode of
+  each symlink that it makes. A source walk records `S_IFLNK | 0o777` for a
+  symlink, so a commit made on macOS has the checksum of Linux.
+- On macOS, each xattr list read skips `com.apple.provenance`, and a checkout
+  does not set it. A bare store of an object whose header records the name
+  gives `Error::Unsupported`, and the receive endpoint refuses such an object
+  with `mode-refused`.
+- On macOS, `fsverity=yes` gives `Error::Unsupported` before the object write,
+  and `fsverity=maybe` seals no object. A checkout with
+  `process_passthrough_whiteouts` gives `Error::Unsupported`. The fs-verity
+  functions of `ostrya-sys` give `ENOTSUP` on targets other than Linux.
+- On macOS, the I/O errors of `ostrya` have the error kinds of Linux.
+- `ostrya-sys` gives `stored_name` and `NameBuf` on macOS. They read the stored
+  name of a directory entry with `getattrlistat`.
+- `Repo::create` gives `Error::Unsupported`, with the path and the cause, when
+  the file system does not support an operation that the write of `config`
+  needs. exFAT on macOS is an example.
+- A repository handle reaps `tmp/` at its first transaction start, and then at
+  most every `min(tmp-expiry-secs, 300)` seconds. The clones of a handle share
+  this schedule.
+
+### CLI
+
+- `ostrya` builds and runs on macOS 15.4 or later. On macOS, the binary links
+  only `libSystem.B.dylib`, `Security.framework`, and
+  `CoreFoundation.framework`. The man pages and the help text state the
+  behavior on macOS.
+- On macOS, `ostrya-mountd` and `mount.ostrya` write `<name>: this program runs
+  on Linux alone` to standard error and exit with the status 1.
+- On macOS, `checkout --process-passthrough-whiteouts` and `[core]
+  fsverity=yes` are refused, and `media import` needs `--mount`.
+- On macOS, `ostrya serve`, `ostrya send`, and a local pull map the base64
+  path of a static delta to the hex path of the repository.
+- Each GitHub release holds the archive `ostrya-darwin-arm64.tar.gz`, the
+  packages `ostrya` and `ostrya-mountd` for Ubuntu 24.04 on `amd64`, and
+  `SHA256SUMS`. The Homebrew formula `growler/tap/ostrya` installs the archive
+  on macOS with Apple silicon.
+- The Nix flake builds the package `ostrya` on `aarch64-darwin`.
+
 ## [0.20.0] - 2026-12-08
 
 ### Library

@@ -402,7 +402,7 @@ on the resolved dependency graph.
   `zerocopy-derive` 0.8.66 is in the graph because `slh-dsa` turns on the
   feature `derive` of `zerocopy`.
   With `--target all` it holds 156 packages under 154 distinct names,
-  adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.229, and
+  adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.230, and
   `wasi` 0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
@@ -756,7 +756,7 @@ resolved dependency graph.
   `#[allow(unsafe_code)]`, in `scalar/nonzero.rs` and
   `point/non_identity.rs`.
 - With the move to 0.14.0, `p384` 0.14.0 enters `Cargo.lock`. `p256`
-  0.14.0 and `p384` 0.14.0 also take these new packages: `ecdsa` 0.17.0,
+  0.14.0 and `p384` 0.14.0 also take these new packages: `ecdsa` 0.17.1,
   `elliptic-curve` 0.14.3, `primeorder` 0.14.0, `primefield` 0.14.0,
   `rfc6979` 0.6.0, `sec1` 0.8.1, `ff` 0.14.0, `group` 0.14.0, `wnaf`
   0.14.1, and `base16ct` 1.0.0. `p384` 0.14.0 and `curve25519-dalek` 5.1.0

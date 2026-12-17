@@ -129,7 +129,8 @@ To install the command from the source tree:
 cargo install --locked --path crates/ostrya-cli
 ```
 
-[Install] gives the Nix packages, the NixOS modules, and the Debian packages.
+[Install] gives the Homebrew formula for macOS, the files of each GitHub
+release, the Nix packages, the NixOS modules, and the Debian packages.
 [Quick start] is the procedure above with its output, and [Manual pages] has a
 page for each subcommand.
 

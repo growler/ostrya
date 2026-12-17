@@ -1576,8 +1576,13 @@ by hand before it is accepted.
 
 ## Release sequence
 
-A push of a `v*` tag publishes the workspace to crates.io through
-`.github/workflows/release.yml`. That workflow depends on no CI job, and
+A push of a `v*` tag runs `.github/workflows/release.yml`. The workflow
+builds the macOS arm64 archive of `ostrya` and the Ubuntu 24.04 amd64
+packages `ostrya` and `ostrya-mountd`. When the two builds pass, it publishes
+the workspace to crates.io and makes the GitHub release of the tag. The notes
+of the release are the section of the version in `CHANGELOG.md`. Then it
+writes `Formula/ostrya.rb` of `growler/homebrew-tap` with the secret
+`HOMEBREW_TAP_KEY`. The workflow depends on no CI job, and
 `cargo publish --workspace` cannot roll back. All steps below are local. Do
 not push the tag and do not run `cargo publish` without the dry-run flag
 until the maintainer asks for that step in words.

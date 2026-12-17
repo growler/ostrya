@@ -1,9 +1,9 @@
 # Install {#intro-install}
 
 This page is for the operator who installs the `ostrya` command and the mount
-daemon `ostrya-mountd`. It gives the build with Cargo, the features of the
-command, the Nix packages and the NixOS modules, the Debian packages, and the
-man pages.
+daemon `ostrya-mountd`. It gives the Homebrew formula, the files of a GitHub
+release, the build with Cargo, the features of the command, the Nix packages and
+the NixOS modules, the Debian packages, and the man pages.
 
 ## Conditions {#intro-install-conditions}
 
@@ -15,10 +15,54 @@ man pages.
   with the status 1. The Debian packages cover Linux on `x86_64` and `aarch64`
   alone. The Nix flake covers Linux on `x86_64` and `aarch64`, and macOS on
   Apple silicon. On macOS, the flake gives the package `ostrya` alone.
-- Rust 1.97.1 or later, from the stable channel.
-- A C compiler. A build with the default features compiles liblzma and PCRE2
-  from their sources.
-- The source tree of Ostrya, from <https://github.com/growler/ostrya>.
+- For a build from source:
+  - Rust 1.97.1 or later, from the stable channel.
+  - A C compiler. A build with the default features compiles liblzma and PCRE2
+    from their sources.
+  - The source tree of Ostrya, from <https://github.com/growler/ostrya>.
+
+## Homebrew {#intro-install-homebrew}
+
+The [Homebrew](https://brew.sh/) formula `ostrya` of the tap `growler/tap`
+installs the command on macOS with Apple silicon. Homebrew installs only from a
+tap that you trust. First, trust the tap. Then install the formula:
+
+```sh
+brew trust growler/tap
+brew install growler/tap/ostrya
+```
+
+The formula installs the command `ostrya` from the archive
+`ostrya-darwin-arm64.tar.gz` of the GitHub release, and the man pages of
+sections 1 and 5. The formula needs macOS 15, and the command needs macOS 15.4
+or later. The formula also installs GnuPG, which the feature `gpg` uses to make
+a GPG signature. The option `--without-gnupg` does not install GnuPG.
+
+## Files of a GitHub release {#intro-install-release}
+
+Each [release](https://github.com/growler/ostrya/releases) has these files:
+
+`ostrya-darwin-arm64.tar.gz`
+:  The command `ostrya` for macOS on Apple silicon, the man pages of sections 1
+   and 5 in `man/`, and the license.
+
+`ostrya_VERSION~ubuntu24.04_amd64.deb`
+:  The Debian package `ostrya` for Ubuntu 24.04 on `x86_64`.
+
+`ostrya-mountd_VERSION~ubuntu24.04_amd64.deb`
+:  The Debian package `ostrya-mountd` for Ubuntu 24.04 on `x86_64`.
+
+`SHA256SUMS`
+:  The SHA-256 checksum of each file.
+
+[Debian packages](#intro-install-debian) gives the content of each package. To
+install a package, download the package and `SHA256SUMS` into one directory.
+Then check the checksum and install the package with apt:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt install ./ostrya_0.21.0~ubuntu24.04_amd64.deb
+```
 
 ## Build with Cargo {#intro-install-cargo}
 
@@ -206,17 +250,18 @@ The package does not enable the socket unit.
 
 ## Man pages {#intro-install-man}
 
-The Nix packages and the Debian packages install the man pages. A build with
-Cargo does not install them. The source tree holds them as roff files in
+The Homebrew formula, the Nix packages, and the Debian packages install the man
+pages. The archive of a GitHub release holds them in `man/`. A build with Cargo
+does not install them. The source tree holds them as roff files in
 `crates/ostrya-cli/man/` and `crates/ostrya-mountd/man/`. After a build with
 Cargo, copy them into a directory of the man path, for example
 `/usr/local/share/man/man1` for the pages of section 1.
 
 ## Result {#intro-install-result}
 
-The command `ostrya` is on the host and gives its version. A Nix package or a
-Debian package also installs the man pages. To make a first repository, see
-[Quick start](quick-start.md).
+The command `ostrya` is on the host and gives its version. The Homebrew formula,
+a Nix package, or a Debian package also installs the man pages. To make a first
+repository, see [Quick start](quick-start.md).
 
 ## Reference {#intro-install-reference}
 

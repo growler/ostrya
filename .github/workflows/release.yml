@@ -5,9 +5,12 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
-  publish:
-    name: publish to crates.io
+  check-version:
+    name: check tag matches Cargo.toml
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +23,150 @@ jobs:
             echo "Tag version ($TAG_VERSION) does not match workspace version ($CARGO_VERSION)"
             exit 1
           fi
+
+  macos:
+    name: macOS binary (arm64)
+    needs: check-version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      - name: Build
+        run: cargo build --release --locked -p ostrya-cli --bin ostrya
+
+      # The archive holds the command, its man pages of sections 1 and 5, and
+      # the license. The Homebrew formula installs the command and the pages.
+      - name: Package
+        run: |
+          mkdir -p pkg/man dist
+          cp target/release/ostrya LICENSE pkg/
+          cp crates/ostrya-cli/man/*.1 crates/ostrya-cli/man/*.5 pkg/man/
+          tar czf dist/ostrya-darwin-arm64.tar.gz -C pkg .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ostrya-darwin-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  deb:
+    name: Ubuntu 24.04 packages (amd64)
+    needs: check-version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      - name: Install debhelper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debhelper
+
+      # Each package gets the version <version>~ubuntu24.04 for noble, so it
+      # does not clash with the Debian builds of build.les. The new changelog
+      # entry takes the maintainer and the date of the entry before it.
+      - name: Build the packages
+        run: |
+          mkdir dist
+          for crate in ostrya-cli ostrya-mountd; do
+            (
+              cd "crates/$crate"
+              source=$(dpkg-parsechangelog -SSource)
+              version=$(dpkg-parsechangelog -SVersion)
+              maintainer=$(dpkg-parsechangelog -SMaintainer)
+              date=$(dpkg-parsechangelog -SDate)
+              {
+                printf '%s (%s~ubuntu24.04) noble; urgency=medium\n\n' "$source" "$version"
+                printf '  * Build for Ubuntu 24.04.\n\n'
+                printf ' -- %s  %s\n\n' "$maintainer" "$date"
+                cat debian/changelog
+              } > debian/changelog.new
+              mv debian/changelog.new debian/changelog
+              SOURCE_DATE_EPOCH=$(dpkg-parsechangelog -STimestamp) \
+                DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" \
+                dpkg-buildpackage -b -d -us -uc
+            )
+          done
+          mv crates/*.deb dist/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ostrya-ubuntu-amd64
+          path: dist/*
+          if-no-files-found: error
+
+  github-release:
+    name: GitHub release
+    needs: [macos, deb]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: cd dist && sha256sum * > SHA256SUMS
+
+      # The notes are the section of the release in CHANGELOG.md.
+      - name: Release notes
+        run: |
+          .github/release/notes.sh "${GITHUB_REF_NAME#v}" CHANGELOG.md \
+            > "$RUNNER_TEMP/notes.md"
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
+  homebrew:
+    name: update Homebrew tap
+    needs: github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: growler/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          .github/homebrew/formula.sh "${GITHUB_REF_NAME#v}" \
+            "$RUNNER_TEMP/SHA256SUMS" > tap/Formula/ostrya.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ostrya.rb
+          git commit -m "feat(ostrya): update to $GITHUB_REF_NAME"
+          git push
+
+  publish:
+    name: publish to crates.io
+    needs: [macos, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Install Rust 1.97
         run: |

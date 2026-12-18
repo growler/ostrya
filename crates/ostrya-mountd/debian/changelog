@@ -1,3 +1,9 @@
+ostrya-mountd (0.22.0) UNRELEASED; urgency=medium
+
+  * New upstream release.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
+
 ostrya-mountd (0.21.0) unstable; urgency=medium
 
   * Each GitHub release holds this package for Ubuntu 24.04 on amd64.

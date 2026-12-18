@@ -2053,7 +2053,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ostrya"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-compression",
  "bsdiff",
@@ -2081,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-cli"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "clap",
  "indicatif",
@@ -2095,21 +2095,21 @@ dependencies = [
 
 [[package]]
 name = "ostrya-composefs"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "sha2 0.11.3",
 ]
 
 [[package]]
 name = "ostrya-conformance"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "ostrya-core"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "futures-io",
  "futures-lite",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-fetch"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "futures-io",
  "futures-lite",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-guide"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "ostrya",
  "ostrya-server",
@@ -2148,11 +2148,11 @@ dependencies = [
 
 [[package]]
 name = "ostrya-gvariant"
-version = "0.21.0"
+version = "0.22.0"
 
 [[package]]
 name = "ostrya-mount"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "ostrya",
  "ostrya-core",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-mountd"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "clap",
  "ostrya",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-remote"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "futures-io",
  "futures-lite",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-rt"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "futures-io",
  "futures-lite",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-server"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "futures-io",
  "futures-lite",
@@ -2219,7 +2219,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-sign"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "der 0.8.3",
  "ed25519-dalek 3.0.0",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "ostrya-sys"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "libc",
  "rustix",

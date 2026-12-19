@@ -177,6 +177,73 @@ pub enum Error {
     /// The payload is the checksum of the root commit.
     #[error("commit {0} has no parent")]
     NoParentCommit(Checksum),
+    /// A revision chain with an entry that the parse refuses.
+    ///
+    /// The causes are an empty entry, an entry with `^` after it, and an
+    /// entry that fails [`is_ref_name`](ostrya_core::is_ref_name). A base
+    /// that the parse refuses gives [`Error::InvalidRefspec`]. The
+    /// [`rev_chain`](crate::rev_chain) module gives the syntax.
+    #[error("invalid revision chain: {chain}: {reason}")]
+    InvalidRevChain {
+        /// The revision chain as text.
+        chain: String,
+        /// The cause, for example `an entry is empty`.
+        reason: String,
+    },
+    /// A commit of the path of a revision chain with no attachment of the
+    /// name of the next entry.
+    ///
+    /// The resolution reads field 2 of the commit alone, so a supplement of
+    /// the name does not count. The message names the first 32 names of
+    /// `available`, then the number of the other names.
+    #[error(
+        "revision chain {chain}: commit {commit} has no attachment {entry}; {}",
+        describe_attachments(.available)
+    )]
+    RevChainEntryNotFound {
+        /// The revision chain as text.
+        chain: String,
+        /// The index of the entry in
+        /// [`RevChain::entries`](crate::rev_chain::RevChain::entries).
+        step: usize,
+        /// The commit whose field 2 has no attachment of the name.
+        commit: Checksum,
+        /// The name of the entry.
+        entry: String,
+        /// The name of each attachment of the commit, in the stored order.
+        /// The list keeps each name that occurs more than one time, and each
+        /// name that fails [`is_ref_name`](ostrya_core::is_ref_name).
+        available: Vec<String>,
+    },
+    /// A commit of the path of a revision chain with two or more attachments
+    /// of the name of the next entry.
+    ///
+    /// Such a name selects no single commit.
+    #[error("revision chain {chain}: commit {commit} has more than one attachment {entry}")]
+    RevChainDuplicateEntry {
+        /// The revision chain as text.
+        chain: String,
+        /// The index of the entry in
+        /// [`RevChain::entries`](crate::rev_chain::RevChain::entries).
+        step: usize,
+        /// The commit whose field 2 has the name more than one time.
+        commit: Checksum,
+        /// The name of the entry.
+        entry: String,
+    },
+    /// A commit with a `.commitpartial` marker, where the operation needs a
+    /// complete commit.
+    ///
+    /// [`Repo::resolve_rev_chain_strict`](crate::Repo::resolve_rev_chain_strict)
+    /// gives this error.
+    #[error("commit {commit} is partial")]
+    PartialCommit {
+        /// The partial commit.
+        commit: Checksum,
+        /// The index of the entry of the revision chain that selected the
+        /// commit, or `None` for the base commit of the revision chain.
+        step: Option<usize>,
+    },
     /// Data that does not match its expected format.
     #[error("invalid format: {0}")]
     InvalidFormat(String),
@@ -873,6 +940,26 @@ pub enum Error {
     },
 }
 
+/// The maximum number of attachment names in the message of
+/// [`Error::RevChainEntryNotFound`].
+const LISTED_ATTACHMENTS: usize = 32;
+
+/// Gives the text that names the attachments `names` of a commit in the
+/// message of [`Error::RevChainEntryNotFound`].
+///
+/// The text names the first [`LISTED_ATTACHMENTS`] names in the stored
+/// order, then the number of the other names.
+fn describe_attachments(names: &[String]) -> String {
+    if names.is_empty() {
+        return "the commit has no attachments".to_owned();
+    }
+    let listed = names[..names.len().min(LISTED_ATTACHMENTS)].join(", ");
+    match names.len().saturating_sub(LISTED_ATTACHMENTS) {
+        0 => format!("its attachments are {listed}"),
+        more => format!("its attachments are {listed}, and {more} more"),
+    }
+}
+
 impl From<rustix::io::Errno> for Error {
     fn from(errno: rustix::io::Errno) -> Error {
         Error::Io(errno.into())
@@ -995,6 +1082,7 @@ impl From<Error> for std::io::Error {
             | Error::ObjectNotFound { .. }
             | Error::MediaNotFound { .. }
             | Error::RefNotFound(_)
+            | Error::RevChainEntryNotFound { .. }
             | Error::RemoteNotFound(_)
             | Error::StaticDeltaNotFound { .. }
             | Error::HttpStatus { status: 404, .. } => ErrorKind::NotFound,
@@ -1057,6 +1145,39 @@ mod tests {
                 ErrorKind::NotFound,
             ),
             (Error::RefNotFound("x/y".into()), ErrorKind::NotFound),
+            (
+                Error::RevChainEntryNotFound {
+                    chain: "main#role/mp".into(),
+                    step: 0,
+                    commit: Checksum::from_hex(&"ab".repeat(32)).unwrap(),
+                    entry: "role/mp".into(),
+                    available: vec!["boot/uki".into()],
+                },
+                ErrorKind::NotFound,
+            ),
+            (
+                Error::InvalidRevChain {
+                    chain: "main#".into(),
+                    reason: "an entry is empty".into(),
+                },
+                ErrorKind::Other,
+            ),
+            (
+                Error::RevChainDuplicateEntry {
+                    chain: "main#role/mp".into(),
+                    step: 0,
+                    commit: Checksum::from_hex(&"ab".repeat(32)).unwrap(),
+                    entry: "role/mp".into(),
+                },
+                ErrorKind::Other,
+            ),
+            (
+                Error::PartialCommit {
+                    commit: Checksum::from_hex(&"ab".repeat(32)).unwrap(),
+                    step: None,
+                },
+                ErrorKind::Other,
+            ),
             (Error::RemoteNotFound("origin".into()), ErrorKind::NotFound),
             (
                 Error::StaticDeltaNotFound {
@@ -1354,6 +1475,50 @@ mod tests {
             "not a ref: @org.example.Os:main: is not a regular file"
         );
         assert!(std::error::Error::source(&err).is_none());
+    }
+
+    /// The message of a missing entry names at most 32 attachments, then
+    /// the number of the other names.
+    #[test]
+    fn a_missing_entry_lists_at_most_32_attachment_names() {
+        let names = |count: usize| -> Vec<String> { (0..count).map(|n| format!("a{n}")).collect() };
+        let message = |available: Vec<String>| {
+            Error::RevChainEntryNotFound {
+                chain: "main#x".into(),
+                step: 0,
+                commit: Checksum::from_hex(&"ab".repeat(32)).unwrap(),
+                entry: "x".into(),
+                available,
+            }
+            .to_string()
+        };
+        let prefix = format!(
+            "revision chain main#x: commit {} has no attachment x; ",
+            "ab".repeat(32)
+        );
+
+        assert_eq!(
+            message(Vec::new()),
+            format!("{prefix}the commit has no attachments")
+        );
+        assert_eq!(
+            message(names(32)),
+            format!("{prefix}its attachments are {}", names(32).join(", "))
+        );
+        assert_eq!(
+            message(names(33)),
+            format!(
+                "{prefix}its attachments are {}, and 1 more",
+                names(32).join(", ")
+            )
+        );
+        assert_eq!(
+            message(names(1000)),
+            format!(
+                "{prefix}its attachments are {}, and 968 more",
+                names(32).join(", ")
+            )
+        );
     }
 
     #[test]

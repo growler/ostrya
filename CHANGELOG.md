@@ -16,6 +16,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### Library
 
+- `ostrya` has the module `rev_chain`. `RevChain` parses a revision chain: a
+  revision, then the names of attachments to follow, each after a `#`, for
+  example `main#role/mp#boot/uki`. `Repo::resolve_rev_chain` follows each name
+  through field 2 of the commits of the path, and gives each step and the final
+  commit in a `ResolvedRevChain`. `Repo::resolve_rev_chain_strict` also refuses
+  a partial commit of the path. `Error` has the variants `InvalidRevChain`,
+  `RevChainEntryNotFound`, `RevChainDuplicateEntry`, and `PartialCommit`.
+
 ### CLI
 
 ## [0.21.0] - 2026-12-17

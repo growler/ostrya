@@ -31,7 +31,7 @@
 //! - [`Error`] is the error of each fallible operation of `Repo`, `Transaction`, and the other handles.
 //!
 //! # Modules
-//! - Read: [`read`], [`file`](mod@file), [`tree`], [`refs`], and [`traverse`].
+//! - Read: [`read`], [`file`](mod@file), [`tree`], [`refs`], [`rev_chain`], and [`traverse`].
 //! - Write: [`transaction`], [`mtree`], [`staging_tree`], [`commit`], [`modifier`], [`bootable`].
 //! - Checkout and export: [`checkout`], [`composefs`], [`tar`], and [`archive`].
 //! - Pull: [`pull`], [`summary`], [`fetch`], the HTTP client of `ostrya-fetch`, and [`remote`], which holds the session of a pull over HTTP, over ssh, or over a pair of byte streams.
@@ -145,6 +145,7 @@ pub mod refs;
 mod related;
 mod remotes_dir;
 mod repo_fs;
+pub mod rev_chain;
 mod rollsum;
 mod send;
 #[cfg(any(feature = "receive", all(feature = "push", feature = "s3")))]
@@ -289,6 +290,8 @@ pub use refs::{CollectionRefEntry, RefAlias, validate_refspec};
 pub use related::{CommitRelations, RelationField, RelationWarning};
 #[doc(hidden)]
 pub use repo::{CreateOptions, OpenOptions, RemotesDir, Repo};
+#[doc(hidden)]
+pub use rev_chain::{ResolvedRevChain, RevChain, RevChainBase, RevChainStep};
 pub use send::{SendEvent, SendEventFn, SendOptions};
 #[cfg(feature = "sign-x509")]
 #[doc(hidden)]

@@ -7,6 +7,9 @@
 //!   gives the revision syntax.
 //! - [`Repo::resolve_ref_tip`] reads one [`Ref`] from the ref store: a local
 //!   ref, a remote ref, or a collection ref.
+//! - [`Repo::resolve_rev_chain`] resolves a revision chain: a revision, then
+//!   the names of attachments to follow. The
+//!   [`rev_chain`](crate::rev_chain) module gives its syntax.
 //! - [`Repo::list_refs`], [`Repo::list_remote_refs`],
 //!   [`Repo::list_mirror_refs`], [`Repo::list_collection_refs`],
 //!   [`Repo::list_collection_refs_in`], and [`Repo::list_ref_aliases`] list

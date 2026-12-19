@@ -5831,6 +5831,85 @@ These alternatives were rejected:
   with `RepoPushOptions::refspecs`. A tag and a branch hold no revision, and the
   typed value gives the same text on the wire.
 
+## Revision chains
+
+A revision chain selects a commit through the attachments of other commits. Its
+text is a revision, then zero or more entries, with `#` before each entry. The
+prose of each document writes "revision chain", because "chain" alone is the
+chain of static deltas in the format reference and in the pull code. The path
+of a revision chain is the base commit and the commit of each entry.
+
+```text
+LOCAL = REV *( "#" ENTRY )
+REV   = a revision of Repo::resolve_rev: CHECKSUM, an abbreviated checksum,
+        NAME, REMOTE:NAME, or @ID:NAME, then zero or more "^"
+PULL  = HEAD *( "#" ENTRY )
+HEAD  = a pull operand: NAME | "@" ID ":" NAME | CHECKSUM
+        | NAME "@" CHECKSUM | "@" ID ":" NAME "@" CHECKSUM
+ENTRY = a name that passes is_ref_name
+```
+
+The rules:
+
+- The text splits at the first `#`. The part before it keeps its grammar. Each
+  later `#` starts one entry. A pin `@CHECKSUM` is a part of the head of a pull
+  operand, so it comes before the first `#`. A local revision takes no pin, and
+  `main@CHECKSUM#x` gives `Error::InvalidRefspec` with the base.
+- `#` starts an entry because no ref name, remote name, or collection id holds
+  `#`. The character `@` already pins a pull operand to a checksum, and an entry
+  can have the name of a checksum. With `@` before each entry, the parser must
+  guess if a field of 64 hex characters is a pin or an entry.
+- The parse reads the whole text before I/O. It refuses an empty entry
+  (`main#`, `main##x`), a `^` after an entry (`main#x^`), and an entry that
+  fails `is_ref_name`. A `/` in an entry is a part of its name. An entry of 64
+  hex characters is a name.
+- `ostrya::rev_chain::RevChain` holds the base and the entries as separate
+  parts. `RevChainBase` gives the kind of the base: a revision of
+  `resolve_rev`, a `Ref` that the resolution reads from the ref store alone,
+  or a `Checksum`. `RevChain::from_ref` makes a revision chain with a ref base,
+  so an updater can name a ref with a hex name and get no checksum, no
+  abbreviation, and no ancestry. The text of such a revision chain parses to
+  another base, so the text form round-trips for a parsed revision chain
+  alone.
+- The resolution walks field 2 of each commit of the path. It matches the name
+  of an entry byte for byte, with no glob and no prefix. It does not read a
+  supplement in the key `ostrya.related` of the detached metadata, because the
+  checksum of the commit does not cover the detached metadata. It checks the
+  format of each entry of field 2 of each commit before the final commit, and
+  does not check field 2 of the final commit.
+- If the requested name occurs two or more times in a commit of the path, the
+  resolution fails with `Error::RevChainDuplicateEntry`, which names the commit
+  and the entry. Such a name selects no single commit. Two entries of another
+  name cause no error.
+- If no attachment has the name, the resolution fails with
+  `Error::RevChainEntryNotFound`. The error names the step, the commit, the
+  entry, and the stored names of the attachments of the commit. The message
+  lists the first 32 names, then the number of the other names. The error
+  keeps each name.
+- A stored name that fails `is_ref_name`, for example `a=b`, is not a valid
+  entry, so a revision chain cannot select it. The commit write of Ostrya
+  accepts such a name. `ostrya show --print-related` prints its checksum, and
+  the operator uses the checksum.
+- `Repo::resolve_rev_chain` is metadata resolution: each commit object of the
+  path must be present, and a commit can be partial. Its state is in the
+  result. `Repo::resolve_rev_chain_strict` also gives `Error::PartialCommit`
+  for a base commit or a commit of an entry with a `.commitpartial` marker.
+  Both read each commit object of the path one time and check each marker. They
+  read no detached metadata and no tree, verify no checksum, write no file, and
+  take no lock.
+
+These alternatives were rejected:
+
+- `@` before each entry, with a rule that reads a field of 64 hex characters as
+  a pin. A checksum-shaped entry then needs a second rule, and the parser
+  guesses.
+- New commands `resolve-chain` and `pull-chain`, and new options
+  `--metadata-only` and `--trace`. A revision chain is a form of an operand, so
+  it needs no command and no option of its own.
+- A strict mode or an option for a duplicate name, and a rule that takes the
+  first entry of a duplicate name. A duplicate name selects no single commit,
+  so each resolution refuses it.
+
 ## The own collection id
 
 The `[core] collection-id` of a repository is its local namespace. The refs of

@@ -1,8 +1,9 @@
 # Read a repository {#library-read}
 
 This page is for the developer who reads an ostree repository from Rust code.
-The examples open a repository, resolve and list refs, and read a commit. Then
-they walk the tree of the commit and read the content of a file as a stream.
+The examples open a repository, resolve and list refs, resolve a revision chain,
+and read a commit. Then they walk the tree of the commit and read the content of
+a file as a stream.
 
 ## Conditions {#library-read-conditions}
 
@@ -11,6 +12,11 @@ they walk the tree of the commit and read the content of a file as a stream.
 - The working directory holds the repository `repo`, with a commit at the ref
   `exampleos/stable`. The page [Commit and check out](../guide/commit.md) makes
   such a repository with the `ostrya` command.
+- For the section [Resolve a revision chain](#library-read-chain), the commit at
+  `exampleos/stable` has the attachment `docs/manual`. The option
+  [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
+  of `ostrya commit` writes an attachment. The page
+  [Attachments and supplements](../transfer/related.md) makes such a commit.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 
@@ -94,6 +100,64 @@ fn main() -> ostrya::Result<()> {
 A revision that steps back from a commit with no parent gives the error
 `Error::NoParentCommit`. The page [Refs and collections](../guide/refs.md)
 explains the ref syntax.
+
+## Resolve a revision chain {#library-read-chain}
+
+A revision chain is a revision, then the names of attachments to follow. A `#`
+comes before each name. For example, `exampleos/stable#docs/manual` selects the
+commit of the attachment `docs/manual` of the commit at `exampleos/stable`. The
+path of the revision chain is the base commit and the commit of each name.
+
+`RevChain` holds a parsed revision chain. The parse reads the whole text before
+it reads the repository. It refuses an empty name, a `^` after a name, and a
+name that the ref-name rule refuses. Two methods resolve a revision chain:
+
+- `Repo::resolve_rev_chain` needs each commit object of the path. A commit of
+  the path can be partial.
+- `Repo::resolve_rev_chain_strict` also refuses a partial commit of the path
+  with `Error::PartialCommit`.
+
+The result is a `ResolvedRevChain`. It holds the base commit, one step for each
+name, and the final commit. Each step holds the name, the commit, and the state
+of the commit. `RevChain::from_ref` makes a revision chain whose base is a ref
+of the ref store. The resolution of such a base reads no checksum, no start of a
+checksum, and no `^`.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::rev_chain::RevChain;
+use ostrya::{Ref, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+
+        let chain: RevChain = "exampleos/stable#docs/manual".parse()?;
+        let resolved = repo.resolve_rev_chain(&chain).await?;
+        println!("base: {} {:?}", resolved.base_commit, resolved.base_state);
+        for step in &resolved.steps {
+            println!("{}: {} {:?}", step.entry, step.commit, step.state);
+        }
+        println!("final: {}", resolved.commit);
+
+        // The same revision chain from the ref, with each commit of the path
+        // complete.
+        let exact = RevChain::from_ref(Ref::local("exampleos/stable"))?
+            .with_entry("docs/manual")?;
+        let complete = repo.resolve_rev_chain_strict(&exact).await?;
+        println!("complete: {}", complete.commit);
+        Ok(())
+    })
+}
+```
+
+The resolution reads field 2 of each commit object alone, so a supplement is
+not an attachment of the revision chain. A commit of the path with no attachment
+of the name gives `Error::RevChainEntryNotFound`. The error holds the step, the
+commit, the name, and the names of the attachments of the commit. A commit with
+two or more attachments of the name gives `Error::RevChainDuplicateEntry`. The
+resolution takes no lock, writes no file, and changes no partial marker.
 
 ## Read a commit {#library-read-commit}
 

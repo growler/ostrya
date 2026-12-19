@@ -702,21 +702,41 @@ pub(crate) fn borrowed_attachments<'a>(
     related
         .iter()
         .enumerate()
-        .map(|(index, (name, bytes))| match Checksum::from_ay(bytes) {
-            Ok(checksum) if !name.is_empty() => Ok((name.as_str(), checksum)),
-            checksum => {
-                let entry = RelatedEntry {
-                    name: name.clone(),
-                    checksum: checksum.map_err(|_| bytes.len()),
-                };
-                Err(Error::InvalidRelations {
-                    commit: Some(*commit),
-                    field: RelationField::Attachments,
-                    reason: entry.defect(index).expect("the entry is defective"),
-                })
-            }
+        .map(|(index, (name, bytes))| {
+            checked_attachment(commit, index, name, bytes).map(|checksum| (name.as_str(), checksum))
         })
         .collect()
+}
+
+/// Checks the format of the entry `(name, bytes)` at `index` of field 2 of
+/// the parsed commit `commit`, and returns its checksum.
+///
+/// The call copies the name only for its error.
+///
+/// # Errors
+///
+/// [`Error::InvalidRelations`] with `commit` and [`RelationField::Attachments`]
+/// if the entry has an empty name or a checksum that is not 32 bytes.
+pub(crate) fn checked_attachment(
+    commit: &Checksum,
+    index: usize,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Checksum> {
+    match Checksum::from_ay(bytes) {
+        Ok(checksum) if !name.is_empty() => Ok(checksum),
+        checksum => {
+            let entry = RelatedEntry {
+                name: name.to_owned(),
+                checksum: checksum.map_err(|_| bytes.len()),
+            };
+            Err(Error::InvalidRelations {
+                commit: Some(*commit),
+                field: RelationField::Attachments,
+                reason: entry.defect(index).expect("the entry is defective"),
+            })
+        }
+    }
 }
 
 /// The state of a commit that the repository or the transaction holds, as an

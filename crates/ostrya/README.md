@@ -47,7 +47,7 @@ API documentation: <https://docs.rs/ostrya>
 
 ## Modules
 
-- Read: `read`, `file`, `tree`, `refs`, and `traverse`.
+- Read: `read`, `file`, `tree`, `refs`, `rev_chain`, and `traverse`.
 - Write: `transaction`, `mtree`, `staging_tree`, `commit`, `modifier`, `bootable`.
 - Checkout and export: `checkout`, `composefs`, `tar`, and `archive`.
 - Pull: `pull`, `summary`, `fetch`, the HTTP client of `ostrya-fetch`, and

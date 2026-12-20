@@ -78,7 +78,8 @@ gives the ssh command.
 ## Copy and delete refs with refspecs {#transfer-push-refspecs}
 
 A refspec `SRC:DST` sends the commit of the revision `SRC` to the ref `DST` of
-the server. A refspec `:DST` deletes the ref `DST` of the server.
+the server. A refspec `:DST` deletes the ref `DST` of the server. `SRC` takes no
+revision chain, so the push refuses a `SRC` with `#`.
 
 1. Send the commit of `exampleos/stable` to `exampleos/testing`:
 
@@ -222,6 +223,12 @@ group has the key
 the server signs the commit with the key groups that this key names. If the
 client group has no key `sign`, the server does not sign the commit. The client
 group needs the mode `c` on the branch.
+
+The local revision can be a revision chain, for example
+`'exampleos/stable#role/mp'`. The push then sends the tree of the final commit
+of the revision chain. A commit before the final commit can be partial, and the
+final commit must be complete. See [Revision
+chains](../guide/refs.md#guide-refs-chains).
 
 1. Send the tree of `exampleos/stable` to the branch `exampleos/server`. The
    command prints the checksum of the new commit:

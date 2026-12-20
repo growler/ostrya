@@ -21,6 +21,8 @@ The command prints one line for each entry: the type and the permission bits, th
 [`COMMIT`]{#ostrya-ls-1-arg-commit}
 :   The commit to list (a checksum or a ref). Required.
 
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
+
 [`PATH...`]{#ostrya-ls-1-arg-path}
 :   The paths in the commit to list, in order.
 

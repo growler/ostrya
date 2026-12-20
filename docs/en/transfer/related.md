@@ -20,6 +20,11 @@ An attachment can have attachments of its own. The full set of attachments of a
 commit holds its attachments and the attachments of each attachment, at each
 depth.
 
+A revision chain selects an attachment by its name. The revision
+`exampleos/stable#docs/manual` names the commit of the attachment `docs/manual`
+of the commit of `exampleos/stable`. Each command that reads a revision takes a
+revision chain. See [Revision chains](../guide/refs.md#guide-refs-chains).
+
 A supplement is a related commit in the key `ostrya.related` of the detached
 metadata. The checksum of the commit does not cover it, so a command can add a
 supplement after the commit. The option
@@ -50,7 +55,7 @@ output of this procedure.
    ```
 
    ```text
-   cb42272dd61bb556f766b3123775e94849eeb9d89fc364c426b3bc9a0a24e5d9
+   95316a747af99bc327422496332bb550e0c12ffd5d6570f4de3b7322053ad634
    ```
 
 3. Show the attachments of the commit:
@@ -60,7 +65,7 @@ output of this procedure.
    ```
 
    ```text
-   docs/manual c103581d27a1a21aafaa2c8e578f5d1f62f73a82e02e2442416651249545cdd1
+   docs/manual b0c708c86ecde3f0c53d11afe6a2a48d0daca1fe04525adbcc49b967a8379874
    ```
 
 4. Pull the ref into a second repository. The pull imports the two commits:
@@ -86,14 +91,17 @@ output of this procedure.
    No unreachable objects
    ```
 
-6. List the tree of the attachment. Then check the repository:
+6. Select the attachment by its name with a revision chain, and list its tree.
+   Then check the repository:
 
    ```sh
-   ostrya ls --repo=host $manual /
+   ostrya rev-parse --repo=host 'exampleos/stable#docs/manual'
+   ostrya ls --repo=host 'exampleos/stable#docs/manual' /
    ostrya fsck --repo=host
    ```
 
    ```text
+   b0c708c86ecde3f0c53d11afe6a2a48d0daca1fe04525adbcc49b967a8379874
    d00755 1000 100      0 /
    -00644 1000 100      7 /manual.txt
    Validating refs...
@@ -140,6 +148,8 @@ output of this procedure.
   `ostrya-commit(1)`: the write of an attachment.
 - [`--print-related`](../man/ostrya-show.1.md#ostrya-show-1-opt-print-related)
   in `ostrya-show(1)`: the list of the attachments of a commit.
+- [REV](../man/ostrya-rev-parse.1.md#ostrya-rev-parse-1-arg-rev) in
+  `ostrya-rev-parse(1)`: the syntax of a revision chain.
 - [ostrya-prune(1)](../man/ostrya-prune.1.md) and
   [ostrya-fsck(1)](../man/ostrya-fsck.1.md): the related commits in a prune and
   in a check.

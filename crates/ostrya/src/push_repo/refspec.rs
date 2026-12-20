@@ -613,6 +613,18 @@ mod tests {
     }
 
     #[test]
+    fn a_source_takes_no_revision_chain() {
+        ostrya_rt::block_on(async {
+            let scratch = Scratch::new("chain-src");
+            let repo = scratch.create(RepoMode::BareUser).await;
+            commit_tree(&repo, &scratch, "main", None, b"one").await;
+            for spec in ["main#x", "main#x:dst"] {
+                assert_invalid_refspec(repo.push_targets(&refspecs(&[spec]), None).await, "main#x");
+            }
+        });
+    }
+
+    #[test]
     fn a_hex_ref_name_that_no_commit_prefixes_is_a_ref() {
         ostrya_rt::block_on(async {
             let scratch = Scratch::new("hex-ref");

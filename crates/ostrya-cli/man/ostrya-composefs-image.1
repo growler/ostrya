@@ -24,7 +24,7 @@ With \fB\%[ex\-integrity] fsverity=yes\fR, the command also checks the \%fs\-ver
 .IP
 If the \%fs\-verity digest of the built image is not the value of \fB\%ostree.composefs.digest.v0\fR, the command refuses REV and names both digests. A refusal writes no object and no supplement. The command works in each repository mode. It does not refuse a partial commit, and the build fails if an object of the tree is absent.
 .IP
-No transfer copies a supplement. A pull of REV copies its detached metadata, and not the image commit.
+No transfer copies a supplement. A pull of REV copies its detached metadata, and not the image commit. REV can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states.
 .PP
 The global options are listed in \fBostrya\fR(1).
 .SH SEE ALSO

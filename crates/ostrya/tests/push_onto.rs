@@ -477,6 +477,34 @@ fn a_server_commit_takes_the_attachments_of_the_local_commit() {
     assert!(fsck.is_ok(), "{fsck:?}");
 }
 
+/// The revision of a server commit can be a revision chain. The server commit
+/// takes the fields of the final commit. A partial commit before the final
+/// commit does not stop the push, and a partial final commit is refused
+/// before a byte.
+#[test]
+fn a_server_commit_takes_the_final_commit_of_a_revision_chain() {
+    let pair = Pair::new("chain", "", "");
+    let (main, outer, inner) = attachment_chain(&pair.client, "one");
+    mark_partial(&pair.client, &main);
+    let local = load(&pair.client, &outer);
+    let (server, _) = pushed(&pair, onto("main#boot/outer", "srv/outer"));
+    assert_eq!(
+        server,
+        expected(&local, None, TIMESTAMP, &["srv/outer"], None)
+    );
+    assert_eq!(load(&pair.server, &server).related, local.related);
+    assert_complete(&pair.client, &pair.server, &inner);
+    assert_eq!(tip(&pair.server, "srv/outer"), Some(server));
+
+    mark_partial(&pair.client, &outer);
+    let (e, written) = refused(&pair.client, onto("main#boot/outer", "srv/outer"));
+    assert_eq!(
+        invalid_input(&e),
+        format!("commit {outer} is marked partial in the local repository")
+    );
+    assert_eq!(written, 0);
+}
+
 /// An attachment that the local repository does not hold or marks partial,
 /// at each level of the full set, and a field 2 with a defective entry,
 /// with two entries of one name, or with entries out of order, are refused

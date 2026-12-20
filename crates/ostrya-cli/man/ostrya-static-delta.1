@@ -86,13 +86,15 @@ Arguments:
 .TP
 \fITO\fR
 The target revision, if \%\-\-to is absent.
+.IP
+A revision chain is also valid, as the REV of \fB\%ostrya rev\-parse\fR states.
 .PP
 Options:
 .TP
 \fB\-\-from\fR \fIREV\fR
 Create the delta from revision REV.
 .IP
-With neither \%\-\-from nor \%\-\-empty, the source is the parent of TO. The command refuses \%\-\-from together with \%\-\-empty.
+With neither \%\-\-from nor \%\-\-empty, the source is the parent of TO. The command refuses \%\-\-from together with \%\-\-empty. REV can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-\-empty\fR
 Create the delta from scratch, with no source commit.
@@ -100,7 +102,7 @@ Create the delta from scratch, with no source commit.
 \fB\-\-to\fR \fIREV\fR
 Create the delta to revision REV.
 .IP
-This option wins over the positional TO. With neither, the command refuses the run.
+This option wins over the positional TO. With neither, the command refuses the run. REV can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-n\fR, \fB\-\-if\-not\-exists\fR
 Generate only if the repository has no superblock for the delta.

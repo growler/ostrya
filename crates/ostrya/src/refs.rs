@@ -4,7 +4,7 @@
 //! entry points are:
 //!
 //! - [`Repo::resolve_rev`] resolves a revision string to a commit. Its doc
-//!   gives the revision syntax.
+//!   gives the revision syntax. A revision string can be a revision chain.
 //! - [`Repo::resolve_ref_tip`] reads one [`Ref`] from the ref store: a local
 //!   ref, a remote ref, or a collection ref.
 //! - [`Repo::resolve_rev_chain`] resolves a revision chain: a revision, then
@@ -39,6 +39,7 @@ use crate::repo_fs::{
     COLLISION_CAUSE, FsError, FsResultExt, Named, OTHER_FORM_CAUSE, Publish, Reason, RepoDir,
     RepoLayout, TempLink, open_named_checked,
 };
+use crate::rev_chain::RevChain;
 use crate::summary::SelectionFloor;
 use crate::transaction::Transaction;
 
@@ -641,14 +642,18 @@ const REF_READ_CAP: u64 = 4096;
 impl Repo {
     /// Resolves a revision string to a commit checksum.
     ///
-    /// If the revision names no ref, `allow_noent` selects the result:
-    /// `Ok(None)` if it is `true`, and [`Error::RefNotFound`] if it is
-    /// `false`. No other failure depends on `allow_noent`.
+    /// If the base of the revision names no ref, `allow_noent` selects the
+    /// result: `Ok(None)` if it is `true`, and [`Error::RefNotFound`] if it
+    /// is `false`. No other failure depends on `allow_noent`. For a revision
+    /// chain, `allow_noent` applies to the base ref alone. A missing entry, a
+    /// duplicate entry, and an absent commit of the path give an error.
     ///
     /// # Revision syntax
     ///
-    /// A revision is a base, followed by zero or more `^` characters. The call
-    /// tries these forms of the base in this order:
+    /// A revision is a base, followed by zero or more `^` characters, then
+    /// zero or more entries. A `#` comes before each entry. A revision with
+    /// an entry is a revision chain. The call tries these forms of the base in
+    /// this order:
     ///
     /// 1. A full checksum: 64 lowercase hex characters. It resolves to itself.
     ///    The call does not check that the commit object exists.
@@ -678,27 +683,57 @@ impl Repo {
     /// Each `^` steps one generation back along the `parent` field of the
     /// commit.
     ///
+    /// Each `#ENTRY` selects the commit of the attachment `ENTRY` in field 2
+    /// of the commit before it, as the [`rev_chain`](crate::rev_chain) module
+    /// states. The call resolves a revision chain with
+    /// [`resolve_rev_chain`](Repo::resolve_rev_chain), so a commit of the path
+    /// can be partial, and returns the final commit. The base commit and each
+    /// commit of the path must be in the repository, also a base of 64
+    /// characters. A revision with no `#` resolves as the forms above state.
+    ///
     /// # Errors
     ///
     /// - [`Error::RefNotFound`] if the base names no ref and `allow_noent` is
     ///   `false`.
     /// - [`Error::InvalidRefspec`] if the base is not a checksum and not a
-    ///   valid ref.
+    ///   valid ref. For a revision chain, the error holds the whole text.
+    /// - [`Error::InvalidRevChain`] if an entry is empty, has `^` after it, or
+    ///   is not a valid attachment name.
+    /// - [`Error::RevChainEntryNotFound`] and
+    ///   [`Error::RevChainDuplicateEntry`] if a commit of the path has no
+    ///   attachment, or more than one attachment, with the name of the next
+    ///   entry.
+    /// - [`Error::InvalidRelations`] if field 2 of a commit before the final
+    ///   commit of a revision chain is not valid.
     /// - [`Error::AmbiguousRefspec`] if more than one commit checksum starts
     ///   with the abbreviated checksum.
     /// - [`Error::NoParentCommit`] if a `^` steps back from a commit with no
     ///   parent.
     /// - [`Error::ObjectNotFound`] if a `^` step reads a commit that is not in
-    ///   the repository.
+    ///   the repository, or if a commit of the path of a revision chain is not
+    ///   in the repository.
     /// - [`Error::NotARef`] if the ref path of the base names an entry that
     ///   is not a ref, as [`resolve_ref_tip`](Repo::resolve_ref_tip) states.
     ///   The error holds the base as text.
     /// - [`Error::InvalidFormat`] if a ref file is not UTF-8 or is larger
     ///   than 4096 bytes, or if the ref path passes through a symlink.
+    /// - [`Error::InvalidFormat`] if a commit object of the path of a revision
+    ///   chain is larger than the cap of a metadata object or is not a regular
+    ///   file, or if a symlink is on its path.
+    /// - [`Error::InvalidFormat`] if `state` is a symlink or is not a
+    ///   directory. The resolution of a revision chain reads `state` when it
+    ///   checks the `.commitpartial` marker of a commit of the path.
     /// - [`Error::Core`] if a ref file holds no checksum, or a commit object
     ///   does not parse.
     /// - [`Error::Io`] if a read from the file system fails.
     pub async fn resolve_rev(&self, rev: &str, allow_noent: bool) -> Result<Option<Checksum>> {
+        if rev.contains('#') {
+            let chain: RevChain = rev.parse()?;
+            return Ok(self
+                .resolve_rev_chain_with(&chain, false, allow_noent)
+                .await?
+                .map(|resolved| resolved.commit));
+        }
         Ok(self
             .resolve_rev_kind(rev, allow_noent)
             .await?
@@ -709,7 +744,8 @@ impl Repo {
     /// also returns the kind of its base.
     ///
     /// The kind is the kind of name that the base of `rev` resolved as: a
-    /// full or an abbreviated checksum, or a ref.
+    /// full or an abbreviated checksum, or a ref. The call reads no revision
+    /// chain: a `#` in `rev` gives [`Error::InvalidRefspec`].
     pub(crate) async fn resolve_rev_kind(
         &self,
         rev: &str,

@@ -16,10 +16,12 @@ With \%\-\-stats, the command prints the object statistics of two commits in pla
 \fIFROM\fR
 The first revision or directory. Required.
 .IP
-An argument that starts with \fB\%/\fR or \fB\%\&./\fR names a directory. Each other argument names a revision. If there is no second argument, the command compares FROM with \fB\%^\fR appended against FROM.
+An argument that starts with \fB\%/\fR or \fB\%\&./\fR names a directory. Each other argument names a revision. A revision chain is also valid, as the REV of \fB\%ostrya rev\-parse\fR states. If there is no second argument and FROM names a revision, the command resolves FROM to a commit, and compares the parent of that commit against the commit. If there is no second argument and FROM names a directory, the command compares FROM with \fB\%^\fR appended against FROM.
 .TP
 \fITO\fR
 The second revision or directory.
+.IP
+A revision chain is also valid, as the REV of \fB\%ostrya rev\-parse\fR states.
 .SH OPTIONS
 .TP
 \fB\-\-stats\fR

@@ -31,7 +31,7 @@ With --one-way, the command serves no session. It writes the commits of the refs
 [`REFSPECS...`]{#ostrya-send-1-arg-refspecs}
 :   The refspecs of --one-way, each `SRC[:DST]`. At least one refspec is required.
 
-    SRC is a revision of this repository, and DST is the ref that the receiver sets to its commit: a local ref NAME, or @ID:NAME, the ref NAME of the collection ID. The command splits each refspec with the rule of `push`: DST is the last ref of the refspec, so `main:@X:a` sends `main` to `@X:a`. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a `^` suffix, needs a DST. A one-way stream deletes no ref, so the command refuses `:DST`.
+    SRC is a revision of this repository, and DST is the ref that the receiver sets to its commit: a local ref NAME, or @ID:NAME, the ref NAME of the collection ID. The command splits each refspec with the rule of `push`: DST is the last ref of the refspec, so `main:@X:a` sends `main` to `@X:a`. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a `^` suffix, needs a DST. A one-way stream deletes no ref, so the command refuses `:DST`. SRC takes no revision chain: the command refuses a SRC with `#`.
 
     The command refuses a DST that is not NAME or @ID:NAME under the ref-name rule, which includes a DST with `^`. It also refuses a plain DST of 64 lowercase hex characters. Without --remote, the reason is that a revision reads such a name as a commit checksum. With --remote, the command refuses it by the refspec rule of `push`, and it refuses a DST @ID:NAME, because a remote ref has no collection.
 

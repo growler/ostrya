@@ -163,7 +163,7 @@ After a pull that creates or moves a ref that is not a remote ref, the command r
 [`--timestamp-check-from-rev REV`]{#ostrya-pull-1-opt-timestamp-check-from-rev}
 :   Refuse a fetched tip that is older than the commit that REV names.
 
-    The command resolves REV in this repository, so this repository must have the commit. A tip with an equal timestamp passes. The option conflicts with --timestamp-check.
+    The command resolves REV in this repository, so this repository must have the commit. REV can be a revision chain, as the REV of `ostrya rev-parse` states. A tip with an equal timestamp passes. The option conflicts with --timestamp-check.
 
 [`--disable-static-deltas`]{#ostrya-pull-1-opt-disable-static-deltas}
 :   Fetch every object loose, and ignore all static deltas of the remote.

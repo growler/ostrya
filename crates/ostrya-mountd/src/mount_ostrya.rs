@@ -110,7 +110,10 @@ struct Cli {
     /// The helper splits the value at the first colon. REPO is the path of
     /// the repository directory, and cannot hold a colon. With -N, REPO
     /// must be an absolute path. REV is a commit checksum, a ref,
-    /// `remote:ref`, or `@ID:REF`, as `ostrya rev-parse` reads it.
+    /// `remote:ref`, or `@ID:REF`, as `ostrya rev-parse` reads it. REV can
+    /// also be a revision chain, for example `os/stable#role/mp`, which
+    /// selects the commit of an attachment. A shell can read `#` as the
+    /// start of a comment, so put such a SPEC in quotes.
     #[arg(value_name = "SPEC")]
     spec: OsString,
     /// The target directory of the mount.
@@ -758,6 +761,17 @@ mod tests {
         assert_eq!(
             split("/srv/repo:a^"),
             (PathBuf::from("/srv/repo"), "a^".to_owned())
+        );
+        assert_eq!(
+            split("/srv/repo:main#role/mp"),
+            (PathBuf::from("/srv/repo"), "main#role/mp".to_owned())
+        );
+        assert_eq!(
+            split("/srv/repo:origin:main^#role/mp#boot/uki"),
+            (
+                PathBuf::from("/srv/repo"),
+                "origin:main^#role/mp#boot/uki".to_owned()
+            )
         );
     }
 

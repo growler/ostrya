@@ -69,8 +69,10 @@ key.
 
 `Repo::resolve_rev` gives the commit of a revision. A revision is a ref, a
 collection ref, a full checksum, or the start of a checksum. A `^` after a
-revision steps back to the parent commit. `Repo::list_refs` lists the local
-refs, and `Repo::list_collection_refs` lists the collection refs.
+revision steps back to the parent commit. A revision can also be a revision
+chain, as [Resolve a revision chain](#library-read-chain) states.
+`Repo::list_refs` lists the local refs, and `Repo::list_collection_refs` lists
+the collection refs.
 
 ```rust no_run
 use std::path::Path;
@@ -147,6 +149,14 @@ fn main() -> ostrya::Result<()> {
             .with_entry("docs/manual")?;
         let complete = repo.resolve_rev_chain_strict(&exact).await?;
         println!("complete: {}", complete.commit);
+
+        // The final commit alone, or `None` if the base ref is absent.
+        if let Some(commit) = repo
+            .resolve_rev("exampleos/stable#docs/manual", true)
+            .await?
+        {
+            println!("final: {commit}");
+        }
         Ok(())
     })
 }
@@ -158,6 +168,14 @@ of the name gives `Error::RevChainEntryNotFound`. The error holds the step, the
 commit, the name, and the names of the attachments of the commit. A commit with
 two or more attachments of the name gives `Error::RevChainDuplicateEntry`. The
 resolution takes no lock, writes no file, and changes no partial marker.
+
+`Repo::resolve_rev` reads a revision chain with the rules of
+`Repo::resolve_rev_chain`, and gives the final commit alone. Its parameter
+`allow_noent` applies to the base ref alone. An absent base ref gives `None`. A
+missing name, a name that occurs two times, and an absent commit of the path
+give an error. `Repo::read_commit`, `MutableTree::from_commit`, and the field
+`rev` of `PushOntoOptions` read a revision with `Repo::resolve_rev`, so each
+takes a revision chain.
 
 ## Read a commit {#library-read-commit}
 

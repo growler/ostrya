@@ -15,6 +15,8 @@ The command prints one \%64\-character checksum on each line, one for each REV, 
 The revisions to resolve. Required, unless \%\-\-single is given.
 .IP
 A revision is a full checksum, an abbreviated checksum of \%1 to \%63 lowercase hex characters, or a refspec. An abbreviated checksum must match exactly one commit. Each trailing \fB\%^\fR steps back one generation of ancestry. The command prints one commit checksum for each revision, in order.
+.IP
+A revision chain is a revision, then one or more entries, with \fB\%#\fR before each entry: \%REV#ENTRY#ENTRY. Each ENTRY is the name of an attachment in field \%2 of the commit before it, and selects the commit of that attachment. The name of the attachment must be equal to the entry. The command refuses an empty entry, an entry with \fB\%^\fR after it, and an entry that is not a valid ref name. A commit before the last commit can be partial. A shell can read \fB\%#\fR as the start of a comment, so put a revision chain in quotes. To print each commit of the path, give the base, and the revision chain up to each entry, as REV arguments: \fB\%ostrya rev\-parse main 'main#app' 'main#app#docs'\fR\&.
 .SH OPTIONS
 .TP
 \fB\-S\fR, \fB\-\-single\fR

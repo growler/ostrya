@@ -23,7 +23,7 @@ A caller that is root in the initial user namespace mounts in its own process. E
 [`SPEC`]{#mount-ostrya-8-arg-spec}
 :   The repository and the revision, in the form REPO:REV.
 
-    The helper splits the value at the first colon. REPO is the path of the repository directory, and cannot hold a colon. With -N, REPO must be an absolute path. REV is a commit checksum, a ref, `remote:ref`, or `@ID:REF`, as `ostrya rev-parse` reads it.
+    The helper splits the value at the first colon. REPO is the path of the repository directory, and cannot hold a colon. With -N, REPO must be an absolute path. REV is a commit checksum, a ref, `remote:ref`, or `@ID:REF`, as `ostrya rev-parse` reads it. REV can also be a revision chain, for example `os/stable#role/mp`, which selects the commit of an attachment. A shell can read `#` as the start of a comment, so put such a SPEC in quotes.
 
 [`DIR`]{#mount-ostrya-8-arg-dir}
 :   The target directory of the mount.
@@ -129,6 +129,10 @@ REPO with `-N` on each path, also on a direct run.
     namespace, so the repository path must name the same repository there.
 
 ## Image {#mount-ostrya-8-image}
+
+If REV is a revision chain, the commit is the final commit of the
+revision chain. A commit before it can be partial. The rules of this
+section apply to the final commit.
 
 The helper mounts the image of the image commit that the commit names as
 the attachment `composefs`. If the commit has no such attachment, the
@@ -236,6 +240,14 @@ As root, mount the commit of the ref `os/stable`:
 ```text
 mount -t ostrya -o ro /srv/repo:os/stable /mnt/os
 umount /mnt/os
+```
+
+As root, mount the commit of the attachment `role/mp` of the commit of
+the ref `os/stable`. The quotes stop the shell from reading `#` as
+the start of a comment:
+
+```text
+mount -t ostrya -o ro '/srv/repo:os/stable#role/mp' /mnt/mp
 ```
 
 As a user who is not root, mount a commit in the user namespace of

@@ -59,6 +59,10 @@ that owns it. The helper reads the repository path in its own mount
 namespace. The daemon opens the repository and the target in the target
 namespace, so the repository path must name the same repository there.
 .SH IMAGE
+If REV is a revision chain, the commit is the final commit of the
+revision chain. A commit before it can be partial. The rules of this
+section apply to the final commit.
+.PP
 The helper mounts the image of the image commit that the commit names as
 the attachment \fBcomposefs\fR. If the commit has no such attachment, the
 helper mounts the image of the supplement \fBcomposefs\fR. If the commit
@@ -162,6 +166,14 @@ As root, mount the commit of the ref \fBos/stable\fR:
 .nf
 mount \-t ostrya \-o ro /srv/repo:os/stable /mnt/os
 umount /mnt/os
+.fi
+.PP
+As root, mount the commit of the attachment \fBrole/mp\fR of the commit of
+the ref \fBos/stable\fR. The quotes stop the shell from reading \fB#\fR as
+the start of a comment:
+.PP
+.nf
+mount \-t ostrya \-o ro '/srv/repo:os/stable#role/mp' /mnt/mp
 .fi
 .PP
 As a user who is not root, mount a commit in the user namespace of

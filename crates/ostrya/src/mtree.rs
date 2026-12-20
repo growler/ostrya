@@ -195,7 +195,13 @@ impl MutableTree {
     ///
     /// # Errors
     ///
-    /// - [`Error::RefNotFound`] if `rev` names no ref and no commit.
+    /// - [`Error::RefNotFound`] if `rev` names no ref and no commit. The
+    ///   error holds the whole text of `rev`, also for a revision chain whose
+    ///   base names no ref.
+    /// - [`Error::InvalidRevChain`], [`Error::RevChainEntryNotFound`],
+    ///   [`Error::RevChainDuplicateEntry`], and [`Error::InvalidRelations`]
+    ///   for a revision chain, as
+    ///   [`Repo::resolve_rev`](crate::Repo::resolve_rev) states.
     /// - [`Error::InvalidRefspec`] if `rev` is not a checksum and not a valid
     ///   refspec.
     /// - [`Error::AmbiguousRefspec`] if more than one commit checksum starts
@@ -210,6 +216,12 @@ impl MutableTree {
     /// - [`Error::InvalidFormat`] if an object is larger than
     ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
     ///   file, or if a symlink is on its path.
+    /// - [`Error::InvalidFormat`] if a commit object of the path of a revision
+    ///   chain is larger than the cap of a metadata object or is not a regular
+    ///   file, or if a symlink is on its path.
+    /// - [`Error::InvalidFormat`] if `state` is a symlink or is not a
+    ///   directory. The resolution of a revision chain reads `state` when it
+    ///   checks the `.commitpartial` marker of a commit of the path.
     /// - [`Error::Io`] if a read from the file system fails.
     pub async fn from_commit(repo: &Repo, rev: &str) -> Result<MutableTree> {
         let checksum = repo

@@ -48,12 +48,17 @@ impl Repo {
     /// Opens the root tree of a commit and returns it with the commit checksum.
     ///
     /// `rev` takes the revision syntax of [`resolve_rev`](Repo::resolve_rev).
-    /// It can be a refspec, a full commit checksum, or an abbreviated checksum
-    /// that names the one commit whose checksum starts with it.
+    /// It can be a refspec, a full commit checksum, an abbreviated checksum
+    /// that names the one commit whose checksum starts with it, or a revision
+    /// chain. A commit before the final commit of a revision chain can be
+    /// partial.
     ///
     /// # Errors
     ///
     /// - [`Error::RefNotFound`] if `rev` names no ref.
+    /// - [`Error::InvalidRevChain`], [`Error::RevChainEntryNotFound`],
+    ///   [`Error::RevChainDuplicateEntry`], and [`Error::InvalidRelations`]
+    ///   for a revision chain, as [`resolve_rev`](Repo::resolve_rev) states.
     /// - [`Error::InvalidRefspec`] if `rev` is not a checksum and not a valid
     ///   refspec.
     /// - [`Error::AmbiguousRefspec`] if more than one commit checksum starts
@@ -69,6 +74,12 @@ impl Repo {
     ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
     ///   file, or if a symlink is on its path, as
     ///   [`load_object_bytes`](crate::Repo::load_object_bytes) states.
+    /// - [`Error::InvalidFormat`] if a commit object of the path of a revision
+    ///   chain is larger than the cap of a metadata object or is not a regular
+    ///   file, or if a symlink is on its path.
+    /// - [`Error::InvalidFormat`] if `state` is a symlink or is not a
+    ///   directory. The resolution of a revision chain reads `state` when it
+    ///   checks the `.commitpartial` marker of a commit of the path.
     /// - [`Error::Io`] if a read from the file system fails.
     pub async fn read_commit(&self, rev: &str) -> Result<(RepoTree, Checksum)> {
         let checksum = self

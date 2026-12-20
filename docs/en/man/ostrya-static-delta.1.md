@@ -101,12 +101,14 @@ Arguments:
 [`TO`]{#ostrya-static-delta-1-generate-arg-to}
 :   The target revision, if --to is absent.
 
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
+
 Options:
 
 [`--from REV`]{#ostrya-static-delta-1-generate-opt-from}
 :   Create the delta from revision REV.
 
-    With neither --from nor --empty, the source is the parent of TO. The command refuses --from together with --empty.
+    With neither --from nor --empty, the source is the parent of TO. The command refuses --from together with --empty. REV can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 [`--empty`]{#ostrya-static-delta-1-generate-opt-empty}
 :   Create the delta from scratch, with no source commit.
@@ -114,7 +116,7 @@ Options:
 [`--to REV`]{#ostrya-static-delta-1-generate-opt-to}
 :   Create the delta to revision REV.
 
-    This option wins over the positional TO. With neither, the command refuses the run.
+    This option wins over the positional TO. With neither, the command refuses the run. REV can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 [`-n, --if-not-exists`]{#ostrya-static-delta-1-generate-opt-if-not-exists}
 :   Generate only if the repository has no superblock for the delta.

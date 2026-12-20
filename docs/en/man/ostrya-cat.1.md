@@ -21,7 +21,7 @@ The command writes the bytes of each PATH in order, with no separator. It follow
 [`COMMIT`]{#ostrya-cat-1-arg-commit}
 :   The commit to read (a checksum or a ref).
 
-    COMMIT and at least one PATH are required.
+    COMMIT and at least one PATH are required. A revision chain is also valid, as the REV of `ostrya rev-parse` states.
 
 [`PATH...`]{#ostrya-cat-1-arg-path}
 :   The paths to write, in order. A leading `/` is optional.

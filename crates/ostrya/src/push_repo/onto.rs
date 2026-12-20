@@ -35,6 +35,10 @@ pub struct PushOntoOptions {
     /// The revision of the local commit, as
     /// [`resolve_rev`](Repo::resolve_rev) reads it.
     ///
+    /// The revision can be a revision chain. A commit before the final
+    /// commit of the path can be partial. The final commit must have no
+    /// `.commitpartial` marker.
+    ///
     /// The push also sends the full set of attachments of the commit, as
     /// [`push_onto_over_stream`](Repo::push_onto_over_stream) states in
     /// "Attachments".

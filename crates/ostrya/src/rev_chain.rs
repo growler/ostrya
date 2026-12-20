@@ -28,6 +28,8 @@
 //!   a partial commit on the path.
 //! - [`ResolvedRevChain`] holds the result: the base commit, each step as a
 //!   [`RevChainStep`], and the final commit.
+//! - [`Repo::resolve_rev`] reads a revision chain with metadata resolution,
+//!   and returns the final commit alone.
 //!
 //! # Parse
 //!
@@ -39,9 +41,9 @@
 //!   trailing `^` characters, and the rest must be a text form of [`Ref`]. A
 //!   full checksum and an abbreviated checksum are valid ref names, so each
 //!   revision of `resolve_rev` passes. A base that fails gives
-//!   [`Error::InvalidRefspec`] with the base, without the `^` characters. So
-//!   an empty base, a base with `@` after a name (`main@CHECKSUM`), and a
-//!   base with an invalid collection id fail.
+//!   [`Error::InvalidRefspec`] with the whole text. So an empty base, a base
+//!   with `@` after a name (`main@CHECKSUM`), and a base with an invalid
+//!   collection id fail.
 //! - A base of 64 lowercase hex characters with no `^` is
 //!   [`RevChainBase::Checksum`]. Each other base is
 //!   [`RevChainBase::Revision`].
@@ -267,8 +269,8 @@ impl FromStr for RevChain {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRefspec`] with the base, without its `^`
-    ///   characters, if the base is empty or is not a text form of [`Ref`].
+    /// - [`Error::InvalidRefspec`] with the whole text if the base, without
+    ///   its `^` characters, is empty or is not a text form of [`Ref`].
     /// - [`Error::InvalidRevChain`] with the text if an entry is empty, has
     ///   `^` after it, or fails [`is_ref_name`].
     fn from_str(text: &str) -> Result<RevChain> {
@@ -278,7 +280,8 @@ impl FromStr for RevChain {
         };
         let name = head.trim_end_matches('^');
         let ancestry = head.len() - name.len();
-        name.parse::<Ref>()?;
+        name.parse::<Ref>()
+            .map_err(|_| Error::InvalidRefspec(text.to_owned()))?;
         let base = match Checksum::from_hex_lower(name) {
             Ok(checksum) if ancestry == 0 => RevChainBase::Checksum(checksum),
             _ => RevChainBase::Revision {
@@ -757,20 +760,24 @@ mod tests {
 
     #[test]
     fn a_base_that_resolve_rev_refuses_is_refused() {
-        assert_eq!(refused_base("#x"), "");
-        assert_eq!(refused_base("^#x"), "");
-        assert_eq!(
-            refused_base(&format!("main@{HEX}#x")),
-            format!("main@{HEX}")
-        );
-        assert_eq!(refused_base("@bad:main#x"), "@bad:main");
-        assert_eq!(refused_base("@a..b:main^#x"), "@a..b:main");
-        assert_eq!(refused_base("origin:a:b"), "origin:a:b");
+        let pinned = format!("main@{HEX}#x");
+        for text in [
+            "#x",
+            "^#x",
+            pinned.as_str(),
+            "@bad:main#x",
+            "@a..b:main^#x",
+            "origin:a:b",
+            "ma:x:y#z",
+        ] {
+            assert_eq!(refused_base(text), text);
+        }
     }
 
     #[test]
     fn the_base_is_checked_before_the_entries() {
-        assert_eq!(refused_base(&format!("main@{HEX}#")), format!("main@{HEX}"));
+        let text = format!("main@{HEX}#");
+        assert_eq!(refused_base(&text), text);
     }
 
     #[test]

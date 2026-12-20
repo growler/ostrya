@@ -42,13 +42,13 @@ Under --verbose, one statistics line goes to standard error. If standard error i
 [`REFSPECS...`]{#ostrya-push-1-arg-refspecs}
 :   The refspecs, each `SRC[:DST]`. At least one refspec is required, unless the section of REMOTE has the key `push-branches`.
 
-    SRC is a revision of this repository, and DST is the ref of the server that takes its commit: a local ref NAME, or @ID:NAME, the ref NAME of the collection ID. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a `^` suffix, needs a DST. `:DST` deletes the ref DST of the server.
+    SRC is a revision of this repository, and DST is the ref of the server that takes its commit: a local ref NAME, or @ID:NAME, the ref NAME of the collection ID. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a `^` suffix, needs a DST. `:DST` deletes the ref DST of the server. SRC takes no revision chain: the command refuses a SRC with `#`.
 
     DST is the last ref of the refspec. If the field before the last `:` starts with `@`, DST is @ID:NAME, else DST is the text after the last `:`. So `R:main:dst` sends the remote ref `R:main` to `dst`, `main:@X:a` sends `main` to `@X:a`, `@X:a:b` sends `@X:a` to `b`, and `:@X:a` deletes `@X:a`. A refspec with no `@` splits at its last `:`.
 
     The command refuses a DST that is not NAME or @ID:NAME under the ref-name rule, which includes a DST with `^`. It also refuses a plain DST of 64 lowercase hex characters after a SRC, because a revision reads such a name as a commit checksum. It refuses a DST @OWN:NAME of that form after a SRC too, where OWN is the collection id of the server or of the bucket, before it sends an object. A delete of such a DST passes.
 
-    With --onto, the operand is one REF, a revision of this repository.
+    With --onto, the operand is one REF, a revision of this repository. REF can be a revision chain.
 
 ## Options {#ostrya-push-1-options}
 
@@ -100,7 +100,7 @@ Under --verbose, one statistics line goes to standard error. If standard error i
 
     The client group needs `c` on BRANCH, and `t` or `w` on each --tag, each in its namespace. A server whose receive hooks take no server commit answers ref-denied. The push sends the server commit in one frame, which an ostrya server limits to 1 MiB. The reply names BRANCH and each --tag, and must also fit in one frame. The push checks the two frames against the limit of the server before it sends an object.
 
-    BRANCH is a local ref NAME of the server, or @ID:NAME, the ref NAME of the collection ID. It passes the ref-name rule, is not a remote ref, and is not 64 lowercase hex characters if it is plain. The NAME of a BRANCH @OWN:NAME is not 64 lowercase hex characters either, where OWN is the collection id of the server. BRANCH and each --tag are in one namespace, after the server maps the refs of its own collection id to its local refs. The push refuses refs of two namespaces before it sends an object. With --onto, the command takes exactly one REF, a revision of this repository, and does not split it at `:`. The local commit must not be partial. --onto conflicts with --depth and --force.
+    BRANCH is a local ref NAME of the server, or @ID:NAME, the ref NAME of the collection ID. It passes the ref-name rule, is not a remote ref, and is not 64 lowercase hex characters if it is plain. The NAME of a BRANCH @OWN:NAME is not 64 lowercase hex characters either, where OWN is the collection id of the server. BRANCH and each --tag are in one namespace, after the server maps the refs of its own collection id to its local refs. The push refuses refs of two namespaces before it sends an object. With --onto, the command takes exactly one REF, a revision of this repository, and does not split it at `:`. REF can be a revision chain, as the REV of `ostrya rev-parse` states. The local commit must not be partial. --onto conflicts with --depth and --force.
 
 [`--bind-ref NAME`]{#ostrya-push-1-opt-bind-ref}
 :   Bind the commit of --onto to NAME, and create no ref.

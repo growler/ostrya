@@ -37,7 +37,7 @@ The command prints the number of objects that a prune deletes and the size that 
 \fB\-\-delete\-commit\fR \fIDELETE_COMMIT\fR
 Delete this specific, unreferenced commit before the sweep.
 .IP
-The value is a revision. The command refuses a commit that a ref names. The sweep then deletes each object that only this commit reached. The command writes a \fB\%\&.tombstone\-commit\fR for each commit that it deletes. This option conflicts with \%\-\-no\-prune.
+The value is a revision. The command refuses a commit that a ref names. The sweep then deletes each object that only this commit reached. The command writes a \fB\%\&.tombstone\-commit\fR for each commit that it deletes. This option conflicts with \%\-\-no\-prune. A revision chain is also valid, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-\-keep\-younger\-than\fR \fIDATE\fR
 Delete the history of each ref that is older than DATE.

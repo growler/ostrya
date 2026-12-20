@@ -1032,7 +1032,8 @@ struct CommitArgs {
     /// The command refuses a name that abbreviates more than one commit. A
     /// branch that names no ref and abbreviates no commit gives a root
     /// commit. Only the lowercase `none` asks for a root commit, and each
-    /// other value is a revision.
+    /// other value is a revision. A revision chain is also valid, as the REV
+    /// of `ostrya rev-parse` states.
     #[arg(long)]
     parent: Option<String>,
     /// Point this branch at the new commit and bind it into the commit.
@@ -1366,7 +1367,8 @@ struct CommitArgs {
     /// order. A later source replaces the files of the same name and the
     /// directory metadata of an earlier source. The command refuses a name
     /// that is a directory in one source and a file in another. With this
-    /// option, the command ignores PATH.
+    /// option, the command ignores PATH. The COMMIT of `ref=` can be a
+    /// revision chain, as the REV of `ostrya rev-parse` states.
     #[arg(long, value_name = "dir=PATH or tar=TARFILE or ref=COMMIT")]
     tree: Vec<String>,
     /// Start from the given commit as a base.
@@ -1375,7 +1377,8 @@ struct CommitArgs {
     /// position on the command line, and the tree sources go on top of it. An
     /// entry that no source changes keeps the mode, the owner, and the
     /// extended attributes of the base. If the option occurs more than once,
-    /// the last value wins.
+    /// the last value wins. REV can be a revision chain, as the REV of
+    /// `ostrya rev-parse` states.
     #[arg(long, value_name = "REV", overrides_with = "base")]
     base: Option<String>,
     /// Remove each directory source after the commit.
@@ -1667,7 +1670,8 @@ struct CheckoutArgs {
     /// names the whole tree. Each pair writes with the overwrite mode of the
     /// command line, so the pairs layer under --union. If a pair fails, the
     /// run stops, and the pairs before it stay written. The command refuses a
-    /// stream larger than 128 MiB.
+    /// stream larger than 128 MiB. A REFSPEC can be a revision chain, as the
+    /// REV of `ostrya rev-parse` states.
     #[arg(long)]
     from_stdin: bool,
     /// Read NUL-separated (REFSPEC, SUBPATH) records from FILE.
@@ -1701,8 +1705,9 @@ struct CheckoutArgs {
     skip_list: Option<PathBuf>,
     /// The commit to check out (a checksum or a ref).
     ///
-    /// With --from-stdin or --from-file, this positional is the destination,
-    /// and each revision comes from the record stream.
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states. With --from-stdin or --from-file, this positional is the
+    /// destination, and each revision comes from the record stream.
     commit: String,
     // The `ostree` command has this arity.
     /// The destination directory, or the image file with --composefs.
@@ -1746,6 +1751,9 @@ struct ExportArgs {
     // ostrya checks this operand after the repository resolves, in the order
     // of the `ostree` command.
     /// The commit to export (a checksum or a ref). Required.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     commit: Option<String>,
 }
 
@@ -1801,8 +1809,8 @@ struct RefsArgs {
     /// -c, NEWREF is `<collection-id>:<ref>`, and the command writes the
     /// collection ref `refs/mirrors/<collection-id>/<ref>`. If
     /// `<collection-id>` is the collection id of the repository, the command
-    /// writes the local ref `refs/heads/<ref>`. This option wins over
-    /// --delete.
+    /// writes the local ref `refs/heads/<ref>`. The command refuses a NEWREF
+    /// with `#` before it resolves NEWREF. This option wins over --delete.
     #[arg(long, value_name = "NEWREF")]
     create: Option<String>,
     /// List collection refs as `(collection-id, ref)` pairs.
@@ -1829,6 +1837,8 @@ struct RefsArgs {
     /// repository, `@ID:PREFIX` is PREFIX, and `@ID:` matches each local ref.
     /// With no PREFIX, the command lists every local and remote ref. With
     /// --create, the one PREFIX is the revision that the new ref points at.
+    /// Without -A, that revision can be a revision chain, as the REV of
+    /// `ostrya rev-parse` states.
     prefix: Vec<String>,
 }
 
@@ -1849,6 +1859,17 @@ struct RevParseArgs {
     /// match exactly one commit. Each trailing `^` steps back one generation
     /// of ancestry. The command prints one commit checksum for each revision,
     /// in order.
+    ///
+    /// A revision chain is a revision, then one or more entries, with `#`
+    /// before each entry: REV#ENTRY#ENTRY. Each ENTRY is the name of an
+    /// attachment in field 2 of the commit before it, and selects the commit
+    /// of that attachment. The name of the attachment must be equal to the
+    /// entry. The command refuses an empty entry, an entry with `^` after it,
+    /// and an entry that is not a valid ref name. A commit before the last
+    /// commit can be partial. A shell can read `#` as the start of a comment,
+    /// so put a revision chain in quotes. To print each commit of the path,
+    /// give the base, and the revision chain up to each entry, as REV
+    /// arguments: `ostrya rev-parse main 'main#app' 'main#app#docs'`.
     rev: Vec<String>,
 }
 
@@ -1858,7 +1879,8 @@ struct CatArgs {
     // the order of the `ostree` command.
     /// The commit to read (a checksum or a ref).
     ///
-    /// COMMIT and at least one PATH are required.
+    /// COMMIT and at least one PATH are required. A revision chain is also
+    /// valid, as the REV of `ostrya rev-parse` states.
     commit: Option<String>,
     /// The paths to write, in order. A leading `/` is optional.
     ///
@@ -1962,7 +1984,9 @@ struct ShowArgs {
     ///
     /// A full checksum can name a metadata object or a file object. The
     /// command looks for a commit, a dirtree, a dirmeta, and a file object, in
-    /// that order. With --print-variant-type, OBJECT is a file name.
+    /// that order. A revision chain is also valid, as the REV of
+    /// `ostrya rev-parse` states. With --print-variant-type, OBJECT is a file
+    /// name.
     object: Option<String>,
 }
 
@@ -1977,6 +2001,9 @@ struct LogArgs {
     // ostrya checks this operand after the repository resolves, in the order
     // of the `ostree` command.
     /// The revision to start at. Required.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     rev: Option<String>,
 }
 
@@ -2014,6 +2041,9 @@ struct LsArgs {
     // ostrya checks this operand after the repository resolves, in the order
     // of the `ostree` command.
     /// The commit to list (a checksum or a ref). Required.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     commit: Option<String>,
     /// The paths in the commit to list, in order.
     ///
@@ -2933,7 +2963,8 @@ struct PruneArgs {
     /// The value is a revision. The command refuses a commit that a ref names.
     /// The sweep then deletes each object that only this commit reached. The
     /// command writes a `.tombstone-commit` for each commit that it deletes.
-    /// This option conflicts with --no-prune.
+    /// This option conflicts with --no-prune. A revision chain is also valid,
+    /// as the REV of `ostrya rev-parse` states.
     #[arg(long)]
     delete_commit: Option<String>,
     /// Delete the history of each ref that is older than DATE.
@@ -3105,10 +3136,18 @@ struct DiffArgs {
     /// The first revision or directory. Required.
     ///
     /// An argument that starts with `/` or `./` names a directory. Each other
-    /// argument names a revision. If there is no second argument, the command
-    /// compares FROM with `^` appended against FROM.
+    /// argument names a revision. A revision chain is also valid, as the REV
+    /// of `ostrya rev-parse` states. If there is no second argument and FROM
+    /// names a revision, the command resolves FROM to a commit, and compares
+    /// the parent of that commit against the commit. If there is no second
+    /// argument and FROM
+    /// names a directory, the command compares FROM with `^` appended against
+    /// FROM.
     from: Option<String>,
     /// The second revision or directory.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     to: Option<String>,
 }
 
@@ -3554,6 +3593,9 @@ struct SignArgs {
     // ostrya checks this operand after the repository resolves, in the order
     // of the `ostree` command.
     /// The commit to operate on (a checksum or a ref). Required.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     commit: Option<String>,
     /// Key identifiers: base64 keys, or gpg key selectors.
     ///
@@ -4196,7 +4238,8 @@ struct DeltaGenerateArgs {
     /// Create the delta from revision REV.
     ///
     /// With neither --from nor --empty, the source is the parent of TO. The
-    /// command refuses --from together with --empty.
+    /// command refuses --from together with --empty. REV can be a revision
+    /// chain, as the REV of `ostrya rev-parse` states.
     #[arg(long, value_name = "REV")]
     from: Option<String>,
     /// Create the delta from scratch, with no source commit.
@@ -4205,10 +4248,14 @@ struct DeltaGenerateArgs {
     /// Create the delta to revision REV.
     ///
     /// This option wins over the positional TO. With neither, the command
-    /// refuses the run.
+    /// refuses the run. REV can be a revision chain, as the REV of
+    /// `ostrya rev-parse` states.
     #[arg(long, value_name = "REV")]
     to: Option<String>,
     /// The target revision, if --to is absent.
+    ///
+    /// A revision chain is also valid, as the REV of `ostrya rev-parse`
+    /// states.
     #[arg(value_name = "TO")]
     to_positional: Option<String>,
     /// Generate only if the repository has no superblock for the delta.
@@ -4765,8 +4812,9 @@ struct PullArgs {
     /// Refuse a fetched tip that is older than the commit that REV names.
     ///
     /// The command resolves REV in this repository, so this repository must
-    /// have the commit. A tip with an equal timestamp passes. The option
-    /// conflicts with --timestamp-check.
+    /// have the commit. REV can be a revision chain, as the REV of
+    /// `ostrya rev-parse` states. A tip with an equal timestamp passes. The
+    /// option conflicts with --timestamp-check.
     #[arg(long, value_name = "REV", conflicts_with = "timestamp_check")]
     timestamp_check_from_rev: Option<String>,
     /// Fetch every object loose, and ignore all static deltas of the remote.
@@ -5127,7 +5175,8 @@ struct SendArgs {
     /// rule of `push`: DST is the last ref of the refspec, so `main:@X:a`
     /// sends `main` to `@X:a`. If SRC is a ref, DST defaults to the text of
     /// SRC. A SRC that is a checksum, or that has a `^` suffix, needs a DST.
-    /// A one-way stream deletes no ref, so the command refuses `:DST`.
+    /// A one-way stream deletes no ref, so the command refuses `:DST`. SRC
+    /// takes no revision chain: the command refuses a SRC with `#`.
     ///
     /// The command refuses a DST that is not NAME or @ID:NAME under the
     /// ref-name rule, which includes a DST with `^`. It also refuses a plain
@@ -5500,7 +5549,8 @@ struct PushArgs {
     /// collection id to its local refs. The push refuses refs of two
     /// namespaces before it sends an object. With --onto, the command takes
     /// exactly one REF, a revision of this repository, and does not split it
-    /// at `:`. The local commit must not be partial. --onto conflicts with
+    /// at `:`. REF can be a revision chain, as the REV of `ostrya rev-parse`
+    /// states. The local commit must not be partial. --onto conflicts with
     /// --depth and --force.
     #[arg(long, value_name = "BRANCH", conflicts_with_all = ["depth", "force"])]
     onto: Option<String>,
@@ -5582,7 +5632,8 @@ struct PushArgs {
     /// that takes its commit: a local ref NAME, or @ID:NAME, the ref NAME of
     /// the collection ID. If SRC is a ref, DST defaults to the text of SRC.
     /// A SRC that is a checksum, or that has a `^` suffix, needs a DST. `:DST`
-    /// deletes the ref DST of the server.
+    /// deletes the ref DST of the server. SRC takes no revision chain: the
+    /// command refuses a SRC with `#`.
     ///
     /// DST is the last ref of the refspec. If the field before the last `:`
     /// starts with `@`, DST is @ID:NAME, else DST is the text after the last
@@ -5598,7 +5649,8 @@ struct PushArgs {
     /// server or of the bucket, before it sends an object. A delete of such
     /// a DST passes.
     ///
-    /// With --onto, the operand is one REF, a revision of this repository.
+    /// With --onto, the operand is one REF, a revision of this repository. REF
+    /// can be a revision chain.
     refspecs: Vec<String>,
 }
 
@@ -5927,7 +5979,8 @@ struct ComposefsImageArgs {
     /// and the build fails if an object of the tree is absent.
     ///
     /// No transfer copies a supplement. A pull of REV copies its detached
-    /// metadata, and not the image commit.
+    /// metadata, and not the image commit. REV can be a revision chain, as
+    /// the REV of `ostrya rev-parse` states.
     #[arg(long, value_name = "REV")]
     add: String,
 }
@@ -13282,6 +13335,13 @@ async fn refs_create(repo: &Repo, newref: &str, args: &RefsArgs) -> Result<Ref> 
         0 => exit_error("You must specify a revision when creating a new ref"),
         _ => exit_error("You must specify only 1 existing ref when creating a new ref"),
     };
+    // A NEWREF with `#` is refused before the existence check, with -A and
+    // with -c too. The existence check reads `#` as the start of an entry of
+    // a revision chain, and no ref name holds `#`. The message names NEWREF
+    // without its trailing `^` characters, as the tool does.
+    if newref.contains('#') {
+        exit_error(&format!("Invalid refspec {}", newref.trim_end_matches('^')));
+    }
     // The existence check resolves NEWREF as a revision in each case.
     // `--force` suppresses only the refusal for a NEWREF that resolves. The
     // resolution itself still runs. If the base of NAME is a root commit,
@@ -17288,6 +17348,21 @@ async fn diff_arg_side(repo: &Repo, argument: &str) -> Result<DiffArgSide> {
     }
 }
 
+/// Returns the commit of one argument for `--stats`.
+///
+/// A side of the path block that names a commit gives that commit. Each other
+/// argument resolves as a revision, whatever its spelling.
+async fn diff_stats_commit(
+    repo: &Repo,
+    argument: &str,
+    side: Option<&DiffArgSide>,
+) -> Result<Checksum> {
+    match side {
+        Some(DiffArgSide::Commit(checksum)) => Ok(*checksum),
+        _ => resolve(repo, argument).await,
+    }
+}
+
 /// Returns the character that a change prints.
 fn diff_prefix(change: DiffChange) -> char {
     match change {
@@ -17305,17 +17380,25 @@ async fn diff(repo: Repo, name: &str, args: DiffArgs, owner: Owner) -> Result<()
     let Some(first) = args.from.as_deref() else {
         exit_with_error(name, "REV must be specified");
     };
-    // With one argument, the first side is that argument with `^` appended.
-    // As a result, the parent condition has the resolution words that each
-    // subcommand with a revision gives.
+    // With one argument, the command resolves the argument to a commit C, and
+    // the first side is C with `^` appended. As a result, the parent
+    // condition has the resolution words that each subcommand with a revision
+    // gives. The argument can be a revision chain, which takes no `^` after an
+    // entry. An argument with the spelling of a directory keeps its text, and
+    // the first side is that text with `^` appended.
     let (from_text, to_text) = match args.to.as_deref() {
         Some(second) => (first.to_owned(), second.to_owned()),
-        None => (format!("{first}^"), first.to_owned()),
+        None if diff_side_is_directory(first) => (format!("{first}^"), first.to_owned()),
+        None => {
+            let commit = resolve(&repo, first).await?.to_hex();
+            (format!("{commit}^"), commit)
+        }
     };
 
     // The block for each path is written in full before the stats pass runs.
     // A run with both writes the block and then the refusal of the stats
-    // pass.
+    // pass. The stats pass takes the commit of each side of the block.
+    let mut sides = None;
     if args.fs_diff || !args.stats {
         let options = DiffOptions {
             skip_xattrs: args.no_xattrs,
@@ -17336,12 +17419,15 @@ async fn diff(repo: Repo, name: &str, args: DiffArgs, owner: Owner) -> Result<()
             };
             println!("{}    {rendered}", diff_prefix(entry.change));
         }
+        sides = Some((from, to));
     }
 
     // `--stats` reads both arguments as revisions, whatever their spelling.
     if args.stats {
-        let from = resolve(&repo, &from_text).await?;
-        let to = resolve(&repo, &to_text).await?;
+        let from_side = sides.as_ref().map(|(from, _)| from);
+        let to_side = sides.as_ref().map(|(_, to)| to);
+        let from = diff_stats_commit(&repo, &from_text, from_side).await?;
+        let to = diff_stats_commit(&repo, &to_text, to_side).await?;
         let stats = repo.diff_stats(&from, &to).await?;
         println!("[A] Object Count: {}", stats.from_objects);
         println!("[B] Object Count: {}", stats.to_objects);

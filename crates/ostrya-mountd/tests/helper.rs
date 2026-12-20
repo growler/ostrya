@@ -190,6 +190,32 @@ fn cases(fx: &Fixture) -> Vec<Case> {
     ]
 }
 
+/// Returns a case whose revision is a revision chain. The ref `outer` names
+/// a partial commit, and its attachment `role/mp` is the commit of `case`.
+fn chain_case(fx: &Fixture, case: &Case) -> Case {
+    let outer = ostrya_rt::block_on(async {
+        let (repo, root) = fixture_root(fx).await;
+        let txn = repo.transaction().await.unwrap();
+        let opts = ostrya::CommitOptions {
+            subject: Some("helper outer".to_owned()),
+            timestamp: Some(1),
+            attachments: vec![("role/mp".to_owned(), case.commit)],
+            ..ostrya::CommitOptions::default()
+        };
+        let outer = txn.write_commit(opts, &root).await.unwrap();
+        txn.set_ref(&Ref::local("outer"), Some(&outer));
+        txn.commit().await.unwrap();
+        outer
+    });
+    std::fs::write(fx.repo.join(format!("state/{outer}.commitpartial")), b"").unwrap();
+    Case {
+        name: "chain",
+        rev: "outer#role/mp".to_owned(),
+        commit: case.commit,
+        image: case.image,
+    }
+}
+
 /// Returns the spec of `rev` in the repository of the fixture.
 fn spec(fx: &Fixture, rev: &str) -> OsString {
     let mut spec = fx.repo.clone().into_os_string();
@@ -613,8 +639,11 @@ fn the_fake_option_mounts_nothing_and_connects_to_no_daemon() {
     let fx = Fixture::new("helper-fake");
     let sbin = install_helper();
     let absent = fx.scratch.path().join("absent.sock");
-    let cases = cases(&fx);
-    for case in [&cases[0], &cases[2]] {
+    let mut cases = cases(&fx);
+    // A revision chain through a partial commit selects the commit of the
+    // first case.
+    cases.push(chain_case(&fx, &cases[0]));
+    for case in [&cases[0], &cases[2], &cases[3]] {
         let dir = target(&fx, &format!("mnt-{}", case.name));
         let args: [&OsStr; 6] = [
             &spec(&fx, &case.rev),

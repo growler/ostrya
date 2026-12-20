@@ -32,7 +32,7 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 [`--parent PARENT`]{#ostrya-commit-1-opt-parent}
 :   The parent commit (a checksum or a ref), or `none` for a root commit.
 
-    Without this option, the parent is the branch name resolved as a revision, unless --orphan is given: the commit that a short lowercase hexadecimal name abbreviates, or else the current tip of the branch. The command refuses a name that abbreviates more than one commit. A branch that names no ref and abbreviates no commit gives a root commit. Only the lowercase `none` asks for a root commit, and each other value is a revision.
+    Without this option, the parent is the branch name resolved as a revision, unless --orphan is given: the commit that a short lowercase hexadecimal name abbreviates, or else the current tip of the branch. The command refuses a name that abbreviates more than one commit. A branch that names no ref and abbreviates no commit gives a root commit. Only the lowercase `none` asks for a root commit, and each other value is a revision. A revision chain is also valid, as the REV of `ostrya rev-parse` states.
 
 [`-b, --branch BRANCH`]{#ostrya-commit-1-opt-branch}
 :   Point this branch at the new commit and bind it into the commit.
@@ -200,12 +200,12 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 [`--tree dir=PATH or tar=TARFILE or ref=COMMIT`]{#ostrya-commit-1-opt-tree}
 :   Add a tree source: a directory, a tar archive, or a committed tree.
 
-    The option can occur more than once. `tar=-` and `tar=/dev/stdin` read standard input. The command overlays the sources in command-line order. A later source replaces the files of the same name and the directory metadata of an earlier source. The command refuses a name that is a directory in one source and a file in another. With this option, the command ignores PATH.
+    The option can occur more than once. `tar=-` and `tar=/dev/stdin` read standard input. The command overlays the sources in command-line order. A later source replaces the files of the same name and the directory metadata of an earlier source. The command refuses a name that is a directory in one source and a file in another. With this option, the command ignores PATH. The COMMIT of `ref=` can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 [`--base REV`]{#ostrya-commit-1-opt-base}
 :   Start from the given commit as a base.
 
-    No modifiers apply to the base. The base is the bottom layer at any position on the command line, and the tree sources go on top of it. An entry that no source changes keeps the mode, the owner, and the extended attributes of the base. If the option occurs more than once, the last value wins.
+    No modifiers apply to the base. The base is the bottom layer at any position on the command line, and the tree sources go on top of it. An entry that no source changes keeps the mode, the owner, and the extended attributes of the base. If the option occurs more than once, the last value wins. REV can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 [`--consume`]{#ostrya-commit-1-opt-consume}
 :   Remove each directory source after the commit.

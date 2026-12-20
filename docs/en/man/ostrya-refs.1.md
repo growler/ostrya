@@ -23,7 +23,7 @@ After --create writes a ref that is not a remote ref, or after --delete removes 
 [`PREFIX...`]{#ostrya-refs-1-arg-prefix}
 :   The ref-name prefixes to match, or the collection ids with -c.
 
-    A PREFIX matches the ref with that name and each ref below it. `<remote>:` matches each ref of the remote. `@ID:` matches each ref of the collection ID under `refs/mirrors/ID`, and `@ID:PREFIX` matches the refs of ID by the rule of a PREFIX. If ID is the collection id of the repository, `@ID:PREFIX` is PREFIX, and `@ID:` matches each local ref. With no PREFIX, the command lists every local and remote ref. With --create, the one PREFIX is the revision that the new ref points at.
+    A PREFIX matches the ref with that name and each ref below it. `<remote>:` matches each ref of the remote. `@ID:` matches each ref of the collection ID under `refs/mirrors/ID`, and `@ID:PREFIX` matches the refs of ID by the rule of a PREFIX. If ID is the collection id of the repository, `@ID:PREFIX` is PREFIX, and `@ID:` matches each local ref. With no PREFIX, the command lists every local and remote ref. With --create, the one PREFIX is the revision that the new ref points at. Without -A, that revision can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 ## Options {#ostrya-refs-1-options}
 
@@ -50,7 +50,7 @@ After --create writes a ref that is not a remote ref, or after --delete removes 
 [`--create NEWREF`]{#ostrya-refs-1-opt-create}
 :   Create the ref NEWREF, and point it at the commit that PREFIX names.
 
-    The command line must give exactly one PREFIX argument, which is a revision here. NEWREF is NAME, REMOTE:NAME, or @ID:NAME. @ID:NAME is the collection ref `refs/mirrors/ID/NAME`, or the local ref NAME if ID is the collection id of the repository. If NEWREF exists and --force is not given, the command fails. With -A, NEWREF is an alias of the ref that PREFIX names. With -c, NEWREF is `<collection-id>:<ref>`, and the command writes the collection ref `refs/mirrors/<collection-id>/<ref>`. If `<collection-id>` is the collection id of the repository, the command writes the local ref `refs/heads/<ref>`. This option wins over --delete.
+    The command line must give exactly one PREFIX argument, which is a revision here. NEWREF is NAME, REMOTE:NAME, or @ID:NAME. @ID:NAME is the collection ref `refs/mirrors/ID/NAME`, or the local ref NAME if ID is the collection id of the repository. If NEWREF exists and --force is not given, the command fails. With -A, NEWREF is an alias of the ref that PREFIX names. With -c, NEWREF is `<collection-id>:<ref>`, and the command writes the collection ref `refs/mirrors/<collection-id>/<ref>`. If `<collection-id>` is the collection id of the repository, the command writes the local ref `refs/heads/<ref>`. The command refuses a NEWREF with `#` before it resolves NEWREF. This option wins over --delete.
 
 [`-c, --collections`]{#ostrya-refs-1-opt-collections}
 :   List collection refs as `(collection-id, ref)` pairs.

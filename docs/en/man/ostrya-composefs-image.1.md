@@ -31,7 +31,7 @@ The command prints nothing on success. If the action fails, the command writes o
 
     If the fs-verity digest of the built image is not the value of `ostree.composefs.digest.v0`, the command refuses REV and names both digests. A refusal writes no object and no supplement. The command works in each repository mode. It does not refuse a partial commit, and the build fails if an object of the tree is absent.
 
-    No transfer copies a supplement. A pull of REV copies its detached metadata, and not the image commit.
+    No transfer copies a supplement. A pull of REV copies its detached metadata, and not the image commit. REV can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 The global options are listed in [ostrya(1)](ostrya.1.md).
 

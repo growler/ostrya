@@ -1,6 +1,9 @@
 ostrya (0.22.0) UNRELEASED; urgency=medium
 
-  * New upstream release.
+  * Each operand of ostrya that takes a revision takes a revision chain,
+    for example 'main#role/mp'. diff with one operand compares the parent
+    of the resolved commit with that commit. refs --create refuses a
+    NEWREF with #.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

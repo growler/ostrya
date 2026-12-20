@@ -647,3 +647,111 @@ fn a_collection_base_with_the_own_collection_id_resolves() {
         assert_eq!(resolved.commit, ch.c);
     });
 }
+
+#[test]
+fn resolve_rev_reads_a_revision_chain() {
+    let tmp = TmpDir::new("rev-chain-resolve-rev");
+    block_on(async {
+        let (repo, ch) = setup(tmp.path()).await;
+        let one = format!("main#{CHAIN_C}");
+        let two = format!("main#{CHAIN_C}#{CHAIN_D}");
+        assert_eq!(repo.resolve_rev(&one, false).await.unwrap(), Some(ch.c));
+        assert_eq!(repo.resolve_rev(&two, false).await.unwrap(), Some(ch.d));
+        assert_eq!(
+            repo.resolve_rev(&format!("{}#{CHAIN_C}", ch.r), false)
+                .await
+                .unwrap(),
+            Some(ch.c)
+        );
+
+        // A partial commit before the final commit does not stop the
+        // resolution, and the final commit can be partial too.
+        mark_partial(&repo, &ch.r);
+        mark_partial(&repo, &ch.c);
+        mark_partial(&repo, &ch.d);
+        assert_eq!(repo.resolve_rev(&two, false).await.unwrap(), Some(ch.d));
+
+        // A revision with no `#` does not load its commit. A revision chain
+        // loads each commit of its path.
+        assert_eq!(
+            repo.resolve_rev(&absent().to_hex(), false).await.unwrap(),
+            Some(absent())
+        );
+        assert!(matches!(
+            repo.resolve_rev(&format!("{}#x", absent()), false).await,
+            Err(Error::ObjectNotFound { checksum, .. }) if checksum == absent()
+        ));
+
+        for text in ["main#", "main#a=b", "main#x^", "main##x"] {
+            assert!(
+                matches!(
+                    repo.resolve_rev(text, false).await,
+                    Err(Error::InvalidRevChain { chain, .. }) if chain == text
+                ),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            repo.resolve_rev("@bad:main#x", false).await,
+            Err(Error::InvalidRefspec(text)) if text == "@bad:main#x"
+        ));
+
+        // The readers of a revision take a revision chain.
+        let (d, _) = repo.load_commit(&ch.d).await.unwrap();
+        let (tree, commit) = repo.read_commit(&two).await.unwrap();
+        assert_eq!(commit, ch.d);
+        assert_eq!(tree.dirtree_checksum(), &d.root_dirtree);
+        let mut mtree = ostrya::MutableTree::from_commit(&repo, &two).await.unwrap();
+        let txn = repo.transaction().await.unwrap();
+        let written = txn.write_mtree(&mut mtree).await.unwrap();
+        assert_eq!(written.dirtree_checksum(), &d.root_dirtree);
+        drop(txn);
+    });
+}
+
+#[test]
+fn allow_noent_of_resolve_rev_covers_the_base_ref_alone() {
+    let tmp = TmpDir::new("rev-chain-resolve-rev-noent");
+    block_on(async {
+        let (repo, ch) = setup(tmp.path()).await;
+        assert_eq!(repo.resolve_rev("absent#x", true).await.unwrap(), None);
+        assert!(matches!(
+            repo.resolve_rev("absent#x", false).await,
+            Err(Error::RefNotFound(name)) if name == "absent"
+        ));
+
+        // A missing entry, a duplicate entry, and an absent commit of the
+        // path give an error also with `allow_noent`.
+        assert!(matches!(
+            repo.resolve_rev("main#nope", true).await,
+            Err(Error::RevChainEntryNotFound { chain, .. }) if chain == "main#nope"
+        ));
+        let x = derive(
+            &repo,
+            &ch.r,
+            None,
+            &[
+                ("a", ch.c.as_bytes()),
+                ("a", ch.d.as_bytes()),
+                ("gone", absent().as_bytes()),
+            ],
+        )
+        .await;
+        set(&repo, "x", &x).await;
+        assert!(matches!(
+            repo.resolve_rev("x#a", true).await,
+            Err(Error::RevChainDuplicateEntry { chain, .. }) if chain == "x#a"
+        ));
+        assert!(matches!(
+            repo.resolve_rev("x#gone", true).await,
+            Err(Error::ObjectNotFound { checksum, .. }) if checksum == absent()
+        ));
+
+        // `MutableTree::from_commit` names the whole revision chain for an
+        // absent base ref.
+        assert!(matches!(
+            ostrya::MutableTree::from_commit(&repo, "absent#x").await,
+            Err(Error::RefNotFound(name)) if name == "absent#x"
+        ));
+    });
+}

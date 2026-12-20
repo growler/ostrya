@@ -16,7 +16,7 @@ A caller that is root in the initial user namespace mounts in its own process. E
 \fISPEC\fR
 The repository and the revision, in the form \%REPO:REV.
 .IP
-The helper splits the value at the first colon. REPO is the path of the repository directory, and cannot hold a colon. With \%\-N, REPO must be an absolute path. REV is a commit checksum, a ref, \fB\%remote:ref\fR, or \fB\%@ID:REF\fR, as \fB\%ostrya rev\-parse\fR reads it.
+The helper splits the value at the first colon. REPO is the path of the repository directory, and cannot hold a colon. With \%\-N, REPO must be an absolute path. REV is a commit checksum, a ref, \fB\%remote:ref\fR, or \fB\%@ID:REF\fR, as \fB\%ostrya rev\-parse\fR reads it. REV can also be a revision chain, for example \fB\%os/stable#role/mp\fR, which selects the commit of an attachment. A shell can read \fB\%#\fR as the start of a comment, so put such a SPEC in quotes.
 .TP
 \fIDIR\fR
 The target directory of the mount.
@@ -116,6 +116,10 @@ that owns it. The helper reads the repository path in its own mount
 namespace. The daemon opens the repository and the target in the target
 namespace, so the repository path must name the same repository there.
 .SH IMAGE
+If REV is a revision chain, the commit is the final commit of the
+revision chain. A commit before it can be partial. The rules of this
+section apply to the final commit.
+.PP
 The helper mounts the image of the image commit that the commit names as
 the attachment \fBcomposefs\fR. If the commit has no such attachment, the
 helper mounts the image of the supplement \fBcomposefs\fR. If the commit
@@ -219,6 +223,14 @@ As root, mount the commit of the ref \fBos/stable\fR:
 .nf
 mount \-t ostrya \-o ro /srv/repo:os/stable /mnt/os
 umount /mnt/os
+.fi
+.PP
+As root, mount the commit of the attachment \fBrole/mp\fR of the commit of
+the ref \fBos/stable\fR. The quotes stop the shell from reading \fB#\fR as
+the start of a comment:
+.PP
+.nf
+mount \-t ostrya \-o ro '/srv/repo:os/stable#role/mp' /mnt/mp
 .fi
 .PP
 As a user who is not root, mount a commit in the user namespace of

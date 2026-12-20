@@ -24,7 +24,7 @@ If a \%\-\-tree option is present, the command ignores this argument. It also ig
 \fB\-\-parent\fR \fIPARENT\fR
 The parent commit (a checksum or a ref), or \fB\%none\fR for a root commit.
 .IP
-Without this option, the parent is the branch name resolved as a revision, unless \%\-\-orphan is given: the commit that a short lowercase hexadecimal name abbreviates, or else the current tip of the branch. The command refuses a name that abbreviates more than one commit. A branch that names no ref and abbreviates no commit gives a root commit. Only the lowercase \fB\%none\fR asks for a root commit, and each other value is a revision.
+Without this option, the parent is the branch name resolved as a revision, unless \%\-\-orphan is given: the commit that a short lowercase hexadecimal name abbreviates, or else the current tip of the branch. The command refuses a name that abbreviates more than one commit. A branch that names no ref and abbreviates no commit gives a root commit. Only the lowercase \fB\%none\fR asks for a root commit, and each other value is a revision. A revision chain is also valid, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-b\fR, \fB\-\-branch\fR \fIBRANCH\fR
 Point this branch at the new commit and bind it into the commit.
@@ -192,12 +192,12 @@ The command refuses \%\-\-related with the name \fB\%composefs\fR before it take
 \fB\-\-tree\fR \fIdir=PATH or tar=TARFILE or ref=COMMIT\fR
 Add a tree source: a directory, a tar archive, or a committed tree.
 .IP
-The option can occur more than once. \fB\%tar=\-\fR and \fB\%tar=/dev/stdin\fR read standard input. The command overlays the sources in \%command\-line order. A later source replaces the files of the same name and the directory metadata of an earlier source. The command refuses a name that is a directory in one source and a file in another. With this option, the command ignores PATH.
+The option can occur more than once. \fB\%tar=\-\fR and \fB\%tar=/dev/stdin\fR read standard input. The command overlays the sources in \%command\-line order. A later source replaces the files of the same name and the directory metadata of an earlier source. The command refuses a name that is a directory in one source and a file in another. With this option, the command ignores PATH. The COMMIT of \fB\%ref=\fR can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-\-base\fR \fIREV\fR
 Start from the given commit as a base.
 .IP
-No modifiers apply to the base. The base is the bottom layer at any position on the command line, and the tree sources go on top of it. An entry that no source changes keeps the mode, the owner, and the extended attributes of the base. If the option occurs more than once, the last value wins.
+No modifiers apply to the base. The base is the bottom layer at any position on the command line, and the tree sources go on top of it. An entry that no source changes keeps the mode, the owner, and the extended attributes of the base. If the option occurs more than once, the last value wins. REV can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states.
 .TP
 \fB\-\-consume\fR
 Remove each directory source after the commit.

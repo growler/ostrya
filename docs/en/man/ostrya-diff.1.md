@@ -23,10 +23,12 @@ With --stats, the command prints the object statistics of two commits in place o
 [`FROM`]{#ostrya-diff-1-arg-from}
 :   The first revision or directory. Required.
 
-    An argument that starts with `/` or `./` names a directory. Each other argument names a revision. If there is no second argument, the command compares FROM with `^` appended against FROM.
+    An argument that starts with `/` or `./` names a directory. Each other argument names a revision. A revision chain is also valid, as the REV of `ostrya rev-parse` states. If there is no second argument and FROM names a revision, the command resolves FROM to a commit, and compares the parent of that commit against the commit. If there is no second argument and FROM names a directory, the command compares FROM with `^` appended against FROM.
 
 [`TO`]{#ostrya-diff-1-arg-to}
 :   The second revision or directory.
+
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
 
 ## Options {#ostrya-diff-1-options}
 

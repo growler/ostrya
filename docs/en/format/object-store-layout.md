@@ -405,14 +405,16 @@ neither check.
 
 ## Revision syntax
 
-A revision names a commit in five ways:
+A revision names a commit in six ways:
 
 - a 64-character lowercase hex checksum;
 - an abbreviated checksum ([Abbreviated
   checksums](object-store-layout.md "Abbreviated checksums"));
 - a refspec;
 - a collection ref `@ID:NAME`, which is an Ostrya extension;
-- one of these four, followed by one or more `^` characters.
+- one of these four, followed by one or more `^` characters;
+- a revision chain: one of these five, followed by one or more entries, each
+  with `#` before it. The revision chain is an Ostrya extension.
 
 Ostrya reads `@ID:NAME` as the ref `NAME` of the collection `ID`:
 `refs/mirrors/ID/NAME`, or `refs/heads/NAME` when `ID` is the `[core]
@@ -427,6 +429,20 @@ new meaning to no refspec. An error of Ostrya names a collection ref as
 Each `^` steps one generation back along the `parent` field of the commit. A
 walk past a root commit reports `error: Commit <checksum> has no parent` and
 exits 1.
+
+A revision chain splits at its first `#`. The part before it is the base, a
+revision of the other five forms. Each later `#` starts one more entry. Each
+entry is the name of an attachment in field 2 of the commit before it
+([Related commits](extensions/related-commits.md)), and selects the commit of
+that attachment. The name of the attachment must be equal to the entry, byte
+for byte. An entry follows the ref-name rule, so Ostrya refuses an empty entry
+and an entry with `^` after it. If no attachment, or more than one attachment,
+of a commit has the name of the entry, the resolution fails. The commits before
+the final commit can be partial. The ref-name rule refuses `#`, so no refspec
+holds `#`, and the form gives a new meaning to no refspec. The `ostree` command
+reports `error: Invalid refspec <rev>` for each revision that holds `#`. The
+line names the revision without its trailing `^` characters, so `ostree
+rev-parse 'main#x^'` reports `error: Invalid refspec main#x`.
 
 `~N` and `^N` are not revision syntax. `ostree rev-parse test/main~1` and
 `test/main^2` each report `error: Invalid refspec <rev>`. The ref-name rule

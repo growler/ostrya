@@ -24,7 +24,7 @@ With \%\-\-one\-way, the command serves no session. It writes the commits of the
 \fIREFSPECS...\fR
 The refspecs of \%\-\-one\-way, each \fB\%SRC[:DST]\fR\&. At least one refspec is required.
 .IP
-SRC is a revision of this repository, and DST is the ref that the receiver sets to its commit: a local ref NAME, or \%@ID:NAME, the ref NAME of the collection ID. The command splits each refspec with the rule of \fB\%push\fR: DST is the last ref of the refspec, so \fB\%main:@X:a\fR sends \fB\%main\fR to \fB\%@X:a\fR\&. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a \fB\%^\fR suffix, needs a DST. A \%one\-way stream deletes no ref, so the command refuses \fB\%:DST\fR\&.
+SRC is a revision of this repository, and DST is the ref that the receiver sets to its commit: a local ref NAME, or \%@ID:NAME, the ref NAME of the collection ID. The command splits each refspec with the rule of \fB\%push\fR: DST is the last ref of the refspec, so \fB\%main:@X:a\fR sends \fB\%main\fR to \fB\%@X:a\fR\&. If SRC is a ref, DST defaults to the text of SRC. A SRC that is a checksum, or that has a \fB\%^\fR suffix, needs a DST. A \%one\-way stream deletes no ref, so the command refuses \fB\%:DST\fR\&. SRC takes no revision chain: the command refuses a SRC with \fB\%#\fR\&.
 .IP
 The command refuses a DST that is not NAME or \%@ID:NAME under the \%ref\-name rule, which includes a DST with \fB\%^\fR\&. It also refuses a plain DST of \%64 lowercase hex characters. Without \%\-\-remote, the reason is that a revision reads such a name as a commit checksum. With \%\-\-remote, the command refuses it by the refspec rule of \fB\%push\fR, and it refuses a DST \%@ID:NAME, because a remote ref has no collection.
 .IP

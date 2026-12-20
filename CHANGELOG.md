@@ -23,8 +23,24 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   commit in a `ResolvedRevChain`. `Repo::resolve_rev_chain_strict` also refuses
   a partial commit of the path. `Error` has the variants `InvalidRevChain`,
   `RevChainEntryNotFound`, `RevChainDuplicateEntry`, and `PartialCommit`.
+- `Repo::resolve_rev` reads a revision chain, and gives its final commit. A
+  commit before the final commit can be partial. The parameter `allow_noent`
+  applies to the base ref of a revision chain alone. `Repo::read_commit`,
+  `MutableTree::from_commit`, and `PushOntoOptions::rev` take a revision chain
+  too.
 
 ### CLI
+
+- Each operand that takes a revision takes a revision chain, for example
+  `ostrya ls 'main#role/mp'`. `ostrya rev-parse A 'A#x' 'A#x#y'` prints the
+  commit of each step. `push --onto` takes a revision chain, and the SRC of a
+  refspec of `push` and `send` takes none. An error of a revision chain prints
+  the text of the library error.
+- `mount.ostrya` takes a revision chain in the REV of its spec.
+- `diff REV` with one operand resolves REV to a commit, and compares the
+  parent of that commit with the commit.
+- `refs --create` refuses a NEWREF with `#` with `Invalid refspec NEWREF`
+  before it resolves NEWREF, also with `-A` and `-c`.
 
 ## [0.21.0] - 2026-12-17
 

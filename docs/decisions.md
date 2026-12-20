@@ -5854,7 +5854,9 @@ The rules:
 - The text splits at the first `#`. The part before it keeps its grammar. Each
   later `#` starts one entry. A pin `@CHECKSUM` is a part of the head of a pull
   operand, so it comes before the first `#`. A local revision takes no pin, and
-  `main@CHECKSUM#x` gives `Error::InvalidRefspec` with the base.
+  `main@CHECKSUM#x` gives `Error::InvalidRefspec` with the whole text. Each
+  base that the parse refuses gives `Error::InvalidRefspec` with the whole
+  text, as a revision with no `#` gives it.
 - `#` starts an entry because no ref name, remote name, or collection id holds
   `#`. The character `@` already pins a pull operand to a checksum, and an entry
   can have the name of a checksum. With `@` before each entry, the parser must
@@ -5897,12 +5899,53 @@ The rules:
   Both read each commit object of the path one time and check each marker. They
   read no detached metadata and no tree, verify no checksum, write no file, and
   take no lock.
+- `Repo::resolve_rev` reads LOCAL with metadata resolution, and gives the final
+  commit. A revision with no `#` resolves by the rules of a revision. A
+  revision chain loads each commit of its path, also a base checksum. The
+  internal `resolve_rev_kind` reads no revision chain, because the resolver of
+  a revision chain resolves its base with it, and the two calls must not call
+  each other.
+- The parameter `allow_noent` of `resolve_rev` applies to the base ref alone.
+  An absent base ref gives no result and no error. A missing entry, a
+  duplicate entry, and an absent commit of the path give an error.
+  `MutableTree::from_commit` maps the absent result to `Error::RefNotFound`
+  with the whole text of the revision.
+- Each command that resolves a revision with `resolve_rev`, and
+  `mount.ostrya`, takes a revision chain. A commit before the final commit can
+  be partial, as for `^`, and each command applies its own rules to the final
+  commit. `ostrya rev-parse A 'A#x' 'A#x#y'` prints the path. The result of the
+  resolver holds no commit object, so `show`, `checkout`, `log`, and `ls` read
+  the final commit again.
+- `push --onto REV` takes a revision chain, because it resolves REV with
+  `resolve_rev`. The final commit must be complete. The SRC of a refspec of
+  `push` and `send` takes no revision chain: a SRC that is a ref is also the
+  default DST, and a ref name cannot hold `#`.
+- `ostrya diff REV` with one operand resolves REV to a commit C, and compares
+  the parent of C with C. An operand with the spelling of a directory keeps
+  its text, and the command appends `^` to it.
+- `refs --create=NEWREF` refuses a NEWREF with `#` with `Invalid refspec
+  NEWREF`, before the existence check, also with `-A` and `-c`. The message
+  names NEWREF without its trailing `^` characters, as the `ostree` command
+  does. The existence
+  check resolves NEWREF as a revision, so it reads `#` as the start of an
+  entry.
+- For an error of a revision chain, the `ostrya` command prints the `Display`
+  text of the library error. A missing base ref and a walk past a root commit
+  keep the words of the `ostree` command.
 
 These alternatives were rejected:
 
 - `@` before each entry, with a rule that reads a field of 64 hex characters as
   a pin. A checksum-shaped entry then needs a second rule, and the parser
   guesses.
+- A refusal of `#` in `push --onto`. The option resolves its revision with
+  `resolve_rev`, as each other command does.
+- A refusal of a revision chain in the one-operand form of `diff`. The text
+  `REV^` is not valid for a revision chain, so the command resolves the operand
+  first.
+- The resolution of NEWREF before the check of its name for `refs --create`.
+  A NEWREF with `#` then gives the result of a revision chain, an existing ref
+  or an error of the revision chain, in place of the refusal of the name.
 - New commands `resolve-chain` and `pull-chain`, and new options
   `--metadata-only` and `--trace`. A revision chain is a form of an operand, so
   it needs no command and no option of its own.

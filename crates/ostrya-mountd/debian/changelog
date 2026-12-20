@@ -1,6 +1,7 @@
 ostrya-mountd (0.22.0) UNRELEASED; urgency=medium
 
-  * New upstream release.
+  * mount.ostrya takes a revision chain in the REV of its spec, for
+    example '/srv/repo:os/stable#role/mp'.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

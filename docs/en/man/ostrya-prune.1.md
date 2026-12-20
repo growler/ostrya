@@ -44,7 +44,7 @@ The command prints the total number of objects. It then prints the number of del
 [`--delete-commit DELETE_COMMIT`]{#ostrya-prune-1-opt-delete-commit}
 :   Delete this specific, unreferenced commit before the sweep.
 
-    The value is a revision. The command refuses a commit that a ref names. The sweep then deletes each object that only this commit reached. The command writes a `.tombstone-commit` for each commit that it deletes. This option conflicts with --no-prune.
+    The value is a revision. The command refuses a commit that a ref names. The sweep then deletes each object that only this commit reached. The command writes a `.tombstone-commit` for each commit that it deletes. This option conflicts with --no-prune. A revision chain is also valid, as the REV of `ostrya rev-parse` states.
 
 [`--keep-younger-than DATE`]{#ostrya-prune-1-opt-keep-younger-than}
 :   Delete the history of each ref that is older than DATE.

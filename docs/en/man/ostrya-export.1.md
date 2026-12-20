@@ -21,6 +21,8 @@ The stream holds the files of the tree and no ostree objects. The root directory
 [`COMMIT`]{#ostrya-export-1-arg-commit}
 :   The commit to export (a checksum or a ref). Required.
 
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
+
 ## Options {#ostrya-export-1-options}
 
 [`--no-xattrs`]{#ostrya-export-1-opt-no-xattrs}

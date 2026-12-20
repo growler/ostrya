@@ -6777,6 +6777,71 @@ with the tool.
 - `remote fsck` of a bucket repository reads the CRL cache of the local
   repository for the check of `summary.sig`, and writes nothing to it.
 
+### Revision chains
+
+```text
+ostrya rev-parse [--repo=PATH] 'REV#ENTRY[#ENTRY]...'...
+ostrya show|cat|ls|log|checkout|export|sign|diff ... 'REV#ENTRY[#ENTRY]...'
+mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
+```
+
+A revision chain is a revision, then one or more entries, with `#` before each
+entry (`../en/format/object-store-layout.md`, "Revision syntax"). Each entry
+selects the commit of the attachment of that name in field 2 of the commit
+before it. The tool has no revision chain, so no matrix cell compares it with
+the tool.
+
+- Each operand that the port resolves with `Repo::resolve_rev` takes a revision
+  chain: the operands of `rev-parse`, `show`, `cat`, `ls`, `log`, `checkout`
+  with its record streams, `export`, `sign`, and `diff`, `prune
+  --delete-commit`, the revisions of `static-delta generate`, `pull
+  --timestamp-check-from-rev`, `composefs-image --add`, `commit --parent`,
+  `--base`, and `--tree=ref=`, the PREFIX of `refs --create` without `-A`,
+  `push --onto` REF, and the REV of `mount.ostrya`. A commit before the final
+  commit can be partial. Each command applies its own rules to the final
+  commit.
+- `rev-parse` prints one commit for each operand, so `rev-parse A 'A#x'
+  'A#x#y'` prints the path.
+- `diff REV` with one operand resolves REV to a commit C, and compares the
+  parent of C with C. An operand that starts with `/` or `./` keeps the rule of
+  the tool, and the port appends `^` to it.
+- The SRC of a refspec of `push` and `send` takes no revision chain. A SRC with
+  `#` fails at exit 1 with `error: Invalid refspec SRC`.
+- `commit -b` refuses a branch with `#` at exit 1 with `error: Invalid refspec
+  BRANCH`, and writes no object and no ref. `refs --create` refuses a NEWREF
+  with `#` at exit 1 with `error: Invalid refspec NEWREF`, before it resolves
+  NEWREF, also with `--force`, `-A`, and `-c`. The checks of the PREFIX count
+  come first. The line of `refs --create` names NEWREF without its trailing
+  `^` characters, and the tool gives the same lines. The line of `commit -b`
+  names BRANCH as given, with its trailing `^` characters: `commit -b
+  'main#x^'` reports `error: Invalid refspec main#x^`, and the tool reports
+  `error: Invalid refspec main#x`. This is a recorded divergence.
+- For an error of a revision chain, the port prints the `Display` text of the
+  library error after `error: `. Examples: `error: invalid revision chain:
+  main#x^: the entry x^ has ^ after it, and an entry takes no ^`, and `error:
+  revision chain main#nope: commit CHECKSUM has no attachment nope; its
+  attachments are NAMES`. A base ref that names no ref gives `error: Refspec
+  'NAME' not found`, and a `^` of the base past a root commit gives `error:
+  Commit CHECKSUM has no parent`, in the words of the tool.
+
+Observed behavior with `ostree` 2026.1: the tool refuses each revision that
+holds `#` at exit 1 with `error: Invalid refspec REV` and writes nothing to
+standard output. REV is the revision without its trailing `^` characters. The
+observed revisions are `main#x`, `main#`, `absent#x`, `main^#x`, `#x`,
+`ma:x:y#z`, `main#x^`, and `main#x^^` at `rev-parse`, and `main#x` at `show`
+and at `diff` with one operand. `main#x^` and `main#x^^` each give `error:
+Invalid refspec main#x`. The tool also refuses `refs --create=main#x main`,
+with and without `--force` and `-A`, `refs --create=new#x main`, `refs -c
+--create=org.example.Fresh:x#y main`, `refs --create='main#x^' main`, with and
+without `-A` and `-c`, `commit -b main#x`, and `commit -b 'main#x^'` with
+`error: Invalid refspec NEWREF` or `error: Invalid refspec main#x` at exit 1.
+NEWREF is the name without its trailing `^` characters. The
+commit writes no object. `refs --create=new#x` with no PREFIX reports `error:
+You must specify a revision when creating a new ref` first. Where the port
+resolves a revision chain, it exits 0 or prints the error text of the library,
+and the tool prints `error: Invalid refspec REV`. This is a recorded
+divergence.
+
 ### `receive`
 
 ```text

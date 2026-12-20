@@ -201,7 +201,9 @@ A command reads a ref in one of three forms:
   collection id of the repository, the form names the local ref `NAME`.
 
 A revision is a ref or a commit checksum. Each `^` after a revision names the
-parent of its commit.
+parent of its commit. A revision can also be a revision chain, which selects a
+commit through the attachments of other commits. See [Revision
+chains](#guide-refs-chains).
 
 The name of a ref is a series of parts with `/` between them. See [Ref name
 validation](../format/object-store-layout.md "Ref name
@@ -238,6 +240,51 @@ U+1100 U+1161. On such a file system Ostrya refuses a ref whose name the file
 system stores in another form. The error starts with `ref not writable: <ref>:
 is stored as <path>`, and the command writes no ref. A ref name in the
 decomposed form keeps its bytes on such a file system.
+
+## Revision chains {#guide-refs-chains}
+
+A revision chain is a revision, then one or more entries, with `#` before each
+entry. Each entry is the name of an attachment of the commit before it, and
+selects the commit of that attachment. [Attachments and
+supplements](../transfer/related.md) describes attachments. Examples:
+
+- `exampleos/stable#docs/manual` names the commit of the attachment
+  `docs/manual` of the commit of `exampleos/stable`.
+- `exampleos/stable^#docs/manual` names the attachment `docs/manual` of the
+  parent of that commit.
+- `origin:exampleos/stable#release/appliance#role/mp` follows two entries from
+  a remote ref.
+
+These rules apply:
+
+- The name of the attachment must be equal to the entry, byte for byte. An
+  entry does not select a supplement.
+- An entry must be a valid ref name. Ostrya refuses an empty entry and an
+  entry with `^` after it. A stored name that is not a valid ref name, for
+  example `a=b`, cannot be an entry. For such an attachment, use the checksum
+  that `ostrya show --print-related` prints.
+- If a commit has two attachments with the name of the entry, the command
+  fails.
+- A commit before the final commit can be partial, for example after a pull
+  with `--commit-metadata-only`. Each command applies its own rules to the
+  final commit.
+- A shell can read `#` as the start of a comment. Put a revision chain in
+  quotes.
+
+The commands that read a revision take a revision chain, and so does
+`mount.ostrya`. The last paragraph of this section gives the exceptions. To
+print each commit of a path, give the base and the revision chain up to each
+entry to `ostrya rev-parse`, which prints one commit for each operand:
+
+```sh
+ostrya rev-parse --repo=repo exampleos/stable 'exampleos/stable#docs/manual'
+```
+
+A ref name cannot hold `#`. `ostrya commit --branch` and `ostrya refs --create`
+refuse such a name. The SRC of a refspec of `ostrya push` and `ostrya send`
+takes no revision chain. The REF of
+[`ostrya push --onto`](../man/ostrya-push.1.md#ostrya-push-1-opt-onto) takes a
+revision chain.
 
 ## Ref patterns {#guide-refs-patterns}
 

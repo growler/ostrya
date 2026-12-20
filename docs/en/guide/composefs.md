@@ -229,6 +229,12 @@ in this order:
 2. The image commit of the supplement `composefs`.
 3. An image that the helper builds in memory.
 
+REV can be a revision chain, for example `os/stable#role/mp`. The helper then
+mounts the final commit of the revision chain, and selects the image of that
+commit. A commit before the final commit can be partial. Put such a spec in
+quotes, because a shell can read `#` as the start of a comment. See [Revision
+chains](refs.md#guide-refs-chains).
+
 The helper refuses an `archive` repository. With `fsverity=yes`, the mount makes
 the kernel check the fs-verity digest of each object. The kernel must have
 EROFS, overlayfs, and loop devices. See

@@ -21,6 +21,8 @@ The command walks the parent chain, newest first. For each commit, it prints `co
 [`REV`]{#ostrya-log-1-arg-rev}
 :   The revision to start at. Required.
 
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
+
 ## Options {#ostrya-log-1-options}
 
 [`--raw`]{#ostrya-log-1-opt-raw}

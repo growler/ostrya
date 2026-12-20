@@ -155,7 +155,7 @@ The current commit is the commit that the ref names in this repository. A tip wi
 \fB\-\-timestamp\-check\-from\-rev\fR \fIREV\fR
 Refuse a fetched tip that is older than the commit that REV names.
 .IP
-The command resolves REV in this repository, so this repository must have the commit. A tip with an equal timestamp passes. The option conflicts with \%\-\-timestamp\-check.
+The command resolves REV in this repository, so this repository must have the commit. REV can be a revision chain, as the REV of \fB\%ostrya rev\-parse\fR states. A tip with an equal timestamp passes. The option conflicts with \%\-\-timestamp\-check.
 .TP
 \fB\-\-disable\-static\-deltas\fR
 Fetch every object loose, and ignore all static deltas of the remote.

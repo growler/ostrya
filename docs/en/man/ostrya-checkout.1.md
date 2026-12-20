@@ -23,7 +23,7 @@ The command writes the tree of COMMIT into DESTINATION. It applies the owner, th
 [`COMMIT`]{#ostrya-checkout-1-arg-commit}
 :   The commit to check out (a checksum or a ref).
 
-    With --from-stdin or --from-file, this positional is the destination, and each revision comes from the record stream.
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states. With --from-stdin or --from-file, this positional is the destination, and each revision comes from the record stream.
 
 [`DESTINATION`]{#ostrya-checkout-1-arg-destination}
 :   The destination directory, or the image file with --composefs.
@@ -113,7 +113,7 @@ The command writes the tree of COMMIT into DESTINATION. It applies the owner, th
 [`--from-stdin`]{#ostrya-checkout-1-opt-from-stdin}
 :   Read NUL-separated (REFSPEC, SUBPATH) records from standard input.
 
-    The command checks out each pair into the destination that the first positional names, and ignores the second positional and --subpath. An empty REFSPEC record ends the stream. A REFSPEC with no record after it names the whole tree. Each pair writes with the overwrite mode of the command line, so the pairs layer under --union. If a pair fails, the run stops, and the pairs before it stay written. The command refuses a stream larger than 128 MiB.
+    The command checks out each pair into the destination that the first positional names, and ignores the second positional and --subpath. An empty REFSPEC record ends the stream. A REFSPEC with no record after it names the whole tree. Each pair writes with the overwrite mode of the command line, so the pairs layer under --union. If a pair fails, the run stops, and the pairs before it stay written. The command refuses a stream larger than 128 MiB. A REFSPEC can be a revision chain, as the REV of `ostrya rev-parse` states.
 
 [`--from-file FILE`]{#ostrya-checkout-1-opt-from-file}
 :   Read NUL-separated (REFSPEC, SUBPATH) records from FILE.

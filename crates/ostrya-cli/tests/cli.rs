@@ -16587,6 +16587,19 @@ fn commit_related_writes_sorted_attachments() {
         format!("a=b {fe}\nboot/uki {uki}\ncontainer/fe {fe}\n"),
         "the sorted entries"
     );
+    // A revision chain selects an attachment by its name. A stored name that
+    // is not a valid ref name, such as `a=b`, is not a valid entry, so the
+    // operator uses the checksum that `show --print-related` prints.
+    let run = ostrya(&[&repo_arg, "rev-parse", "main#container/fe"], None, &[]);
+    assert_eq!(run.ok().stdout_trimmed(), fe);
+    let run = ostrya(&[&repo_arg, "rev-parse", "main#a=b"], None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "error: invalid revision chain: main#a=b: the entry a=b is not a valid \
+         attachment name\n"
+    );
+    assert!(run.stdout.is_empty());
     if ostree_available() {
         assert_agrees(&repo, &repo, &["show", "--print-related", &head]);
         let fsck = ostree(&["fsck", &repo_arg]);
@@ -16633,6 +16646,344 @@ fn commit_related_accepts_a_nested_attachment() {
             expected,
             "field 2 of {commit}"
         );
+    }
+}
+
+/// The commits of a revision chain: R on `main` names C as `container/fe`,
+/// and C names D as `details/fe`.
+struct CliChain {
+    r: String,
+    c: String,
+    d: String,
+}
+
+/// Commits D, C, and R onto `main` of `repo`, each with the attachment of
+/// the commit before it, and returns the three commits.
+fn commit_cli_chain(base: &Path, repo: &Path) -> CliChain {
+    let d = commit_main_run(repo, &ex_ostrya_tree(base, "details"), &[])
+        .ok()
+        .stdout_trimmed();
+    let c = commit_main_run(
+        repo,
+        &ex_ostrya_tree(base, "container"),
+        &[&format!("--related=details/fe={d}")],
+    )
+    .ok()
+    .stdout_trimmed();
+    let r = commit_main_run(
+        repo,
+        &ex_ostrya_tree(base, "rootfs"),
+        &[&format!("--related=container/fe={c}")],
+    )
+    .ok()
+    .stdout_trimmed();
+    CliChain { r, c, d }
+}
+
+/// Returns a repository `base/dest` that holds R and C of the revision chain
+/// of `source` partial, with no tree, and D complete. `main` names R.
+fn partial_cli_chain(base: &Path, source: &Path, chain: &CliChain) -> PathBuf {
+    let dest = base.join("dest");
+    block_on(async {
+        Repo::create(&dest, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+    });
+    let dest_arg = format!("--repo={}", dest.display());
+    let source = source.to_str().unwrap();
+    for operands in [
+        vec!["--commit-metadata-only", source, "main"],
+        vec!["--commit-metadata-only", source, &chain.c],
+        vec![source, &chain.d],
+    ] {
+        let mut args = vec!["pull-local", dest_arg.as_str()];
+        args.extend(operands);
+        ostrya(&args, None, &[]).ok();
+    }
+    for (commit, partial) in [(&chain.r, true), (&chain.c, true), (&chain.d, false)] {
+        assert_eq!(
+            dest.join(format!("state/{commit}.commitpartial")).exists(),
+            partial,
+            "the marker of {commit}"
+        );
+    }
+    dest
+}
+
+/// `rev-parse` resolves a revision chain, and prints one commit for each
+/// REV, so the base and each longer revision chain give the path. A missing
+/// entry names the revision chain, the commit, and the names of its
+/// attachments. A refused base names the whole revision.
+#[test]
+fn rev_parse_resolves_a_revision_chain_and_gives_its_path() {
+    let tmp = TmpDir::new("rev-parse-chain");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &repo);
+    let repo_arg = format!("--repo={}", repo.display());
+    let run = ostrya(
+        &[
+            &repo_arg,
+            "rev-parse",
+            "main",
+            "main#container/fe",
+            "main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n{}\n{}\n", chain.r, chain.c, chain.d)
+    );
+
+    let run = ostrya(&[&repo_arg, "rev-parse", "main#nope"], None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        format!(
+            "error: revision chain main#nope: commit {} has no attachment nope; \
+             its attachments are container/fe\n",
+            chain.r
+        )
+    );
+    assert!(run.stdout.is_empty());
+
+    // An absent base ref gives the words of an absent ref.
+    let run = ostrya(&[&repo_arg, "rev-parse", "absent#x"], None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "error: Refspec 'absent' not found\n"
+    );
+
+    // A refused base names the whole revision, as the `ostree` command does.
+    for rev in ["#x", "ma:x:y#z"] {
+        let run = ostrya(&[&repo_arg, "rev-parse", rev], None, &[]);
+        assert_eq!(run.status.code(), Some(1), "{rev}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            format!("error: Invalid refspec {rev}\n"),
+            "{rev}"
+        );
+        if ostree_available() {
+            assert_agrees_on_error(
+                &repo,
+                &repo,
+                &["rev-parse", rev],
+                &format!("error: Invalid refspec {rev}"),
+            );
+        }
+    }
+}
+
+/// `show --print-related` prints field 2 of a partial commit, and of the
+/// partial commit that a revision chain selects. `checkout` and `ls` read
+/// the final commit of a revision chain whose commits before it are partial.
+#[test]
+fn a_revision_chain_reads_through_partial_commits() {
+    let tmp = TmpDir::new("chain-partial");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    let dest = partial_cli_chain(base, &source, &chain);
+    let repo_arg = format!("--repo={}", dest.display());
+
+    for (rev, expected) in [
+        ("main", format!("container/fe {}\n", chain.c)),
+        ("main#container/fe", format!("details/fe {}\n", chain.d)),
+    ] {
+        let run = ostrya(&[&repo_arg, "show", "--print-related", rev], None, &[]);
+        assert_eq!(
+            String::from_utf8(run.ok().stdout.clone()).unwrap(),
+            expected,
+            "{rev}"
+        );
+    }
+
+    let final_rev = "main#container/fe#details/fe";
+    let listed = ostrya(&[&repo_arg, "ls", "-R", final_rev], None, &[]);
+    let source_arg = format!("--repo={}", source.display());
+    let expected = ostrya(&[&source_arg, "ls", "-R", &chain.d], None, &[]);
+    assert_eq!(
+        String::from_utf8(listed.ok().stdout.clone()).unwrap(),
+        String::from_utf8(expected.ok().stdout.clone()).unwrap()
+    );
+    let out = base.join("out");
+    ostrya(
+        &[
+            &repo_arg,
+            "checkout",
+            "-U",
+            final_rev,
+            out.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    let tree = ex_ostrya_tree(base, "details");
+    for entry in std::fs::read_dir(&tree).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert_eq!(
+            std::fs::read(out.join(&name)).unwrap(),
+            std::fs::read(tree.join(&name)).unwrap(),
+            "{name:?}"
+        );
+    }
+
+    // R is partial with no tree, so a read of its tree fails.
+    let run = ostrya(&[&repo_arg, "ls", "main"], None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+}
+
+/// `diff` with one revision chain resolves the operand to a commit, and
+/// compares the parent of that commit with the commit. A commit with no
+/// parent gives the words of a revision with `^`.
+#[test]
+fn diff_with_one_revision_chain_compares_the_parent_of_the_final_commit() {
+    let tmp = TmpDir::new("diff-chain");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let repo_arg = format!("--repo={}", repo.display());
+    let first = commit_tree(&repo, "dep", &ex_ostrya_tree(base, "dep-one"), None);
+    let second_tree = ex_ostrya_tree(base, "dep-two");
+    std::fs::write(second_tree.join("added.txt"), b"added\n").unwrap();
+    let second = commit_tree(&repo, "dep", &second_tree, Some(&first));
+    commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "head"),
+        &[
+            &format!("--related=dep={second}"),
+            &format!("--related=root={first}"),
+        ],
+    )
+    .ok();
+
+    for extra in [&[][..], &["--stats"][..]] {
+        let mut chained = vec![repo_arg.as_str(), "diff"];
+        chained.extend_from_slice(extra);
+        let mut plain = chained.clone();
+        chained.push("main#dep");
+        plain.extend([first.as_str(), second.as_str()]);
+        let chained = ostrya(&chained, None, &[]);
+        let plain = ostrya(&plain, None, &[]);
+        let text = String::from_utf8(chained.ok().stdout.clone()).unwrap();
+        assert!(!text.is_empty(), "{extra:?}");
+        assert_eq!(
+            text,
+            String::from_utf8(plain.ok().stdout.clone()).unwrap(),
+            "{extra:?}"
+        );
+    }
+
+    let run = ostrya(&[&repo_arg, "diff", "main#root"], None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        format!("error: Commit {first} has no parent\n")
+    );
+}
+
+/// A branch name with `#` is refused, and the commit writes no object and
+/// no ref. A NEWREF with `#` is refused before the existence check, with -A
+/// and -c too, also when the revision chain resolves. The refusal names
+/// NEWREF without its trailing `^` characters. The `ostree` command gives the
+/// same refusals.
+#[test]
+fn a_ref_name_with_a_hash_is_refused() {
+    let tmp = TmpDir::new("ref-hash");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let fe = commit_main_run(&repo, &ex_ostrya_tree(base, "fe"), &[])
+        .ok()
+        .stdout_trimmed();
+    commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "head"),
+        &[&format!("--related=x={fe}")],
+    )
+    .ok();
+    let repo_arg = format!("--repo={}", repo.display());
+    let tree = ex_ostrya_tree(base, "next");
+    let tree_arg = tree.to_str().unwrap();
+
+    let before = commit_store_state(&repo);
+    let commit = [
+        "commit",
+        "-b",
+        "main#x",
+        "-s",
+        "y",
+        "--canonical-permissions",
+        tree_arg,
+    ];
+    let mut args = vec![repo_arg.as_str()];
+    args.extend(commit);
+    let run = ostrya(&args, None, &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "error: Invalid refspec main#x\n"
+    );
+    assert_eq!(commit_store_state(&repo), before, "the refused commit");
+
+    let creates: [&[&str]; 8] = [
+        &["refs", "--create=main#x", "main"],
+        &["refs", "--create=main#x", "--force", "main"],
+        &["refs", "-A", "--create=main#x", "main"],
+        &["refs", "--create=new#x", "main"],
+        &["refs", "-c", "--create=org.example.Fresh:x#y", "main"],
+        &["refs", "--create=main#x^", "main"],
+        &["refs", "-A", "--create=main#x^", "main"],
+        &["refs", "-c", "--create=org.example.Fresh:x#y^^", "main"],
+    ];
+    // The message names NEWREF without its trailing `^` characters.
+    let named = |create: &[&str]| {
+        create
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--create="))
+            .unwrap()
+            .trim_end_matches('^')
+            .to_owned()
+    };
+    for create in creates {
+        let newref = named(create);
+        let mut args = vec![repo_arg.as_str()];
+        args.extend(create);
+        let run = ostrya(&args, None, &[]);
+        assert_eq!(run.status.code(), Some(1), "{create:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            format!("error: Invalid refspec {newref}\n"),
+            "{create:?}"
+        );
+    }
+    assert_eq!(commit_store_state(&repo), before, "the refused refs");
+
+    // The PREFIX of --create takes a revision chain.
+    let run = ostrya(&[&repo_arg, "refs", "--create=new", "main#x"], None, &[]);
+    run.ok();
+    let run = ostrya(&[&repo_arg, "rev-parse", "new"], None, &[]);
+    assert_eq!(run.ok().stdout_trimmed(), fe);
+
+    if ostree_available() {
+        let port = clone_repo(base, &repo, "hash-port");
+        let tool = clone_repo(base, &repo, "hash-tool");
+        assert_agrees_on_error(&port, &tool, &commit, "error: Invalid refspec main#x");
+        for create in creates {
+            let newref = named(create);
+            assert_agrees_on_error(
+                &port,
+                &tool,
+                create,
+                &format!("error: Invalid refspec {newref}"),
+            );
+        }
+        let refs = describe_refs(&repo);
+        for (who, clone) in [("port", &port), ("tool", &tool)] {
+            assert_eq!(describe_refs(clone), refs, "the {who}");
+        }
     }
 }
 

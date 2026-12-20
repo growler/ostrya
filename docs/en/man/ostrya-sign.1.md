@@ -21,6 +21,8 @@ The signatures are in the detached metadata of the commit. Without --verify, the
 [`COMMIT`]{#ostrya-sign-1-arg-commit}
 :   The commit to operate on (a checksum or a ref). Required.
 
+    A revision chain is also valid, as the REV of `ostrya rev-parse` states.
+
 [`KEY_ID...`]{#ostrya-sign-1-arg-key_id}
 :   Key identifiers: base64 keys, or gpg key selectors.
 

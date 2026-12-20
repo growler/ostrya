@@ -23,7 +23,7 @@ The report options exclude each other. If the command line holds more than one, 
 [`OBJECT`]{#ostrya-show-1-arg-object}
 :   The object to report: a revision or an object checksum. Required.
 
-    A full checksum can name a metadata object or a file object. The command looks for a commit, a dirtree, a dirmeta, and a file object, in that order. With --print-variant-type, OBJECT is a file name.
+    A full checksum can name a metadata object or a file object. The command looks for a commit, a dirtree, a dirmeta, and a file object, in that order. A revision chain is also valid, as the REV of `ostrya rev-parse` states. With --print-variant-type, OBJECT is a file name.
 
 ## Options {#ostrya-show-1-options}
 

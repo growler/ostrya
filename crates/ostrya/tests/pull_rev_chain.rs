@@ -19,13 +19,15 @@
 mod common;
 #[path = "common/pull.rs"]
 mod pull;
+#[path = "common/rev_chain.rs"]
+mod rev_chain;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{
     DIAMOND_A, DIAMOND_B, GRAPH_AS, GRAPH_FE, GRAPH_MP, GRAPH_RELEASE, Graph, TmpDir,
-    file_inventory, store_with_field2, store_with_undecodable_field2, write_diamond, write_graph,
+    file_inventory, store_with_field2, store_with_undecodable_field2, write_diamond,
 };
 use ostrya::endpoint::EndpointOverrides;
 use ostrya::fetch::{Fetcher, FetcherOptions, Proxy};
@@ -36,121 +38,20 @@ use ostrya::{
     Checksum, CollectionPullOptions, CommitState, CreateOptions, DeltaOptions, Ed25519Signer,
     Error, FsckBindingError, FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType,
     PruneOptions, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions,
-    TimestampCheck, Type, Value,
+    TimestampCheck,
 };
 use ostrya_rt::block_on;
 use pull::{
     FIXED_TS, RepoServer, build_dest, build_tree, commit_tree, commit_tree_related,
     content_checksums, delta_index_request_path, delta_request_dir, filez_path, meta_path,
-    reconfigure_dest, ref_binding,
+    reconfigure_dest,
 };
-
-/// The ref of the remote that names product.
-const BRANCH: &str = "channels/stable";
-
-/// The `[core] collection-id` of the remote.
-const ID: &str = "com.example.Telco";
-
-/// The revision chain operand from product to role_mp.
-const CHAIN: &str = "channels/stable#release/appliance#role/mp";
-
-/// The revision chain operand from product to release.
-const SHORT: &str = "channels/stable#release/appliance";
-
-/// A fixed ed25519 keypair that the remote signs with.
-const SECRET_B64: &str =
-    "o74ME/dmhvDeYf64dDJQY8kX2piK0M/nyIRWVi30i6DCOzRsHVcvgYToz6zOb5OvK/v8nH6KfLR3dfdsn6ZSyQ==";
-const PUBLIC_B64: &str = "wjs0bB1XL4GE6M+szm+Tryv7/Jx+iny0d3X3bJ+mUsk=";
-/// A second keypair. It stands for a key that a destination does not trust.
-const OTHER_SECRET_B64: &str =
-    "5ILWxT+l9G/u3h0BptRpmSi35C9uog7YDdD+Fp1Xk+Hz52p0NlYh6xBA73kJEJKhKbbnjcE0rsWA5XA/K5Sq5Q==";
-
-/// One call of the callback: the operand, the index of the step, the entry,
-/// the commit, the bytes of the commit object, and `true` if the detached
-/// metadata is present.
-type Call = (String, usize, String, Checksum, Vec<u8>, bool);
-
-/// Returns the commit metadata of product that binds it to `branch` and to the
-/// collection `collection`.
-fn bindings(branch: &str, collection: &str) -> Value {
-    let Value::Array(mut metadata) = ref_binding(branch) else {
-        unreachable!("the ref binding is an a{{sv}} array")
-    };
-    metadata.push(Value::Tuple(vec![
-        Value::Str("ostree.collection-binding".to_owned()),
-        Value::Variant(Box::new((
-            Type::parse("s").unwrap(),
-            Value::Str(collection.to_owned()),
-        ))),
-    ]));
-    Value::Array(metadata)
-}
-
-/// Builds the remote archive repository under `dir/remote` with the collection
-/// id [`ID`], the graph with the metadata `base_metadata` on product, and a
-/// summary.
-async fn graph_remote(dir: &Path, base_metadata: Value) -> (Repo, Graph) {
-    let remote = Repo::create(
-        &dir.join("remote"),
-        CreateOptions::new(RepoMode::Archive).collection_id(ID),
-    )
-    .await
-    .unwrap();
-    let graph = write_graph(&remote, &dir.join("trees"), BRANCH, Some(base_metadata)).await;
-    summarize(&remote).await;
-    (remote, graph)
-}
-
-/// Writes the summary of `repo` again.
-async fn summarize(repo: &Repo) {
-    repo.regenerate_summary(&SummaryOptions {
-        last_modified: Some(FIXED_TS),
-        ..SummaryOptions::default()
-    })
-    .await
-    .unwrap();
-}
-
-/// Returns the options of a discovery of the operands `refs`.
-fn discovery(refs: &[&str]) -> PullOptions {
-    PullOptions {
-        flags: PullFlags::COMMIT_ONLY,
-        ..completion(refs)
-    }
-}
-
-/// Returns the options of a completion of the operands `refs`: a pull with
-/// no flag.
-fn completion(refs: &[&str]) -> PullOptions {
-    PullOptions {
-        refs: refs.iter().map(|name| (*name).to_owned()).collect(),
-        ..PullOptions::default()
-    }
-}
-
-/// Returns the options of a discovery of the operands `refs` with a
-/// callback that records each call into `calls`, and refuses the step whose
-/// index is `refuse`.
-fn recording(refs: &[&str], calls: &Arc<Mutex<Vec<Call>>>, refuse: Option<usize>) -> PullOptions {
-    let calls = Arc::clone(calls);
-    PullOptions {
-        on_step: Some(Box::new(move |step: &PullStep<'_>| {
-            calls.lock().unwrap().push((
-                step.chain.to_owned(),
-                step.step,
-                step.entry.to_owned(),
-                step.commit,
-                step.commit_bytes.to_vec(),
-                step.detached.is_some(),
-            ));
-            if refuse == Some(step.step) {
-                return Err("the step is not signed".into());
-            }
-            Ok(())
-        })),
-        ..discovery(refs)
-    }
-}
+use rev_chain::{
+    BRANCH, CHAIN, HOLD, HOLD_ID, ID, OTHER_SECRET_B64, PUBLIC_B64, SECRET_B64, SHORT, add_deltas,
+    assert_complete, assert_left_nothing, assert_partial, assert_path_held, bindings, commit_bytes,
+    completion, discovery, graph_remote, held_chain, holding, markers, move_branch, path_states,
+    pull_markers, recording, summarize,
+};
 
 /// Returns the request paths of the commit object and the detached metadata
 /// of `commit`, in the order of a pull.
@@ -165,39 +66,6 @@ fn requests_of(server: &RepoServer, commit: &Checksum) -> usize {
         .iter()
         .map(|path| server.requests_for(path))
         .sum()
-}
-
-/// Returns the bytes of the commit object `commit` of the repository at
-/// `path`.
-fn commit_bytes(path: &Path, commit: &Checksum) -> Vec<u8> {
-    std::fs::read(path.join(meta_path(commit, "commit"))).unwrap()
-}
-
-/// Asserts that a failed pull left nothing in `dest`: no object, no local
-/// ref, no remote ref, and no file under `state/`.
-async fn assert_left_nothing(dest: &Repo) {
-    assert!(dest.list_objects().await.unwrap().is_empty());
-    assert!(dest.list_refs(None).await.unwrap().is_empty());
-    assert!(dest.list_remote_refs().await.unwrap().is_empty());
-    assert_eq!(file_inventory(dest.path(), "state"), Vec::new());
-}
-
-/// Asserts that `dest` holds the commits of `on_path` partial, and holds no
-/// commit object of `off_path`.
-async fn assert_path_held(dest: &Repo, on_path: &[Checksum], off_path: &[Checksum]) {
-    for commit in on_path {
-        assert_eq!(
-            dest.commit_state(commit).await.unwrap(),
-            CommitState::Partial,
-            "{commit}"
-        );
-    }
-    for commit in off_path {
-        assert!(
-            !dest.has_object(ObjectType::Commit, commit).await.unwrap(),
-            "{commit}"
-        );
-    }
 }
 
 /// A discovery from an empty destination requests `summary.sig`, `summary`,
@@ -995,15 +863,13 @@ fn the_refusals_come_before_the_first_request() {
     });
 }
 
-/// A pull from a local repository, a collection pull, and a pull of a remote
-/// at a `file://` address refuse a revision chain operand, with and without
-/// `COMMIT_ONLY`. The remote at the `file://` address does not exist, so the
-/// refusal comes before the open of the source.
+/// A collection pull refuses a revision chain operand, with and without
+/// `COMMIT_ONLY`.
 #[test]
-fn the_other_pulls_refuse_a_revision_chain_operand() {
+fn a_collection_pull_refuses_a_revision_chain_operand() {
     block_on(async {
-        let dir = TmpDir::new("pull-rev-chain-other-pulls");
-        let (remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let dir = TmpDir::new("pull-rev-chain-collection-refused");
+        let (_remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
         let absent = dir.path().join("absent");
         let dest = build_dest(
             dir.path(),
@@ -1014,15 +880,6 @@ fn the_other_pulls_refuse_a_revision_chain_operand() {
         .await;
 
         for options in [discovery, completion] {
-            let err = dest
-                .pull_local(&remote, options(&[CHAIN]))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
-                "{err:?}"
-            );
-
             let mut collection = CollectionPullOptions::default();
             collection.pull = options(&[CHAIN]);
             let err = dest
@@ -1033,14 +890,6 @@ fn the_other_pulls_refuse_a_revision_chain_operand() {
                 matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
                 "{err:?}"
             );
-        }
-
-        for (tag, opts) in [
-            ("discovery", discovery(&[CHAIN])),
-            ("completion", completion(&[CHAIN])),
-        ] {
-            let err = dest.pull("origin", opts).await.unwrap_err();
-            assert!(matches!(err, Error::Unsupported(_)), "{tag}: {err:?}");
         }
         assert_left_nothing(&dest).await;
     });
@@ -1310,65 +1159,6 @@ async fn tree_requests_of(server: &RepoServer, remote: &Repo, commit: &Checksum)
         .iter()
         .map(|path| server.requests_for(path))
         .sum()
-}
-
-/// Returns the entries under `state/` of `dest`.
-fn markers(dest: &Repo) -> Vec<(String, Vec<u8>)> {
-    file_inventory(dest.path(), "state")
-}
-
-/// Returns the empty marker of a pull for each of `commits`, in the order of
-/// [`markers`].
-fn pull_markers(commits: &[Checksum]) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<(String, Vec<u8>)> = commits
-        .iter()
-        .map(|commit| (format!("state/{commit}.commitpartial"), Vec::new()))
-        .collect();
-    out.sort();
-    out
-}
-
-/// Asserts that `dest` holds each of `commits` complete, with each content
-/// object of its tree in `remote`.
-async fn assert_complete(dest: &Repo, remote: &Repo, commits: &[Checksum]) {
-    for commit in commits {
-        assert_eq!(
-            dest.commit_state(commit).await.unwrap(),
-            CommitState::Normal,
-            "{commit}"
-        );
-        for content in content_checksums(remote, commit).await {
-            assert!(
-                dest.has_object(ObjectType::File, &content).await.unwrap(),
-                "{commit}: {content}"
-            );
-        }
-    }
-}
-
-/// Asserts that `dest` holds each of `commits` partial, with no content object
-/// of its tree in `remote`.
-async fn assert_partial(dest: &Repo, remote: &Repo, commits: &[Checksum]) {
-    for commit in commits {
-        assert_eq!(
-            dest.commit_state(commit).await.unwrap(),
-            CommitState::Partial,
-            "{commit}"
-        );
-        for content in content_checksums(remote, commit).await {
-            assert!(
-                !dest.has_object(ObjectType::File, &content).await.unwrap(),
-                "{commit}: {content}"
-            );
-        }
-    }
-}
-
-/// Returns the state of the base and of each step of `path`.
-fn path_states(path: &ostrya::rev_chain::ResolvedRevChain) -> Vec<CommitState> {
-    std::iter::once(path.base_state)
-        .chain(path.steps.iter().map(|step| step.state))
-        .collect()
 }
 
 /// A completion from an empty destination fetches the commit objects of the
@@ -1682,24 +1472,6 @@ fn a_pinned_form_completes_a_discovery() {
             );
         }
     });
-}
-
-/// Writes a second graph into `remote` under the prefix `channels/next`, moves
-/// [`BRANCH`] to its product, and writes the summary again. Product of the
-/// second graph binds to [`BRANCH`] and to [`ID`].
-async fn move_branch(remote: &Repo, dir: &Path) -> Graph {
-    let next = write_graph(
-        remote,
-        &dir.join("next"),
-        "channels/next",
-        Some(bindings(BRANCH, ID)),
-    )
-    .await;
-    let txn = remote.transaction().await.unwrap();
-    txn.set_ref(&Ref::local(BRANCH), Some(&next.product));
-    txn.commit().await.unwrap();
-    summarize(remote).await;
-    next
 }
 
 /// The base moves on the remote between a discovery and its completion. The
@@ -2502,26 +2274,6 @@ fn a_final_commit_that_a_full_target_names_takes_the_delta_of_an_attachment() {
             assert_eq!(markers(dest), Vec::new(), "{tag}");
         }
     });
-}
-
-/// Writes the static delta from `from`, or from scratch if `from` is `None`,
-/// to `to` for each pair of `deltas` in `remote`, and writes the summary
-/// again.
-async fn add_deltas(remote: &Repo, deltas: &[(Option<Checksum>, Checksum)]) {
-    for (from, to) in deltas {
-        remote
-            .generate_static_delta(
-                from.as_ref(),
-                to,
-                &DeltaOptions {
-                    timestamp: Some(FIXED_TS),
-                    ..DeltaOptions::default()
-                },
-            )
-            .await
-            .unwrap();
-    }
-    summarize(remote).await;
 }
 
 /// Returns the request path of the superblock of the static delta from
@@ -3645,33 +3397,6 @@ fn a_final_commit_with_no_advertised_delta_fails_before_a_superblock_request() {
     });
 }
 
-/// The local hold ref of the tests.
-const HOLD: &str = "staged/stable";
-
-/// The collection of the collection hold ref of the tests. It is not the
-/// collection of the remote.
-const HOLD_ID: &str = "org.example.Hold";
-
-/// Returns `opts` with the hold ref `hold`, and with
-/// [`PullOptions::no_ref_writes`] set to `no_ref_writes`.
-fn holding(hold: &Ref, no_ref_writes: bool, opts: PullOptions) -> PullOptions {
-    PullOptions {
-        hold_ref: Some(hold.clone()),
-        no_ref_writes,
-        ..opts
-    }
-}
-
-/// Returns the revision chain from the ref `base` to role_mp.
-fn held_chain(base: &Ref) -> RevChain {
-    RevChain::from_ref(base.clone())
-        .unwrap()
-        .with_entry(GRAPH_RELEASE)
-        .unwrap()
-        .with_entry(GRAPH_MP)
-        .unwrap()
-}
-
 /// Returns the options of a prune with `refs_only`.
 fn refs_only() -> PruneOptions {
     PruneOptions {
@@ -4034,16 +3759,13 @@ fn a_hold_ref_with_other_than_one_operand_is_refused() {
     });
 }
 
-/// A pull from a local repository, with and without a report, a collection
-/// pull, and a pull of a remote at a `file://` address refuse a hold ref with
-/// `Error::Unsupported`, for an operand with no entry and for a revision
-/// chain operand. The remote at the `file://` address does not exist, so the
-/// refusal comes before the open of the source.
+/// A collection pull refuses a hold ref with `Error::Unsupported`, for an
+/// operand with no entry and for a revision chain operand.
 #[test]
-fn the_other_pulls_refuse_a_hold_ref() {
+fn a_collection_pull_refuses_a_hold_ref() {
     block_on(async {
-        let dir = TmpDir::new("pull-rev-chain-hold-other-pulls");
-        let (remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let dir = TmpDir::new("pull-rev-chain-hold-collection");
+        let (_remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
         let absent = dir.path().join("absent");
         let dest = build_dest(
             dir.path(),
@@ -4053,39 +3775,22 @@ fn the_other_pulls_refuse_a_hold_ref() {
         )
         .await;
         let hold = Ref::local(HOLD);
-        let unsupported = |err: &Error, text: &str| {
-            assert!(
-                matches!(err, Error::Unsupported(given) if given == text),
-                "{err:?}"
-            );
-        };
 
         for operand in [BRANCH, CHAIN] {
-            let options = || holding(&hold, true, completion(&[operand]));
-            let local = format!("a local pull with the hold ref {HOLD}");
-            let err = dest.pull_local(&remote, options()).await.unwrap_err();
-            unsupported(&err, &local);
-            let err = dest
-                .pull_local_with_report(&remote, options())
-                .await
-                .unwrap_err();
-            unsupported(&err, &local);
-
             let mut collection = CollectionPullOptions::default();
-            collection.pull = options();
+            collection.pull = holding(&hold, true, completion(&[operand]));
             let err = dest
                 .pull_collection(ID, &["origin"], collection)
                 .await
                 .unwrap_err();
-            unsupported(&err, &format!("a collection pull with the hold ref {HOLD}"));
-
-            let err = dest.pull("origin", options()).await.unwrap_err();
-            let expected = if operand == CHAIN {
-                format!("a pull of the revision chain {CHAIN} from a remote at a file:// address")
-            } else {
-                format!("a pull with the hold ref {HOLD} from a remote at a file:// address")
-            };
-            unsupported(&err, &expected);
+            assert!(
+                matches!(
+                    &err,
+                    Error::Unsupported(given)
+                        if *given == format!("a collection pull with the hold ref {HOLD}")
+                ),
+                "{err:?}"
+            );
         }
         assert_left_nothing(&dest).await;
     });

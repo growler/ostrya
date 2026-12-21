@@ -439,7 +439,9 @@ impl Repo {
     /// as `# Errors` states: a head or an entry that the grammar refuses, a
     /// [`depth`](PullOptions::depth) other than 0, and a
     /// [`subpaths`](PullOptions::subpaths) list that is not empty. A remote
-    /// at a `file://` address does not take a revision chain operand.
+    /// at a `file://` address takes a revision chain operand by the rules of
+    /// [`pull_local`](Repo::pull_local) in "Revision chains", as `# Local
+    /// repository` states.
     ///
     /// The errors of a step, and of an object below the final commit, fail
     /// the pull. The pull publishes no object, moves no ref, and removes each
@@ -510,7 +512,10 @@ impl Repo {
     /// HTTP does. The static delta
     /// rules and the rules of
     /// [`localcache_repos`](PullOptions::localcache_repos) are the rules of
-    /// [`pull_local`](Repo::pull_local). The objects count in the imported
+    /// [`pull_local`](Repo::pull_local). A revision chain operand and the
+    /// [`hold_ref`](PullOptions::hold_ref) have the rules of
+    /// [`pull_local`](Repo::pull_local), with the names and the refs of
+    /// this section. The objects count in the imported
     /// fields of [`PullStats`], and the fetch fields count as for
     /// [`pull_local`](Repo::pull_local). The pull writes its
     /// `.commitpartial` markers before the first import. It does not read
@@ -1116,12 +1121,6 @@ impl Repo {
     ///   `file://` address and [`overrides`](PullOptions::overrides) sets a
     ///   push field or a field of another transport. The message names the
     ///   field.
-    /// - [`Error::Unsupported`] if the address of the remote is a valid
-    ///   `file://` address and [`refs`](PullOptions::refs) holds a revision
-    ///   chain operand, and then if [`hold_ref`](PullOptions::hold_ref) is
-    ///   set. A pull of a revision chain operand or with a hold ref from a
-    ///   local repository is not supported. The pull refuses it before it
-    ///   opens the repository.
     /// - For a local repository, the errors of [`Repo::open`], except the
     ///   errors of the remotes directory.
     /// - [`Error::Remote`] with
@@ -1388,8 +1387,8 @@ impl Repo {
         check_remote_option(&opts)?;
         check_static_deltas(&opts)?;
         check_remote_operands(&opts)?;
-        check_rev_chain_operands(&opts)?;
-        check_hold_ref(&opts)?;
+        check_rev_chain_operands(&opts.refs, &opts)?;
+        check_hold_ref(&opts.refs, &opts)?;
         check_commit_operands(self, &opts).await?;
         // The key `collection-id` of the remote section gives the collection
         // of a commit that an operand names with no ref. The pull reads the
@@ -1441,19 +1440,6 @@ impl Repo {
         let endpoint = match origin {
             Origin::Endpoint(endpoint) => endpoint,
             Origin::Local(path) => {
-                // A local pull of a revision chain is not supported. The
-                // refusal comes before the open of the source.
-                if let Some(chain) = opts.refs.iter().find(|name| name.contains('#')) {
-                    return Err(Error::Unsupported(format!(
-                        "a pull of the revision chain {chain} from a remote at a file:// address"
-                    )));
-                }
-                // A local pull with a hold ref is not supported either.
-                if let Some(hold) = &opts.hold_ref {
-                    return Err(Error::Unsupported(format!(
-                        "a pull with the hold ref {hold} from a remote at a file:// address"
-                    )));
-                }
                 // The local import hashes an object of the source under
                 // `UNTRUSTED` alone. A pull that checks signatures checks
                 // them over the bytes that it imports.
@@ -2555,7 +2541,7 @@ impl Repo {
     ///   for such a commit. The error names the first operand of the final
     ///   commit.
     #[allow(clippy::too_many_arguments)]
-    async fn final_deltas(
+    pub(super) async fn final_deltas(
         &self,
         source: &DeltaSource<'_>,
         advert: Option<&DeltaAdvert>,
@@ -3852,24 +3838,25 @@ struct FetchedPull {
     kept: HashSet<Checksum>,
 }
 
-/// A revision chain operand of a pull from a remote.
+/// A revision chain operand of a pull from a remote, or of a pull from a
+/// local repository that reads the names of a remote.
 pub(super) struct OperandPath {
     /// The operand as [`PullOptions::refs`] holds it.
-    operand: String,
+    pub(super) operand: String,
     /// The target of the head of the operand. The pull writes the ref of
     /// this target at the base commit.
-    target: String,
+    pub(super) target: String,
     /// The position of the target of the head, with the base commit, in the
     /// targets of the pull.
-    tip: usize,
+    pub(super) tip: usize,
     /// `true` if the head is a `CHECKSUM` with no ref.
-    bare: bool,
+    pub(super) bare: bool,
     /// `true` if no operand with no entry names the target of the head. The
     /// pull then takes the base commit as a commit object alone, unless
     /// another target names the same commit.
-    alone: bool,
+    pub(super) alone: bool,
     /// The entries of the operand, in the order of the path.
-    entries: Vec<String>,
+    pub(super) entries: Vec<String>,
 }
 
 /// How the walk of a revision chain gets the commit of a step.
@@ -4163,25 +4150,54 @@ impl ChainWalk<'_> {
         bytes: &[u8],
         detached: Option<&Value>,
     ) -> Result<()> {
-        let Some(on_step) = self.on_step.as_deref_mut() else {
-            return Ok(());
-        };
-        let step = PullStep {
+        call_step(
+            self.on_step.as_deref_mut(),
             chain,
-            step: index,
+            index,
             entry,
             commit,
-            commit_bytes: bytes,
+            bytes,
             detached,
-        };
-        on_step(&step).map_err(|cause| Error::RevChainStepRefused {
-            chain: chain.to_owned(),
-            step: index,
-            commit,
-            entry: entry.to_owned(),
-            cause,
-        })
+        )
     }
+}
+
+/// Gives the step `index` of the revision chain operand `chain` to the
+/// callback `on_step`, if the pull has one. The step selects `commit` by the
+/// entry `entry`. `bytes` is the commit object, and `detached` its parsed
+/// detached metadata.
+///
+/// # Errors
+///
+/// [`Error::RevChainStepRefused`] if the callback refuses the step. The error
+/// keeps the error of the callback as its source.
+pub(super) fn call_step(
+    on_step: Option<&mut StepFn>,
+    chain: &str,
+    index: usize,
+    entry: &str,
+    commit: Checksum,
+    bytes: &[u8],
+    detached: Option<&Value>,
+) -> Result<()> {
+    let Some(on_step) = on_step else {
+        return Ok(());
+    };
+    let step = PullStep {
+        chain,
+        step: index,
+        entry,
+        commit,
+        commit_bytes: bytes,
+        detached,
+    };
+    on_step(&step).map_err(|cause| Error::RevChainStepRefused {
+        chain: chain.to_owned(),
+        step: index,
+        commit,
+        entry: entry.to_owned(),
+        cause,
+    })
 }
 
 /// Checks the commit object `bytes` of a step of a revision chain, and
@@ -4208,18 +4224,38 @@ async fn check_step(
 ) -> Result<(Vec<u8>, Commit, Option<Value>)> {
     let detached = detached.cloned();
     ostrya_rt::unblock(move || {
-        if hash {
-            super::check_hash(&commit, &bytes)?;
-        }
-        let parsed = Commit::parse(&bytes)?;
-        related::borrowed_attachments(&commit, &parsed.related)?;
-        let dict = match detached {
-            Some(detached) if parse_detached => crate::commit::parse_detached_metadata(&detached)?,
-            _ => None,
-        };
+        let detached = detached.as_deref().map(Vec::as_slice);
+        let (parsed, dict) = check_step_blocking(&commit, &bytes, detached, hash, parse_detached)?;
         Ok((bytes, parsed, dict))
     })
     .await
+}
+
+/// Runs the checks of [`check_step`] on the calling thread, and returns the
+/// parsed commit and the parsed detached metadata.
+///
+/// A caller on the executor calls it on the blocking pool.
+///
+/// # Errors
+///
+/// The errors of [`check_step`].
+pub(super) fn check_step_blocking(
+    commit: &Checksum,
+    bytes: &[u8],
+    detached: Option<&[u8]>,
+    hash: bool,
+    parse_detached: bool,
+) -> Result<(Commit, Option<Value>)> {
+    if hash {
+        super::check_hash(commit, bytes)?;
+    }
+    let parsed = Commit::parse(bytes)?;
+    related::borrowed_attachments(commit, &parsed.related)?;
+    let dict = match detached {
+        Some(detached) if parse_detached => crate::commit::parse_detached_metadata(detached)?,
+        _ => None,
+    };
+    Ok((parsed, dict))
 }
 
 /// Returns `endpoint` with the request limit `max_outstanding` of the caller,
@@ -4368,8 +4404,8 @@ async fn check_session_pull(opts: &mut PullOptions) -> Result<(Option<Subpaths>,
         return Err(no_refs());
     }
     check_remote_operands(opts)?;
-    check_rev_chain_operands(opts)?;
-    check_hold_ref(opts)?;
+    check_rev_chain_operands(&opts.refs, opts)?;
+    check_hold_ref(&opts.refs, opts)?;
     if opts.verify != PullVerify::default() {
         return Err(Error::InvalidInput(
             "a pull with a session takes its signature policy from its trust, and \

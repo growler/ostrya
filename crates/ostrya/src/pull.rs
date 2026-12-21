@@ -358,6 +358,7 @@ mod delta;
 pub(crate) mod drive;
 #[doc(hidden)]
 pub mod http;
+mod local_chain;
 mod source;
 mod subpath;
 mod verify;
@@ -399,11 +400,12 @@ impl PullFlags {
     /// The pull does not walk the trees, and it keeps the `.commitpartial`
     /// marker of each commit. A pull takes no attachment under this flag.
     ///
-    /// With a revision chain operand, [`Repo::pull`] and
-    /// [`Repo::pull_with_session`] fetch the commit objects of the path of
-    /// the revision chain under this flag, and no other commit. This is a
-    /// discovery, as [`Repo::pull`] states in "Revision chains". Without the
-    /// flag, the pull also completes the final commit of the path.
+    /// With a revision chain operand, [`Repo::pull`],
+    /// [`Repo::pull_with_session`], and [`Repo::pull_local`] fetch the commit
+    /// objects of the path of the revision chain under this flag, and no
+    /// other commit. This is a discovery, as [`Repo::pull`] and
+    /// [`Repo::pull_local`] state in "Revision chains". Without the flag, the
+    /// pull also completes the final commit of the path.
     pub const COMMIT_ONLY: PullFlags = PullFlags(1 << 1);
     /// The refusal of a regular file whose logical mode has bits outside
     /// `0775`.
@@ -716,13 +718,16 @@ pub struct PullVerify {
 /// - [`Repo::pull_with_session`] refuses an empty `refs`, a `verify` other
 ///   than the default, a set `trust_group`, `overrides` other than the
 ///   default, and a set `max_outstanding_fetches`.
-/// - [`Repo::pull`], [`Repo::pull_with_report`], and
-///   [`Repo::pull_with_session`] read [`on_step`](PullOptions::on_step) for
-///   a revision chain operand. Each other pull refuses a revision chain
-///   operand, so the callback gets no call.
-/// - [`Repo::pull`], [`Repo::pull_with_report`], and
-///   [`Repo::pull_with_session`] read [`hold_ref`](PullOptions::hold_ref).
-///   Each other pull refuses a hold ref.
+/// - [`Repo::pull`], [`Repo::pull_with_report`],
+///   [`Repo::pull_with_session`], [`Repo::pull_local`], and
+///   [`Repo::pull_local_with_report`] read [`on_step`](PullOptions::on_step)
+///   for a revision chain operand. [`Repo::pull_collection`] refuses a
+///   revision chain operand, so the callback gets no call.
+/// - [`Repo::pull`], [`Repo::pull_with_report`],
+///   [`Repo::pull_with_session`], [`Repo::pull_local`], and
+///   [`Repo::pull_local_with_report`] read
+///   [`hold_ref`](PullOptions::hold_ref). [`Repo::pull_collection`] refuses
+///   a hold ref.
 ///
 /// The options are not [`Clone`], because [`on_step`](PullOptions::on_step)
 /// holds a callback. The [`Debug`] text shows a callback that is set as
@@ -759,19 +764,20 @@ pub struct PullOptions {
     /// time. [`Repo::pull_collection`] takes the same forms, as it states in
     /// "Commit operands".
     ///
-    /// [`Repo::pull`] and [`Repo::pull_with_session`] also read a revision
-    /// chain operand: a ref `NAME`, a collection ref `@ID:NAME`, or a commit
-    /// operand, then one or more entries, each after a `#`. An example is
-    /// `exampleos/stable#role/mp#boot/uki`. The text splits at the first `#`.
-    /// The part before it, the head, has the rules of the forms above, and
-    /// each entry must pass [`is_ref_name`](ostrya_core::is_ref_name). The pull
-    /// fetches the commit objects of the path of the revision chain, and then
-    /// the final commit of the path complete, with its recursive
-    /// attachments. With [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), it fetches
-    /// the commit objects of the path alone. [`Repo::pull`] states the rules
-    /// in "Revision chains". [`Repo::pull_local`],
-    /// [`Repo::pull_collection`], and [`Repo::pull`] of a remote at a
-    /// `file://` address refuse a revision chain operand.
+    /// [`Repo::pull`], [`Repo::pull_with_session`], and [`Repo::pull_local`]
+    /// also read a revision chain operand: a head, then one or more entries,
+    /// each after a `#`. An example is `exampleos/stable#role/mp#boot/uki`.
+    /// The text splits at the first `#`. The part before it, the head, has
+    /// the rules of the forms above for that pull, and each entry must pass
+    /// [`is_ref_name`](ostrya_core::is_ref_name). So the head of a local pull
+    /// can also be `REMOTE:NAME@CHECKSUM`. The pull fetches the commit
+    /// objects of the path of the revision chain, and then the final commit
+    /// of the path complete, with its recursive attachments. With
+    /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), it fetches the commit objects
+    /// of the path alone. [`Repo::pull`] states the rules in "Revision
+    /// chains", and [`Repo::pull_local`] states the rules of a local pull and
+    /// of a remote at a `file://` address in "Revision chains".
+    /// [`Repo::pull_collection`] refuses a revision chain operand.
     pub refs: Vec<String>,
     /// The remote name under which the pull writes the refs
     /// (`refs/remotes/<remote>/<ref>`).
@@ -915,19 +921,21 @@ pub struct PullOptions {
     ///
     /// # Pulls
     ///
-    /// [`Repo::pull`], [`Repo::pull_with_report`], and
-    /// [`Repo::pull_with_session`] write the hold ref. [`Repo::pull_local`],
-    /// [`Repo::pull_local_with_report`], [`Repo::pull_collection`], and
-    /// [`Repo::pull`] of a remote at a `file://` address refuse a hold ref
-    /// with [`Error::Unsupported`], before they read the source.
+    /// [`Repo::pull`], [`Repo::pull_with_report`],
+    /// [`Repo::pull_with_session`], [`Repo::pull_local`], and
+    /// [`Repo::pull_local_with_report`] write the hold ref, also from a
+    /// remote at a `file://` address. [`Repo::pull_collection`] refuses a
+    /// hold ref with [`Error::Unsupported`], before it reads a source.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRefspec`] with the text of the ref if the hold ref
-    ///   fails [`Ref::validate`], before the first request.
+    ///   fails [`Ref::validate`], before the first request. A local pull
+    ///   gives it before it reads the source.
     /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) does not hold
-    ///   one name, before the first request. A name that occurs two times
-    ///   counts two times, and an empty list is refused too.
+    ///   one name, before the first request. A local pull gives it before it
+    ///   reads the source. A name that occurs two times counts two times,
+    ///   and an empty list is refused too.
     /// - [`Error::RefNotWritable`] if the path of the hold ref names or
     ///   passes through an alias, or if the path of the hold ref and the path
     ///   of the ref of the operand conflict, as [`Transaction::set_ref`]
@@ -1139,18 +1147,18 @@ pub struct PullOptions {
     /// the size cap of a summary, 64 MiB. It refuses a file of the source that
     /// is not a regular file, so no read waits on a FIFO.
     ///
-    /// For a revision chain operand of [`Repo::pull`] and
-    /// [`Repo::pull_with_session`], the option applies to the final commit
-    /// of the path and to its attachments alone. The base commit and each
-    /// commit between the base and the final commit take no delta. The final
-    /// commit takes the delta from its old final commit, the final commit of
-    /// the same entries below the commit that the ref of the head names here
-    /// before the pull, or from another commit held complete here. It never
-    /// takes the from-scratch delta, so a pull that finds only that delta
-    /// for a final commit with no old final commit held complete fails. With
-    /// an old final commit held complete, that delta counts as found, and the
-    /// pull fetches the final commit loose. [`Repo::pull`] states the rule
-    /// under `# Static deltas`. A pull with
+    /// For a revision chain operand of [`Repo::pull`],
+    /// [`Repo::pull_with_session`], and [`Repo::pull_local`], the option
+    /// applies to the final commit of the path and to its attachments alone.
+    /// The base commit and each commit between the base and the final commit
+    /// take no delta. The final commit takes the delta from its old final
+    /// commit, the final commit of the same entries below the commit that the
+    /// ref of the head names here before the pull, or from another commit
+    /// held complete here. It never takes the from-scratch delta, so a pull
+    /// that finds only that delta for a final commit with no old final commit
+    /// held complete fails. With an old final commit held complete, that
+    /// delta counts as found, and the pull fetches the final commit loose.
+    /// [`Repo::pull`] states the rule under `# Static deltas`. A pull with
     /// [`disable_static_deltas`](PullOptions::disable_static_deltas) takes no
     /// delta of the path, and passes. A pull with
     /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) takes no delta of the path,
@@ -1273,6 +1281,17 @@ pub struct PullOptions {
     /// - The callback is synchronous. It runs on the task of the pull, so it
     ///   must return soon.
     ///
+    /// A local pull, and [`Repo::pull`] of a remote at a `file://` address,
+    /// walk each path before the transaction opens. Their order differs from
+    /// the order above:
+    ///
+    /// - The base commit of each revision chain operand gets the checks of a
+    ///   tip before the walk. A base that fails the signature check fails the
+    ///   pull before the first call.
+    /// - Each call comes before the pull writes a `.commitpartial` marker,
+    ///   stages a commit, or imports an object, also for a step whose commit
+    ///   is a requested tip.
+    ///
     /// The pull checks no signature and no binding of the commit of a step,
     /// unless the commit is also a requested tip, which gets the checks of a
     /// tip. The callback can check the signatures over the bytes with
@@ -1284,9 +1303,11 @@ pub struct PullOptions {
     /// error of the callback as its source. The transaction drops, so the
     /// pull publishes no object and moves no ref.
     ///
-    /// [`Repo::pull`], [`Repo::pull_with_report`], and
-    /// [`Repo::pull_with_session`] call the callback. Each other pull
-    /// refuses a revision chain operand, so it never calls the callback.
+    /// [`Repo::pull`], [`Repo::pull_with_report`],
+    /// [`Repo::pull_with_session`], [`Repo::pull_local`], and
+    /// [`Repo::pull_local_with_report`] call the callback.
+    /// [`Repo::pull_collection`] refuses a revision chain operand, so it
+    /// never calls the callback.
     #[allow(clippy::type_complexity)]
     pub on_step: Option<
         Box<
@@ -1418,6 +1439,25 @@ pub struct PullStep<'a> {
     /// - For each other commit, the `.commitmeta` as the source serves it: a
     ///   localcache repository first, and else the remote. The rule has not
     ///   run on it.
+    ///
+    /// A local pull, and [`Repo::pull`] of a remote at a `file://` address,
+    /// give these copies:
+    ///
+    /// - For a commit that the pull also takes as a requested tip, the base
+    ///   of another operand or the target of an operand with no entry, the
+    ///   copy that the pull imports: the `.commitmeta` of the first source
+    ///   that holds one. This applies also if this repository holds the
+    ///   commit complete.
+    /// - For each other commit that this repository holds complete, the copy
+    ///   of this repository.
+    /// - For each other commit, the `.commitmeta` of the first source that
+    ///   holds one: the source, and then each localcache repository.
+    ///
+    /// If no source holds a `.commitmeta`, the callback gets the copy of this
+    /// repository for a commit whose commit object this repository holds,
+    /// and else none. The rule has not run on a copy of a source. If the
+    /// copy of the source changes before the pull imports it, the pull fails
+    /// with [`Error::Pull`].
     ///
     /// A step that two operands share gives the same copy in each call.
     pub detached: Option<&'a Value>,
@@ -1559,7 +1599,6 @@ pub struct PullReport {
     /// [`hold_ref`](PullOptions::hold_ref) gives the same base. A new handle
     /// reads the path again from the hold ref with
     /// [`Repo::resolve_rev_chain`].
-    /// [`Repo::pull_local_with_report`] gives an empty list.
     ///
     /// [`CommitState::Normal`]: crate::CommitState::Normal
     /// [`CommitState::Partial`]: crate::CommitState::Partial
@@ -1952,6 +1991,63 @@ impl Repo {
     ///
     /// The pull makes no timestamp check, so it takes a `CHECKSUM` operand
     /// under [`TimestampCheck::CurrentRef`].
+    ///
+    /// # Revision chains
+    ///
+    /// The pull reads a revision chain operand: a head, then one or more
+    /// entries, each after a `#`. An example is `exampleos/stable#role/mp`.
+    /// The text splits at the first `#`. The head is one of the names of
+    /// "Names", and each entry must pass
+    /// [`is_ref_name`](ostrya_core::is_ref_name). A head that fails gives
+    /// [`Error::InvalidRefspec`] with the whole operand, and an entry that
+    /// fails gives [`Error::InvalidRevChain`], before the pull reads `src`.
+    /// [`Repo::pull`] of a remote at a `file://` address reads the head as
+    /// [`Repo::pull`] states in "Refs", and takes the path by the rules of
+    /// this section.
+    ///
+    /// The commit of the head is the base commit. The pull writes the ref of
+    /// the head at the base commit, as "Names" states, and the base commit
+    /// gets each check of a tip by the text of the head. Each entry selects
+    /// the attachment of that name in field 2 of the commit before it: a
+    /// step. The commit of the last entry is the final commit.
+    ///
+    /// - Operands with one head text share one base commit and one ref. A
+    ///   name with no `#` and the same head text takes the base commit
+    ///   complete. Two head texts that write one ref stop the pull, as
+    ///   "Names" states, and the error names the first operand of each head.
+    /// - The base commit of each operand gets the checks of a tip before the
+    ///   pull walks a path. So a base commit that fails the signature check
+    ///   fails the pull before the first step, also when the pull has a
+    ///   defect of the attachments.
+    /// - The pull walks the path of each operand before the transaction
+    ///   opens. It reads the commit object of a step from this repository if
+    ///   this repository holds it, and else from the first source that holds
+    ///   it. It hashes the commit object of a step that it reads from a
+    ///   source, also without [`UNTRUSTED`](PullFlags::UNTRUSTED), and stores
+    ///   the bytes that it hashed. It checks the parse and the format of
+    ///   field 2 of each step, and no signature and no binding. It gives each
+    ///   step to [`on_step`](PullOptions::on_step).
+    /// - The pull takes the base commit and each commit between the base and
+    ///   the final commit as commit objects alone. They keep their
+    ///   `.commitpartial` markers, and the pull takes no attachment of them,
+    ///   also under [`MIRROR`](PullFlags::MIRROR). A commit that another
+    ///   operand of the pull takes complete becomes complete.
+    /// - Without [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), the pull completes
+    ///   the final commit and its recursive attachments, by the rules of
+    ///   "Attachments". With the flag, the pull takes the commit objects of
+    ///   the path alone. This is a discovery.
+    /// - A source can hold the base commit and each commit between the base
+    ///   and the final commit partial. Without `COMMIT_ONLY`, the first
+    ///   source that holds the final commit must hold it complete, unless
+    ///   this repository holds it complete. Else the pull fails with
+    ///   [`Error::InvalidRelations`] when the walk reads the final commit,
+    ///   before the call for that step. The error names the commit before the
+    ///   final commit and the entry.
+    /// - The pull writes the [`hold_ref`](PullOptions::hold_ref) at the base
+    ///   commit.
+    /// - [`Repo::pull_local_with_report`] gives the path of each operand in
+    ///   [`PullReport::chains`].
+    /// - A revision chain operand takes the depth 0 alone.
     ///
     /// # Attachments
     ///
@@ -2406,6 +2502,22 @@ impl Repo {
     /// states. The pull checks no signature of the superblock of an
     /// attachment, as [`Repo::pull`] states.
     ///
+    /// For a revision chain operand, the base commit and each commit between
+    /// the base and the final commit take no delta, and are not the `from`
+    /// commit of a delta. The pull looks for the delta of each final commit
+    /// after the search of the attachments of the walk, and before the search
+    /// of the attachments of the final commits. The `from` commit is the old
+    /// final commit: the final commit of the same entries below the commit
+    /// that the ref of the head names here before the pull, as [`Repo::pull`]
+    /// states under `# Static deltas`. A `CHECKSUM` head has no old final
+    /// commit. Under `require_static_deltas`, a final commit with no delta
+    /// fails the pull with [`Error::Pull`], which names the operand and the
+    /// final commit. The pull does not refuse a `CHECKSUM` head before it
+    /// reads `src`. Each attachment that a final commit names takes the
+    /// attachment of the same name of the old final commit as its `from`
+    /// commit. A deeper attachment of a final commit gets the search of each
+    /// other attachment of the walk.
+    ///
     /// # Errors
     ///
     /// - [`Error::Unsupported`] if [`subpaths`](PullOptions::subpaths) is not
@@ -2423,15 +2535,21 @@ impl Repo {
     ///   one delta, or is set together with
     ///   [`disable_static_deltas`](PullOptions::disable_static_deltas), before
     ///   the pull reads `src`.
-    /// - [`Error::Unsupported`] if [`hold_ref`](PullOptions::hold_ref) is set,
-    ///   before the pull reads `src`.
+    /// - [`Error::InvalidRevChain`] if an entry of a revision chain operand
+    ///   is not valid, before the pull reads `src`.
+    /// - [`Error::InvalidInput`] if a revision chain operand comes with a
+    ///   [`depth`](PullOptions::depth) other than 0, before the pull reads
+    ///   `src`.
+    /// - The errors of [`hold_ref`](PullOptions::hold_ref), before the pull
+    ///   reads `src`.
     /// - [`Error::Core`] if `[ex-ostrya] keep-detached-related` of this
     ///   repository is not a boolean, before the pull reads `src`.
     /// - [`Error::InvalidRefspec`] if a name that is not a commit operand is
     ///   not a ref `NAME` or `@ID:NAME` that [`Ref`] reads, for example
     ///   `REMOTE:NAME` or a name with a `^` suffix, before the pull reads
     ///   `src`, also under [`no_ref_writes`](PullOptions::no_ref_writes). The
-    ///   error holds the name.
+    ///   error holds the name. For the head of a revision chain operand, it
+    ///   holds the whole operand.
     /// - [`Error::InvalidRefspec`] if the part of a name after its last `@`
     ///   after position 0 is not 64 lowercase hex characters, or if [`Ref`]
     ///   does not read the part before it, before the pull reads `src`, also
@@ -2488,8 +2606,24 @@ impl Repo {
     ///   or from another commit, than its entry of the list.
     /// - [`Error::Pull`] if the policy checks the signatures of the commits and
     ///   the `.commitmeta` of a commit in the sources at the import is not the
-    ///   `.commitmeta` that the signature check read. The error names the
-    ///   commit.
+    ///   `.commitmeta` that the signature check read. Also if the
+    ///   `.commitmeta` of a step in the sources at the import is not the
+    ///   `.commitmeta` that the callback got, and if the walk of a path reads
+    ///   another `.commitmeta` of a tip than its signature check, before the
+    ///   transaction opens. The error names the commit.
+    /// - [`Error::Pull`] under
+    ///   [`require_static_deltas`](PullOptions::require_static_deltas) if the
+    ///   source has no delta for the final commit of a revision chain
+    ///   operand. The error names the operand and the final commit.
+    /// - [`Error::RevChainEntryNotFound`] or
+    ///   [`Error::RevChainDuplicateEntry`] if a commit of a path does not name
+    ///   an entry one time, and [`Error::RevChainStepRefused`] if
+    ///   [`on_step`](PullOptions::on_step) refuses a step, before the
+    ///   transaction opens. The error holds the operand.
+    /// - [`Error::InvalidRelations`] if the first source that holds the final
+    ///   commit of a revision chain operand marks it partial, without
+    ///   [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), before the transaction
+    ///   opens.
     /// - [`Error::Pull`] if the ref binding of a commit does not name its ref.
     ///   Also, without [`no_ref_writes`](PullOptions::no_ref_writes), if the
     ///   `ostree.collection-binding` of the tip commit of an `@ID:NAME` name
@@ -2524,7 +2658,12 @@ impl Repo {
     ///   with a [`static_deltas`](PullOptions::static_deltas) list, before the
     ///   pull looks for a delta. Also if neither this repository nor a source holds an
     ///   object that a pulled commit reaches, or if a dirtree that this
-    ///   repository holds is a symlink that points to no file.
+    ///   repository holds is a symlink that points to no file. Also if neither
+    ///   this repository nor a source holds the commit of a step of a
+    ///   revision chain operand.
+    /// - [`Error::ChecksumMismatch`] if the commit object of a step of a
+    ///   revision chain operand that the pull reads from a source does not
+    ///   hash to its name.
     /// - [`Error::ChecksumMismatch`] if an imported object does not hash to its
     ///   name, under [`UNTRUSTED`](PullFlags::UNTRUSTED) or on the `.filez`
     ///   copy and the re-ingest path. Also under
@@ -2592,12 +2731,14 @@ impl Repo {
     }
 
     /// Pulls refs and their objects from another local repository as
-    /// [`pull_local`](Repo::pull_local) does, and returns the statistics and
-    /// the refs that the pull changed.
+    /// [`pull_local`](Repo::pull_local) does, and returns the statistics,
+    /// the refs that the pull changed, and the path of each revision chain
+    /// operand.
     ///
     /// [`PullReport::changed_refs`] holds each ref that is new and each ref
     /// that moved. A ref that the pull wrote again with the commit that it
-    /// named before is not in the list. A pull that fails returns the error
+    /// named before is not in the list. [`PullReport::chains`] holds the path
+    /// of each revision chain operand. A pull that fails returns the error
     /// and no list.
     ///
     /// # Errors
@@ -2632,24 +2773,27 @@ impl Repo {
         check_depth(opts.depth)?;
         check_remote_option(&opts)?;
         check_static_deltas(&opts)?;
-        if let Some(hold) = &opts.hold_ref {
-            return Err(Error::Unsupported(format!(
-                "a local pull with the hold ref {hold}"
-            )));
-        }
         let related = RelatedRule::of(self.config())?;
         // The pull reads the names one time. The list of the parsed names
         // takes the place of `opts.refs` for the rest of the pull.
         let refs = std::mem::take(&mut opts.refs);
         let operands = local_operands(&refs)?;
+        check_rev_chain_operands(&refs, &opts)?;
+        check_hold_ref(&refs, &opts)?;
         check_local_places(self, &opts, &operands)?;
+        // A revision chain operand takes no part in the rule: the final
+        // commit of its path can take a static delta.
         check_commit_operand_deltas(
             self,
             &opts,
-            operands.iter().filter_map(|(_, operand)| match operand {
-                Operand::Commit(commit) => Some(*commit),
-                _ => None,
-            }),
+            operands
+                .heads
+                .iter()
+                .filter(|head| head.whole)
+                .filter_map(|head| match head.operand {
+                    Operand::Commit(commit) => Some(commit),
+                    _ => None,
+                }),
         )
         .await?;
         let edges = take_static_deltas(&mut opts).await?;
@@ -2706,13 +2850,14 @@ impl Repo {
         src: &Repo,
         trust: crate::verify::PullTrust,
         related: RelatedRule,
-        opts: PullOptions,
+        mut opts: PullOptions,
         subpaths: Option<Subpaths>,
         wanted: LocalWanted<'_>,
         edges: Option<chain::Edges>,
         started: Instant,
         record: bool,
     ) -> Result<PullReport> {
+        let mut on_step = opts.on_step.take();
         let verification = verify::Verification::from_trust(trust).caching_crls(self);
         // A pull that requires static deltas reads the source as a fetch
         // reads a remote: the summary, then the deltas that it advertises. A
@@ -2738,10 +2883,11 @@ impl Repo {
         // `[core] indexed-deltas=true`, and else a superblock by name.
         let commits_alone = match wanted {
             LocalWanted::Named(operands) => {
-                !operands.is_empty()
+                !operands.heads.is_empty()
                     && !operands
+                        .heads
                         .iter()
-                        .any(|(_, operand)| matches!(operand, Operand::Name(_)))
+                        .any(|head| matches!(head.operand, Operand::Name(_)))
             }
             LocalWanted::Config { .. } => commit_operands_alone(&opts.refs),
             LocalWanted::Pinned(pinned) => pinned.commits_alone,
@@ -2856,10 +3002,12 @@ impl Repo {
         let resolved;
         // The targets that come from a commit operand.
         let mut by_checksum;
+        // The revision chain operands of the pull.
+        let mut paths;
         let (targets, pinned) = match wanted {
             LocalWanted::Named(operands) => {
                 let read = resolve_targets(src, operands, parsed.as_ref(), ref_files).await;
-                (resolved, by_checksum) = match read {
+                (resolved, by_checksum, paths) = match read {
                     Ok(read) => read,
                     Err(err) => return Err(http::drop_unblocked(parsed, err).await),
                 };
@@ -2883,12 +3031,12 @@ impl Repo {
                         ref_files,
                     )
                     .await;
-                // The entry of a pull from a local repository refused each
-                // revision chain operand, so the result holds no path.
-                (resolved, by_checksum, _) = match read {
+                let operand_paths;
+                (resolved, by_checksum, operand_paths) = match read {
                     Ok(read) => read,
                     Err(err) => return Err(http::drop_unblocked(parsed, err).await),
                 };
+                paths = local_chain::Paths::of_operands(&resolved, operand_paths);
                 (resolved.as_slice(), None)
             }
             LocalWanted::Pinned(pinned) => {
@@ -2896,9 +3044,15 @@ impl Repo {
                     bare: pinned.bare.clone(),
                     ..ChecksumTargets::default()
                 };
+                paths = local_chain::Paths::default();
                 (pinned.targets.as_slice(), Some(pinned))
             }
         };
+        // A commit-only pull takes each commit as a commit object alone, so
+        // it marks no base commit alone.
+        if opts.flags.contains(PullFlags::COMMIT_ONLY) {
+            paths.alone.clear();
+        }
         by_checksum.all = commits_alone;
         // After the read of the refs, the pull keeps two values of the parsed
         // summary for the deltas alone, and drops the rest on the blocking
@@ -2965,14 +3119,29 @@ impl Repo {
         // object of each target. A commit that the source does not hold fails
         // the pull with the error of the read of the commit, and discovery
         // reads no delta for it.
+        //
+        // A static delta delivers the tree of its target, so the pull looks
+        // for no delta of a base commit that it takes alone.
         let counters = PullCounters::new(None);
         let deltas = if advert.is_some() || edges.is_some() || by_name {
-            check_source_commits(src, targets).await?;
+            let delta_targets: std::borrow::Cow<'_, [(String, Checksum)]> =
+                if paths.alone.is_empty() {
+                    std::borrow::Cow::Borrowed(targets)
+                } else {
+                    std::borrow::Cow::Owned(
+                        targets
+                            .iter()
+                            .filter(|(_, commit)| !paths.alone.contains(commit))
+                            .cloned()
+                            .collect(),
+                    )
+                };
+            check_source_commits(src, &delta_targets).await?;
             delta::discover(
                 self,
                 &delta::DeltaSource::Local(src),
                 advert.as_ref(),
-                targets,
+                &delta_targets,
                 &opts,
                 tip_checks,
                 edges,
@@ -3047,13 +3216,22 @@ impl Repo {
             inner: attachment::Attachments::new(!reads_deltas),
             parents: HashMap::new(),
         });
-        let mut appended: Vec<Checksum> = Vec::new();
         // The attachments that the walk skipped because this repository held
         // them complete.
         let mut skipped: Vec<SkippedAttachment> = Vec::new();
         // The commit chains, in the order of the refs, each commit once.
         let mut commits: Vec<ChainCommit> = Vec::new();
         let mut seen: HashMap<Checksum, i32> = HashMap::new();
+        // The commits of the paths of the revision chain operands that the
+        // pull takes as commit objects alone, each with its position in
+        // `commits`. `seen` does not hold them, so the walk of the
+        // attachments reads such a commit if a commit names it, and the pull
+        // then completes it.
+        let mut alone: HashMap<Checksum, usize> = HashMap::new();
+        // The checked entries of field 2 of each base commit of a path, for
+        // the walk of the paths.
+        let mut bases: HashMap<Checksum, Arc<Vec<(String, Checksum)>>> = HashMap::new();
+        let path_bases: HashSet<Checksum> = paths.paths.iter().map(|path| path.base).collect();
         // The refs of each tip, in the order of the first ref that names the
         // tip. The loop reads each tip one time, and makes the checks of each
         // ref that names it.
@@ -3074,6 +3252,35 @@ impl Repo {
             if !deltas.checked(tip) {
                 check_tip_refs(self, tip_checks, tip, &loaded.commit, refs).await?;
             }
+            // A base commit that the pull takes alone gets the checks of a
+            // tip, and the format check of its field 2. The pull follows no
+            // parent and no attachment of it.
+            if paths.alone.contains(tip) {
+                bases.insert(*tip, Arc::new(loaded.attachments?));
+                let detached = match check.as_mut() {
+                    Some(check) => check.check(tip, &loaded.bytes).await,
+                    None => CheckedDetached::Unchecked,
+                };
+                alone.insert(*tip, commits.len());
+                commits.push(ChainCommit {
+                    checksum: *tip,
+                    root_dirtree: loaded.commit.root_dirtree,
+                    root_dirmeta: loaded.commit.root_dirmeta,
+                    held: false,
+                    attachment: false,
+                    alone: true,
+                    detached,
+                });
+                continue;
+            }
+            // The walk of the attachments takes the entries of a base commit
+            // that the pull completes, so the walk of the paths gets a copy.
+            // The walk of the chain fails the pull on a defective entry.
+            if path_bases.contains(tip)
+                && let Ok(entries) = &loaded.attachments
+            {
+                bases.insert(*tip, Arc::new(entries.clone()));
+            }
             collect_chain(
                 src,
                 *tip,
@@ -3087,6 +3294,83 @@ impl Repo {
             )
             .await?;
         }
+        // A pull with a revision chain operand stops at a failed check of a
+        // tip before the walk of the paths, so the callback gets no step of a
+        // base commit that fails the policy.
+        if !paths.paths.is_empty()
+            && let Some(err) = check.as_mut().and_then(|check| check.failed.take())
+        {
+            return Err(err);
+        }
+        // The walk of the paths. The pull stages the commit object of each
+        // step that a source gives, as the walk hashed it.
+        let mut chains: Vec<(String, crate::rev_chain::ResolvedRevChain)> = Vec::new();
+        let mut finals: Vec<Checksum> = Vec::new();
+        let mut from_sources: Vec<(Checksum, usize)> = Vec::new();
+        // The commit object of each step that a source gave, and of each
+        // final commit.
+        let mut path_commits: HashMap<Checksum, Arc<Vec<u8>>> = HashMap::new();
+        if !paths.paths.is_empty() {
+            // The import takes the `.commitmeta` of the sources for each
+            // requested tip, so the callback gets that copy for a step that is
+            // also a tip.
+            let taken: HashSet<Checksum> = if on_step.is_some() {
+                seen.keys().chain(alone.keys()).copied().collect()
+            } else {
+                HashSet::new()
+            };
+            let walk = local_chain::walk(
+                self,
+                &sources,
+                &paths.paths,
+                place,
+                &bases,
+                taken,
+                follows,
+                on_step.as_deref_mut(),
+            )
+            .await?;
+            drop(bases);
+            for step in walk.steps {
+                let staged = step.source.is_some() && !done.contains(&step.commit);
+                if let Some(at) = step.source
+                    && staged
+                {
+                    from_sources.push((step.commit, at));
+                }
+                // A step that is also a requested tip keeps the commit of the
+                // tip, which imports the copy of the `.commitmeta` that the
+                // callback got.
+                let tip = match alone.get(&step.commit) {
+                    Some(at) => Some(*at),
+                    None if seen.contains_key(&step.commit) => commits
+                        .iter()
+                        .position(|commit| commit.checksum == step.commit),
+                    None => None,
+                };
+                if let Some(at) = tip {
+                    commits[at].detached =
+                        commits[at].detached.walked(&step.commit, step.detached)?;
+                } else if !done.contains(&step.commit) {
+                    alone.insert(step.commit, commits.len());
+                    commits.push(ChainCommit {
+                        checksum: step.commit,
+                        root_dirtree: step.root_dirtree,
+                        root_dirmeta: step.root_dirmeta,
+                        held: step.held_complete,
+                        attachment: true,
+                        alone: true,
+                        detached: step.detached,
+                    });
+                }
+                if staged || walk.finals.contains(&step.commit) {
+                    path_commits.insert(step.commit, step.bytes);
+                }
+            }
+            chains = walk.chains;
+            finals = walk.finals;
+        }
+        let mut appended: Vec<Checksum> = Vec::new();
         if let Some(atts) = atts.as_mut() {
             // The run of the levels imports the intermediate commits of the
             // chains, so the walk reads none of them again.
@@ -3099,12 +3383,14 @@ impl Repo {
                 self,
                 &sources,
                 atts,
+                0,
                 &mut done,
                 untrusted,
                 &mut commits,
                 &mut seen,
             )
             .await?;
+            complete_path_commits(&mut commits, &mut alone, &appended);
         }
         // The pull reports a defect that the walk finds before a failed check.
         if let Some(ChainCheck {
@@ -3117,7 +3403,16 @@ impl Repo {
         // attachment alone. The pull reads each superblock again just before
         // it applies the delta. The maps of the walk drop here, before the
         // transaction opens.
-        let mut attachment_deltas = match atts.take() {
+        //
+        // A pull of a revision chain operand looks for the deltas in the
+        // order of a pull from a remote: the attachments of the commits of
+        // the pull, then each final commit that no attachment walk reached,
+        // then the attachments of these final commits.
+        let mut attachment_deltas: Vec<delta::AttachmentDeltas> = Vec::new();
+        // The final commits that no attachment walk reached. The pull
+        // completes each of them, and then walks its attachments.
+        finals.retain(|commit| !seen.contains_key(commit) && !done.contains(commit));
+        let named = match atts.as_ref() {
             Some(atts) if reads_deltas && !appended.is_empty() => {
                 // The walk found each appended attachment not complete here,
                 // so the lookups check none of them again.
@@ -3131,9 +3426,19 @@ impl Repo {
                     &attachment::Level::First,
                     appended,
                 );
-                drop(atts);
-                let (lookups, known) =
-                    attachment::lookups(self, targets, place, named, checked).await?;
+                Some((named, checked))
+            }
+            _ => None,
+        };
+        // With no final commit to complete, the maps of the walk drop before
+        // the search.
+        if finals.is_empty() {
+            atts = None;
+        }
+        if let Some((named, checked)) = named {
+            let (lookups, known) =
+                attachment::lookups(self, targets, place, named, checked).await?;
+            attachment_deltas.push(
                 delta::discover_attachments(
                     self,
                     &delta::DeltaSource::Local(src),
@@ -3144,10 +3449,138 @@ impl Repo {
                     &opts,
                     &counters,
                 )
-                .await?
+                .await?,
+            );
+        }
+        if let Some(atts) = atts.as_mut()
+            && !finals.is_empty()
+        {
+            let mut above: Vec<(Checksum, Option<Checksum>)> = Vec::new();
+            if reads_deltas {
+                let final_paths: Vec<attachment::FinalPath<'_>> = paths
+                    .paths
+                    .iter()
+                    .zip(&chains)
+                    .map(|(path, (_, chain))| attachment::FinalPath {
+                        operand: &path.operand,
+                        target: (!path.bare).then_some(path.target.as_str()),
+                        base: chain.base_commit,
+                        steps: &chain.steps,
+                        commit: chain.commit,
+                    })
+                    .collect();
+                let (olds, known) =
+                    attachment::old_finals(self, place, &final_paths, &finals).await?;
+                let taken: HashMap<Checksum, bool> = chain::check_complete(self, &finals)
+                    .await?
+                    .into_iter()
+                    .collect();
+                attachment_deltas.push(
+                    self.final_deltas(
+                        &delta::DeltaSource::Local(src),
+                        advert.as_ref(),
+                        edges.as_ref(),
+                        &finals,
+                        &taken,
+                        &olds,
+                        &known,
+                        &opts,
+                        &counters,
+                    )
+                    .await?,
+                );
+                above = finals
+                    .iter()
+                    .map(|commit| (*commit, olds.get(commit).and_then(|old| old.pair)))
+                    .collect();
             }
-            _ => delta::AttachmentDeltas::default(),
-        };
+            // Each final commit is a commit of a step or a base commit, so
+            // the walk of the paths or the loop of the tips read it.
+            let start = atts.inner.order().len();
+            for commit in &finals {
+                if let Some(at) = alone.remove(commit) {
+                    commits[at].alone = false;
+                }
+                seen.insert(*commit, 0);
+                let bytes = Arc::clone(&path_commits[commit]);
+                let key = *commit;
+                let entries = ostrya_rt::unblock(move || parse_loaded(key, bytes))
+                    .await?
+                    .attachments?;
+                atts.inner.record(*commit, entries);
+            }
+            let (more, more_skipped) = collect_attachments(
+                self,
+                &sources,
+                atts,
+                start,
+                &mut done,
+                untrusted,
+                &mut commits,
+                &mut seen,
+            )
+            .await?;
+            complete_path_commits(&mut commits, &mut alone, &more);
+            skipped.extend(more_skipped);
+            if reads_deltas && !more.is_empty() {
+                // The attachments of a final commit pair with field 2 of its
+                // old final commit. A deeper attachment pairs as an
+                // attachment of the first level.
+                let direct: HashSet<Checksum> = finals
+                    .iter()
+                    .filter_map(|commit| atts.inner.naming().get(commit))
+                    .flatten()
+                    .map(|(_, attachment)| *attachment)
+                    .collect();
+                let checked: HashMap<Checksum, bool> =
+                    more.iter().map(|checksum| (*checksum, false)).collect();
+                let (named_direct, deeper): (Vec<Checksum>, Vec<Checksum>) = more
+                    .into_iter()
+                    .partition(|checksum| direct.contains(checksum));
+                let mut named = attachment::pair_targets(
+                    targets,
+                    opts.depth,
+                    &atts.parents,
+                    atts.inner.naming(),
+                    &attachment::Level::Later(&above),
+                    named_direct,
+                );
+                named.extend(attachment::pair_targets(
+                    targets,
+                    opts.depth,
+                    &atts.parents,
+                    atts.inner.naming(),
+                    &attachment::Level::First,
+                    deeper,
+                ));
+                let (lookups, known) =
+                    attachment::lookups(self, targets, place, named, checked).await?;
+                attachment_deltas.push(
+                    delta::discover_attachments(
+                        self,
+                        &delta::DeltaSource::Local(src),
+                        advert.as_ref(),
+                        edges.as_ref(),
+                        lookups,
+                        &known,
+                        &opts,
+                        &counters,
+                    )
+                    .await?,
+                );
+            }
+        }
+        drop(atts);
+        // The pull stages the commit object of each step that a source gave.
+        let staged_steps: Vec<(Checksum, Vec<u8>, usize)> = from_sources
+            .into_iter()
+            .filter_map(|(commit, at)| {
+                path_commits
+                    .remove(&commit)
+                    .map(|bytes| (commit, Arc::unwrap_or_clone(bytes), at))
+            })
+            .collect();
+        drop(path_commits);
         drop(advert);
         drop(edges);
 
@@ -3274,6 +3707,7 @@ impl Repo {
                         root_dirmeta: parsed.root_dirmeta,
                         held,
                         attachment: false,
+                        alone: false,
                         detached: deltas.checked_detached(commit),
                     });
                 }
@@ -3326,17 +3760,25 @@ impl Repo {
                     .await?;
             }
             // The deltas of the attachments follow, in the order of the walk,
-            // as the deltas of the targets. The pull parses the job of one
+            // as the deltas of the targets. The deltas of the final commits of
+            // the paths are in the same order. The pull parses the job of one
             // attachment at a time, and drops it after its parts.
             for chain_commit in &commits {
-                if attachment_deltas.is_empty() {
+                if attachment_deltas
+                    .iter()
+                    .all(delta::AttachmentDeltas::is_empty)
+                {
                     break;
                 }
                 let attachment = &chain_commit.checksum;
-                let Some(job) = attachment_deltas
-                    .take_job(self, &delta_source, attachment)
-                    .await?
-                else {
+                let mut job = None;
+                for found in &mut attachment_deltas {
+                    job = found.take_job(self, &delta_source, attachment).await?;
+                    if job.is_some() {
+                        break;
+                    }
+                }
+                let Some(job) = job else {
                     continue;
                 };
                 for index in 0..job.parts() {
@@ -3349,6 +3791,23 @@ impl Repo {
             // The pull is done with the deltas, the inline part bodies of the
             // jobs that no target took included.
             drop(std::mem::take(&mut deltas));
+
+            // The commit object of each step of a path that a source gave is
+            // the copy that the walk hashed and gave to the callback. A delta
+            // that staged the commit object first keeps its copy.
+            for (commit, bytes, at) in staged_steps {
+                if txn.is_staged(&commit, ObjectType::Commit) {
+                    continue;
+                }
+                let len = bytes.len() as u64;
+                txn.stage_metadata(commit, ObjectType::Commit, bytes)
+                    .await?;
+                if at == 0
+                    && let Some(counters) = count
+                {
+                    count_fetched(counters, ObjectType::Commit, len);
+                }
+            }
 
             for chain_commit in &commits {
                 let commit = &chain_commit.checksum;
@@ -3365,8 +3824,8 @@ impl Repo {
                     count,
                 )
                 .await?;
-                // An attachment that this repository holds complete keeps the
-                // detached metadata of this repository.
+                // An attachment or a step of a path that this repository holds
+                // complete keeps the detached metadata of this repository.
                 if !(chain_commit.attachment && chain_commit.held) {
                     self.import_detached_metadata(
                         &txn,
@@ -3387,6 +3846,14 @@ impl Repo {
                     }
                 }
             }
+            // The hold ref names the commit of the one target, which is the
+            // base commit of the one operand, also under `no_ref_writes` and
+            // `MIRROR`.
+            if let Some(hold) = &opts.hold_ref
+                && let Some((_, base)) = targets.first()
+            {
+                txn.set_ref(hold, Some(base));
+            }
             txn.commit_reporting(record).await
         }
         .await;
@@ -3399,9 +3866,45 @@ impl Repo {
             }
         };
 
+        // The commits that the pull marked and did not complete keep their
+        // markers: each commit of a path that the pull took as a commit
+        // object alone. A pull with no revision chain operand keeps the set
+        // empty.
+        let kept: HashSet<Checksum> = if chains.is_empty() {
+            HashSet::new()
+        } else {
+            marked
+                .iter()
+                .filter(|commit| alone.contains_key(*commit))
+                .copied()
+                .collect()
+        };
+        let completes = completes_marked(&opts);
+        if !chains.is_empty() {
+            let marked: HashSet<Checksum> = marked.iter().copied().collect();
+            let state = |commit: &Checksum| {
+                if marked.contains(commit) && (!completes || kept.contains(commit)) {
+                    crate::read::CommitState::Partial
+                } else {
+                    crate::read::CommitState::Normal
+                }
+            };
+            for (_, chain) in &mut chains {
+                chain.base_state = state(&chain.base_commit);
+                for step in &mut chain.steps {
+                    step.state = state(&step.commit);
+                }
+            }
+        }
+
         // The content that a marker guarded is published. A commit-only pull
-        // keeps its markers, because it did not walk the trees.
-        if completes_marked(&opts) {
+        // keeps its markers, because it did not walk the trees. A pull of a
+        // revision chain operand keeps the marker of each commit of a path
+        // that it took as a commit object alone.
+        if completes {
+            if !kept.is_empty() {
+                marked.retain(|commit| !kept.contains(commit));
+            }
             self.clear_markers(std::mem::take(&mut marked), marker_fsync)
                 .await?;
         }
@@ -3423,7 +3926,7 @@ impl Repo {
                 elapsed: started.elapsed(),
             },
             changed_refs,
-            chains: Vec::new(),
+            chains,
         })
     }
 
@@ -3681,9 +4184,9 @@ impl Repo {
     /// count is the length of the bytes that the call read, before the rule.
     /// A rule that fails counts the bytes first.
     ///
-    /// `checked` is what the signature check of the commit read of the
-    /// `.commitmeta`. If the sources do not hold the same `.commitmeta` now,
-    /// the call stages nothing and fails.
+    /// `checked` is what the signature check of the commit, or the walk of a
+    /// path for its callback, read of the `.commitmeta`. If the sources do not
+    /// hold the same `.commitmeta` now, the call stages nothing and fails.
     ///
     /// The read, the compare, and the rule run in one call on the blocking
     /// pool.
@@ -3706,9 +4209,7 @@ impl Repo {
         let read = ostrya_rt::unblock(move || -> Result<_> {
             let held = detached_bytes_from_blocking(&owned, &key)?;
             if !checked.matches(held.as_ref().map(|(_, bytes)| bytes.as_slice())) {
-                return Err(Error::Pull(format!(
-                    "the .commitmeta of commit {key} changed after its signature check"
-                )));
+                return Err(detached_changed(&key));
             }
             let Some((at, bytes)) = held else {
                 return Ok(None);
@@ -4010,14 +4511,22 @@ impl<'a> RefPlace<'a> {
 ///
 /// `refs` is `None` under the summary verification. A name that `summary`
 /// does not list then fails the call, and the call reads no ref file.
+///
+/// The function reads the commit of each head of `operands` one time. The
+/// third value of the result holds the path of each revision chain operand,
+/// in the order of the operands: the target and the commit of its head, and
+/// its entries. A `<C>` head and a `<C>@<C>` head have one target. The
+/// result also holds the base commits that the pull takes as commit objects
+/// alone: the commit of each head of a revision chain operand, unless a
+/// name with no `#` gives the same commit.
 async fn resolve_targets(
     src: &Repo,
-    operands: &[(&str, Operand<'_>)],
+    operands: &LocalOperands<'_>,
     summary: Option<&http::IndexedSummary>,
     refs: Option<http::RefFiles<'_>>,
-) -> Result<(Vec<(String, Checksum)>, ChecksumTargets)> {
+) -> Result<(Vec<(String, Checksum)>, ChecksumTargets, local_chain::Paths)> {
     let mut by_checksum = ChecksumTargets::default();
-    if operands.is_empty() {
+    if operands.heads.is_empty() {
         let wanted = src
             .list_head_names()
             .await?
@@ -4025,14 +4534,14 @@ async fn resolve_targets(
             .map(|name| (name.clone(), name, http::Resolved::Lookup(None)))
             .collect();
         let out = http::resolve_tips(wanted, summary, src.config().collection_id(), refs).await?;
-        return Ok((out, by_checksum));
+        return Ok((out, by_checksum, local_chain::Paths::default()));
     }
     // The commit of each `REF@CHECKSUM` operand whose `REF` is the hex form
     // of that commit.
     let mut own_name = HashSet::new();
-    let mut wanted = Vec::with_capacity(operands.len());
-    for (name, operand) in operands {
-        let (target, resolved) = match *operand {
+    let mut wanted = Vec::with_capacity(operands.heads.len());
+    for head in &operands.heads {
+        let (target, resolved) = match head.operand {
             Operand::Commit(commit) => {
                 by_checksum.bare.insert(commit);
                 (commit.to_hex(), http::Resolved::Bare(commit))
@@ -4052,9 +4561,43 @@ async fn resolve_targets(
                 (r.to_owned(), http::Resolved::Lookup(operand))
             }
         };
-        wanted.push(((*name).to_owned(), target, resolved));
+        wanted.push((head.head.to_owned(), target, resolved));
     }
     let mut out = http::resolve_tips(wanted, summary, src.config().collection_id(), refs).await?;
+    // `resolve_tips` gives one target for each head, in order.
+    let mut paths = local_chain::Paths::default();
+    if !operands.chains.is_empty() {
+        let at: HashMap<&str, usize> = operands
+            .heads
+            .iter()
+            .enumerate()
+            .map(|(index, head)| (head.head, index))
+            .collect();
+        for chain in &operands.chains {
+            let index = at[chain.head];
+            let (target, base) = &out[index];
+            paths.paths.push(local_chain::LocalPath {
+                operand: chain.operand.to_owned(),
+                target: target.clone(),
+                base: *base,
+                bare: matches!(operands.heads[index].operand, Operand::Commit(_)),
+                entries: chain.entries.clone(),
+            });
+        }
+        let whole: HashSet<Checksum> = operands
+            .heads
+            .iter()
+            .zip(&out)
+            .filter(|(head, _)| head.whole)
+            .map(|(_, (_, commit))| *commit)
+            .collect();
+        paths.alone = paths
+            .paths
+            .iter()
+            .map(|path| path.base)
+            .filter(|base| !whole.contains(base))
+            .collect();
+    }
     // The bare target and the target of `<C>@<C>` are the same pair, so the
     // pull keeps one of them.
     if !own_name.is_empty() {
@@ -4064,7 +4607,7 @@ async fn resolve_targets(
             !own_name.contains(commit) || kept.insert((name.clone(), *commit))
         });
     }
-    Ok((out, by_checksum))
+    Ok((out, by_checksum, paths))
 }
 
 /// Returns the collection id and the rest of an `@ID:NAME` name of a pull,
@@ -4153,6 +4696,7 @@ async fn collect_chain(
                 root_dirmeta: commit.root_dirmeta,
                 held: false,
                 attachment: false,
+                alone: false,
                 detached,
             });
             if let Some(atts) = atts.as_deref_mut() {
@@ -4188,11 +4732,20 @@ struct ChainCommit {
     /// The pull sets it when the transaction is open, where it writes the
     /// markers.
     held: bool,
-    /// `true` for an attachment that the walk appended after the chains. Such
-    /// a commit is an attachment alone: a target, a parent, and a commit of a
-    /// chain are not appended.
+    /// `true` for an attachment that the walk appended after the chains, and
+    /// for a commit of a step of the path of a revision chain operand that
+    /// no other role takes. Field 2 of another commit names such a commit: a
+    /// target, a parent, and a commit of a chain are not appended. This
+    /// repository keeps the detached metadata of such a commit if it holds
+    /// the commit complete.
     attachment: bool,
-    /// What the signature check of the commit read of its `.commitmeta`.
+    /// `true` for a commit that the pull takes as a commit object alone: a
+    /// commit of the path of a revision chain operand that the pull does not
+    /// complete.
+    alone: bool,
+    /// What the signature check of the commit read of its `.commitmeta`. For
+    /// a step of a revision chain, what the walk of the path read of it for
+    /// the callback.
     detached: CheckedDetached,
 }
 
@@ -4230,6 +4783,41 @@ impl CheckedDetached {
             (CheckedDetached::Read { .. }, None) => false,
         }
     }
+
+    /// Returns the guard of the tip `key`, whose `.commitmeta` the signature
+    /// check of the tip read as `self`, and the walk of a path read as
+    /// `walked` for the callback of a step.
+    ///
+    /// The import of the tip then stores the copy that the callback got. A
+    /// tip with no signature check takes the guard of the walk.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Pull`] if the check and the walk read different copies. The
+    /// error names the commit.
+    fn walked(self, key: &Checksum, walked: CheckedDetached) -> Result<CheckedDetached> {
+        match (self, walked) {
+            (_, CheckedDetached::Unchecked) => Ok(self),
+            (CheckedDetached::Unchecked, _) => Ok(walked),
+            (CheckedDetached::Absent, CheckedDetached::Absent) => Ok(self),
+            (
+                CheckedDetached::Read { digest, .. },
+                CheckedDetached::Read {
+                    digest: walked_digest,
+                    ..
+                },
+            ) if digest == walked_digest => Ok(self),
+            _ => Err(detached_changed(key)),
+        }
+    }
+}
+
+/// Returns the error of a `.commitmeta` of the commit `key` in the sources
+/// that changed after the pull read it.
+fn detached_changed(key: &Checksum) -> Error {
+    Error::Pull(format!(
+        "the .commitmeta of commit {key} changed after the pull read it"
+    ))
 }
 
 /// The attachments that the walk of the chains of a local pull met, and the
@@ -4282,7 +4870,8 @@ impl SkippedAttachment {
 /// each attachment that the call skipped because `repo` holds it complete.
 ///
 /// The call walks the attachments level by level. Level 1 is the
-/// attachments that `atts` holds when the call starts. The call records
+/// attachments that `atts` holds when the call starts, from the position
+/// `start` of its order: an earlier call walked the attachments before it. The call records
 /// field 2 of each attachment that it reads in `atts`, so the attachments
 /// that field 2 names are the next level. The walk ends at the first level
 /// that has no new attachment. `atts` records each attachment one time, so
@@ -4331,18 +4920,18 @@ impl SkippedAttachment {
 ///   than [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
 ///   file, or if a symlink is on its path.
 /// - [`Error::Io`] if a file system operation fails.
+#[allow(clippy::too_many_arguments)]
 async fn collect_attachments(
     repo: &Repo,
     sources: &[&Repo],
     atts: &mut ChainAttachments,
+    start: usize,
     made: &mut HashSet<Checksum>,
     untrusted: bool,
     out: &mut Vec<ChainCommit>,
     seen: &mut HashMap<Checksum, i32>,
 ) -> Result<(Vec<Checksum>, Vec<SkippedAttachment>)> {
-    if atts
-        .inner
-        .order()
+    if atts.inner.order()[start..]
         .iter()
         .all(|attachment| seen.contains_key(attachment) || made.contains(attachment))
     {
@@ -4359,7 +4948,8 @@ async fn collect_attachments(
     let walked = std::mem::take(seen);
     let made_here = std::mem::take(made);
     let (inner, walked, made_here, walk) = ostrya_rt::unblock(move || {
-        let walk = walk_attachments_blocking(&holders, &mut inner, &walked, &made_here, untrusted);
+        let walk =
+            walk_attachments_blocking(&holders, &mut inner, start, &walked, &made_here, untrusted);
         (inner, walked, made_here, walk)
     })
     .await;
@@ -4391,10 +4981,44 @@ async fn collect_attachments(
             root_dirmeta: attachment.root_dirmeta,
             held: false,
             attachment: true,
+            alone: false,
             detached: CheckedDetached::Unchecked,
         });
     }
     Ok((appended, skipped))
+}
+
+/// Completes each commit of `appended` that the pull took as a commit
+/// object alone: a commit of the path of a revision chain operand that the
+/// walk of the attachments reached.
+///
+/// `appended` holds the attachments that the walk appended at the end of
+/// `commits`, in order. `alone` holds the position in `commits` of each
+/// commit that the pull takes alone. Such a commit keeps its position and
+/// what the pull read of its `.commitmeta`, and the copy that the walk
+/// appended leaves `commits`.
+fn complete_path_commits(
+    commits: &mut Vec<ChainCommit>,
+    alone: &mut HashMap<Checksum, usize>,
+    appended: &[Checksum],
+) {
+    let mut completed = HashSet::new();
+    for checksum in appended {
+        if let Some(at) = alone.remove(checksum) {
+            commits[at].alone = false;
+            completed.insert(*checksum);
+        }
+    }
+    if completed.is_empty() {
+        return;
+    }
+    let tail = commits.len() - appended.len();
+    let mut index = 0;
+    commits.retain(|commit| {
+        let keep = index < tail || !completed.contains(&commit.checksum);
+        index += 1;
+        keep
+    });
 }
 
 /// The signature verification that a local pull runs on each commit of the
@@ -4750,8 +5374,9 @@ impl PlanState {
 ///
 /// The metadata and the content of the tree come first, and the commit object
 /// last. So a partly imported transaction never holds a commit before the
-/// objects that it refers to. Under [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY)
-/// the walk skips the tree, and the commit object is the whole plan. A commit
+/// objects that it refers to. Under [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY),
+/// and for a commit that the pull takes as a commit object alone, the walk
+/// skips the tree, and the commit object is the whole plan. A commit
 /// that this repository holds complete gives no object: the objects that it
 /// refers to are present, and the walk reads nothing.
 ///
@@ -4781,7 +5406,7 @@ async fn plan_commit(
         return Ok(Vec::new());
     }
     let commit_name = ObjectName::new(commit.checksum, ObjectType::Commit);
-    if flags.contains(PullFlags::COMMIT_ONLY) {
+    if commit.alone || flags.contains(PullFlags::COMMIT_ONLY) {
         return Ok(vec![commit_name]);
     }
     // The own tree of this commit. The walk of the chain supplies the parents.
@@ -5000,10 +5625,10 @@ struct AttachmentWalk {
     skipped: Vec<Checksum>,
 }
 
-/// Walks the attachments of `atts`, level by level, and reads each one that
-/// needs a read from the first repository of `holders` that holds it.
-/// `holders` holds the sources, in the order of the reads, and this
-/// repository last.
+/// Walks the attachments of `atts` from the position `start` of its order,
+/// level by level, and reads each one that needs a read from the first
+/// repository of `holders` that holds it. `holders` holds the sources, in the
+/// order of the reads, and this repository last.
 ///
 /// The walk takes the attachments in the order of `atts`, and records field
 /// 2 of each attachment that it reads in `atts`. So the walk reads each level
@@ -5045,6 +5670,7 @@ struct AttachmentWalk {
 fn walk_attachments_blocking(
     holders: &[Repo],
     atts: &mut attachment::Attachments,
+    start: usize,
     seen: &HashMap<Checksum, i32>,
     made: &HashSet<Checksum>,
     untrusted: bool,
@@ -5053,7 +5679,7 @@ fn walk_attachments_blocking(
         .split_last()
         .expect("the holders end with this repository");
     let mut walk = AttachmentWalk::default();
-    let mut next = 0;
+    let mut next = start;
     while let Some(&checksum) = atts.order().get(next) {
         next += 1;
         if seen.contains_key(&checksum) || made.contains(&checksum) {
@@ -5257,7 +5883,7 @@ enum LocalWanted<'a> {
     /// pull: from the summary of the source first, and else from the ref
     /// file of the source ([`resolve_targets`]). The pull reads no name from
     /// [`refs`](PullOptions::refs) of its options.
-    Named(&'a [(&'a str, Operand<'a>)]),
+    Named(&'a LocalOperands<'a>),
     /// The names of [`refs`](PullOptions::refs), read as [`Repo::pull`]
     /// reads the names of a remote: the operands, else the refs of the keys
     /// `branches` and `pull-branches` of the remote `remote`, or under
@@ -5352,28 +5978,75 @@ impl Repo {
     }
 }
 
+/// The names of a local pull, as [`local_operands`] read them.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalOperands<'a> {
+    /// Each head, one time for each head text, in the order of the first
+    /// name with that head. The head of a name with no `#` is the name.
+    heads: Vec<LocalHead<'a>>,
+    /// Each revision chain operand, one time for each operand text, in the
+    /// order of the names.
+    chains: Vec<LocalChain<'a>>,
+}
+
+/// One head of the names of a local pull.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalHead<'a> {
+    /// The first name with this head, as given. An error names it.
+    name: &'a str,
+    /// The text of the head.
+    head: &'a str,
+    /// The head, read as an operand.
+    operand: Operand<'a>,
+    /// `true` if a name with no `#` has this head. The pull then takes the
+    /// commit of the head complete.
+    whole: bool,
+}
+
+/// One revision chain operand of a local pull.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalChain<'a> {
+    /// The operand as given.
+    operand: &'a str,
+    /// The text of its head.
+    head: &'a str,
+    /// The entries of the operand, in the order of the path.
+    entries: Vec<String>,
+}
+
 /// Reads the names `refs` of a local pull, and checks each name.
 ///
-/// [`Operand`] must read each name. A commit operand `CHECKSUM` passes. The
-/// ref part of a commit operand `REF@CHECKSUM` must be a ref that [`Ref`]
-/// reads: `NAME`, `REMOTE:NAME`, or `@ID:NAME`. Each other name must be a
-/// ref `NAME` or `@ID:NAME` that [`Ref`] reads, so the function refuses
-/// `REMOTE:NAME`, a `^` suffix, and a name that fails the ref-name rule. An
-/// abbreviated checksum is a ref name. The function checks the names in
-/// order, and refuses the first name that fails. The check reads nothing.
+/// A name with a `#` is a revision chain operand: its head is the text
+/// before the first `#`, and each part after a `#` is an entry. The head of
+/// each other name is the name. [`Operand`] must read each head. A commit
+/// operand `CHECKSUM` passes. The ref part of a commit operand
+/// `REF@CHECKSUM` must be a ref that [`Ref`] reads: `NAME`, `REMOTE:NAME`, or
+/// `@ID:NAME`. Each other head must be a ref `NAME` or `@ID:NAME` that [`Ref`]
+/// reads, so the function refuses `REMOTE:NAME`, a `^` suffix, and a head
+/// that fails the ref-name rule. An abbreviated checksum is a ref name. Then
+/// [`parse_entries`](crate::rev_chain::parse_entries) reads the entries. The
+/// function checks the names in order, and refuses the first name that
+/// fails. The check reads nothing.
 ///
-/// The result holds each name as given, with its operand, in the order of
-/// `refs`. A name given two times is in the result one time.
+/// Names with one head text share one head. A name given two times is in
+/// the result one time.
 ///
 /// # Errors
 ///
-/// [`Error::InvalidRefspec`] for a name that fails the check. The error holds
-/// the name as given.
-fn local_operands(refs: &[String]) -> Result<Vec<(&str, Operand<'_>)>> {
+/// - [`Error::InvalidRefspec`] for a head that fails the check. The error
+///   holds the whole name as given.
+/// - [`Error::InvalidRevChain`] for an entry that fails its check.
+fn local_operands(refs: &[String]) -> Result<LocalOperands<'_>> {
+    let mut heads: Vec<LocalHead<'_>> = Vec::new();
+    let mut by_head: HashMap<&str, usize> = HashMap::new();
+    let mut chains: Vec<LocalChain<'_>> = Vec::new();
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(refs.len());
     for name in refs {
-        let operand = Operand::parse(name)?;
+        let (head, rest) = match name.split_once('#') {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (name.as_str(), None),
+        };
+        let operand = Operand::parse(head).map_err(|_| Error::InvalidRefspec(name.clone()))?;
         let valid = match operand {
             Operand::Commit(_) => true,
             Operand::NameAt { name: r, .. } => r.parse::<Ref>().is_ok(),
@@ -5385,32 +6058,50 @@ fn local_operands(refs: &[String]) -> Result<Vec<(&str, Operand<'_>)>> {
         if !valid {
             return Err(Error::InvalidRefspec(name.clone()));
         }
-        if seen.insert(name.as_str()) {
-            out.push((name.as_str(), operand));
+        let entries = rest
+            .map(|rest| crate::rev_chain::parse_entries(name, rest))
+            .transpose()?;
+        match by_head.get(head) {
+            Some(at) => heads[*at].whole |= entries.is_none(),
+            None => {
+                by_head.insert(head, heads.len());
+                heads.push(LocalHead {
+                    name,
+                    head,
+                    operand,
+                    whole: entries.is_none(),
+                });
+            }
+        }
+        if let Some(entries) = entries
+            && seen.insert(name.as_str())
+        {
+            chains.push(LocalChain {
+                operand: name,
+                head,
+                entries,
+            });
         }
     }
-    Ok(out)
+    Ok(LocalOperands { heads, chains })
 }
 
-/// Refuses two different names of a local pull that write one ref.
+/// Refuses two different heads of the names of a local pull that write one
+/// ref.
 ///
-/// Each name of `operands` writes its ref at [`RefPlace::Operands`] of
+/// Each head of `operands` writes its ref at [`RefPlace::Operands`] of
 /// [`remote`](PullOptions::remote) and of the `[core] collection-id` of
 /// `repo`. A commit operand `REF@CHECKSUM` writes the ref of `REF`, and a
 /// commit operand `CHECKSUM` writes no ref. Under
 /// [`no_ref_writes`](PullOptions::no_ref_writes) the pull writes no ref, and
 /// the function checks nothing. The check reads nothing. [`local_operands`]
-/// read each name, and gave each name one time.
+/// read each name, and gave each head one time.
 ///
 /// # Errors
 ///
-/// The errors of [`check_one_place`]. The error of two names that write one
-/// ref names both names as given.
-fn check_local_places(
-    repo: &Repo,
-    opts: &PullOptions,
-    operands: &[(&str, Operand<'_>)],
-) -> Result<()> {
+/// The errors of [`check_one_place`]. The error of two heads that write one
+/// ref names the first name of each head as given.
+fn check_local_places(repo: &Repo, opts: &PullOptions, operands: &LocalOperands<'_>) -> Result<()> {
     if opts.no_ref_writes {
         return Ok(());
     }
@@ -5420,12 +6111,10 @@ fn check_local_places(
     };
     check_one_place(
         place,
-        operands
-            .iter()
-            .filter_map(|(name, operand)| match *operand {
-                Operand::Commit(_) => None,
-                Operand::NameAt { name: r, .. } | Operand::Name(r) => Some((*name, r)),
-            }),
+        operands.heads.iter().filter_map(|head| match head.operand {
+            Operand::Commit(_) => None,
+            Operand::NameAt { name: r, .. } | Operand::Name(r) => Some((head.name, r)),
+        }),
     )
 }
 
@@ -5620,8 +6309,8 @@ fn check_remote_operands(opts: &PullOptions) -> Result<()> {
 
 /// Refuses the options that a pull of a revision chain operand cannot take.
 ///
-/// A pull whose names hold no revision chain operand passes. Else the
-/// function refuses, in this order:
+/// `refs` holds the names of the pull. A pull whose names hold no revision
+/// chain operand passes. Else the function refuses, in this order:
 ///
 /// - a [`depth`](PullOptions::depth) other than 0, with
 ///   [`Error::InvalidInput`].
@@ -5629,10 +6318,10 @@ fn check_remote_operands(opts: &PullOptions) -> Result<()> {
 ///   [`Error::InvalidInput`].
 ///
 /// Each error names the first revision chain operand. The check reads
-/// `opts` alone, so a refusal sends no request. [`check_remote_operands`]
+/// `refs` and `opts` alone, so a refusal sends no request. The caller
 /// checked each name.
-fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
-    let Some(chain) = opts.refs.iter().find(|name| name.contains('#')) else {
+fn check_rev_chain_operands(refs: &[String], opts: &PullOptions) -> Result<()> {
+    let Some(chain) = refs.iter().find(|name| name.contains('#')) else {
         return Ok(());
     };
     if opts.depth != 0 {
@@ -5655,20 +6344,21 @@ fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
 ///
 /// - a hold ref that fails [`Ref::validate`], with [`Error::InvalidRefspec`]
 ///   and the text of the ref.
-/// - a number of names in [`refs`](PullOptions::refs) other than one, with
-///   [`Error::InvalidInput`]. A name that occurs two times counts two times.
+/// - a number of names in `refs`, the names of the pull, other than one,
+///   with [`Error::InvalidInput`]. A name that occurs two times counts two
+///   times.
 ///
-/// The check reads `opts` alone, so a refusal sends no request.
-fn check_hold_ref(opts: &PullOptions) -> Result<()> {
+/// The check reads `refs` and `opts` alone, so a refusal sends no request.
+fn check_hold_ref(refs: &[String], opts: &PullOptions) -> Result<()> {
     let Some(hold) = &opts.hold_ref else {
         return Ok(());
     };
     hold.validate()
         .map_err(|_| Error::InvalidRefspec(hold.to_string()))?;
-    if opts.refs.len() != 1 {
+    if refs.len() != 1 {
         return Err(Error::InvalidInput(format!(
             "a pull with the hold ref {hold} takes one operand, and the pull has {}",
-            opts.refs.len()
+            refs.len()
         )));
     }
     Ok(())
@@ -6711,11 +7401,14 @@ mod tests {
     #[test]
     fn a_hold_ref_takes_one_operand() {
         let check = |hold: Option<Ref>, refs: &[&str]| {
-            check_hold_ref(&PullOptions {
-                refs: refs.iter().map(|name| (*name).to_owned()).collect(),
-                hold_ref: hold,
-                ..PullOptions::default()
-            })
+            let refs: Vec<String> = refs.iter().map(|name| (*name).to_owned()).collect();
+            check_hold_ref(
+                &refs,
+                &PullOptions {
+                    hold_ref: hold,
+                    ..PullOptions::default()
+                },
+            )
         };
         let hold = Ref::local("staged/stable");
         check(None, &[]).unwrap();
@@ -6757,6 +7450,11 @@ mod tests {
     /// malformed `@ID:NAME` name with the name as given. It gives a name that
     /// occurs again one time, and refuses the first name that fails, in the
     /// given order.
+    ///
+    /// A revision chain operand takes each of these heads, then its entries.
+    /// A head that fails gives the whole operand, and an entry that fails
+    /// gives `Error::InvalidRevChain`. Names with one head text share one
+    /// head, and the head is whole if a name with no `#` has it.
     #[test]
     fn a_local_pull_checks_each_operand() {
         let hex = "5a".repeat(32);
@@ -6771,19 +7469,64 @@ mod tests {
             named.clone(),
             hex.clone(),
         ];
+        let head = |name, text, operand, whole| LocalHead {
+            name,
+            head: text,
+            operand,
+            whole,
+        };
         assert_eq!(
             local_operands(&refs).unwrap(),
-            [
-                ("main", Operand::Name("main")),
-                (hex.as_str(), Operand::Commit(commit)),
-                (
-                    named.as_str(),
-                    Operand::NameAt {
-                        name: "main",
-                        commit
-                    }
-                ),
-            ]
+            LocalOperands {
+                heads: vec![
+                    head("main", "main", Operand::Name("main"), true),
+                    head(&hex, &hex, Operand::Commit(commit), true),
+                    head(
+                        &named,
+                        &named,
+                        Operand::NameAt {
+                            name: "main",
+                            commit
+                        },
+                        true
+                    ),
+                ],
+                chains: Vec::new(),
+            }
+        );
+        let chain = format!("{hex}#a#b");
+        let refs = [
+            "main#a".to_owned(),
+            chain.clone(),
+            "main#a".to_owned(),
+            "main".to_owned(),
+            "main#c".to_owned(),
+        ];
+        assert_eq!(
+            local_operands(&refs).unwrap(),
+            LocalOperands {
+                heads: vec![
+                    head("main#a", "main", Operand::Name("main"), true),
+                    head(&chain, &hex, Operand::Commit(commit), false),
+                ],
+                chains: vec![
+                    LocalChain {
+                        operand: "main#a",
+                        head: "main",
+                        entries: vec!["a".to_owned()],
+                    },
+                    LocalChain {
+                        operand: &chain,
+                        head: &hex,
+                        entries: vec!["a".to_owned(), "b".to_owned()],
+                    },
+                    LocalChain {
+                        operand: "main#c",
+                        head: "main",
+                        entries: vec!["c".to_owned()],
+                    },
+                ],
+            }
         );
         let refs = ["@bad".to_owned(), "main@zz".to_owned()];
         match local_operands(&refs) {
@@ -6800,6 +7543,12 @@ mod tests {
             format!("origin:os/stable@{hex}"),
             format!("@org.example.Os:os/stable@{hex}"),
             format!("{hex}@{hex}"),
+            "os/stable#a".to_owned(),
+            "@org.example.Os:os/stable#a/b#c".to_owned(),
+            format!("{hex}#a"),
+            format!("os/stable@{hex}#a"),
+            format!("origin:os/stable@{hex}#a"),
+            format!("{hex}@{hex}#a"),
         ] {
             check(&name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
@@ -6818,9 +7567,20 @@ mod tests {
             format!("@:os/stable@{hex}"),
             format!("@org.example.Os:@{hex}"),
             "@org.example.Os".to_owned(),
+            "os/stable^#a".to_owned(),
+            "origin:os/stable#a".to_owned(),
+            "os/stable@zz#a".to_owned(),
+            "#a".to_owned(),
+            "origin:os/stable#a^".to_owned(),
         ] {
             match check(&name) {
                 Err(Error::InvalidRefspec(given)) => assert_eq!(given, name),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        for name in ["os/stable#", "os/stable##a", "os/stable#a^", "os/stable#a#"] {
+            match check(name) {
+                Err(Error::InvalidRevChain { chain, .. }) => assert_eq!(chain, name),
                 other => panic!("{name}: {other:?}"),
             }
         }
@@ -6863,10 +7623,15 @@ mod tests {
                 let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
                 check(&refs, false).unwrap_or_else(|e| panic!("{refs:?}: {e:?}"));
             }
+            // Names with one head text share one head, so they pass. The
+            // error of two heads names the first name of each head.
+            check(&["main#a", "main", "main#b"], false).unwrap();
+            check(&[&format!("{}#a", at("main")), &at("main")], false).unwrap();
             for (first, second) in [
                 ("main".to_owned(), at("main")),
                 (at("main"), at("@org.example.Os:main")),
                 ("main".to_owned(), at("@org.example.Os:main")),
+                ("main#a".to_owned(), format!("{}#b", at("main"))),
             ] {
                 let refs = [first.as_str(), second.as_str()];
                 match check(&refs, false) {

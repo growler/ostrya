@@ -6784,6 +6784,7 @@ ostrya rev-parse [--repo=PATH] 'REV#ENTRY[#ENTRY]...'...
 ostrya show|cat|ls|log|checkout|export|sign|diff ... 'REV#ENTRY[#ENTRY]...'
 mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
 ostrya pull [--repo=PATH] [--commit-metadata-only] REMOTE 'HEAD#ENTRY[#ENTRY]...'...
+ostrya pull-local [--repo=PATH] [--commit-metadata-only] SRC 'HEAD#ENTRY[#ENTRY]...'...
 ```
 
 A revision chain is a revision, then one or more entries, with `#` before each
@@ -6848,15 +6849,25 @@ the tool.
   `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. Operands
   with one HEAD text share the base commit.
 - The port refuses a revision chain operand of `pull` before the first request,
-  at exit 1: with a `--depth` other than 0, with `--subpath`, with
-  `--collection` with `error: Invalid refspec
-  OPERAND`, and from a remote at a `file://` address with
-  `error: unsupported: a pull of the revision chain
-  OPERAND from a remote at a file:// address`. An empty entry, a doubled `#`,
-  and a `^` after an entry give `error: invalid revision chain: OPERAND:
-  REASON`. A HEAD that the pull grammar refuses gives `error: Invalid refspec
-  OPERAND`. `pull-local` refuses a revision chain operand with `error: Invalid
+  at exit 1: with a `--depth` other than 0, with `--subpath`, and with
+  `--collection` with `error: Invalid refspec OPERAND`. An empty entry, a
+  doubled `#`, and a `^` after an entry give `error: invalid revision chain:
+  OPERAND: REASON`. A HEAD that the pull grammar refuses gives `error: Invalid
   refspec OPERAND`.
+- `pull-local SRC 'HEAD#ENTRY...'`, and `pull` from a remote at a `file://`
+  address, take a revision chain operand by the rules of `pull`. The HEAD of
+  `pull-local` also takes `REMOTE:NAME@CHECKSUM`. The pull reads the commit
+  object of each step from the repository or from the source, and hashes each
+  one that it reads from the source, also without `--untrusted`. The source can
+  hold the base commit and each commit between partial. Without
+  `--commit-metadata-only`, a source that holds the final commit partial fails
+  the pull at exit 1 with the partial reason of an attachment, which names the
+  commit before the final commit and the entry, unless the repository holds the
+  final commit complete. `pull-local --depth=1` of a revision chain gives
+  `error: invalid input: a pull of the revision chain
+  OPERAND takes the depth 0 alone, and the depth is 1` at exit 1, after the open
+  of the source and before the read of a ref or an object of the source. The
+  output of the pull is the statistics line of a local pull.
 - For an error of a revision chain, the port prints the `Display` text of the
   library error after `error: `. Examples: `error: invalid revision chain:
   main#x^: the entry x^ has ^ after it, and an entry takes no ^`, and `error:
@@ -6898,6 +6909,15 @@ it refuses the operand, it prints the error text of the library. The tool
 refuses the operand with `error:
 Invalid ref name OPERAND` or `error: Invalid rev ...`. This is a recorded
 divergence.
+
+Observed behavior with `ostree` 2026.1 for `pull-local`, from an archive
+repository that holds `main` into an empty archive repository: the tool refuses
+each operand that holds `#` at exit 1 with `error: Invalid ref name OPERAND`,
+with the whole operand, and writes nothing to standard output and no object, no
+ref, and no marker. The observed operands are `main#x`, `main#`, `CHECKSUM#x`,
+and `main@CHECKSUM#x`. Where the port takes a revision chain operand, it exits 0
+and imports the commit objects of the path, and without `--commit-metadata-only`
+also the final commit complete. This is a recorded divergence.
 
 ### `receive`
 

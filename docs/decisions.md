@@ -5846,6 +5846,7 @@ REV   = a revision of Repo::resolve_rev: CHECKSUM, an abbreviated checksum,
 PULL  = HEAD *( "#" ENTRY )
 HEAD  = a pull operand: NAME | "@" ID ":" NAME | CHECKSUM
         | NAME "@" CHECKSUM | "@" ID ":" NAME "@" CHECKSUM
+        | REMOTE ":" NAME "@" CHECKSUM (Repo::pull_local alone)
 ENTRY = a name that passes is_ref_name
 ```
 
@@ -5946,10 +5947,8 @@ The rules:
   a revision chain, the subpaths of a revision chain, and the checks of a commit
   operand. The delta rule of a commit operand under `require_static_deltas` does
   not apply to a revision chain operand, also with a `CHECKSUM` head, and the
-  timestamp rule applies. `Repo::pull` of a remote at a `file://` address gives
-  `Error::Unsupported` for a revision chain operand before it opens the source.
-  `Repo::pull_local` and `Repo::pull_collection` refuse a revision chain operand
-  with `Error::InvalidRefspec`.
+  timestamp rule applies. `Repo::pull_collection` refuses a revision chain
+  operand with `Error::InvalidRefspec`.
 - The base commit is a tip. It gets its `.commitmeta` and each check of a tip:
   the signatures, the ref binding, the collection binding, and the timestamp.
   The pull writes the ref of the head at the base commit. A step is fetched by
@@ -6129,10 +6128,52 @@ The rules:
   ref, and the commit of such a ref can be partial. A pull of `CHECKSUM#ENTRY`
   with no hold ref writes no ref, so no ref keeps its path. The caller deletes
   the hold ref after the handoff.
-- `Repo::pull_local`, `Repo::pull_local_with_report`, `Repo::pull_collection`,
-  and `Repo::pull` of a remote at a `file://` address refuse a hold ref with
-  `Error::Unsupported`, before they read the source. These pulls also refuse a
-  revision chain operand.
+- `Repo::pull_collection` refuses a hold ref with `Error::Unsupported`, before
+  it reads a source. It also refuses a revision chain operand.
+- `Repo::pull_local`, `Repo::pull_local_with_report`, and `Repo::pull` of a
+  remote at a `file://` address read PULL in the local engine. The head of
+  `pull_local` keeps the grammar of a local name, so it also takes
+  `REMOTE:NAME@CHECKSUM`, which writes the ref `REMOTE:NAME`, and the old path
+  walks from that ref. A pull of a remote at a `file://` address reads the head
+  by the rules of a remote. The discovery, the completion, the markers, the
+  report, the hold ref, and the static delta rule are those of a pull from a
+  remote. The local engine differs in these points:
+  - The order of the refusals is: the subpaths, the depth, the remote, the list
+    of static deltas, the related rule, the operand parse, the depth of a
+    revision chain, the hold ref, the refs that two heads write, and the delta
+    rule of a whole `CHECKSUM` operand.
+  - The base commit of each operand gets the checks of a tip in the walk of the
+    targets. With a revision chain operand, a failed signature check of a tip
+    fails the pull before the walk of the paths. A pull with no revision chain
+    operand keeps the deferred order, so a defect of the attachments comes
+    before a failed signature check.
+  - The pull walks each path before its transaction opens. Each call of
+    `on_step` comes before each marker, stage, and import, also for a step whose
+    commit is a requested tip. A refusal then writes no marker.
+  - The walk reads the commit object of a step from this repository if it holds
+    it, and else from the first source that holds it. The pull hashes the bytes
+    of a step from a source, also without `UNTRUSTED`, and stages those bytes.
+    So the stored commit is the commit that the callback got.
+  - The callback gets the `.commitmeta` of the first source that holds one. The
+    pull keeps the length and the SHA-256 of that copy, and fails the import if
+    the copy of the source changed, with the message "the .commitmeta of commit
+    C changed after the pull read it". For a step that this repository holds
+    complete, the callback gets the copy of this repository, which the pull
+    keeps. A step that is also a requested tip, the base of another operand or
+    the target of an operand with no entry, is the exception: the import of the
+    tip stores the copy of the source, so the callback gets that copy under the
+    same guard, as the remote engine gives the staged copy. If the signature
+    check of the tip read another copy, the pull fails with the same message.
+  - A source can hold the base commit and each commit between partial. Without
+    `COMMIT_ONLY`, the first source that holds the final commit must hold it
+    complete, unless this repository holds it complete. Else the walk fails with
+    `Error::InvalidRelations` and the partial reason, which names the commit
+    before the final commit and the entry, before the call for the final step.
+  - Under `require_static_deltas`, the pull searches the deltas in the remote
+    order: the attachments of the walk of the targets, then the final commits,
+    then the attachments of the final commits. The attachments that a final
+    commit names pair below the old final commit. A deeper attachment of a final
+    commit pairs with no commit, as each deeper attachment of a local pull.
 
 These alternatives were rejected:
 
@@ -6203,6 +6244,32 @@ These alternatives were rejected:
   ref of the operand for each pull, and the caller has the hold ref.
 - A check of the path of the hold ref before the first request. The commit of
   the transaction checks each queued ref path under the update lock.
+- A refusal of a revision chain operand and of a hold ref in a local pull. A
+  source repository on the same host, or on removable media, serves the path as
+  a remote does, and a host that pulls from a local mirror needs the same
+  selective pull.
+- A local pull that keeps the deferred signature failure until after the walk of
+  the paths. The callback then gets the steps of a base that failed the policy.
+- A failed signature check before the attachment walk for each local pull. This
+  changes the order of the errors of a pull with no revision chain operand.
+- A walk of the paths of a local pull in its transaction, as the remote engine
+  does. The markers are then written before a refusal, and the search of the
+  delta of a final commit moves into the transaction.
+- A refusal of `REMOTE:NAME@CHECKSUM#ENTRY` in a local pull. The head keeps the
+  grammar of the names of the pull, as for each other pull.
+- An import of a step through the import path of a local pull, which hashes
+  under `UNTRUSTED` alone. The stored commit can then differ from the bytes that
+  the callback approved.
+- No guard on the `.commitmeta` that the callback got. The stored copy can then
+  differ from the copy that the callback approved.
+- A refusal of a partial final commit in a source after the walk, or at the
+  import of its tree. The callback then gets a final step that the pull refuses
+  later.
+- One search of the deltas of all attachments of a local pull. The error of a
+  final commit with no delta then comes after the errors of all attachments.
+- A pairing of each level of the attachments below a final commit in the local
+  engine. The local engine pairs no deeper level of the attachments of other
+  commits either.
 
 ## The own collection id
 

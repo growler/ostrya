@@ -16985,6 +16985,206 @@ fn pull_of_a_revision_chain_with_require_static_deltas_needs_a_final_delta() {
     }
 }
 
+/// Returns the extensions of the files under `objects/` of `repo`, sorted,
+/// one time each.
+fn object_kinds(repo: &Path) -> Vec<String> {
+    let mut kinds = std::collections::BTreeSet::new();
+    for fanout in std::fs::read_dir(repo.join("objects")).unwrap() {
+        let fanout = fanout.unwrap().path();
+        if !fanout.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&fanout).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if let Some((_, ext)) = name.rsplit_once('.') {
+                kinds.insert(ext.to_owned());
+            }
+        }
+    }
+    kinds.into_iter().collect()
+}
+
+/// Asserts the markers of R, C, and D of `chain` in `repo`: R and C are
+/// partial, and D is partial if `final_partial` is `true`.
+fn assert_cli_chain_markers(repo: &Path, chain: &CliChain, final_partial: bool) {
+    for (commit, partial) in [
+        (&chain.r, true),
+        (&chain.c, true),
+        (&chain.d, final_partial),
+    ] {
+        assert_eq!(
+            repo.join(format!("state/{commit}.commitpartial")).exists(),
+            partial,
+            "the marker of {commit}"
+        );
+    }
+}
+
+/// `pull-local --commit-metadata-only` of a revision chain imports the
+/// commit objects of the path alone, and marks each commit of the path
+/// partial. It writes the ref of the head at the base commit, and
+/// `rev-parse` of the revision chain then prints the final commit.
+#[test]
+fn pull_local_commit_metadata_only_discovers_a_revision_chain() {
+    let tmp = TmpDir::new("pull-local-rev-chain-cli");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    std::fs::create_dir(base.join("dest")).unwrap();
+    let dest = create_repo(&base.join("dest"), RepoMode::Archive);
+    let repo_arg = format!("--repo={}", dest.display());
+    let operand = "main#container/fe#details/fe";
+
+    let run = ostrya(
+        &[
+            "pull-local",
+            &repo_arg,
+            "--commit-metadata-only",
+            source.to_str().unwrap(),
+            operand,
+        ],
+        None,
+        &[],
+    );
+
+    assert!(!run.ok().stdout.is_empty());
+    assert_eq!(object_kinds(&dest), ["commit"]);
+    assert_cli_chain_markers(&dest, &chain, true);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("refs/heads/main")).unwrap(),
+        format!("{}\n", chain.r)
+    );
+    let run = ostrya(&[&repo_arg, "rev-parse", operand], None, &[]);
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", chain.d)
+    );
+}
+
+/// `pull-local` of a revision chain imports the commit objects of the path
+/// and the tree of the final commit D. R and C keep the marker of the pull,
+/// and D is complete. A second repository then pulls the revision chain from
+/// the first one, which holds R and C partial, with the same result.
+#[test]
+fn pull_local_completes_a_revision_chain() {
+    let tmp = TmpDir::new("pull-local-rev-chain-cli-complete");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    let operand = "main#container/fe#details/fe";
+    let mut from = source.clone();
+    for name in ["first", "second"] {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let dest = create_repo(&base.join(name), RepoMode::Archive);
+        let repo_arg = format!("--repo={}", dest.display());
+
+        ostrya(
+            &["pull-local", &repo_arg, from.to_str().unwrap(), operand],
+            None,
+            &[],
+        )
+        .ok();
+
+        assert_cli_chain_markers(&dest, &chain, false);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("refs/heads/main")).unwrap(),
+            format!("{}\n", chain.r)
+        );
+        let out = base.join(format!("out-{name}"));
+        ostrya(
+            &[&repo_arg, "checkout", "-U", operand, out.to_str().unwrap()],
+            None,
+            &[],
+        )
+        .ok();
+        assert_eq!(
+            std::fs::read(out.join("payload.txt")).unwrap(),
+            b"details\n"
+        );
+        from = dest;
+    }
+}
+
+/// `pull-local` refuses a revision chain with a --depth other than 0. The
+/// command exits 1, and writes no object and no ref.
+#[test]
+fn pull_local_of_a_revision_chain_refuses_a_depth() {
+    let tmp = TmpDir::new("pull-local-rev-chain-cli-depth");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    commit_cli_chain(base, &source);
+    std::fs::create_dir(base.join("dest")).unwrap();
+    let dest = create_repo(&base.join("dest"), RepoMode::Archive);
+    let repo_arg = format!("--repo={}", dest.display());
+
+    let run = ostrya(
+        &[
+            "pull-local",
+            &repo_arg,
+            "--depth=1",
+            source.to_str().unwrap(),
+            "main#container/fe",
+        ],
+        None,
+        &[],
+    );
+
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "error: invalid input: a pull of the revision chain main#container/fe takes the depth 0 \
+         alone, and the depth is 1\n"
+    );
+    assert!(run.stdout.is_empty());
+    assert!(!dest.join("refs/heads/main").exists());
+    assert_eq!(object_kinds(&dest), Vec::<String>::new());
+}
+
+/// `pull` of a revision chain from a remote at a `file://` address imports
+/// the path and the tree of the final commit, as `pull-local` does. The
+/// remote ref names R.
+#[test]
+fn pull_from_a_file_remote_takes_a_revision_chain() {
+    let tmp = TmpDir::new("pull-file-rev-chain-cli");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    std::fs::create_dir(base.join("dest")).unwrap();
+    let dest = create_repo(&base.join("dest"), RepoMode::Archive);
+    configure_remote(
+        &dest,
+        &format!("file://{}", source.display()),
+        "gpg-verify=false\n",
+    );
+    let repo_arg = format!("--repo={}", dest.display());
+
+    ostrya(
+        &["pull", &repo_arg, "origin", "main#container/fe#details/fe"],
+        None,
+        &[],
+    )
+    .ok();
+
+    assert_cli_chain_markers(&dest, &chain, false);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("refs/remotes/origin/main")).unwrap(),
+        format!("{}\n", chain.r)
+    );
+    let run = ostrya(
+        &[
+            &repo_arg,
+            "rev-parse",
+            "origin:main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", chain.d)
+    );
+}
+
 /// Asserts that `repo` holds R and C of `chain` partial and D complete, and
 /// holds no commit object of `orphan`.
 fn assert_cli_chain_kept(repo: &Path, chain: &CliChain, orphan: &Checksum) {

@@ -121,6 +121,10 @@ refuses the step. The pull then fails with `Error::RevChainStepRefused`, and
 publishes no object and no ref. `Repo::pull_with_report` gives the path of each
 revision chain operand in `PullReport::chains`.
 
+`Repo::pull_local`, `Repo::pull_local_with_report`, and a pull from a remote at
+a `file://` address take the same operand. See [Pull from a local
+repository](#library-transfer-pull-local).
+
 ```rust no_run
 use std::path::Path;
 
@@ -343,11 +347,11 @@ deletes it:
 - A pull of `CHECKSUM#ENTRY...` with no hold ref writes no ref, so no ref keeps
   its path.
 
-`Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` write the
-hold ref. A pull with a hold ref takes one operand, and gives
-`Error::InvalidInput` for each other number of operands. `Repo::pull_local`,
-`Repo::pull_local_with_report`, `Repo::pull_collection`, and a pull from a
-remote at a `file://` address refuse a hold ref with `Error::Unsupported`.
+`Repo::pull`, `Repo::pull_with_report`, `Repo::pull_with_session`,
+`Repo::pull_local`, and `Repo::pull_local_with_report` write the hold ref, also
+from a remote at a `file://` address. A pull with a hold ref takes one operand,
+and gives `Error::InvalidInput` for each other number of operands.
+`Repo::pull_collection` refuses a hold ref with `Error::Unsupported`.
 
 ## Pull from a local repository {#library-transfer-pull-local}
 
@@ -370,6 +374,43 @@ fn main() -> ostrya::Result<()> {
         };
         let stats = target.pull_local(&source, opts).await?;
         println!("{} content objects imported", stats.content_imported);
+        Ok(())
+    })
+}
+```
+
+`Repo::pull_local` also takes a revision chain operand, with the callback
+`PullOptions::on_step` and `PullOptions::hold_ref`. The pull walks the path
+before its transaction opens. It reads the commit object of each step from the
+target repository if the target holds it, and else from the source. It hashes
+each commit object that it reads from the source, and checks no signature of a
+step. The source can hold the base commit and each commit between partial. The
+source must hold the final commit complete, unless the target holds it complete,
+or the pull fails with `Error::InvalidRelations`. With `PullFlags::COMMIT_ONLY`,
+the pull takes the commit objects of the path alone, and the source can hold
+each commit of the path partial.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{PullOptions, Ref, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let source = Repo::open(Path::new("selective")).await?;
+        let target = Repo::open(Path::new("copy")).await?;
+        let base = source
+            .resolve_ref_tip(&Ref::remote("origin", "exampleos/release"))
+            .await?
+            .ok_or_else(|| ostrya::Error::RefNotFound("origin:exampleos/release".to_owned()))?;
+        let opts = PullOptions {
+            refs: vec![format!("exampleos/release@{base}#docs/manual")],
+            ..PullOptions::default()
+        };
+        let report = target.pull_local_with_report(&source, opts).await?;
+        for (operand, path) in &report.chains {
+            println!("{operand}: {}", path.commit);
+        }
         Ok(())
     })
 }

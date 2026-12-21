@@ -385,11 +385,13 @@ paired entry
   delta if no other D gives it a paired entry that the repository holds
   complete. The paired entries follow the order of the attachments of the level
   above.
-- If D is the final commit of a revision chain operand of a pull from a remote,
-  the old final commit of D takes the place of the `from` of D, also if the
-  repository holds it partial. The old final commit is the final commit of the
-  same entries below the commit that the local ref of the head names before the
-  pull (the rustdoc of `Repo::pull`, "Static deltas").
+- If D is the final commit of a revision chain operand of a pull, the old final
+  commit of D takes the place of the `from` of D, also if the repository holds
+  it partial. The old final commit is the final commit of the same entries below
+  the commit that the local ref of the head names before the pull (the rustdoc
+  of `Repo::pull`, "Static deltas"). A local pull applies this rule to each
+  attachment that D names. A deeper attachment of D gets no paired entry from
+  the level above.
 - The `from` is the first paired entry that the repository holds complete. The
   order is the order of the targets of the pull, or of the attachments of the
   level above.
@@ -410,10 +412,10 @@ if it has no `from`. With a list of static deltas, the pull takes one entry of
 the list whose target is the attachment, in the order above. It plans no chain
 of deltas to the attachment. Step 2 then goes in list order.
 
-The final commit of a revision chain operand of a pull from a remote gets the
-same search, with its old final commit as the `from` if the repository holds it
-complete, and with no step 3. With no `from`, the pull looks for the delta only
-if a summary, a delta index, or a list advertises deltas.
+The final commit of a revision chain operand of a pull gets the same search,
+with its old final commit as the `from` if the repository holds it complete, and
+with no step 3. With no `from`, the pull looks for the delta only if a summary,
+a delta index, or a list advertises deltas.
 
 The option that disables static deltas applies to each attachment. Under the
 option that requires static deltas, an attachment with no delta fails the pull

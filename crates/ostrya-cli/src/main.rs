@@ -4985,9 +4985,8 @@ struct PullArgs {
     /// REF beside REF#ENTRY fetches the commit of REF complete.
     /// REF@CHECKSUM#ENTRY... and CHECKSUM#ENTRY... take the path from that
     /// commit, with no read of the ref of the remote. The command refuses a
-    /// revision chain with a --depth other than 0, with --subpath, with
-    /// --collection, and from a remote at a `file://` address, before the
-    /// first request.
+    /// revision chain with a --depth other than 0, with --subpath, and with
+    /// --collection, before the first request.
     refs: Vec<String>,
 }
 
@@ -6249,10 +6248,13 @@ struct PullLocalArgs {
     ///
     /// 0 takes the commit alone, and -1 takes the whole ancestry in the
     /// source. The command refuses a value less than -1 before it reads a ref
-    /// or an object of the source.
+    /// or an object of the source. A revision chain takes 0 alone.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     depth: i32,
     /// Import only the commit objects, and mark each commit partial.
+    ///
+    /// For a revision chain, the pull imports the commit objects of the path
+    /// alone.
     #[arg(long)]
     commit_metadata_only: bool,
     /// Verify the checksum of every imported object against its name.
@@ -6391,6 +6393,12 @@ struct PullLocalArgs {
     /// unless --commit-metadata-only is given. With this
     /// switch, the statistics line has the form of a pull from a remote. This
     /// switch conflicts with --disable-static-deltas.
+    ///
+    /// For a revision chain, the switch applies to the final commit and its
+    /// attachments alone. The final commit takes the delta from the final
+    /// commit of the same entries below the commit that the ref of the value
+    /// before the first `#` names before the pull. Without
+    /// --commit-metadata-only, a final commit with no delta fails the pull.
     #[arg(long, conflicts_with = "disable_static_deltas")]
     require_static_deltas: bool,
     /// Read no static delta.
@@ -6444,6 +6452,30 @@ struct PullLocalArgs {
     /// before it reads a ref or an object of the source.
     /// With none, the pull takes every local ref of the source, under
     /// `refs/heads`, and reads the commit of each one by the same rule.
+    ///
+    /// A value can also be a revision chain: one of the values above, then
+    /// one or more entries, each after a `#`. An example is
+    /// `REF#release/appliance#role/mp`. Each entry is the name of an
+    /// attachment in field 2 of the commit before it. The base commit gets
+    /// the checks of a ref, and the pull writes the ref of the value before
+    /// the first `#` at the base commit. The pull reads the commit object of
+    /// each commit of the path. It hashes the commit object of each commit
+    /// after the base commit that it reads from the source, also without
+    /// --untrusted. Then it imports the tree of the final commit, and each of
+    /// its attachments, with their attachments, as a pull of a ref does. The
+    /// source can hold the base commit and the commits between partial. It
+    /// must hold the final commit complete, unless this repository holds it
+    /// complete. The base commit and the commits between stay partial with no
+    /// tree and no static delta, and the pull imports no other attachment. A
+    /// commit that this repository holds complete before the pull stays
+    /// complete. With --commit-metadata-only, the pull imports the commit
+    /// objects of the path alone, and the source can hold the final commit
+    /// partial. After the pull, `rev-parse REF#ENTRY...` prints the final
+    /// commit of the path. Values with the same text before the first `#`
+    /// count as one ref, and REF beside REF#ENTRY imports the commit of REF
+    /// complete. The command refuses a revision chain with a --depth other
+    /// than 0, after it opens the source, before it reads a ref or an object
+    /// of the source.
     refs: Vec<String>,
 }
 

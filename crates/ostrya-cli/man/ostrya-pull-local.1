@@ -28,6 +28,8 @@ Each value is a ref NAME or \%@ID:NAME of the source. The pull reads the commit 
 A value can also name a commit by its checksum, \%64 lowercase hex characters. Such a commit operand is CHECKSUM or \%REF@CHECKSUM, where REF is NAME, \%REMOTE:NAME, or \%@ID:NAME. The pull reads no ref of the source for it. CHECKSUM writes no ref, also with \%\-\-remote, and gets no binding check. \%REF@CHECKSUM writes the ref that REF writes. The \%ref\-binding check reads NAME, or \%REMOTE:NAME for \%REMOTE:NAME@CHECKSUM. The commit of \%NAME@CHECKSUM and of \%REMOTE:NAME@CHECKSUM must be bound to the collection id of this repository, also with \%\-\-disable\-verify\-bindings. If this repository has no collection id, the commit must have no collection binding. With \%\-\-remote, the command refuses \%REMOTE:NAME@CHECKSUM. If each value is a commit operand, the pull reads no summary of the source.
 .IP
 The command refuses \%REMOTE:NAME, a value with a \fB\%^\fR suffix, a value outside the \%ref\-name rule, and a value with an \fB\%@\fR after its first character that does not end in \fB\%@\fR and \%64 lowercase hex characters, after it opens the source, before it reads the summary, a ref, or an object of the source. The pull writes \%@ID:NAME to \fB\%refs/mirrors/ID/NAME\fR, or to the local ref NAME if ID is the collection id of this repository, also with \%\-\-remote. The commit of \%@ID:NAME must hold the \fB\%ostree.collection\-binding\fR ID, and \%\-\-disable\-verify\-bindings does not change this. A value named two times counts one time. The command refuses two different values that write one ref, also NAME beside \%NAME@CHECKSUM, after it opens the source, before it reads a ref or an object of the source. With none, the pull takes every local ref of the source, under \fB\%refs/heads\fR, and reads the commit of each one by the same rule.
+.IP
+A value can also be a revision chain: one of the values above, then one or more entries, each after a \fB\%#\fR\&. An example is \fB\%REF#release/appliance#role/mp\fR\&. Each entry is the name of an attachment in field \%2 of the commit before it. The base commit gets the checks of a ref, and the pull writes the ref of the value before the first \fB\%#\fR at the base commit. The pull reads the commit object of each commit of the path. It hashes the commit object of each commit after the base commit that it reads from the source, also without \%\-\-untrusted. Then it imports the tree of the final commit, and each of its attachments, with their attachments, as a pull of a ref does. The source can hold the base commit and the commits between partial. It must hold the final commit complete, unless this repository holds it complete. The base commit and the commits between stay partial with no tree and no static delta, and the pull imports no other attachment. A commit that this repository holds complete before the pull stays complete. With \%\-\-commit\-metadata\-only, the pull imports the commit objects of the path alone, and the source can hold the final commit partial. After the pull, \fB\%rev\-parse REF#ENTRY...\fR prints the final commit of the path. Values with the same text before the first \fB\%#\fR count as one ref, and REF beside \%REF#ENTRY imports the commit of REF complete. The command refuses a revision chain with a \%\-\-depth other than \%0, after it opens the source, before it reads a ref or an object of the source.
 .SH OPTIONS
 .TP
 \fB\-\-remote\fR \fIREMOTE\fR
@@ -43,10 +45,12 @@ The option wins over the key \fB\%trust\fR of the remote that \%\-\-remote names
 \fB\-\-depth\fR \fIDEPTH\fR
 The number of parents of each pulled commit to follow.
 .IP
-\%0 takes the commit alone, and \%\-1 takes the whole ancestry in the source. The command refuses a value less than \%\-1 before it reads a ref or an object of the source. Default: \%0.
+\%0 takes the commit alone, and \%\-1 takes the whole ancestry in the source. The command refuses a value less than \%\-1 before it reads a ref or an object of the source. A revision chain takes \%0 alone. Default: \%0.
 .TP
 \fB\-\-commit\-metadata\-only\fR
 Import only the commit objects, and mark each commit partial.
+.IP
+For a revision chain, the pull imports the commit objects of the path alone.
 .TP
 \fB\-\-untrusted\fR
 Verify the checksum of every imported object against its name.
@@ -129,6 +133,8 @@ The switch turns off the \fB\%sign\-verify\-summary\fR key of the remote that \%
 Apply the static delta that the summary of the source advertises.
 .IP
 If the source advertises no delta for a commit, the command refuses the pull. This includes each attachment that the pull imports and that this repository does not hold complete. The source must be an archive repository, with a summary unless each operand is a commit operand. Such a pull reads the delta of a \%REF@CHECKSUM operand through the delta index of the commit if the \fB\%config\fR of the source states \fB\%[core] indexed\-deltas=true\fR, else by name. The command refuses a CHECKSUM operand that this repository does not hold complete, after it opens the source, before it reads a ref or an object of the source, unless \%\-\-commit\-metadata\-only is given. With this switch, the statistics line has the form of a pull from a remote. This switch conflicts with \%\-\-disable\-static\-deltas.
+.IP
+For a revision chain, the switch applies to the final commit and its attachments alone. The final commit takes the delta from the final commit of the same entries below the commit that the ref of the value before the first \fB\%#\fR names before the pull. Without \%\-\-commit\-metadata\-only, a final commit with no delta fails the pull.
 .TP
 \fB\-\-disable\-static\-deltas\fR
 Read no static delta.

@@ -166,7 +166,9 @@ local refs:
    exampleos/stable
    ```
 
-See [ostrya-pull-local(1)](../man/ostrya-pull-local.1.md).
+See [ostrya-pull-local(1)](../man/ostrya-pull-local.1.md). Both pulls also take
+a revision chain operand. See [Pull the commits of a revision
+chain](#transfer-pull-chain).
 
 ## Pull a commit by its checksum {#transfer-pull-checksum}
 
@@ -226,7 +228,8 @@ attachments, with their attachments. It fetches no tree of the other commits of
 the path, and no other attachment. A commit that the client holds complete
 before the pull stays complete. A commit that another operand of the pull
 fetches complete gets its tree. With `--commit-metadata-only`, the pull fetches
-the commit objects of the path alone.
+the commit objects of the path alone. `ostrya pull-local`, and a pull from a
+remote with a `file://` address, take the same operand.
 
 1. In the source repository, commit the directory `docs` with no ref. Then
    commit the directory `rootfs` with the manual as its attachment
@@ -289,6 +292,24 @@ the commit objects of the path alone.
    -00644 1000 100      7 /manual.txt
    ```
 
+6. Copy the path of the revision chain from the client repository into a new
+   repository. The repository `selective` holds the commit of the ref partial
+   and the manual complete, so it serves the path:
+
+   ```sh
+   ostrya init --repo=copy --mode=bare-user
+   ostrya pull-local --repo=copy selective "exampleos/release@$(ostrya rev-parse --repo=selective origin:exampleos/release)#docs/manual"
+   ```
+
+   ```text
+   4 metadata, 1 content objects imported; 0 bytes content written
+   ```
+
+   The pull writes the local ref `exampleos/release` of the repository `copy` at
+   the commit of the ref. The command
+   `ostrya rev-parse --repo=copy 'exampleos/release#docs/manual'` prints the
+   commit of the manual.
+
 The pull checks the signatures and the bindings of the commit of the ref alone.
 The commit of the ref stays partial, with no tree, and the manual is complete.
 The ref `origin:exampleos/release` names the base commit of the path, so
@@ -301,8 +322,11 @@ revision chain operand.
 
 A repository that holds a partial commit is not a full source for that commit.
 `ostrya push`, `ostrya media export`, and a full pull from the repository
-`selective` fail for the commit of `exampleos/release`. A pull of the ref with
-no entry completes the commit:
+`selective` fail for the commit of `exampleos/release`. A pull of a revision
+chain from `selective` is the exception, as in step 6: the source can hold the
+commits of the path before the last commit partial, and must hold the last
+commit complete, unless the target repository holds it complete. A pull of the
+ref with no entry completes the commit:
 
 ```sh
 ostrya pull --repo=selective origin exampleos/release
@@ -405,6 +429,8 @@ with the attachments of the old last commit. With `--require-static-deltas`, the
 pull fails if the last commit or one of its attachments has no delta. For the
 last commit, a delta from scratch counts only if the client holds the old last
 commit complete. The pull then fetches the last commit as loose objects.
+`ostrya pull-local --require-static-deltas` applies the same rule to a revision
+chain, from a source repository in the mode `archive`.
 
 4. Commit a second manual with no ref, and a second release with the second
    manual as its attachment `docs/manual`. Generate a static delta from the

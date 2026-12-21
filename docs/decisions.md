@@ -6046,7 +6046,59 @@ The rules:
   `CHECKSUM` head is the checksum. The state of each commit is its state after
   the pull. `PullStats` does not change. A caller of `Repo::pull` or
   `Repo::pull_with_session` reads the path with `Repo::resolve_rev_chain` on
-  the written ref after the pull.
+  the written ref or on the hold ref after the pull.
+- `PullOptions::hold_ref` is an `Option<Ref>`: the hold ref. `Repo::pull`,
+  `Repo::pull_with_report`, and `Repo::pull_with_session` write it at the base
+  commit of their one operand, in the transaction of the pull, with the refs of
+  the operand. The pull writes it also under `no_ref_writes` and under
+  `MIRROR`. The hold ref can be a local ref, a remote ref, or a collection ref,
+  as for `Transaction::set_ref`. The base commit of an operand with no entry is
+  the commit of the operand, also for a `CHECKSUM` operand. The `ostrya`
+  command has no option for the hold ref: the tracking ref that `ostrya pull`
+  writes at the base commit keeps the path.
+- A pull with a hold ref takes one operand. The count is the length of
+  `refs`, so a name that occurs two times is two operands. The checks come
+  after the refusals of a revision chain operand and before the checks of a
+  commit operand, in `Repo::pull` and in `Repo::pull_with_session`. A hold ref
+  that fails `Ref::validate` gives `Error::InvalidRefspec` with the text of the
+  ref, and then a count other than one gives `Error::InvalidInput`. With an
+  empty `refs`, `Repo::pull` refuses the count before it reads the `branches`
+  of the remote, and `Repo::pull_with_session` refuses the empty list first.
+- The pull makes no early check of a hold ref whose path is an alias or
+  conflicts with the path of the ref of the operand. The commit of the
+  transaction refuses such a ref with `Error::RefNotWritable`. The published
+  objects stay, and the pull writes no ref.
+- The hold ref is a root of each prune, also with `refs_only`. The walk of the
+  prune follows field 2 of a partial commit, and accepts an absent object below
+  a partial commit, so the prune keeps each commit of the path and each object
+  below the final commit. A prune whose `weak_ref_filter` marks the hold ref
+  weak is the exception: a weak ref is not a root, and if no strong ref reaches
+  the base commit, the prune deletes the hold ref and removes each object of
+  the path that no strong ref reaches. The
+  transaction of the pull holds the repository lock from its open to its last
+  ref write, and a prune holds that lock exclusive. So a prune in another
+  handle or another process waits for the pull, and then reads the hold ref. A
+  pull that fails before the commit of its transaction writes no hold ref. The
+  prune, the transaction, and the ref store need no change for the hold ref.
+- `PullReport::changed_refs` lists the hold ref when the pull changes it, also
+  under `no_ref_writes`. A hold ref that is the ref of the operand is one ref,
+  and the list holds it one time. The base of a path in `PullReport::chains`
+  stays the ref of the operand. The caller takes the path from the report, and
+  a new handle reads the path from the hold ref with the resolver.
+- The hold ref is a ref of the repository, with three effects until the caller
+  deletes it. `fsck --verify-bindings` fails for a local or a remote hold ref
+  if the base commit has an `ostree.ref-binding` that does not hold the name.
+  For a collection hold ref of another collection, it fails if the base commit
+  has an `ostree.collection-binding` that is not the id of the ref. A base
+  commit with no such key passes the check.
+  `summary -u` lists a local and a collection hold ref, and the commit of such
+  a ref can be partial. A pull of `CHECKSUM#ENTRY` with no hold ref writes no
+  ref, so no ref keeps its path. The caller deletes the hold ref after the
+  handoff.
+- `Repo::pull_local`, `Repo::pull_local_with_report`, `Repo::pull_collection`,
+  and `Repo::pull` of a remote at a `file://` address refuse a hold ref with
+  `Error::Unsupported`, before they read the source. These pulls also refuse a
+  revision chain operand.
 
 These alternatives were rejected:
 
@@ -6089,6 +6141,21 @@ These alternatives were rejected:
 - A completion that ignores `require_static_deltas`. The final commit comes
   as loose objects, so such a pull fetches loose objects under an option that
   refuses them.
+- A pin store under `extensions/ostrya/` that keeps the path of a revision
+  chain. A ref is a root of each prune, so the hold ref keeps the path with no
+  new file and no new rule of the prune.
+- A limit of the hold ref to local refs. Each kind of ref is a root of a
+  prune, and the caller selects the place of its refs.
+- A refusal of a hold ref with an operand that has no entry. The base commit
+  of such an operand is its commit, so the hold ref has the same meaning.
+- A count of the distinct names of `refs`. The count of the list as the caller
+  gives it needs no rule for a name that occurs two times.
+- A list of changed refs without the hold ref under `no_ref_writes`. The list
+  then does not hold a ref that the pull wrote.
+- The hold ref as the base of a path in `PullReport::chains`. The base stays
+  the ref of the operand for each pull, and the caller has the hold ref.
+- A check of the path of the hold ref before the first request. The commit of
+  the transaction checks each queued ref path under the update lock.
 
 ## The own collection id
 

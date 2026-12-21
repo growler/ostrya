@@ -1,8 +1,9 @@
 # Pull, push, and serve {#library-transfer}
 
 This page is for the developer who moves commits between repositories from Rust
-code. Its programs pull from a remote and from a local repository, discover and
-complete the path of a revision chain, push to a server, and receive a push.
+code. Its programs pull from a remote and from a local repository, discover,
+complete, and hold the path of a revision chain, push to a server, and receive a
+push.
 Other programs serve a repository over HTTP with the crate `ostrya-server`, and
 copy commits to removable media.
 
@@ -160,7 +161,10 @@ The pull marks each commit of the path partial, unless the repository holds it
 complete. After the pull, `Repo::resolve_rev_chain` reads the path again from
 the written ref, for example `origin:exampleos/release#docs/manual`. A pull of
 the ref with no entry completes the commits. See [Pull the commits of a
-revision chain](../transfer/pull.md#transfer-pull-chain).
+revision chain](../transfer/pull.md#transfer-pull-chain). A pull with
+`PullOptions::no_ref_writes` writes no ref of the operand, and
+`PullOptions::hold_ref` then keeps the path. See [Hold the path of a revision
+chain](#library-transfer-chain-hold).
 
 ## Complete a revision chain {#library-transfer-chain-complete}
 
@@ -226,6 +230,114 @@ the base and the final commit partial, unless it held them complete before the
 pull, or another operand took them complete. A push, a media export, and a full
 pull from this repository fail for such a partial commit. `PullOptions::require_static_deltas`
 refuses a completion: the final commit comes as loose objects.
+
+## Hold the path of a revision chain {#library-transfer-chain-hold}
+
+`PullOptions::hold_ref` is a ref that the pull writes at the base commit of its
+one operand. The pull writes the hold ref in its transaction, also under
+`PullOptions::no_ref_writes`. The hold ref can be a local ref, a remote ref, or
+a collection ref. It keeps the path of a revision chain in the repository until
+the caller deletes it.
+
+A caller stages a path with the hold ref, checks the path, and then moves its
+own ref to the final commit:
+
+1. The stage: a discovery with `PullFlags::COMMIT_ONLY`, `no_ref_writes`, and
+   the hold ref. The callback `PullOptions::on_step` checks each step, as in
+   [Discover a revision chain](#library-transfer-chain).
+2. The completion: a pull of the operand `REF@CHECKSUM#ENTRY...` with the same
+   hold ref. `CHECKSUM` is the base commit of the discovery.
+3. The handoff: in one update, the caller writes its own ref at the final
+   commit, and deletes the hold ref.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{PullFlags, PullOptions, PullStep, Ref, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("selective")).await?;
+        let hold = Ref::local("staged/exampleos/release");
+
+        let discovery = PullOptions {
+            refs: vec!["exampleos/release#docs/manual".to_owned()],
+            flags: PullFlags::COMMIT_ONLY,
+            no_ref_writes: true,
+            hold_ref: Some(hold.clone()),
+            on_step: Some(Box::new(|step: &PullStep<'_>| {
+                // Check the signatures of the step here.
+                println!("{}: {}", step.entry, step.commit);
+                Ok(())
+            })),
+            ..PullOptions::default()
+        };
+        let report = repo.pull_with_report("origin", discovery).await?;
+
+        // The report gives the path. The hold ref names its base commit.
+        let (_, path) = &report.chains[0];
+
+        let operand = format!("exampleos/release@{}#docs/manual", path.base_commit);
+        let completion = PullOptions {
+            refs: vec![operand],
+            no_ref_writes: true,
+            hold_ref: Some(hold.clone()),
+            ..PullOptions::default()
+        };
+        repo.pull("origin", completion).await?;
+
+        // The handoff writes the accepted ref and deletes the hold ref.
+        let guard = repo.begin_update().await?;
+        guard
+            .set_ref(&Ref::local("accepted/manual"), Some(&path.commit))
+            .await?;
+        guard.set_ref(&hold, None).await?;
+        guard.finish().await?;
+        Ok(())
+    })
+}
+```
+
+If the process stops before the handoff, the hold ref stays. So the caller
+deletes each hold ref that it does not use, for example when it starts.
+
+The hold ref is a root of `Repo::prune`, also with `PruneOptions::refs_only`.
+The prune follows field 2 of each commit of the path, so it keeps each commit of
+the path and each object below the final commit. A prune whose
+`PruneOptions::weak_ref_filter` marks the hold ref weak is the exception. A weak
+ref is not a root. If no strong ref reaches the base commit, the prune deletes
+the hold ref and removes each object of the path that no strong ref reaches.
+
+The pull holds the repository lock from the open of its transaction to its last
+ref write, and a prune holds the same lock exclusive. Thus a prune in another
+handle or in another process waits for the pull, and then reads the hold ref. A
+pull that fails before the commit of its transaction writes no hold ref. After
+the handoff, the next prune with `refs_only` removes the base commit and each
+commit before the final commit that no other ref reaches.
+
+The report of the pull gives the path. A new handle, also in another process,
+reads the path again with no request to the remote: `Repo::resolve_rev_chain`
+with the hold ref and the entries, or `Repo::resolve_rev` with the text
+`staged/exampleos/release#docs/manual`.
+
+The hold ref is a ref of the repository, so these effects apply until the
+caller deletes it:
+
+- `Repo::fsck` with `FsckOptions::verify_bindings` fails for a local or a
+  remote hold ref if the base commit has an `ostree.ref-binding` that does not
+  hold the name of the ref. For a collection hold ref of another collection, it
+  fails if the base commit has an `ostree.collection-binding` that is not the
+  collection id of the ref. A base commit with no such key passes the check.
+- `Repo::regenerate_summary` lists a local hold ref and a collection hold ref.
+  The commit of such a ref can be partial.
+- A pull of `CHECKSUM#ENTRY...` with no hold ref writes no ref, so no ref keeps
+  its path.
+
+`Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` write the
+hold ref. A pull with a hold ref takes one operand, and gives
+`Error::InvalidInput` for each other number of operands. `Repo::pull_local`,
+`Repo::pull_local_with_report`, `Repo::pull_collection`, and a pull from a
+remote at a `file://` address refuse a hold ref with `Error::Unsupported`.
 
 ## Pull from a local repository {#library-transfer-pull-local}
 

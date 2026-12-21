@@ -720,6 +720,9 @@ pub struct PullVerify {
 ///   [`Repo::pull_with_session`] read [`on_step`](PullOptions::on_step) for
 ///   a revision chain operand. Each other pull refuses a revision chain
 ///   operand, so the callback gets no call.
+/// - [`Repo::pull`], [`Repo::pull_with_report`], and
+///   [`Repo::pull_with_session`] read [`hold_ref`](PullOptions::hold_ref).
+///   Each other pull refuses a hold ref.
 ///
 /// The options are not [`Clone`], because [`on_step`](PullOptions::on_step)
 /// holds a callback. The [`Debug`] text shows a callback that is set as
@@ -783,8 +786,8 @@ pub struct PullOptions {
     /// name as [`Repo::pull`] states in "Refs". Each
     /// pull writes the ref of an `@ID:NAME` name as the collection ref of
     /// `ID`, whatever the value. Under
-    /// [`no_ref_writes`](PullOptions::no_ref_writes) the pull writes no ref,
-    /// and the name still selects the ref that the pull reads.
+    /// [`no_ref_writes`](PullOptions::no_ref_writes) the pull writes no ref
+    /// of an operand, and the name still selects the ref that the pull reads.
     ///
     /// [`Repo::pull`] and [`Repo::pull_with_session`] refuse a name that
     /// [`valid_remote_name`](crate::config::valid_remote_name) refuses, with
@@ -822,7 +825,115 @@ pub struct PullOptions {
     /// lock to write it, as [`Transaction::commit`] does. If the caller holds
     /// an [`UpdateGuard`](crate::UpdateGuard) of the destination during the
     /// pull, the pull waits for that guard until the lock timeout.
+    ///
+    /// The pull still writes [`hold_ref`](PullOptions::hold_ref).
     pub no_ref_writes: bool,
+    /// The hold ref: a ref that the pull writes at the base commit of its one
+    /// operand.
+    ///
+    /// The pull writes the hold ref in its transaction, with the refs of the
+    /// operand. It writes the hold ref also under
+    /// [`no_ref_writes`](PullOptions::no_ref_writes) and under
+    /// [`MIRROR`](PullFlags::MIRROR). The hold ref can be a local ref, a
+    /// remote ref, or a collection ref, as for [`Transaction::set_ref`].
+    ///
+    /// The base commit is the commit that the head of a revision chain
+    /// operand names. For an operand with no entry, it is the commit of the
+    /// operand. A `CHECKSUM` head and a `CHECKSUM` operand name their
+    /// checksum.
+    ///
+    /// # Stage and handoff
+    ///
+    /// A caller stages the path of a revision chain in three steps:
+    ///
+    /// 1. A discovery: a pull of the operand `NAME#ENTRY...` with
+    ///    [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), `no_ref_writes`, and the
+    ///    hold ref. The caller checks each step in
+    ///    [`on_step`](PullOptions::on_step), or after the pull.
+    /// 2. A completion: a pull of the pinned operand
+    ///    `NAME@CHECKSUM#ENTRY...` or `CHECKSUM#ENTRY...` with the same hold
+    ///    ref, where `CHECKSUM` is the base commit of the discovery.
+    /// 3. The handoff: the caller writes its own ref at the final commit, and
+    ///    deletes the hold ref. An example is one
+    ///    [`UpdateGuard`](crate::UpdateGuard) with two calls of
+    ///    [`UpdateGuard::set_ref`](crate::UpdateGuard::set_ref), the second
+    ///    with the hold ref and `None`. [`Repo::set_ref_immediate`] also
+    ///    deletes a ref.
+    ///
+    /// If the process stops before the delete, the hold ref stays. So the
+    /// caller deletes each hold ref that it does not use, for example when it
+    /// starts.
+    ///
+    /// [`PullReport::chains`] gives the path of the operand, with the ref of
+    /// the operand as its base. The caller takes the base commit and the
+    /// final commit from the report of
+    /// [`Repo::pull_with_report`]. A new handle reads the path again from the
+    /// hold ref with [`Repo::resolve_rev_chain`], as stated below.
+    ///
+    /// # Retention
+    ///
+    /// The hold ref is a root of each [`Repo::prune`], also with
+    /// [`refs_only`](crate::PruneOptions::refs_only). So a prune keeps each
+    /// commit of the path, and each object below the final commit that the
+    /// pull fetched. After the delete of the hold ref, the next prune with
+    /// `refs_only` removes the objects that no other ref reaches.
+    ///
+    /// A prune whose
+    /// [`weak_ref_filter`](crate::PruneOptions::weak_ref_filter) marks the
+    /// hold ref weak is the exception. A weak ref is not a root. If no
+    /// strong ref reaches the base commit, the prune deletes the hold ref and
+    /// removes each object of the path that no strong ref reaches.
+    ///
+    /// The pull holds the repository lock from the open of its transaction
+    /// to its last ref write. A prune holds the same lock exclusive, so a
+    /// prune in another handle or another process waits for the pull, and
+    /// then reads the hold ref. A pull that fails before the commit of its
+    /// transaction writes no hold ref.
+    ///
+    /// A new handle, also in a new process, reads the path with no request:
+    /// [`Repo::resolve_rev_chain`] with
+    /// [`RevChain::from_ref`](crate::rev_chain::RevChain::from_ref) of the
+    /// hold ref and each entry, or [`Repo::resolve_rev`] with the text
+    /// `HOLD#ENTRY...`.
+    ///
+    /// # Effects
+    ///
+    /// The hold ref is a ref of the repository, so these effects apply until
+    /// the caller deletes it:
+    ///
+    /// - [`Repo::fsck`] with
+    ///   [`verify_bindings`](crate::FsckOptions::verify_bindings) fails for a
+    ///   local or a remote hold ref if the base commit has an
+    ///   `ostree.ref-binding` that does not hold the name of the ref. For a
+    ///   collection hold ref of another collection, it fails if the base
+    ///   commit has an `ostree.collection-binding` that is not the collection
+    ///   id of the ref. A base commit with no such key passes the check.
+    /// - [`Repo::regenerate_summary`] lists a local hold ref and a collection
+    ///   hold ref. The commit of such a ref can be partial.
+    /// - A pull of `CHECKSUM#ENTRY...` with no hold ref writes no ref, so no
+    ///   ref keeps its path.
+    ///
+    /// # Pulls
+    ///
+    /// [`Repo::pull`], [`Repo::pull_with_report`], and
+    /// [`Repo::pull_with_session`] write the hold ref. [`Repo::pull_local`],
+    /// [`Repo::pull_local_with_report`], [`Repo::pull_collection`], and
+    /// [`Repo::pull`] of a remote at a `file://` address refuse a hold ref
+    /// with [`Error::Unsupported`], before they read the source.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRefspec`] with the text of the ref if the hold ref
+    ///   fails [`Ref::validate`], before the first request.
+    /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) does not hold
+    ///   one name, before the first request. A name that occurs two times
+    ///   counts two times, and an empty list is refused too.
+    /// - [`Error::RefNotWritable`] if the path of the hold ref names or
+    ///   passes through an alias, or if the path of the hold ref and the path
+    ///   of the ref of the operand conflict, as [`Transaction::set_ref`]
+    ///   states. The commit of the transaction gives the error. The published
+    ///   objects stay, and the pull writes no ref.
+    pub hold_ref: Option<Ref>,
     /// The flag set.
     pub flags: PullFlags,
     /// The number of parents of each pulled commit that the pull follows.
@@ -1191,6 +1302,7 @@ impl std::fmt::Debug for PullOptions {
             .field("refs", &self.refs)
             .field("remote", &self.remote)
             .field("no_ref_writes", &self.no_ref_writes)
+            .field("hold_ref", &self.hold_ref)
             .field("flags", &self.flags)
             .field("depth", &self.depth)
             .field("localcache_repos", &self.localcache_repos)
@@ -1219,6 +1331,7 @@ impl PullOptions {
             refs,
             remote,
             no_ref_writes,
+            hold_ref,
             flags,
             depth,
             localcache_repos,
@@ -1240,6 +1353,7 @@ impl PullOptions {
             refs: refs.clone(),
             remote: remote.clone(),
             no_ref_writes: *no_ref_writes,
+            hold_ref: hold_ref.clone(),
             flags: *flags,
             depth: *depth,
             localcache_repos: localcache_repos.clone(),
@@ -1411,7 +1525,9 @@ pub struct PullReport {
     /// The list holds one entry for each ref, at the first place of the ref
     /// in the queue. A pull that writes no ref, for
     /// example a pull with [`no_ref_writes`](PullOptions::no_ref_writes) or a
-    /// pull of `CHECKSUM` operands alone, gives an empty list.
+    /// pull of `CHECKSUM` operands alone, gives an empty list. The list holds
+    /// the [`hold_ref`](PullOptions::hold_ref) if the pull changed it, also
+    /// under `no_ref_writes`.
     pub changed_refs: Vec<RefChange>,
     /// The path of each revision chain operand of the pull, with the operand
     /// as [`PullOptions::refs`] holds it.
@@ -1429,7 +1545,10 @@ pub struct PullReport {
     /// for the head, also under [`no_ref_writes`](PullOptions::no_ref_writes),
     /// as a [`RevChainBase::Ref`]. An example is the ref `origin:REF` for the
     /// operand `REF#ENTRY` from the remote `origin`. The base of a path with
-    /// a `CHECKSUM` head is a [`RevChainBase::Checksum`].
+    /// a `CHECKSUM` head is a [`RevChainBase::Checksum`]. A pull with a
+    /// [`hold_ref`](PullOptions::hold_ref) gives the same base. A new handle
+    /// reads the path again from the hold ref with
+    /// [`Repo::resolve_rev_chain`].
     /// [`Repo::pull_local_with_report`] gives an empty list.
     ///
     /// [`CommitState::Normal`]: crate::CommitState::Normal
@@ -2294,6 +2413,8 @@ impl Repo {
     ///   one delta, or is set together with
     ///   [`disable_static_deltas`](PullOptions::disable_static_deltas), before
     ///   the pull reads `src`.
+    /// - [`Error::Unsupported`] if [`hold_ref`](PullOptions::hold_ref) is set,
+    ///   before the pull reads `src`.
     /// - [`Error::Core`] if `[ex-ostrya] keep-detached-related` of this
     ///   repository is not a boolean, before the pull reads `src`.
     /// - [`Error::InvalidRefspec`] if a name that is not a commit operand is
@@ -2501,6 +2622,11 @@ impl Repo {
         check_depth(opts.depth)?;
         check_remote_option(&opts)?;
         check_static_deltas(&opts)?;
+        if let Some(hold) = &opts.hold_ref {
+            return Err(Error::Unsupported(format!(
+                "a local pull with the hold ref {hold}"
+            )));
+        }
         let related = RelatedRule::of(self.config())?;
         // The pull reads the names one time. The list of the parsed names
         // takes the place of `opts.refs` for the rest of the pull.
@@ -5526,6 +5652,31 @@ fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a [`hold_ref`](PullOptions::hold_ref) that the pull cannot write.
+///
+/// A pull with no hold ref passes. Else the function refuses, in this order:
+///
+/// - a hold ref that fails [`Ref::validate`], with [`Error::InvalidRefspec`]
+///   and the text of the ref.
+/// - a number of names in [`refs`](PullOptions::refs) other than one, with
+///   [`Error::InvalidInput`]. A name that occurs two times counts two times.
+///
+/// The check reads `opts` alone, so a refusal sends no request.
+fn check_hold_ref(opts: &PullOptions) -> Result<()> {
+    let Some(hold) = &opts.hold_ref else {
+        return Ok(());
+    };
+    hold.validate()
+        .map_err(|_| Error::InvalidRefspec(hold.to_string()))?;
+    if opts.refs.len() != 1 {
+        return Err(Error::InvalidInput(format!(
+            "a pull with the hold ref {hold} takes one operand, and the pull has {}",
+            opts.refs.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Refuses a commit operand with no ref that a pull from a remote cannot
 /// take with its other options.
 ///
@@ -6548,6 +6699,51 @@ mod tests {
             match check(&name) {
                 Err(Error::InvalidRefspec(given)) => assert_eq!(given, name),
                 other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    /// The check of the hold ref passes a pull with no hold ref and a pull of
+    /// one operand. It refuses a hold ref that fails its rule with the text of
+    /// the ref, before the count of the operands, and then each other count
+    /// of the operands, one name two times included.
+    #[test]
+    fn a_hold_ref_takes_one_operand() {
+        let check = |hold: Option<Ref>, refs: &[&str]| {
+            check_hold_ref(&PullOptions {
+                refs: refs.iter().map(|name| (*name).to_owned()).collect(),
+                hold_ref: hold,
+                ..PullOptions::default()
+            })
+        };
+        let hold = Ref::local("staged/stable");
+        check(None, &[]).unwrap();
+        check(None, &["a", "b"]).unwrap();
+        for refs in [&["a"][..], &["a#x#y"], &[&"5a".repeat(32)]] {
+            check(Some(hold.clone()), refs).unwrap_or_else(|e| panic!("{refs:?}: {e:?}"));
+        }
+        for (refs, count) in [(&[][..], 0), (&["a", "b"], 2), (&["a#x", "a#x"], 2)] {
+            match check(Some(hold.clone()), refs) {
+                Err(Error::InvalidInput(text)) => assert_eq!(
+                    text,
+                    format!(
+                        "a pull with the hold ref staged/stable takes one operand, and the \
+                         pull has {count}"
+                    )
+                ),
+                other => panic!("{refs:?}: {other:?}"),
+            }
+        }
+        for (bad, text) in [
+            (Ref::local("bad^"), "bad^"),
+            (Ref::remote("o:x", "a"), "o:x:a"),
+            (Ref::collection("not an id", "a"), "@not an id:a"),
+        ] {
+            for refs in [&["a"][..], &["a", "b"]] {
+                match check(Some(bad.clone()), refs) {
+                    Err(Error::InvalidRefspec(given)) => assert_eq!(given, text),
+                    other => panic!("{text}: {other:?}"),
+                }
             }
         }
     }

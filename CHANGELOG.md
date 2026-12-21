@@ -45,6 +45,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 - `PullOptions::on_step` is a callback that gets each step of the path of a
   revision chain operand as a `PullStep`, and can refuse it. A refused step
   gives `Error::RevChainStepRefused`.
+- `PullOptions::hold_ref` names a ref that `Repo::pull`,
+  `Repo::pull_with_report`, and `Repo::pull_with_session` write at the base
+  commit of their one operand, in the transaction of the pull, also under
+  `no_ref_writes`. The ref keeps the path of a revision chain for a prune with
+  `refs_only` until the caller deletes it. A pull with a hold ref and a number
+  of operands other than one gives `Error::InvalidInput`. `Repo::pull_local`,
+  `Repo::pull_local_with_report`, `Repo::pull_collection`, and a pull from a
+  `file://` remote refuse a hold ref with `Error::Unsupported`.
 - Breaking: `PullOptions` is not `Clone`, because `PullOptions::on_step` holds
   a callback. Its `Debug` text shows a callback as `<callback>`.
 

@@ -291,6 +291,9 @@ the commit objects of the path alone.
 
 The pull checks the signatures and the bindings of the commit of the ref alone.
 The commit of the ref stays partial, with no tree, and the manual is complete.
+The ref `origin:exampleos/release` names the base commit of the path, so
+`ostrya prune --refs-only` keeps each commit of the path and the tree of the
+manual.
 An operand with no `@CHECKSUM` part, for example `exampleos/release#docs/manual`,
 reads the ref of the remote again, and fetches the commit objects and the tree
 of the manual in one pull. See

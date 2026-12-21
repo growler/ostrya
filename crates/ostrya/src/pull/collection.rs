@@ -818,6 +818,8 @@ impl Repo {
     /// - [`flags`](PullOptions::flags) of a pull from a local repository
     ///   also hold [`UNTRUSTED`](PullFlags::UNTRUSTED) if the trust of the
     ///   remote checks signatures, as "Local repository" states.
+    /// - [`hold_ref`](PullOptions::hold_ref) is refused, as `# Errors`
+    ///   states.
     ///
     /// # Errors
     ///
@@ -837,6 +839,7 @@ impl Repo {
     ///   [`DISABLE_VERIFY_BINDINGS`](PullFlags::DISABLE_VERIFY_BINDINGS), if
     ///   [`static_deltas`](PullOptions::static_deltas) is set, or if
     ///   [`overrides`](PullOptions::overrides) holds a `url`.
+    /// - [`Error::Unsupported`] if [`hold_ref`](PullOptions::hold_ref) is set.
     /// - [`Error::InvalidInput`] if a name in [`refs`](PullOptions::refs)
     ///   is an `@ID:NAME` ref of a collection other than `collection_id`.
     /// - [`Error::InvalidRefspec`] if a name in [`refs`](PullOptions::refs)
@@ -1664,6 +1667,11 @@ fn check_collection_pull(
              no url override"
                 .into(),
         ));
+    }
+    if let Some(hold) = &opts.hold_ref {
+        return Err(Error::Unsupported(format!(
+            "a collection pull with the hold ref {hold}"
+        )));
     }
     let operands = collection_names(collection_id, &opts.refs)?;
     Ok((subpaths, operands))

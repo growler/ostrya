@@ -34,14 +34,15 @@ use ostrya::rev_chain::{RevChain, RevChainBase};
 use ostrya::verify::PullTrust;
 use ostrya::{
     Checksum, CollectionPullOptions, CommitState, CreateOptions, DeltaOptions, Ed25519Signer,
-    Error, FsckOptions, ObjectType, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode,
-    SummaryOptions, TimestampCheck, Type, Value,
+    Error, FsckBindingError, FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType,
+    PruneOptions, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions,
+    TimestampCheck, Type, Value,
 };
 use ostrya_rt::block_on;
 use pull::{
     FIXED_TS, RepoServer, build_dest, build_tree, commit_tree, commit_tree_related,
     content_checksums, delta_index_request_path, delta_request_dir, filez_path, meta_path,
-    ref_binding,
+    reconfigure_dest, ref_binding,
 };
 
 /// The ref of the remote that names product.
@@ -2497,6 +2498,815 @@ fn a_final_commit_that_a_full_target_names_takes_the_delta_of_an_attachment() {
             );
             assert_complete(dest, &remote, &[t2, d2]).await;
             assert_eq!(markers(dest), Vec::new(), "{tag}");
+        }
+    });
+}
+
+/// The local hold ref of the tests.
+const HOLD: &str = "staged/stable";
+
+/// The collection of the collection hold ref of the tests. It is not the
+/// collection of the remote.
+const HOLD_ID: &str = "org.example.Hold";
+
+/// Returns `opts` with the hold ref `hold`, and with
+/// [`PullOptions::no_ref_writes`] set to `no_ref_writes`.
+fn holding(hold: &Ref, no_ref_writes: bool, opts: PullOptions) -> PullOptions {
+    PullOptions {
+        hold_ref: Some(hold.clone()),
+        no_ref_writes,
+        ..opts
+    }
+}
+
+/// Returns the revision chain from the ref `base` to role_mp.
+fn held_chain(base: &Ref) -> RevChain {
+    RevChain::from_ref(base.clone())
+        .unwrap()
+        .with_entry(GRAPH_RELEASE)
+        .unwrap()
+        .with_entry(GRAPH_MP)
+        .unwrap()
+}
+
+/// Returns the options of a prune with `refs_only`.
+fn refs_only() -> PruneOptions {
+    PruneOptions {
+        refs_only: true,
+        ..PruneOptions::new()
+    }
+}
+
+/// A completion with a local, a remote, and a collection hold ref writes the
+/// hold ref at product with `no_ref_writes`, and the local hold ref also
+/// without `no_ref_writes`. The ref file is at the path of its kind. The
+/// tracking ref is written without `no_ref_writes` alone. The report lists the
+/// hold ref as a changed ref, and the resolver gives the path of the report
+/// from the hold ref. Product and release keep the marker of the pull. A
+/// completion with `Repo::pull_with_session` writes the hold ref at product
+/// too, and no other ref.
+#[test]
+fn a_hold_ref_of_each_kind_names_the_base() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-kinds");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let tracking = Ref::remote("origin", BRANCH);
+        for (tag, hold, file) in [
+            ("local", Ref::local(HOLD), format!("refs/heads/{HOLD}")),
+            (
+                "remote",
+                Ref::remote("staged", BRANCH),
+                format!("refs/remotes/staged/{BRANCH}"),
+            ),
+            (
+                "collection",
+                Ref::collection(HOLD_ID, HOLD),
+                format!("refs/mirrors/{HOLD_ID}/{HOLD}"),
+            ),
+        ] {
+            let runs: &[bool] = if tag == "local" {
+                &[true, false]
+            } else {
+                &[true]
+            };
+            for &no_ref_writes in runs {
+                let tag = format!("{tag}-{no_ref_writes}");
+                let at = dir.path().join(&tag);
+                std::fs::create_dir(&at).unwrap();
+                let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+
+                let report = dest
+                    .pull_with_report(
+                        "origin",
+                        holding(&hold, no_ref_writes, completion(&[CHAIN])),
+                    )
+                    .await
+                    .unwrap();
+
+                assert_eq!(
+                    dest.resolve_ref_tip(&hold).await.unwrap(),
+                    Some(graph.product),
+                    "{tag}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(dest.path().join(&file)).unwrap(),
+                    format!("{}\n", graph.product),
+                    "{tag}"
+                );
+                assert_eq!(
+                    dest.resolve_ref_tip(&tracking).await.unwrap(),
+                    (!no_ref_writes).then_some(graph.product),
+                    "{tag}"
+                );
+                let changed: Vec<&Ref> = report.changed_refs.iter().map(|c| &c.name).collect();
+                if no_ref_writes {
+                    assert_eq!(changed, [&hold], "{tag}");
+                } else {
+                    assert_eq!(changed, [&tracking, &hold], "{tag}");
+                }
+                let (_, path) = &report.chains[0];
+                assert_eq!(path.base, RevChainBase::Ref(tracking.clone()), "{tag}");
+                let held = dest.resolve_rev_chain(&held_chain(&hold)).await.unwrap();
+                assert_eq!(held.base_commit, graph.product, "{tag}");
+                assert_eq!(held.commit, graph.role_mp, "{tag}");
+                assert_eq!(held.steps, path.steps, "{tag}");
+                assert_eq!(
+                    markers(&dest),
+                    pull_markers(&[graph.product, graph.release]),
+                    "{tag}"
+                );
+            }
+        }
+
+        let at = dir.path().join("session");
+        std::fs::create_dir(&at).unwrap();
+        let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::local(HOLD);
+        dest.pull_with_session(
+            http_session(&server).await,
+            PullTrust::unverified(),
+            holding(&hold, true, completion(&[CHAIN])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dest.resolve_ref_tip(&hold).await.unwrap(),
+            Some(graph.product)
+        );
+        assert_eq!(
+            dest.list_refs(None).await.unwrap(),
+            [(HOLD.to_owned(), graph.product)]
+        );
+        assert!(dest.list_remote_refs().await.unwrap().is_empty());
+    });
+}
+
+/// A hold ref names the commit of an operand with no entry, a `CHECKSUM`
+/// operand, and a `CHECKSUM` head, and the base commit of a revision chain
+/// operand under `MIRROR`. These pulls write no other ref under
+/// `no_ref_writes`.
+#[test]
+fn a_hold_ref_names_the_commit_of_each_form_of_operand() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-forms");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let hold = Ref::local(HOLD);
+        let checksum = graph.product.to_hex();
+        let checksum_head = format!("{checksum}#{GRAPH_RELEASE}#{GRAPH_MP}");
+        for (tag, operand, flags) in [
+            ("ref", BRANCH, PullFlags::empty()),
+            ("checksum", checksum.as_str(), PullFlags::empty()),
+            ("checksum-head", checksum_head.as_str(), PullFlags::empty()),
+            ("mirror", CHAIN, PullFlags::MIRROR),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            let opts = PullOptions {
+                flags,
+                ..holding(&hold, true, completion(&[operand]))
+            };
+
+            let report = dest.pull_with_report("origin", opts).await.unwrap();
+
+            assert_eq!(
+                dest.list_refs(None).await.unwrap(),
+                [(HOLD.to_owned(), graph.product)],
+                "{tag}"
+            );
+            assert!(dest.list_remote_refs().await.unwrap().is_empty(), "{tag}");
+            let changed: Vec<&Ref> = report.changed_refs.iter().map(|c| &c.name).collect();
+            assert_eq!(changed, [&hold], "{tag}");
+            if tag == "checksum-head" || tag == "mirror" {
+                assert_complete(&dest, &remote, &[graph.role_mp]).await;
+                assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+            } else {
+                assert_complete(&dest, &remote, &[graph.product]).await;
+            }
+        }
+    });
+}
+
+/// A hold ref that is the tracking ref of the operand is written one time,
+/// and the report lists it one time.
+#[test]
+fn a_hold_ref_equal_to_the_tracking_ref_is_one_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-tracking");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let tracking = Ref::remote("origin", BRANCH);
+
+        let report = dest
+            .pull_with_report("origin", holding(&tracking, false, completion(&[CHAIN])))
+            .await
+            .unwrap();
+
+        let changed: Vec<&Ref> = report.changed_refs.iter().map(|c| &c.name).collect();
+        assert_eq!(changed, [&tracking]);
+        assert_eq!(
+            dest.list_remote_refs().await.unwrap(),
+            [(format!("origin:{BRANCH}"), graph.product)]
+        );
+        assert!(dest.list_refs(None).await.unwrap().is_empty());
+    });
+}
+
+/// A pull with a hold ref that fails writes no hold ref: a refused step
+/// leaves nothing in the repository.
+#[test]
+fn a_failed_pull_writes_no_hold_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-refused");
+        let (_remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::local(HOLD);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+
+        let err = dest
+            .pull(
+                "origin",
+                holding(&hold, true, recording(&[CHAIN], &calls, Some(1))),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, Error::RevChainStepRefused { .. }), "{err:?}");
+        assert_eq!(dest.resolve_ref_tip(&hold).await.unwrap(), None);
+        assert_left_nothing(&dest).await;
+    });
+}
+
+/// A hold ref whose path conflicts with the path of the tracking ref fails
+/// the commit of the transaction with `Error::RefNotWritable`. The pull has
+/// published its objects, and writes no ref.
+#[test]
+fn a_hold_ref_that_conflicts_with_the_tracking_ref_fails_the_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-conflict");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::remote("origin", format!("{BRANCH}/held"));
+
+        let err = dest
+            .pull("origin", holding(&hold, false, completion(&[CHAIN])))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, Error::RefNotWritable { .. }), "{err:?}");
+        assert!(dest.list_refs(None).await.unwrap().is_empty());
+        assert!(dest.list_remote_refs().await.unwrap().is_empty());
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            assert!(
+                dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                "{commit}"
+            );
+        }
+    });
+}
+
+/// A pull with a hold ref and a number of operands other than one is
+/// refused with `Error::InvalidInput` before the first request, for
+/// `Repo::pull` and for `Repo::pull_with_session`. A name that occurs two
+/// times counts two times. The refusal of a hold ref that fails its rule
+/// comes first, and the refusals of a revision chain operand come before
+/// both. The checks of a commit operand come after them. With an empty list,
+/// `Repo::pull` refuses the count before it reads the `branches` of the
+/// remote, and `Repo::pull_with_session` refuses the empty list first.
+#[test]
+fn a_hold_ref_with_other_than_one_operand_is_refused() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-count");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(
+            dir.path(),
+            RepoMode::Archive,
+            &server.url(),
+            &format!("branches={BRANCH};\n"),
+        )
+        .await;
+        let hold = Ref::local(HOLD);
+        let bad = Ref::local("bad^");
+        let by_checksum = format!("{}#{GRAPH_MP}", graph.product);
+        let count = |n: usize| {
+            format!("a pull with the hold ref {HOLD} takes one operand, and the pull has {n}")
+        };
+        let session_empty = "a pull with a session needs at least one ref name".to_owned();
+        let cases: Vec<(&str, PullOptions, Error, Error)> = vec![
+            (
+                "two-chains",
+                holding(&hold, true, discovery(&[CHAIN, SHORT])),
+                Error::InvalidInput(count(2)),
+                Error::InvalidInput(count(2)),
+            ),
+            (
+                "ref-and-chain",
+                holding(&hold, true, completion(&[BRANCH, CHAIN])),
+                Error::InvalidInput(count(2)),
+                Error::InvalidInput(count(2)),
+            ),
+            (
+                "one-name-two-times",
+                holding(&hold, false, completion(&[CHAIN, CHAIN])),
+                Error::InvalidInput(count(2)),
+                Error::InvalidInput(count(2)),
+            ),
+            (
+                "empty",
+                holding(&hold, false, completion(&[])),
+                Error::InvalidInput(count(0)),
+                Error::InvalidInput(session_empty.clone()),
+            ),
+            (
+                "bad-ref",
+                holding(&bad, true, completion(&[CHAIN])),
+                Error::InvalidRefspec("bad^".to_owned()),
+                Error::InvalidRefspec("bad^".to_owned()),
+            ),
+            (
+                "bad-ref-two-chains",
+                holding(&bad, true, completion(&[CHAIN, SHORT])),
+                Error::InvalidRefspec("bad^".to_owned()),
+                Error::InvalidRefspec("bad^".to_owned()),
+            ),
+            (
+                "chain-refusal-first",
+                PullOptions {
+                    depth: 1,
+                    ..holding(&bad, true, completion(&[CHAIN, SHORT]))
+                },
+                Error::InvalidInput(format!(
+                    "a pull of the revision chain {CHAIN} takes the depth 0 alone, and the \
+                     depth is 1"
+                )),
+                Error::InvalidInput(format!(
+                    "a pull of the revision chain {CHAIN} takes the depth 0 alone, and the \
+                     depth is 1"
+                )),
+            ),
+            (
+                "commit-operand-after",
+                PullOptions {
+                    timestamp_check: TimestampCheck::CurrentRef,
+                    ..holding(&hold, true, completion(&[&by_checksum, SHORT]))
+                },
+                Error::InvalidInput(count(2)),
+                Error::InvalidInput(count(2)),
+            ),
+        ];
+        for (tag, opts, expected, with_session) in cases {
+            let session_opts = PullOptions {
+                refs: opts.refs.clone(),
+                flags: opts.flags,
+                depth: opts.depth,
+                no_ref_writes: opts.no_ref_writes,
+                hold_ref: opts.hold_ref.clone(),
+                timestamp_check: opts.timestamp_check.clone(),
+                ..PullOptions::default()
+            };
+            let err = dest.pull("origin", opts).await.unwrap_err();
+            assert_eq!(format!("{err:?}"), format!("{expected:?}"), "{tag}");
+            let err = dest
+                .pull_with_session(
+                    http_session(&server).await,
+                    PullTrust::unverified(),
+                    session_opts,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                format!("{err:?}"),
+                format!("{with_session:?}"),
+                "{tag} with a session"
+            );
+            assert!(server.seen().is_empty(), "{tag}: {:?}", server.seen());
+        }
+        assert_left_nothing(&dest).await;
+    });
+}
+
+/// A pull from a local repository, with and without a report, a collection
+/// pull, and a pull of a remote at a `file://` address refuse a hold ref with
+/// `Error::Unsupported`, for an operand with no entry and for a revision
+/// chain operand. The remote at the `file://` address does not exist, so the
+/// refusal comes before the open of the source.
+#[test]
+fn the_other_pulls_refuse_a_hold_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-other-pulls");
+        let (remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let absent = dir.path().join("absent");
+        let dest = build_dest(
+            dir.path(),
+            RepoMode::Archive,
+            &format!("file://{}", absent.display()),
+            "",
+        )
+        .await;
+        let hold = Ref::local(HOLD);
+        let unsupported = |err: &Error, text: &str| {
+            assert!(
+                matches!(err, Error::Unsupported(given) if given == text),
+                "{err:?}"
+            );
+        };
+
+        for operand in [BRANCH, CHAIN] {
+            let options = || holding(&hold, true, completion(&[operand]));
+            let local = format!("a local pull with the hold ref {HOLD}");
+            let err = dest.pull_local(&remote, options()).await.unwrap_err();
+            unsupported(&err, &local);
+            let err = dest
+                .pull_local_with_report(&remote, options())
+                .await
+                .unwrap_err();
+            unsupported(&err, &local);
+
+            let mut collection = CollectionPullOptions::default();
+            collection.pull = options();
+            let err = dest
+                .pull_collection(ID, &["origin"], collection)
+                .await
+                .unwrap_err();
+            unsupported(&err, &format!("a collection pull with the hold ref {HOLD}"));
+
+            let err = dest.pull("origin", options()).await.unwrap_err();
+            let expected = if operand == CHAIN {
+                format!("a pull of the revision chain {CHAIN} from a remote at a file:// address")
+            } else {
+                format!("a pull with the hold ref {HOLD} from a remote at a file:// address")
+            };
+            unsupported(&err, &expected);
+        }
+        assert_left_nothing(&dest).await;
+    });
+}
+
+/// Writes a commit with no ref into `dest`, and returns it.
+async fn write_orphan(dest: &Repo, dir: &Path) -> Checksum {
+    build_tree(&dir.join("orphan"), b"orphan\n");
+    let orphan = commit_tree(dest, dir, "orphan", "scratch/orphan", None, FIXED_TS).await;
+    dest.set_ref_immediate(&Ref::local("scratch/orphan"), None)
+        .await
+        .unwrap();
+    orphan
+}
+
+/// A prune with `refs_only` keeps each object of the path that the ref of a
+/// pull reaches: the tracking ref after a completion, and the hold ref alone
+/// after a completion and after a discovery with `no_ref_writes`. The prune
+/// removes a commit that no ref names, keeps each marker, and the resolver
+/// gives the same path after the prune.
+#[test]
+fn a_prune_with_refs_only_keeps_the_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-prune");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let hold = Ref::local(HOLD);
+        let tracking = Ref::remote("origin", BRANCH);
+        for (tag, opts, kept) in [
+            ("tracking", completion(&[CHAIN]), &tracking),
+            ("hold", holding(&hold, true, completion(&[CHAIN])), &hold),
+            (
+                "hold-discovery",
+                holding(&hold, true, discovery(&[CHAIN])),
+                &hold,
+            ),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            let orphan = write_orphan(&dest, &at).await;
+            let report = dest.pull_with_report("origin", opts).await.unwrap();
+            let before = markers(&dest);
+
+            dest.prune(&refs_only()).await.unwrap();
+
+            assert!(
+                !dest.has_object(ObjectType::Commit, &orphan).await.unwrap(),
+                "{tag}"
+            );
+            if tag == "hold-discovery" {
+                assert_path_held(
+                    &dest,
+                    &[graph.product, graph.release, graph.role_mp],
+                    &graph.off_path(),
+                )
+                .await;
+            } else {
+                assert_complete(
+                    &dest,
+                    &remote,
+                    &[graph.role_mp, graph.uki, graph.media, graph.oci],
+                )
+                .await;
+                assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+            }
+            assert_eq!(markers(&dest), before, "{tag}");
+            let held = dest.resolve_rev_chain(&held_chain(kept)).await.unwrap();
+            assert_eq!(held.commit, graph.role_mp, "{tag}");
+            assert_eq!(held.steps, report.chains[0].1.steps, "{tag}");
+        }
+    });
+}
+
+/// A prune in a second handle waits for a pull with a hold ref. The callback
+/// of the final step starts a thread that opens a second handle and runs a
+/// prune with `refs_only`, waits until the thread is ready, and waits 500 ms
+/// more. The prune ends after the callback, deletes no object, and counts
+/// the objects that a dry run counts after the pull.
+#[test]
+fn a_prune_in_a_second_handle_waits_for_the_pull() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-prune-wait");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::local(HOLD);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        type Pruning = std::thread::JoinHandle<ostrya::Result<ostrya::PruneStats>>;
+        let pruning: Arc<Mutex<Option<Pruning>>> = Arc::new(Mutex::new(None));
+        let path = dest.path().to_owned();
+        let (log, slot) = (Arc::clone(&events), Arc::clone(&pruning));
+        let opts = PullOptions {
+            on_step: Some(Box::new(move |step: &PullStep<'_>| {
+                if step.entry != GRAPH_MP {
+                    return Ok(());
+                }
+                let (ready, wait) = std::sync::mpsc::channel();
+                let (log_of_thread, path) = (Arc::clone(&log), path.clone());
+                let thread = std::thread::spawn(move || {
+                    block_on(async {
+                        let second = Repo::open(&path).await.unwrap();
+                        log_of_thread.lock().unwrap().push("ready");
+                        ready.send(()).unwrap();
+                        let stats = second.prune(&refs_only()).await;
+                        log_of_thread.lock().unwrap().push("pruned");
+                        stats
+                    })
+                });
+                wait.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                log.lock().unwrap().push("callback returned");
+                *slot.lock().unwrap() = Some(thread);
+                Ok(())
+            })),
+            ..holding(&hold, true, completion(&[CHAIN]))
+        };
+
+        dest.pull("origin", opts).await.unwrap();
+
+        let thread = pruning.lock().unwrap().take().unwrap();
+        let stats = thread.join().unwrap().unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["ready", "callback returned", "pruned"]
+        );
+        assert_eq!(stats.pruned_objects, 0);
+        let dry = dest
+            .prune(&PruneOptions {
+                no_prune: true,
+                ..refs_only()
+            })
+            .await
+            .unwrap();
+        assert_eq!(stats.total_objects, dry.total_objects);
+        assert_eq!(dry.pruned_objects, 0);
+        assert_eq!(
+            dest.resolve_ref_tip(&hold).await.unwrap(),
+            Some(graph.product)
+        );
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+    });
+}
+
+/// Stages the path of [`CHAIN`] with the hold ref `hold`: a discovery and
+/// then a completion of the `CHECKSUM` form of the path, both with
+/// `no_ref_writes`. Asserts that the hold ref names the base commit, and
+/// returns it.
+async fn stage(dest: &Repo, hold: &Ref) -> Checksum {
+    let report = dest
+        .pull_with_report("origin", holding(hold, true, discovery(&[CHAIN])))
+        .await
+        .unwrap();
+    let base = report.chains[0].1.base_commit;
+    let pinned = format!("{base}#{GRAPH_RELEASE}#{GRAPH_MP}");
+    dest.pull("origin", holding(hold, true, completion(&[&pinned])))
+        .await
+        .unwrap();
+    assert_eq!(dest.resolve_ref_tip(hold).await.unwrap(), Some(base));
+    base
+}
+
+/// Writes the ref `accepted` at `commit` and deletes the hold ref `hold`, in
+/// one update.
+async fn hand_off(dest: &Repo, accepted: &Ref, commit: &Checksum, hold: &Ref) {
+    let guard = dest.begin_update().await.unwrap();
+    guard.set_ref(accepted, Some(commit)).await.unwrap();
+    guard.set_ref(hold, None).await.unwrap();
+    guard.finish().await.unwrap();
+}
+
+/// The caller stages a path with the hold ref, writes its accepted ref at
+/// the final commit, and deletes the hold ref. The next prune with
+/// `refs_only` removes product and release, and their markers, and keeps
+/// role_mp and its attachments. After the base moves on the remote, a second
+/// round removes the commits of the first round and the content objects that
+/// the second round does not share.
+#[test]
+fn the_handoff_releases_the_old_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-handoff");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::local(HOLD);
+        let accepted = Ref::local("accepted/mp");
+
+        assert_eq!(stage(&dest, &hold).await, graph.product);
+        hand_off(&dest, &accepted, &graph.role_mp, &hold).await;
+        dest.prune(&refs_only()).await.unwrap();
+
+        for commit in [graph.product, graph.release] {
+            assert!(
+                !dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                "{commit}"
+            );
+        }
+        assert_eq!(markers(&dest), Vec::new());
+        let first = [graph.role_mp, graph.uki, graph.media, graph.oci];
+        assert_complete(&dest, &remote, &first).await;
+
+        let next = move_branch(&remote, dir.path()).await;
+        assert_eq!(stage(&dest, &hold).await, next.product);
+        hand_off(&dest, &accepted, &next.role_mp, &hold).await;
+        dest.prune(&refs_only()).await.unwrap();
+
+        let second = [next.role_mp, next.uki, next.media, next.oci];
+        assert_complete(&dest, &remote, &second).await;
+        let mut kept = Vec::new();
+        for commit in &second {
+            kept.extend(content_checksums(&remote, commit).await);
+        }
+        for commit in first.iter().chain([&next.product, &next.release]) {
+            assert!(
+                !dest.has_object(ObjectType::Commit, commit).await.unwrap(),
+                "{commit}"
+            );
+        }
+        for commit in &first {
+            for content in content_checksums(&remote, commit).await {
+                assert_eq!(
+                    dest.has_object(ObjectType::File, &content).await.unwrap(),
+                    kept.contains(&content),
+                    "{commit}: {content}"
+                );
+            }
+        }
+        assert_eq!(markers(&dest), Vec::new());
+        assert_eq!(
+            dest.list_refs(None).await.unwrap(),
+            [("accepted/mp".to_owned(), next.role_mp)]
+        );
+    });
+}
+
+/// A new handle at an address with no server resolves the path from the hold
+/// ref with no request, with `Repo::resolve_rev_chain` and with
+/// `Repo::resolve_rev`. A later full pull of the ref completes the graph and
+/// keeps the hold ref.
+#[test]
+fn a_new_handle_resolves_the_held_path_with_no_network() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-reopen");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let hold = Ref::local(HOLD);
+        let report = dest
+            .pull_with_report("origin", holding(&hold, true, completion(&[CHAIN])))
+            .await
+            .unwrap();
+        drop(dest);
+        server.forget();
+
+        let dest = reconfigure_dest(dir.path(), "http://127.0.0.1:1/", "").await;
+        let held = dest.resolve_rev_chain(&held_chain(&hold)).await.unwrap();
+        assert_eq!(held.commit, graph.role_mp);
+        assert_eq!(held.steps, report.chains[0].1.steps);
+        assert_eq!(
+            dest.resolve_rev(&format!("{HOLD}#{GRAPH_RELEASE}#{GRAPH_MP}"), false)
+                .await
+                .unwrap(),
+            Some(graph.role_mp)
+        );
+        assert!(server.seen().is_empty(), "{:?}", server.seen());
+        drop(dest);
+
+        let dest = reconfigure_dest(dir.path(), &server.url(), "").await;
+        dest.pull("origin", completion(&[BRANCH])).await.unwrap();
+
+        let mut all = vec![graph.product, graph.release];
+        all.extend([graph.role_mp, graph.uki, graph.media, graph.oci]);
+        all.extend([graph.role_fe, graph.role_as]);
+        assert_complete(&dest, &remote, &all).await;
+        assert_eq!(markers(&dest), Vec::new());
+        assert_eq!(
+            dest.resolve_ref_tip(&hold).await.unwrap(),
+            Some(graph.product)
+        );
+    });
+}
+
+/// A hold ref is a ref of the repository. `Repo::fsck` with
+/// `verify_bindings` fails for a local hold ref whose name is not in the ref
+/// binding of product, and for a collection hold ref of a collection other
+/// than the collection binding of product. The summary lists a local and a
+/// collection hold ref at the partial product.
+#[test]
+fn a_hold_ref_has_the_effects_of_a_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-hold-effects");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let local = Ref::local(HOLD);
+        let collection = Ref::collection(HOLD_ID, HOLD);
+        for hold in [&local, &collection] {
+            dest.pull("origin", holding(hold, true, completion(&[CHAIN])))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            dest.commit_state(&graph.product).await.unwrap(),
+            CommitState::Partial
+        );
+        let verify = FsckOptions {
+            verify_bindings: true,
+            ..FsckOptions::default()
+        };
+
+        let report = dest.fsck(&verify).await.unwrap();
+
+        match report.failure {
+            Some(FsckFailure::Binding(FsckBindingError {
+                commit,
+                kind: FsckBindingErrorKind::RefNotBound { ref_name, bindings },
+            })) => {
+                assert_eq!(commit, graph.product);
+                assert_eq!(ref_name, HOLD);
+                assert_eq!(bindings, [BRANCH]);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        dest.regenerate_summary(&SummaryOptions {
+            last_modified: Some(FIXED_TS),
+            ..SummaryOptions::default()
+        })
+        .await
+        .unwrap();
+        let summary = Summary::parse(&std::fs::read(dest.path().join("summary")).unwrap()).unwrap();
+        assert_eq!(summary.lookup(HOLD), Some(graph.product));
+        let mirrored: Vec<(String, Vec<(String, Checksum)>)> = summary
+            .collection_map()
+            .unwrap()
+            .into_iter()
+            .map(|(id, refs)| {
+                let refs = refs.into_iter().map(|r| (r.name, r.commit)).collect();
+                (id, refs)
+            })
+            .collect();
+        assert_eq!(
+            mirrored,
+            [(HOLD_ID.to_owned(), vec![(HOLD.to_owned(), graph.product)])]
+        );
+
+        dest.set_ref_immediate(&local, None).await.unwrap();
+        let report = dest.fsck(&verify).await.unwrap();
+        match report.failure {
+            Some(FsckFailure::Binding(FsckBindingError {
+                commit,
+                kind: FsckBindingErrorKind::CollectionMismatch { bound, found_under },
+            })) => {
+                assert_eq!(commit, graph.product);
+                assert_eq!(bound, ID);
+                assert_eq!(found_under, HOLD_ID);
+            }
+            other => panic!("{other:?}"),
         }
     });
 }

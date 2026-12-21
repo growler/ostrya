@@ -75,9 +75,10 @@ use super::{
     CheckedMeta, ChecksumTargets, ModeChecks, Operand, Pinned, PullCounters, PullFlags,
     PullOptions, PullReport, PullStats, PullStep, PullVerify, READ_CHUNK, RefPlace, StepFn,
     TimestampBase, TipChecks, apply_durability, check_commit_operands,
-    check_commit_signatures_filtered, check_depth, check_one_place, check_remote_operands,
-    check_remote_option, check_rev_chain_operands, check_static_deltas, check_tip_refs,
-    commit_operands_alone, completes_marked, operand_collection, operand_head, take_static_deltas,
+    check_commit_signatures_filtered, check_depth, check_hold_ref, check_one_place,
+    check_remote_operands, check_remote_option, check_rev_chain_operands, check_static_deltas,
+    check_tip_refs, commit_operands_alone, completes_marked, operand_collection, operand_head,
+    take_static_deltas,
 };
 
 /// The number of fetched content objects that stream into the object store at
@@ -187,7 +188,9 @@ impl Repo {
     ///
     /// [`remote`](PullOptions::remote) and [`MIRROR`](PullFlags::MIRROR)
     /// select the prefix of the written refs.
-    /// [`no_ref_writes`](PullOptions::no_ref_writes) turns the ref writes off.
+    /// [`no_ref_writes`](PullOptions::no_ref_writes) turns off the writes of
+    /// the refs of the operands. The pull still writes
+    /// [`hold_ref`](PullOptions::hold_ref).
     ///
     /// A requested ref is a ref `NAME` or a collection ref `@ID:NAME`. One
     /// pull takes both forms, and the refs of more than one collection. The
@@ -366,7 +369,11 @@ impl Repo {
     ///   [`resolve_rev_chain`](Repo::resolve_rev_chain) on the written ref
     ///   with the same entries, for example `origin:NAME#ENTRY`. A pull under
     ///   [`no_ref_writes`](PullOptions::no_ref_writes), and a pull of a
-    ///   `CHECKSUM` head, write no ref. No ref then keeps the path.
+    ///   `CHECKSUM` head, write no ref of the operand. A pull of one operand
+    ///   then keeps the path with [`hold_ref`](PullOptions::hold_ref): the
+    ///   pull writes the hold ref at the base commit, and a prune keeps the
+    ///   path until the caller deletes the hold ref. With no hold ref, no ref
+    ///   keeps the path.
     ///
     /// A completion fetches the final commit of each path after the walk of
     /// the paths:
@@ -1035,6 +1042,11 @@ impl Repo {
     ///   set, with neither [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) in
     ///   [`flags`](PullOptions::flags) nor
     ///   [`disable_static_deltas`](PullOptions::disable_static_deltas).
+    /// - [`Error::InvalidRefspec`] if [`hold_ref`](PullOptions::hold_ref)
+    ///   fails [`Ref::validate`]. The error holds the text of the ref.
+    /// - [`Error::InvalidInput`] if [`hold_ref`](PullOptions::hold_ref) is set
+    ///   and [`refs`](PullOptions::refs) does not hold one name. A name that
+    ///   occurs two times counts two times.
     /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) holds a
     ///   `CHECKSUM` operand and
     ///   [`timestamp_check`](PullOptions::timestamp_check) is
@@ -1071,9 +1083,10 @@ impl Repo {
     ///   field.
     /// - [`Error::Unsupported`] if the address of the remote is a valid
     ///   `file://` address and [`refs`](PullOptions::refs) holds a revision
-    ///   chain operand. A pull of a revision chain operand from a local
-    ///   repository is not supported. The pull refuses it before it opens
-    ///   the repository.
+    ///   chain operand, and then if [`hold_ref`](PullOptions::hold_ref) is
+    ///   set. A pull of a revision chain operand or with a hold ref from a
+    ///   local repository is not supported. The pull refuses it before it
+    ///   opens the repository.
     /// - For a local repository, the errors of [`Repo::open`], except the
     ///   errors of the remotes directory.
     /// - [`Error::Remote`] with
@@ -1278,9 +1291,11 @@ impl Repo {
     /// [`PullReport::changed_refs`] holds each ref that is new and each ref
     /// that moved, remote refs too. A ref that the pull wrote again with the
     /// commit that it named before is not in the list. A pull that fails
-    /// returns the error and no list. [`PullReport::chains`] holds the path
-    /// of each revision chain operand, as [`pull`](Repo::pull) states in
-    /// "Revision chains".
+    /// returns the error and no list. The list holds the
+    /// [`hold_ref`](PullOptions::hold_ref) if the pull changed it, also under
+    /// [`no_ref_writes`](PullOptions::no_ref_writes).
+    /// [`PullReport::chains`] holds the path of each revision chain operand,
+    /// as [`pull`](Repo::pull) states in "Revision chains".
     ///
     /// # Errors
     ///
@@ -1328,6 +1343,7 @@ impl Repo {
         check_static_deltas(&opts)?;
         check_remote_operands(&opts)?;
         check_rev_chain_operands(&opts)?;
+        check_hold_ref(&opts)?;
         check_commit_operands(self, &opts).await?;
         // The key `collection-id` of the remote section gives the collection
         // of a commit that an operand names with no ref. The pull reads the
@@ -1384,6 +1400,12 @@ impl Repo {
                 if let Some(chain) = opts.refs.iter().find(|name| name.contains('#')) {
                     return Err(Error::Unsupported(format!(
                         "a pull of the revision chain {chain} from a remote at a file:// address"
+                    )));
+                }
+                // A local pull with a hold ref is not supported either.
+                if let Some(hold) = &opts.hold_ref {
+                    return Err(Error::Unsupported(format!(
+                        "a pull with the hold ref {hold} from a remote at a file:// address"
                     )));
                 }
                 // The local import hashes an object of the source under
@@ -1481,12 +1503,13 @@ impl Repo {
     /// path. After the pull, a caller reads the path with
     /// [`resolve_rev_chain`](Repo::resolve_rev_chain) on the written ref with
     /// the same entries, for example `NAME#ENTRY` with no
-    /// [`remote`](PullOptions::remote).
+    /// [`remote`](PullOptions::remote). The pull writes
+    /// [`hold_ref`](PullOptions::hold_ref) as [`pull`](Repo::pull) does.
     ///
     /// The pull does not protect the local refs of this repository. Under
-    /// [`no_ref_writes`](PullOptions::no_ref_writes), the pull writes no ref,
-    /// and the rules above select the ref that the pull reads for delta
-    /// discovery and for
+    /// [`no_ref_writes`](PullOptions::no_ref_writes), the pull writes no ref
+    /// of an operand, and the rules above select the ref that the pull reads
+    /// for delta discovery and for
     /// [`TimestampCheck::CurrentRef`](crate::TimestampCheck::CurrentRef).
     ///
     /// A `MIRROR` pull copies no `summary` and no `summary.sig`, because the
@@ -1545,6 +1568,8 @@ impl Repo {
     /// - [`Error::InvalidRevChain`], [`Error::InvalidInput`], and
     ///   [`Error::Unsupported`] for a revision chain operand, as for
     ///   [`pull`](Repo::pull).
+    /// - [`Error::InvalidRefspec`] and [`Error::InvalidInput`] for
+    ///   [`hold_ref`](PullOptions::hold_ref), as for [`pull`](Repo::pull).
     /// - The errors of [`pull`](Repo::pull) for a `CHECKSUM` operand under
     ///   [`TimestampCheck::CurrentRef`](crate::TimestampCheck::CurrentRef) and
     ///   under [`require_static_deltas`](PullOptions::require_static_deltas).
@@ -1736,6 +1761,7 @@ impl Repo {
                 let FetchedPull {
                     txn,
                     targets,
+                    base,
                     summary,
                     signature,
                     chains,
@@ -1745,6 +1771,11 @@ impl Repo {
                     for (name, tip) in &targets {
                         place.queue(&txn, name, tip);
                     }
+                }
+                // The hold ref names the base commit of the one operand, also
+                // under `no_ref_writes` and `MIRROR`.
+                if let (Some(hold), Some(base)) = (&opts.hold_ref, base) {
+                    txn.set_ref(hold, Some(&base));
                 }
                 txn.commit_reporting(record)
                     .await
@@ -2380,12 +2411,21 @@ impl Repo {
                 step.state = state(&step.commit);
             }
         }
+        // The hold ref names the commit of the one target, which is the base
+        // commit of the one operand. A `CHECKSUM` target leaves the list below,
+        // so the base comes from the list first.
+        debug_assert!(opts.hold_ref.is_none() || targets.len() == 1);
+        let base = opts
+            .hold_ref
+            .as_ref()
+            .and_then(|_| targets.first().map(|(_, commit)| *commit));
         // A commit operand with no ref writes no ref.
         let mut targets = targets;
         targets.retain(|(name, commit)| !by_checksum.is_bare(name, commit));
         Ok(FetchedPull {
             txn,
             targets,
+            base,
             summary: root.summary,
             signature: root.signature,
             chains,
@@ -3619,6 +3659,10 @@ struct FetchedPull {
     txn: Transaction,
     /// The refs to write, and the commit each names.
     targets: Vec<(String, Checksum)>,
+    /// The base commit of the one operand of a pull with a
+    /// [`hold_ref`](PullOptions::hold_ref). `None` for a pull with no hold
+    /// ref.
+    base: Option<Checksum>,
     /// The `summary` and `summary.sig` of the remote, which a mirror pull of
     /// every ref copies. Each other pull keeps neither.
     summary: Option<Vec<u8>>,
@@ -4148,6 +4192,7 @@ async fn check_session_pull(opts: &mut PullOptions) -> Result<(Option<Subpaths>,
     }
     check_remote_operands(opts)?;
     check_rev_chain_operands(opts)?;
+    check_hold_ref(opts)?;
     if opts.verify != PullVerify::default() {
         return Err(Error::InvalidInput(
             "a pull with a session takes its signature policy from its trust, and \

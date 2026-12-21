@@ -16973,6 +16973,91 @@ fn pull_refuses_a_revision_chain_with_require_static_deltas() {
     assert!(!dest.join("refs/remotes/origin/main").exists());
 }
 
+/// Asserts that `repo` holds R and C of `chain` partial and D complete, and
+/// holds no commit object of `orphan`.
+fn assert_cli_chain_kept(repo: &Path, chain: &CliChain, orphan: &Checksum) {
+    let object =
+        |commit: &str| repo.join(format!("objects/{}/{}.commit", &commit[..2], &commit[2..]));
+    for (commit, partial) in [(&chain.r, true), (&chain.c, true), (&chain.d, false)] {
+        assert!(object(commit).exists(), "the commit object of {commit}");
+        assert_eq!(
+            repo.join(format!("state/{commit}.commitpartial")).exists(),
+            partial,
+            "the marker of {commit}"
+        );
+    }
+    assert!(!object(&orphan.to_hex()).exists(), "the orphan {orphan}");
+}
+
+/// A library pull of a revision chain with no ref writes and a hold ref,
+/// then `prune --refs-only` and `rev-parse` as new processes. The remote has
+/// an address with no server. The prune keeps the path that the hold ref
+/// reaches, and `rev-parse` of the hold ref prints the path. `ostrya pull`
+/// of the revision chain writes the tracking ref, which keeps the path
+/// through `prune --refs-only` too.
+#[test]
+fn prune_refs_only_keeps_the_path_of_a_hold_ref_and_of_a_tracking_ref() {
+    let tmp = TmpDir::new("pull-rev-chain-cli-hold");
+    let (server, chain, dest) = served_cli_chain(tmp.path());
+    let scratch = tmp.path().join("scratch");
+    let operand = "main#container/fe#details/fe";
+    let orphan = ex_ostrya_commit(&dest, &scratch, "orphan", None);
+    block_on(async {
+        let repo = Repo::open(&dest).await.unwrap();
+        let opts = ostrya::PullOptions {
+            refs: vec![operand.to_owned()],
+            no_ref_writes: true,
+            hold_ref: Some(Ref::local("staged/main")),
+            ..ostrya::PullOptions::default()
+        };
+        repo.pull("origin", opts).await.unwrap();
+    });
+    let config = dest.join("config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace(&server.url(), "http://127.0.0.1:1")).unwrap();
+    let requests = server.seen().len();
+    let repo_arg = format!("--repo={}", dest.display());
+
+    ostrya(&["prune", &repo_arg, "--refs-only"], None, &[]).ok();
+    let run = ostrya(
+        &[
+            &repo_arg,
+            "rev-parse",
+            "staged/main",
+            "staged/main#container/fe",
+            "staged/main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    );
+
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n{}\n{}\n", chain.r, chain.c, chain.d)
+    );
+    assert_cli_chain_kept(&dest, &chain, &orphan);
+    assert!(!dest.join("refs/remotes/origin/main").exists());
+    assert_eq!(server.seen().len(), requests);
+
+    let tracking = tmp.path().join("tracking");
+    std::fs::create_dir(&tracking).unwrap();
+    let tracking = create_repo(&tracking, RepoMode::Archive);
+    configure_remote(&tracking, &server.url(), "gpg-verify=false\n");
+    let orphan = ex_ostrya_commit(&tracking, &scratch, "orphan", None);
+    let repo_arg = format!("--repo={}", tracking.display());
+    ostrya(&["pull", &repo_arg, "origin", operand], None, &[]).ok();
+
+    ostrya(&["prune", &repo_arg, "--refs-only"], None, &[]).ok();
+
+    let run = ostrya(
+        &[&repo_arg, "rev-parse", &format!("origin:{operand}")],
+        None,
+        &[],
+    );
+    assert_eq!(run.ok().stdout_trimmed(), chain.d);
+    assert_cli_chain_kept(&tracking, &chain, &orphan);
+}
+
 /// `show --print-related` prints field 2 of a partial commit, and of the
 /// partial commit that a revision chain selects. `checkout` and `ls` read
 /// the final commit of a revision chain whose commits before it are partial.

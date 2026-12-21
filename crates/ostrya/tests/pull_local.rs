@@ -3746,7 +3746,7 @@ fn a_local_pull_checks_the_commits_when_asked() {
         src.sign_commit(&c2, &signer).await.unwrap();
 
         let dst = dest_trusting(base, PUBLIC_B64).await;
-        let asked = PullOptions {
+        let asked = || PullOptions {
             remote: Some("origin".to_owned()),
             verify: PullVerify {
                 sign: Some(true),
@@ -3755,7 +3755,7 @@ fn a_local_pull_checks_the_commits_when_asked() {
             depth: -1,
             ..PullOptions::default()
         };
-        pull_main_with(&dst, &src, asked.clone()).await.unwrap();
+        pull_main_with(&dst, &src, asked()).await.unwrap();
         assert_eq!(
             dst.resolve_rev("origin:main", true).await.unwrap(),
             Some(c2)
@@ -3764,7 +3764,7 @@ fn a_local_pull_checks_the_commits_when_asked() {
 
         std::fs::remove_dir_all(base.join("dst")).unwrap();
         let dst = dest_trusting(base, OTHER_PUBLIC_B64).await;
-        let err = pull_main_with(&dst, &src, asked).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("is from a trusted key")),
             "{err}"
@@ -3840,7 +3840,7 @@ fn a_local_pull_checks_the_source_summary_when_asked() {
         .unwrap();
 
         let dst = dest_trusting(base, PUBLIC_B64).await;
-        let asked = PullOptions {
+        let asked = || PullOptions {
             remote: Some("origin".to_owned()),
             verify: PullVerify {
                 sign_summary: Some(true),
@@ -3848,7 +3848,7 @@ fn a_local_pull_checks_the_source_summary_when_asked() {
             },
             ..PullOptions::default()
         };
-        let err = pull_main_with(&dst, &src, asked.clone()).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("no summary.sig")),
             "{err}"
@@ -3858,7 +3858,7 @@ fn a_local_pull_checks_the_source_summary_when_asked() {
         src.sign_summary(&Ed25519Signer::from_base64(SECRET_B64).unwrap())
             .await
             .unwrap();
-        pull_main_with(&dst, &src, asked).await.unwrap();
+        pull_main_with(&dst, &src, asked()).await.unwrap();
         assert_eq!(
             dst.resolve_rev("origin:main", true).await.unwrap(),
             Some(c2)
@@ -3881,7 +3881,7 @@ fn a_summary_check_refuses_a_missing_file() {
     block_on(async {
         let (src_path, src, _c1, _c2) = source_repo(base, RepoMode::Archive).await;
         let dst = dest_trusting(base, PUBLIC_B64).await;
-        let asked = PullOptions {
+        let asked = || PullOptions {
             remote: Some("origin".to_owned()),
             verify: PullVerify {
                 sign_summary: Some(true),
@@ -3891,7 +3891,7 @@ fn a_summary_check_refuses_a_missing_file() {
         };
 
         std::fs::create_dir(src_path.join("summary.sig")).unwrap();
-        let err = pull_main_with(&dst, &src, asked.clone()).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("no summary is published")),
             "{err}"
@@ -3901,14 +3901,14 @@ fn a_summary_check_refuses_a_missing_file() {
         let summary = std::fs::File::create(src_path.join("summary")).unwrap();
         summary.set_len((64 << 20) + 1).unwrap();
         drop(summary);
-        let err = pull_main_with(&dst, &src, asked.clone()).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::InvalidFormat(m)
                 if m == "summary is larger than its cap of 67108864 bytes"),
             "{err}"
         );
         std::fs::write(src_path.join("summary"), b"").unwrap();
-        let err = pull_main_with(&dst, &src, asked).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("no summary.sig is published")),
             "{err}"
@@ -3933,7 +3933,7 @@ fn a_local_pull_checks_the_metadata_it_leaves_in_place() {
         src.sign_commit(&c2, &signer).await.unwrap();
 
         let dst = dest_trusting(base, PUBLIC_B64).await;
-        let asked = PullOptions {
+        let asked = || PullOptions {
             remote: Some("origin".to_owned()),
             verify: PullVerify {
                 sign: Some(true),
@@ -3942,7 +3942,7 @@ fn a_local_pull_checks_the_metadata_it_leaves_in_place() {
             depth: -1,
             ..PullOptions::default()
         };
-        pull_main_with(&dst, &src, asked.clone()).await.unwrap();
+        pull_main_with(&dst, &src, asked()).await.unwrap();
         assert!(
             dst.read_commit_detached_metadata(&c2)
                 .await
@@ -3960,7 +3960,7 @@ fn a_local_pull_checks_the_metadata_it_leaves_in_place() {
                 .join(format!("{}.commitmeta", &hex[2..]));
             std::fs::remove_file(&path).unwrap();
         }
-        pull_main_with(&dst, &src, asked.clone()).await.unwrap();
+        pull_main_with(&dst, &src, asked()).await.unwrap();
         assert!(
             dst.read_commit_detached_metadata(&c2)
                 .await
@@ -3971,7 +3971,7 @@ fn a_local_pull_checks_the_metadata_it_leaves_in_place() {
         // The source now holds the zero-length marker. A copy of it replaces
         // the signature of the destination, so the pull fails.
         src.write_commit_detached_metadata(&c2, None).await.unwrap();
-        let err = pull_main_with(&dst, &src, asked).await.unwrap_err();
+        let err = pull_main_with(&dst, &src, asked()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("carries no signature")),
             "{err}"
@@ -5701,18 +5701,18 @@ fn a_required_delta_pull_refuses_in_the_tool_order() {
         let base = tmp.path();
         let (_src_dir, src, _c1, _c2) = source_repo(base, RepoMode::BareUser).await;
         let (_dst_dir, dst) = make_repo(base, "dst", RepoMode::BareUser).await;
-        let absent = PullOptions {
+        let absent = || PullOptions {
             refs: vec!["absent".to_owned()],
             ..required(PullFlags::empty())
         };
-        let err = dst.pull_local(&src, absent.clone()).await.unwrap_err();
+        let err = dst.pull_local(&src, absent()).await.unwrap_err();
         assert_eq!(
             err.to_string(),
             "pull: Fetch configured to require static deltas, but no summary deltas or \
              delta index found"
         );
         summarize(&src).await;
-        let err = dst.pull_local(&src, absent).await.unwrap_err();
+        let err = dst.pull_local(&src, absent()).await.unwrap_err();
         assert!(matches!(err, Error::Unsupported(_)), "{err}");
     });
 }
@@ -7201,7 +7201,7 @@ fn a_collection_delta_pull_reads_the_from_commit_at_the_written_ref() {
         let (src, c1, c2) = collection_chain_source(base, bound_to(COLLECTION), &["main"]).await;
         let list = publish_listed(&src, &[(None, c2)]).await;
 
-        for (path, opts) in collection_delta_pulls(&list) {
+        for (path, _) in collection_delta_pulls(&list) {
             for (at, parts) in [
                 (HeldAt::Mirror, 0),
                 (HeldAt::Own, 0),
@@ -7212,7 +7212,12 @@ fn a_collection_delta_pull_reads_the_from_commit_at_the_written_ref() {
                 let name = format!("{path}-{at:?}");
                 let (dst_dir, dst) = dst_with_main(base, &name, &src, &[c1], at, &c1).await;
 
-                let stats = dst.pull_local(&src, opts.clone()).await.unwrap();
+                let opts = collection_delta_pulls(&list)
+                    .into_iter()
+                    .find(|(named, _)| *named == path)
+                    .unwrap()
+                    .1;
+                let stats = dst.pull_local(&src, opts).await.unwrap();
 
                 assert_eq!(stats.delta_parts, parts, "{name}");
                 let cref = Ref::collection(COLLECTION, "main");
@@ -7287,7 +7292,7 @@ fn a_collection_pull_reads_the_paired_entry_of_an_attachment_at_the_written_ref(
         .await;
         let list = publish_listed(&src, &[(Some(t1), t2), (None, d2)]).await;
 
-        for (path, opts) in collection_delta_pulls(&list) {
+        for (path, _) in collection_delta_pulls(&list) {
             for (at, parts) in [
                 (HeldAt::Mirror, 1),
                 (HeldAt::Own, 1),
@@ -7298,7 +7303,12 @@ fn a_collection_pull_reads_the_paired_entry_of_an_attachment_at_the_written_ref(
                 let name = format!("{path}-{at:?}");
                 let (dst_dir, dst) = dst_with_main(base, &name, &src, &[t1, d1], at, &t1).await;
 
-                let stats = dst.pull_local(&src, opts.clone()).await.unwrap();
+                let opts = collection_delta_pulls(&list)
+                    .into_iter()
+                    .find(|(named, _)| *named == path)
+                    .unwrap()
+                    .1;
+                let stats = dst.pull_local(&src, opts).await.unwrap();
 
                 assert_eq!(stats.delta_parts, parts, "{name}");
                 if let HeldAt::OwnBoth = at {

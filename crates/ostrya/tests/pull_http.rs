@@ -3995,11 +3995,11 @@ fn a_tool_inline_delta_is_pulled_without_a_part_request() {
 
         let server = RepoServer::start(&remote, false).await;
         let dest = build_dest(dir.path(), RepoMode::BareUser, &server.url(), "").await;
-        let pull = PullOptions {
+        let pull = || PullOptions {
             refs: vec!["test/main".to_owned()],
             ..PullOptions::default()
         };
-        dest.pull("origin", pull.clone()).await.unwrap();
+        dest.pull("origin", pull()).await.unwrap();
         let seen = server.seen();
         assert!(
             seen.iter().any(|path| path.ends_with("/superblock")),
@@ -4026,7 +4026,7 @@ fn a_tool_inline_delta_is_pulled_without_a_part_request() {
             &format!("--to={c2}"),
         ]);
         server.forget();
-        dest.pull("origin", pull).await.unwrap();
+        dest.pull("origin", pull()).await.unwrap();
         let seen = server.seen();
         assert!(
             seen.iter().any(|path| path.ends_with("/superblock")),
@@ -6705,13 +6705,13 @@ fn required_deltas_look_for_a_delta_for_a_commit_held_partial() {
             .await
             .unwrap();
         let server = RepoServer::start(&dir.path().join("remote"), false).await;
-        let commit_only = PullOptions {
+        let commit_only = || PullOptions {
             refs: vec!["test/main".to_owned()],
             flags: PullFlags::COMMIT_ONLY,
             ..PullOptions::default()
         };
         let dest = build_dest(dir.path(), RepoMode::BareUser, &server.url(), "").await;
-        dest.pull("origin", commit_only.clone()).await.unwrap();
+        dest.pull("origin", commit_only()).await.unwrap();
         let held = dest.list_objects().await.unwrap();
         server.forget();
 
@@ -6735,7 +6735,7 @@ fn required_deltas_look_for_a_delta_for_a_commit_held_partial() {
         std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
         publish_delta(&remote, None, &second).await;
         let dest = build_dest(dir.path(), RepoMode::BareUser, &server.url(), "").await;
-        dest.pull("origin", commit_only).await.unwrap();
+        dest.pull("origin", commit_only()).await.unwrap();
         server.forget();
 
         dest.pull("origin", required_delta_opts()).await.unwrap();

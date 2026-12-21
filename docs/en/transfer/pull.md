@@ -3,7 +3,8 @@
 This page is for the operator of a host that gets commits from a remote
 repository. On this page, you add a remote and pull over HTTP, over ssh, and
 from a local repository. You also pull a commit by its checksum, mirror a
-repository, and pull through a static delta.
+repository, pull the commits of a revision chain, and pull through a static
+delta.
 
 ## Conditions {#transfer-pull-conditions}
 
@@ -214,6 +215,78 @@ The operand `REF@CHECKSUM` pulls the commit and writes the ref that `REF`
 writes, here `origin:REF`. See
 [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs).
 
+## Pull the commits of a revision chain {#transfer-pull-chain}
+
+A revision chain operand is a ref, then one or more entries, each after a `#`.
+Each entry is the name of an attachment of the commit before it. See
+[Attachments and supplements](related.md). With `--commit-metadata-only`, the
+pull fetches the commit objects of the path of the revision chain, and no tree
+and no other commit. It writes the ref at the first commit of the path.
+
+1. In the source repository, commit the directory `docs` with no ref. Then
+   commit the directory `rootfs` with the manual as its attachment
+   `docs/manual`:
+
+   ```sh
+   mkdir -p docs && echo manual > docs/manual.txt
+   manual=$(ostrya commit --repo=repo --orphan --subject='Manual 1' docs)
+   ostrya commit --repo=repo --branch=exampleos/release --subject='Release 1' --related=docs/manual=$manual rootfs
+   ```
+
+   ```text
+   b4e16b3817093900e61c7d5caae0e8b59c4afcc77c398560432383657d8dbc74
+   ```
+
+2. Make a client repository, and pull the commits of the revision chain:
+
+   ```sh
+   ostrya init --repo=selective --mode=bare-user
+   ostrya remote add --repo=selective --no-gpg-verify origin http://127.0.0.1:8000/
+   ostrya pull --repo=selective --commit-metadata-only origin 'exampleos/release#docs/manual'
+   ```
+
+   ```text
+   2 metadata, 0 content objects fetched; 308 B transferred in 0 seconds; 0 bytes content written
+   ```
+
+3. Print the path of the revision chain: the commit of the ref, and the commit
+   of the attachment:
+
+   ```sh
+   ostrya rev-parse --repo=selective origin:exampleos/release 'origin:exampleos/release#docs/manual'
+   ```
+
+   ```text
+   b4e16b3817093900e61c7d5caae0e8b59c4afcc77c398560432383657d8dbc74
+   3174081d8040bf55dbcecf15418125474026b5ec9d693b0b6f70da37b982fceb
+   ```
+
+The pull checks the signatures and the bindings of the commit of the ref alone.
+It marks each commit of the path partial, so the commits have no tree. A pull of
+the ref with no entry completes the commits:
+
+```sh
+ostrya pull --repo=selective origin exampleos/release
+```
+
+```text
+6 metadata, 2 content objects fetched; 261 B transferred in 0 seconds; 15 bytes content written
+```
+
+A pull of a revision chain without `--commit-metadata-only` is not supported,
+and the command refuses it before the first request:
+
+```sh
+ostrya pull --repo=selective origin 'exampleos/release#docs/manual'
+```
+
+```text
+error: unsupported: a pull of the revision chain exampleos/release#docs/manual without the flag COMMIT_ONLY
+```
+
+See [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) for the refusals of
+a revision chain operand.
+
 ## Mirror a repository {#transfer-pull-mirror}
 
 A mirror pull writes each ref with its name on the remote, in `refs/heads/`,
@@ -235,7 +308,7 @@ remote lists, and it also copies the summary.
    ```
 
    ```text
-   5 metadata, 1 content objects fetched; 306 B transferred in 0 seconds; 8 bytes content written
+   10 metadata, 2 content objects fetched; 703 B transferred in 0 seconds; 15 bytes content written
    ```
 
 3. List the refs of the mirror:
@@ -245,6 +318,7 @@ remote lists, and it also copies the summary.
    ```
 
    ```text
+   exampleos/release
    exampleos/stable
    ```
 
@@ -373,8 +447,9 @@ HTTPS](serve.md#transfer-serve-tls) shows a pull with a client certificate.
 The repositories `client`, `client-ssh`, `client-file`, and `host` hold the
 commit of `exampleos/stable`. The repository `client` also holds the second
 commit, from the static delta. The repository `pinned` holds the commit with no
-ref. The repository `mirror` holds the ref `exampleos/stable` and the summary of
-the source.
+ref. The repository `selective` holds the commit of `exampleos/release` and its
+attachment. The repository `mirror` holds the refs `exampleos/release` and
+`exampleos/stable`, and the summary of the source.
 
 ## Reference {#transfer-pull-reference}
 

@@ -5932,6 +5932,68 @@ The rules:
 - For an error of a revision chain, the `ostrya` command prints the `Display`
   text of the library error. A missing base ref and a walk past a root commit
   keep the words of the `ostree` command.
+- `Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` read
+  PULL. A pull of a revision chain operand is a discovery: it needs
+  `PullFlags::COMMIT_ONLY` (`pull --commit-metadata-only`), and fetches the
+  commit objects of the path alone. A pull of a revision chain operand
+  without `COMMIT_ONLY` gives `Error::Unsupported` before the first request.
+  The pull checks the head before the entries. A refused head gives
+  `Error::InvalidRefspec` with the whole operand. A `depth` other than 0 and a
+  `subpaths` list that is not empty give `Error::InvalidInput`. The order of
+  the refusals is: the subpath syntax, the depth, the remote, the list of
+  static deltas, the operand parse, the depth of a revision chain, the
+  subpaths of a revision chain, `COMMIT_ONLY`, and the checks of a commit
+  operand. `Repo::pull` of a remote at a `file://` address gives
+  `Error::Unsupported` for a revision chain operand before it opens the
+  source. `Repo::pull_local` and `Repo::pull_collection` refuse a revision
+  chain operand with `Error::InvalidRefspec`.
+- The base commit is a tip. It gets its `.commitmeta` and each check of a tip:
+  the signatures, the ref binding, the collection binding, and the timestamp.
+  The pull writes the ref of the head at the base commit. A step is fetched by
+  the checksum in field 2 of the commit before it. The pull hashes it, parses
+  it, and checks the format of its field 2, also for the final commit. It
+  checks no signature, no binding, and no timestamp of a step, because a step
+  reached by a signed checksum has no binding to the ref of the base. The
+  pull requests no sibling commit, no tree, no content object, and no static
+  delta.
+- The pull requests nothing for a step that the repository holds complete,
+  and never writes a marker for a complete commit. A step that the repository
+  holds partial gets a new request of its `.commitmeta`. A step that is also a
+  requested tip, or that the transaction of the pull staged before the step,
+  costs no request of its own: the pull reads its bytes from the staging
+  directory or from the repository, and does not mark or stage it again. A
+  step from a localcache repository costs no commit request. A step that the
+  remote does not hold gives `Error::ObjectNotFound`.
+- Operands whose heads are the same text are one base: the pull fetches the
+  base one time, writes its ref one time, and walks the path of each operand,
+  one after the other, in the order of the operands. The operands `<C>#...`
+  and `<C>@<C>#...` also share one base. Two operands with other heads that
+  write one ref fail with `Error::Pull`, which names the first operand of each
+  head as given.
+- `PullOptions::on_step` is `Option<Box<dyn FnMut(&PullStep<'_>) ->
+  Result<(), Box<dyn Error + Send + Sync>> + Send + Sync>>`. `Sync` keeps
+  `PullOptions` `Send + Sync`, so each pull future stays `Send`. `PullOptions`
+  is not `Clone`, and has a `Debug` that shows the callback as `<callback>`.
+  The callback is synchronous and runs on the task of the pull. It runs one
+  time for each step of each operand, also for the final commit and for a
+  step that the repository holds, after the hash, the parse, and the check of
+  field 2, and before the marker and the stage of the commit. The base gets no
+  call. `PullStep` gives the operand, the index and the name of the entry, the
+  commit, the bytes of the commit object, and the detached metadata, parsed
+  only for the callback. The detached metadata is the copy as served. For a
+  step that is also a requested tip, or that the pull staged before the step,
+  it is the staged copy, and for another step that the repository holds
+  complete, the copy of the repository. A refusal gives
+  `Error::RevChainStepRefused` with the error of the callback as its source,
+  and the pull publishes no object and no ref. `Repo::pull_collection` lends
+  the callback to the run of each remote.
+- `PullReport::chains` gives the path of each revision chain operand, keyed by
+  the operand text, in the order of the operands. The base of a named head is
+  the ref that the pull writes, also under `no_ref_writes`, and the base of a
+  `CHECKSUM` head is the checksum. The state of each commit is its state after
+  the pull. `PullStats` does not change. A caller of `Repo::pull` or
+  `Repo::pull_with_session` reads the path with `Repo::resolve_rev_chain` on
+  the written ref after the pull.
 
 These alternatives were rejected:
 
@@ -5952,6 +6014,16 @@ These alternatives were rejected:
 - A strict mode or an option for a duplicate name, and a rule that takes the
   first entry of a duplicate name. A duplicate name selects no single commit,
   so each resolution refuses it.
+- A callback of the type `FnMut + Send` with no `Sync`. `PullOptions` then is
+  not `Sync`, and a pull future that holds `&PullOptions` is not `Send`.
+- A callback in an `Arc<dyn Fn + Send + Sync>` field, and new pull functions
+  with a callback parameter. The field of `PullOptions` reaches each pull
+  function, and a `FnMut` lets the caller keep state with no lock.
+- A report from `Repo::pull_with_session`, and a new function
+  `pull_with_session_report`. The caller reads the path from the written ref
+  with the resolver.
+- A refusal of two revision chain operands in one pull. Operands with one head
+  share the base, and the pull walks each path.
 
 ## The own collection id
 

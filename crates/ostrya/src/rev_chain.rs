@@ -493,7 +493,7 @@ impl Repo {
         let (base_state, steps) =
             ostrya_rt::unblock(move || repo.walk_rev_chain_blocking(entries, base_commit, strict))
                 .await
-                .map_err(|err| with_chain_text(err, chain))?;
+                .map_err(|err| with_chain_text(err, &chain.to_string()))?;
         Ok(Some(ResolvedRevChain {
             base: chain.base.clone(),
             base_commit,
@@ -586,7 +586,12 @@ impl Repo {
 /// The call checks each entry of field 2 of the commit, also the entries
 /// after a match. An error of a missing or a duplicate entry holds an empty
 /// text of the revision chain.
-fn select_entry(step: usize, checksum: &Checksum, commit: Commit, entry: &str) -> Result<Checksum> {
+pub(crate) fn select_entry(
+    step: usize,
+    checksum: &Checksum,
+    commit: Commit,
+    entry: &str,
+) -> Result<Checksum> {
     let mut selected = None;
     let mut duplicate = false;
     for (index, (name, bytes)) in commit.related.iter().enumerate() {
@@ -614,14 +619,13 @@ fn select_entry(step: usize, checksum: &Checksum, commit: Commit, entry: &str) -
     }
 }
 
-/// Puts the text of `chain` into an error of
-/// [`walk_rev_chain_blocking`](Repo::walk_rev_chain_blocking). Each other
-/// error stays as it is.
-fn with_chain_text(mut err: Error, chain: &RevChain) -> Error {
+/// Puts the text `chain` of a revision chain into an error of
+/// [`select_entry`]. Each other error stays as it is.
+pub(crate) fn with_chain_text(mut err: Error, chain: &str) -> Error {
     if let Error::RevChainEntryNotFound { chain: text, .. }
     | Error::RevChainDuplicateEntry { chain: text, .. } = &mut err
     {
-        *text = chain.to_string();
+        chain.clone_into(text);
     }
     err
 }

@@ -921,6 +921,34 @@ impl Transaction {
         Ok(())
     }
 
+    /// Returns the bytes of the detached metadata of `checksum` that
+    /// [`stage_commit_detached_bytes`](Transaction::stage_commit_detached_bytes)
+    /// staged in this transaction, or `None` if no such file is staged.
+    ///
+    /// The read has the size cap of a metadata object.
+    pub(crate) async fn staged_commit_detached_bytes(
+        &self,
+        checksum: &Checksum,
+    ) -> Result<Option<Vec<u8>>> {
+        let staged = {
+            let queue = self.detached.lock().unwrap();
+            queue
+                .index
+                .get(checksum)
+                .and_then(|index| queue.edits[*index].1.staged.clone())
+        };
+        let Some(name) = staged else {
+            return Ok(None);
+        };
+        let staging = self.staging_dir().clone();
+        Ok(Some(
+            ostrya_rt::unblock(move || {
+                staging.read_capped(&name, crate::object::MAX_METADATA_SIZE)
+            })
+            .await?,
+        ))
+    }
+
     /// Queues a merge of `incoming`, the bytes of an `a{sv}` dict, into the
     /// detached metadata of `checksum`.
     ///

@@ -1836,3 +1836,71 @@ fn the_stream_source_fetches_an_attachment_below_a_held_attachment() {
         assert_eq!(common::file_inventory(&dest_dir, "state"), Vec::new());
     });
 }
+
+/// A discovery of a revision chain through a stream session gets the detached
+/// metadata and the commit object of each commit of the path product, release,
+/// role_mp, after `summary.sig`, `summary`, and `config`, and nothing else. The
+/// local ref moves to product, each commit of the path keeps its marker, and
+/// the stored path resolves to role_mp.
+#[test]
+fn the_stream_source_discovers_the_path_of_a_revision_chain() {
+    block_on(async {
+        let dir = TmpDir::new("pull-ssh-rev-chain");
+        let remote = Repo::create(
+            &dir.path().join("remote"),
+            CreateOptions::new(RepoMode::Archive),
+        )
+        .await
+        .unwrap();
+        let graph =
+            common::write_graph(&remote, &dir.path().join("trees"), "test/main", None).await;
+        summarize(&remote).await;
+        let dest_dir = dir.path().join("dest");
+        let dest = dest_at(&dest_dir, RepoMode::Archive, None).await;
+        let operand = format!("test/main#{}#{}", common::GRAPH_RELEASE, common::GRAPH_MP);
+
+        let (pulled, served, messages) = pull_session_ssh(
+            &dest,
+            &remote,
+            PullTrust::unverified(),
+            StreamSessionOptions::default(),
+            PullOptions {
+                refs: vec![operand.clone()],
+                flags: PullFlags::COMMIT_ONLY,
+                ..PullOptions::default()
+            },
+        )
+        .await;
+        pulled.unwrap();
+        served.unwrap();
+
+        let object = |commit: &Checksum, ty: ObjectType| {
+            format!("objects/{}", loose_path(commit, ty, RepoMode::Archive))
+        };
+        let mut expected = vec![
+            "summary.sig".to_owned(),
+            "summary".to_owned(),
+            "config".to_owned(),
+        ];
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            expected.push(object(&commit, ObjectType::CommitMeta));
+            expected.push(object(&commit, ObjectType::Commit));
+        }
+        assert_eq!(gets(&messages), expected);
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            assert_eq!(
+                dest.commit_state(&commit).await.unwrap(),
+                ostrya::CommitState::Partial
+            );
+        }
+        for commit in graph.off_path() {
+            assert!(!dest.has_object(ObjectType::Commit, &commit).await.unwrap());
+        }
+        let resolved = dest
+            .resolve_rev_chain(&operand.parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resolved.base_commit, graph.product);
+        assert_eq!(resolved.commit, graph.role_mp);
+    });
+}

@@ -40,6 +40,11 @@
 //! - a pull with [`subpaths`](PullOptions::subpaths), which took part of
 //!   the content.
 //!
+//! A pull of a revision chain operand is a `COMMIT_ONLY` pull. It writes the
+//! marker of each commit of the path that this repository does not hold
+//! complete, and keeps it. It writes no marker for a commit that this
+//! repository holds complete.
+//!
 //! The pull does not write over an entry that is present at the name of a
 //! marker. So the one-byte state that fsck writes stays after a pull over
 //! the commit that it marked. The pull makes `state/` if it is absent. A
@@ -388,6 +393,13 @@ impl PullFlags {
     ///
     /// The pull does not walk the trees, and it keeps the `.commitpartial`
     /// marker of each commit. A pull takes no attachment under this flag.
+    ///
+    /// [`Repo::pull`] and [`Repo::pull_with_session`] need this flag for a
+    /// revision chain operand. The pull then fetches the commit objects of
+    /// the path of the revision chain, and no other commit, as [`Repo::pull`]
+    /// states in "Revision chains". A pull of a revision chain operand
+    /// without this flag is not supported, and fails with
+    /// [`Error::Unsupported`] before the first request.
     pub const COMMIT_ONLY: PullFlags = PullFlags(1 << 1);
     /// The refusal of a regular file whose logical mode has bits outside
     /// `0775`.
@@ -700,7 +712,15 @@ pub struct PullVerify {
 /// - [`Repo::pull_with_session`] refuses an empty `refs`, a `verify` other
 ///   than the default, a set `trust_group`, `overrides` other than the
 ///   default, and a set `max_outstanding_fetches`.
-#[derive(Debug, Clone, Default)]
+/// - [`Repo::pull`], [`Repo::pull_with_report`], and
+///   [`Repo::pull_with_session`] read [`on_step`](PullOptions::on_step) for
+///   a revision chain operand. Each other pull refuses a revision chain
+///   operand, so the callback gets no call.
+///
+/// The options are not [`Clone`], because [`on_step`](PullOptions::on_step)
+/// holds a callback. The [`Debug`] text shows a callback that is set as
+/// `<callback>`.
+#[derive(Default)]
 pub struct PullOptions {
     /// The ref names to pull.
     ///
@@ -731,6 +751,18 @@ pub struct PullOptions {
     /// second and the third form. They take a name that occurs two times one
     /// time. [`Repo::pull_collection`] takes the same forms, as it states in
     /// "Commit operands".
+    ///
+    /// [`Repo::pull`] and [`Repo::pull_with_session`] also read a revision
+    /// chain operand: a ref `NAME`, a collection ref `@ID:NAME`, or a commit
+    /// operand, then one or more entries, each after a `#`. An example is
+    /// `exampleos/stable#role/mp#boot/uki`. The text splits at the first `#`.
+    /// The part before it, the head, has the rules of the forms above, and
+    /// each entry must pass [`is_ref_name`](ostrya_core::is_ref_name). The pull
+    /// fetches the commit objects of the path of the revision chain alone,
+    /// with [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY). [`Repo::pull`] states
+    /// the rules in "Revision chains". [`Repo::pull_local`],
+    /// [`Repo::pull_collection`], and [`Repo::pull`] of a remote at a
+    /// `file://` address refuse a revision chain operand.
     pub refs: Vec<String>,
     /// The remote name under which the pull writes the refs
     /// (`refs/remotes/<remote>/<ref>`).
@@ -1078,6 +1110,171 @@ pub struct PullOptions {
     /// [`Repo::pull`] of a remote at a `file://` address, do not use the
     /// handle.
     pub progress: Option<PullProgress>,
+    /// The callback that gets each step of the path of a revision chain
+    /// operand, before the pull follows the next entry.
+    ///
+    /// A step is an entry of a revision chain operand and the commit that
+    /// the entry selects. The pull calls the callback one time for each step,
+    /// also for the step of the final commit. It gives the operand, the
+    /// index and the name of the entry, the commit, the bytes of the commit
+    /// object, and the parsed detached metadata as a [`PullStep`].
+    ///
+    /// - The base commit of the revision chain gets the checks of a tip and
+    ///   no call. An attachment of the final commit gets no call.
+    /// - The call comes after the hash of the commit object, its parse, and
+    ///   the format check of its field 2. It comes before the pull writes
+    ///   the `.commitpartial` marker of the commit, stages the commit, and
+    ///   requests an object below the commit.
+    /// - A step whose commit this repository holds also gets a call. The
+    ///   bytes then come from the store of this repository.
+    /// - A step that two operands share gets one call for each operand.
+    /// - The callback is synchronous. It runs on the task of the pull, so it
+    ///   must return soon.
+    ///
+    /// The pull checks no signature and no binding of the commit of a step.
+    /// The callback can check the signatures over the bytes with
+    /// [`sign::verify_all`](crate::sign::verify_all). After the pull,
+    /// [`Repo::verify_commit`] reads the stored commit.
+    ///
+    /// An `Err` refuses the step. The pull then fails with
+    /// [`Error::RevChainStepRefused`], which names the step and keeps the
+    /// error of the callback as its source. The transaction drops, so the
+    /// pull publishes no object and moves no ref.
+    ///
+    /// [`Repo::pull`], [`Repo::pull_with_report`], and
+    /// [`Repo::pull_with_session`] call the callback. Each other pull
+    /// refuses a revision chain operand, so it never calls the callback.
+    #[allow(clippy::type_complexity)]
+    pub on_step: Option<
+        Box<
+            dyn FnMut(
+                    &PullStep<'_>,
+                )
+                    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>
+                + Send
+                + Sync,
+        >,
+    >,
+}
+
+/// The type of the callback in [`PullOptions::on_step`].
+pub(crate) type StepFn = dyn FnMut(&PullStep<'_>) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>
+    + Send
+    + Sync;
+
+/// The debug text shows a callback that is set as `<callback>`.
+impl std::fmt::Debug for PullOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PullOptions")
+            .field("refs", &self.refs)
+            .field("remote", &self.remote)
+            .field("no_ref_writes", &self.no_ref_writes)
+            .field("flags", &self.flags)
+            .field("depth", &self.depth)
+            .field("localcache_repos", &self.localcache_repos)
+            .field("disable_fsync", &self.disable_fsync)
+            .field("per_object_fsync", &self.per_object_fsync)
+            .field("subpaths", &self.subpaths)
+            .field("overrides", &self.overrides)
+            .field("max_outstanding_fetches", &self.max_outstanding_fetches)
+            .field("timestamp_check", &self.timestamp_check)
+            .field("disable_static_deltas", &self.disable_static_deltas)
+            .field("require_static_deltas", &self.require_static_deltas)
+            .field("static_deltas", &self.static_deltas)
+            .field("verify", &self.verify)
+            .field("trust_group", &self.trust_group)
+            .field("progress", &self.progress)
+            .field("on_step", &self.on_step.as_ref().map(|_| "<callback>"))
+            .finish()
+    }
+}
+
+impl PullOptions {
+    /// Returns a copy of the options with no [`on_step`](PullOptions::on_step)
+    /// callback.
+    pub(crate) fn copy_without_on_step(&self) -> PullOptions {
+        let PullOptions {
+            refs,
+            remote,
+            no_ref_writes,
+            flags,
+            depth,
+            localcache_repos,
+            disable_fsync,
+            per_object_fsync,
+            subpaths,
+            overrides,
+            max_outstanding_fetches,
+            timestamp_check,
+            disable_static_deltas,
+            require_static_deltas,
+            static_deltas,
+            verify,
+            trust_group,
+            progress,
+            on_step: _,
+        } = self;
+        PullOptions {
+            refs: refs.clone(),
+            remote: remote.clone(),
+            no_ref_writes: *no_ref_writes,
+            flags: *flags,
+            depth: *depth,
+            localcache_repos: localcache_repos.clone(),
+            disable_fsync: *disable_fsync,
+            per_object_fsync: *per_object_fsync,
+            subpaths: subpaths.clone(),
+            overrides: overrides.clone(),
+            max_outstanding_fetches: *max_outstanding_fetches,
+            timestamp_check: timestamp_check.clone(),
+            disable_static_deltas: *disable_static_deltas,
+            require_static_deltas: *require_static_deltas,
+            static_deltas: static_deltas.clone(),
+            verify: *verify,
+            trust_group: trust_group.clone(),
+            progress: progress.clone(),
+            on_step: None,
+        }
+    }
+}
+
+/// One step of the path of a revision chain operand, which
+/// [`PullOptions::on_step`] gets.
+///
+/// The fields borrow from the pull for the time of the call. A later
+/// release can add a field, so a caller reads the fields by name.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct PullStep<'a> {
+    /// The revision chain operand as [`PullOptions::refs`] holds it.
+    pub chain: &'a str,
+    /// The index of the entry in the entries of the operand. The first
+    /// entry after the base has the index 0.
+    pub step: usize,
+    /// The name of the entry.
+    pub entry: &'a str,
+    /// The commit that the entry selects.
+    pub commit: Checksum,
+    /// The bytes of the commit object. They hash to
+    /// [`commit`](PullStep::commit).
+    pub commit_bytes: &'a [u8],
+    /// The detached metadata of the commit, parsed as an `a{sv}` dict, or
+    /// `None` if the copy below is absent or empty.
+    ///
+    /// The copy depends on the commit:
+    ///
+    /// - For a commit that the pull took as a requested tip, or staged before
+    ///   the step, the copy that the pull staged, after the rule of
+    ///   `[ex-ostrya] keep-detached-related`. If the pull staged no copy, the
+    ///   copy of this repository. The pull requests no copy for the step.
+    /// - For each other commit that this repository holds complete, the copy
+    ///   of this repository. The pull requests no copy.
+    /// - For each other commit, the `.commitmeta` as the source serves it: a
+    ///   localcache repository first, and else the remote. The rule has not
+    ///   run on it.
+    ///
+    /// A step that two operands share gives the same copy in each call.
+    pub detached: Option<&'a Value>,
 }
 
 /// Applies the durability options of a pull to its transaction.
@@ -1194,6 +1391,26 @@ pub struct PullReport {
     /// example a pull with [`no_ref_writes`](PullOptions::no_ref_writes) or a
     /// pull of `CHECKSUM` operands alone, gives an empty list.
     pub changed_refs: Vec<RefChange>,
+    /// The path of each revision chain operand of the pull, with the operand
+    /// as [`PullOptions::refs`] holds it.
+    ///
+    /// The list is in the order of the operands, and holds each operand text
+    /// one time. An operand with no entry is not in the list. Each path holds
+    /// the base commit, each step, and the final commit. The state of each
+    /// commit is its state after the pull: [`CommitState::Partial`], unless
+    /// this repository held the commit complete before the pull.
+    ///
+    /// The base of a path with a named head is the ref that the pull writes
+    /// for the head, also under [`no_ref_writes`](PullOptions::no_ref_writes),
+    /// as a [`RevChainBase::Ref`]. An example is the ref `origin:REF` for the
+    /// operand `REF#ENTRY` from the remote `origin`. The base of a path with
+    /// a `CHECKSUM` head is a [`RevChainBase::Checksum`].
+    /// [`Repo::pull_local_with_report`] gives an empty list.
+    ///
+    /// [`CommitState::Partial`]: crate::CommitState::Partial
+    /// [`RevChainBase::Ref`]: crate::rev_chain::RevChainBase::Ref
+    /// [`RevChainBase::Checksum`]: crate::rev_chain::RevChainBase::Checksum
+    pub chains: Vec<(String, crate::rev_chain::ResolvedRevChain)>,
 }
 
 /// The live counters of pulls from a remote.
@@ -2504,7 +2721,9 @@ impl Repo {
                         ref_files,
                     )
                     .await;
-                (resolved, by_checksum) = match read {
+                // The entry of a pull from a local repository refused each
+                // revision chain operand, so the result holds no path.
+                (resolved, by_checksum, _) = match read {
                     Ok(read) => read,
                     Err(err) => return Err(http::drop_unblocked(parsed, err).await),
                 };
@@ -3042,6 +3261,7 @@ impl Repo {
                 elapsed: started.elapsed(),
             },
             changed_refs,
+            chains: Vec::new(),
         })
     }
 
@@ -3590,7 +3810,7 @@ impl<'a> RefPlace<'a> {
 
     /// Returns the ref `name` at this place. At [`RefPlace::Heads`], `name`
     /// is a refspec. The call does not check the ref.
-    fn named(self, name: &str) -> Ref {
+    pub(crate) fn named(self, name: &str) -> Ref {
         match self {
             RefPlace::Heads => refspec_ref(name),
             RefPlace::Collection(id) => Ref::collection(id, name),
@@ -5124,12 +5344,23 @@ impl<'a> Operand<'a> {
 
 /// Returns `true` if `refs` holds at least one name, and each name is a
 /// commit operand: a name that [`Operand`] reads as [`Operand::NameAt`] or
-/// [`Operand::Commit`]. A pull with such names reads no summary.
+/// [`Operand::Commit`]. The function reads the head of a revision chain
+/// operand, as [`operand_head`] gives it. A pull with such names reads no
+/// summary.
 pub(crate) fn commit_operands_alone(refs: &[String]) -> bool {
     !refs.is_empty()
         && !refs
             .iter()
-            .any(|name| matches!(Operand::parse(name), Ok(Operand::Name(_))))
+            .any(|name| matches!(Operand::parse(operand_head(name)), Ok(Operand::Name(_))))
+}
+
+/// Returns the head of the pull operand `text`: the text before its first
+/// `#`, or the whole text if it holds no `#`.
+///
+/// An operand with a `#` is a revision chain operand. Its head is a name
+/// that [`Operand`] reads, and each part after a `#` is an entry.
+pub(crate) fn operand_head(text: &str) -> &str {
+    text.split_once('#').map_or(text, |(head, _)| head)
 }
 
 /// Returns the commit operand of a pull that names the ref `r` and the commit
@@ -5193,16 +5424,70 @@ impl ChecksumTargets {
 /// given: a remote ref `REMOTE:NAME`, a `^` suffix, a part that fails its
 /// rule, and a part after the last `@` that is not 64 lowercase hex
 /// characters. The check reads nothing.
+///
+/// A revision chain operand is a name of these forms, its head, then one or
+/// more entries, each after a `#`. The function checks the head by the rules
+/// above, and then each entry. A head that fails gives
+/// [`Error::InvalidRefspec`] with the whole operand. An entry that is empty,
+/// that has `^` after it, or that fails [`is_ref_name`](ostrya_core::is_ref_name)
+/// gives [`Error::InvalidRevChain`].
 fn check_remote_operands(opts: &PullOptions) -> Result<()> {
     for name in &opts.refs {
-        let r = match Operand::parse(name)? {
-            Operand::Commit(_) => continue,
-            Operand::Name(r) | Operand::NameAt { name: r, .. } => r,
+        let (head, entries) = match name.split_once('#') {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (name.as_str(), None),
         };
-        match r.parse::<Ref>() {
-            Ok(Ref::Local { .. } | Ref::Collection { .. }) => {}
-            _ => return Err(Error::InvalidRefspec(name.clone())),
+        let r = match Operand::parse(head).map_err(|_| Error::InvalidRefspec(name.clone()))? {
+            Operand::Commit(_) => None,
+            Operand::Name(r) | Operand::NameAt { name: r, .. } => Some(r),
+        };
+        if let Some(r) = r {
+            match r.parse::<Ref>() {
+                Ok(Ref::Local { .. } | Ref::Collection { .. }) => {}
+                _ => return Err(Error::InvalidRefspec(name.clone())),
+            }
         }
+        if let Some(rest) = entries {
+            crate::rev_chain::parse_entries(name, rest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the options that a pull of a revision chain operand cannot take.
+///
+/// A pull whose names hold no revision chain operand passes. Else the
+/// function refuses, in this order:
+///
+/// - a [`depth`](PullOptions::depth) other than 0, with
+///   [`Error::InvalidInput`].
+/// - a [`subpaths`](PullOptions::subpaths) list that is not empty, with
+///   [`Error::InvalidInput`].
+/// - a pull without [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), with
+///   [`Error::Unsupported`].
+///
+/// Each error names the first revision chain operand. The check reads
+/// `opts` alone, so a refusal sends no request. [`check_remote_operands`]
+/// checked each name.
+fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
+    let Some(chain) = opts.refs.iter().find(|name| name.contains('#')) else {
+        return Ok(());
+    };
+    if opts.depth != 0 {
+        return Err(Error::InvalidInput(format!(
+            "a pull of the revision chain {chain} takes the depth 0 alone, and the depth is {}",
+            opts.depth
+        )));
+    }
+    if !opts.subpaths.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "a pull of the revision chain {chain} takes no subpath"
+        )));
+    }
+    if !opts.flags.contains(PullFlags::COMMIT_ONLY) {
+        return Err(Error::Unsupported(format!(
+            "a pull of the revision chain {chain} without the flag COMMIT_ONLY"
+        )));
     }
     Ok(())
 }
@@ -5218,6 +5503,8 @@ fn check_remote_operands(opts: &PullOptions) -> Result<()> {
 ///   [`disable_static_deltas`](PullOptions::disable_static_deltas) or under
 ///   [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY).
 ///
+/// A revision chain operand whose head is a `CHECKSUM` is such an operand.
+///
 /// The check reads this repository alone, so a refusal sends no request.
 /// [`check_remote_operands`] checked each name.
 ///
@@ -5229,7 +5516,7 @@ async fn check_commit_operands(repo: &Repo, opts: &PullOptions) -> Result<()> {
     let bare = || {
         opts.refs
             .iter()
-            .filter_map(|name| match Operand::parse(name) {
+            .filter_map(|name| match Operand::parse(operand_head(name)) {
                 Ok(Operand::Commit(commit)) => Some(commit),
                 _ => None,
             })

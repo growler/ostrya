@@ -4,6 +4,8 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     for example 'main#role/mp'. diff with one operand compares the parent
     of the resolved commit with that commit. refs --create refuses a
     NEWREF with #.
+  * pull --commit-metadata-only takes a revision chain operand, and
+    fetches the commit objects of its path alone.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

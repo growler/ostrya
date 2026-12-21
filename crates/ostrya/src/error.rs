@@ -244,6 +244,25 @@ pub enum Error {
         /// commit, or `None` for the base commit of the revision chain.
         step: Option<usize>,
     },
+    /// A step of the path of a revision chain that the
+    /// [`on_step`](crate::PullOptions::on_step) callback of a pull refused.
+    ///
+    /// The pull publishes no object and moves no ref. The error of the
+    /// callback is the source of this error.
+    #[error("revision chain {chain}: step {entry} to commit {commit} was refused: {cause}")]
+    RevChainStepRefused {
+        /// The revision chain operand as the pull holds it.
+        chain: String,
+        /// The index of the entry in the entries of the operand.
+        step: usize,
+        /// The commit that the entry selects.
+        commit: Checksum,
+        /// The name of the entry.
+        entry: String,
+        /// The error of the callback.
+        #[source]
+        cause: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// Data that does not match its expected format.
     #[error("invalid format: {0}")]
     InvalidFormat(String),
@@ -1178,6 +1197,16 @@ mod tests {
                 },
                 ErrorKind::Other,
             ),
+            (
+                Error::RevChainStepRefused {
+                    chain: "main#role/mp".into(),
+                    step: 0,
+                    commit: Checksum::from_hex(&"ab".repeat(32)).unwrap(),
+                    entry: "role/mp".into(),
+                    cause: "unsigned".into(),
+                },
+                ErrorKind::Other,
+            ),
             (Error::RemoteNotFound("origin".into()), ErrorKind::NotFound),
             (
                 Error::StaticDeltaNotFound {
@@ -1475,6 +1504,28 @@ mod tests {
             "not a ref: @org.example.Os:main: is not a regular file"
         );
         assert!(std::error::Error::source(&err).is_none());
+    }
+
+    /// The message of a refused step names the revision chain, the entry, the
+    /// commit, and the cause, and the cause is the source of the error.
+    #[test]
+    fn a_refused_step_names_the_step_and_keeps_the_cause() {
+        let commit = Checksum::from_hex(&"ab".repeat(32)).unwrap();
+        let err = Error::RevChainStepRefused {
+            chain: "main#role/mp".into(),
+            step: 0,
+            commit,
+            entry: "role/mp".into(),
+            cause: "no signature".into(),
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "revision chain main#role/mp: step role/mp to commit {commit} was refused: no signature"
+            )
+        );
+        let source = std::error::Error::source(&err).unwrap();
+        assert_eq!(source.to_string(), "no signature");
     }
 
     /// The message of a missing entry names at most 32 attachments, then

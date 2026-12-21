@@ -1103,13 +1103,13 @@ fn a_file_remote_takes_static_deltas_as_pull_local() {
             Bind::default(),
         )
         .await;
-        let opts = PullOptions {
+        let opts = || PullOptions {
             require_static_deltas: true,
             ..refs(&[MAIN])
         };
         summarize(&src).await;
         let d = dest_named(dir.path(), "none", RepoMode::BareUser, None, "").await;
-        let err = d.pull("loc", opts.clone()).await.unwrap_err();
+        let err = d.pull("loc", opts()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Pull(m) if m.starts_with("Static deltas required, but none found for")),
             "{err:?}"
@@ -1121,7 +1121,7 @@ fn a_file_remote_takes_static_deltas_as_pull_local() {
             .unwrap();
         summarize(&src).await;
         let d = dest_named(dir.path(), "dest", RepoMode::BareUser, None, "").await;
-        let stats = d.pull("loc", opts).await.unwrap();
+        let stats = d.pull("loc", opts()).await.unwrap();
         assert!(stats.delta_parts > 0, "{stats:?}");
         assert_eq!(remote_ref(&d, MAIN).await, Some(main));
         assert!(d.fsck(&FsckOptions::default()).await.unwrap().is_ok());

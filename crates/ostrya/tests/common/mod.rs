@@ -1196,6 +1196,122 @@ pub async fn write_diamond(repo: &ostrya::Repo, base: &Path, branch: &str) -> Di
     Diamond { r, a, b, d }
 }
 
+/// The entry name in field 2 of product that names release, in a graph of
+/// [`write_graph`].
+pub const GRAPH_RELEASE: &str = "release/appliance";
+
+/// The entry name in field 2 of release that names role_fe, in a graph of
+/// [`write_graph`].
+pub const GRAPH_FE: &str = "role/fe";
+
+/// The entry name in field 2 of release that names role_mp, in a graph of
+/// [`write_graph`].
+pub const GRAPH_MP: &str = "role/mp";
+
+/// The entry name in field 2 of release that names role_as, in a graph of
+/// [`write_graph`].
+pub const GRAPH_AS: &str = "role/as";
+
+/// The entry name in field 2 of role_mp that names uki, in a graph of
+/// [`write_graph`].
+pub const GRAPH_UKI: &str = "boot/uki";
+
+/// The entry name in field 2 of role_mp that names media, in a graph of
+/// [`write_graph`].
+pub const GRAPH_MEDIA: &str = "container/media";
+
+/// The entry name in field 2 of media that names oci, in a graph of
+/// [`write_graph`].
+pub const GRAPH_OCI: &str = "oci/config";
+
+/// The commits of the graph of attachments of [`write_graph`].
+pub struct Graph {
+    pub product: ostrya::Checksum,
+    pub release: ostrya::Checksum,
+    pub role_fe: ostrya::Checksum,
+    pub role_mp: ostrya::Checksum,
+    pub uki: ostrya::Checksum,
+    pub media: ostrya::Checksum,
+    pub oci: ostrya::Checksum,
+    pub role_as: ostrya::Checksum,
+}
+
+impl Graph {
+    /// Returns each commit of the graph that is not on the path product,
+    /// release, role_mp.
+    pub fn off_path(&self) -> [ostrya::Checksum; 5] {
+        [self.role_fe, self.role_as, self.uki, self.media, self.oci]
+    }
+}
+
+/// Writes this graph of attachments into `repo` with the commit write, and
+/// returns its commits:
+///
+/// ```text
+/// product  release/appliance -> release
+/// release  role/fe -> role_fe, role/mp -> role_mp, role/as -> role_as
+/// role_mp  boot/uki -> uki, container/media -> media
+/// media    oci/config -> oci
+/// ```
+///
+/// The function writes one commit in each transaction, the leaves first. The
+/// trees are under `base`, and their labels start with `branch`, with each `/`
+/// as `-`. The function sets `branch` to product, and gives product the commit
+/// metadata `base_metadata`. The other commits get no ref and no metadata.
+pub async fn write_graph(
+    repo: &ostrya::Repo,
+    base: &Path,
+    branch: &str,
+    base_metadata: Option<ostrya::Value>,
+) -> Graph {
+    let prefix = branch.replace('/', "-");
+    let label = |name: &str| format!("{prefix}-{name}");
+    let oci = write_labelled(repo, base, &label("oci"), &[], None).await;
+    let media = write_labelled(repo, base, &label("media"), &[(GRAPH_OCI, oci)], None).await;
+    let uki = write_labelled(repo, base, &label("uki"), &[], None).await;
+    let role_mp = write_labelled(
+        repo,
+        base,
+        &label("role_mp"),
+        &[(GRAPH_UKI, uki), (GRAPH_MEDIA, media)],
+        None,
+    )
+    .await;
+    let role_fe = write_labelled(repo, base, &label("role_fe"), &[], None).await;
+    let role_as = write_labelled(repo, base, &label("role_as"), &[], None).await;
+    let release = write_labelled(
+        repo,
+        base,
+        &label("release"),
+        &[
+            (GRAPH_FE, role_fe),
+            (GRAPH_MP, role_mp),
+            (GRAPH_AS, role_as),
+        ],
+        None,
+    )
+    .await;
+    let product = write_labelled_with(
+        repo,
+        base,
+        &label("product"),
+        &[(GRAPH_RELEASE, release)],
+        Some(branch),
+        base_metadata,
+    )
+    .await;
+    Graph {
+        product,
+        release,
+        role_fe,
+        role_mp,
+        uki,
+        media,
+        oci,
+        role_as,
+    }
+}
+
 /// Writes the tree `base/<label>` with one file `payload.txt` that holds
 /// `label`, and commits it into `repo` in one transaction with the
 /// attachments `attachments`. The subject is `label`. If `branch` is set,
@@ -1206,6 +1322,19 @@ async fn write_labelled(
     label: &str,
     attachments: &[(&str, ostrya::Checksum)],
     branch: Option<&str>,
+) -> ostrya::Checksum {
+    write_labelled_with(repo, base, label, attachments, branch, None).await
+}
+
+/// Writes and commits the tree `base/<label>` as [`write_labelled`] does,
+/// with the commit metadata `metadata`.
+async fn write_labelled_with(
+    repo: &ostrya::Repo,
+    base: &Path,
+    label: &str,
+    attachments: &[(&str, ostrya::Checksum)],
+    branch: Option<&str>,
+    metadata: Option<ostrya::Value>,
 ) -> ostrya::Checksum {
     use std::os::fd::AsFd;
     let dir = base.join(label);
@@ -1232,6 +1361,7 @@ async fn write_labelled(
             ostrya::CommitOptions {
                 subject: Some(label.to_owned()),
                 timestamp: Some(1_700_000_000),
+                metadata,
                 attachments: attachments
                     .iter()
                     .map(|(name, checksum)| ((*name).to_owned(), *checksum))

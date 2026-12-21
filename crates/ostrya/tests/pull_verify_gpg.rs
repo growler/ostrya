@@ -453,7 +453,7 @@ fn a_gpg_trust_group_reads_no_repository_keyring() {
         )
     };
     // The default policy: the remote and its trust group set the checks.
-    let opts = PullOptions {
+    let opts = || PullOptions {
         refs: vec!["main".to_owned()],
         remote: Some("origin".to_owned()),
         ..PullOptions::default()
@@ -467,7 +467,7 @@ fn a_gpg_trust_group_reads_no_repository_keyring() {
 
         let (path, dst) = dest_with_remote(base, "dst-keyring", &trust(&other_keyring, "")).await;
         signer_home.export_to(&path.join("origin.trustedkeys.gpg"));
-        let err = dst.pull_local(&src, opts.clone()).await.unwrap_err();
+        let err = dst.pull_local(&src, opts()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("is from a trusted key")),
             "{err}"
@@ -475,7 +475,7 @@ fn a_gpg_trust_group_reads_no_repository_keyring() {
         assert!(dst.list_refs(None).await.unwrap().is_empty());
 
         let (_path, dst) = dest_with_remote(base, "dst-group", &trust(&signer_keyring, "")).await;
-        dst.pull_local(&src, opts.clone()).await.unwrap();
+        dst.pull_local(&src, opts()).await.unwrap();
         assert_eq!(
             dst.resolve_rev("origin:main", true).await.unwrap(),
             Some(commit)
@@ -497,14 +497,14 @@ fn a_gpg_trust_group_reads_no_repository_keyring() {
         // The repository keyring holds the key of the group alone, and the
         // summary check refuses the summary.
         signer_home.export_to(&path.join("origin.trustedkeys.gpg"));
-        let err = dst.pull_local(&src, opts.clone()).await.unwrap_err();
+        let err = dst.pull_local(&src, opts()).await.unwrap_err();
         assert!(
             matches!(&err, Error::Signature(m) if m.contains("is from a trusted key")),
             "{err}"
         );
         assert!(dst.list_refs(None).await.unwrap().is_empty());
         other_home.export_to(&path.join("origin.trustedkeys.gpg"));
-        dst.pull_local(&src, opts.clone()).await.unwrap();
+        dst.pull_local(&src, opts()).await.unwrap();
         assert_eq!(
             dst.resolve_rev("origin:main", true).await.unwrap(),
             Some(commit)

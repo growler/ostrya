@@ -6783,6 +6783,7 @@ with the tool.
 ostrya rev-parse [--repo=PATH] 'REV#ENTRY[#ENTRY]...'...
 ostrya show|cat|ls|log|checkout|export|sign|diff ... 'REV#ENTRY[#ENTRY]...'
 mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
+ostrya pull [--repo=PATH] --commit-metadata-only REMOTE 'HEAD#ENTRY[#ENTRY]...'...
 ```
 
 A revision chain is a revision, then one or more entries, with `#` before each
@@ -6816,6 +6817,26 @@ the tool.
   names BRANCH as given, with its trailing `^` characters: `commit -b
   'main#x^'` reports `error: Invalid refspec main#x^`, and the tool reports
   `error: Invalid refspec main#x`. This is a recorded divergence.
+- `pull --commit-metadata-only REMOTE 'HEAD#ENTRY...'` takes a revision chain
+  operand. HEAD is REF, @ID:REF, CHECKSUM, REF@CHECKSUM, or @ID:REF@CHECKSUM.
+  The pull fetches the `.commitmeta` and the commit object of each commit of
+  the path, and no other object. The base commit gets the checks of a ref,
+  and the pull writes the ref of HEAD at the base commit. Each commit of the
+  path that the repository does not hold complete gets a `.commitpartial`
+  marker. The output of the pull is the statistics line of a pull.
+  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. Operands
+  with one HEAD text share the base commit.
+- The port refuses a revision chain operand of `pull` before the first
+  request, at exit 1: without `--commit-metadata-only` with `error:
+  unsupported: a pull of the revision chain OPERAND without the flag
+  COMMIT_ONLY`, with a `--depth` other than 0, with `--subpath`, with
+  `--collection` with `error: Invalid refspec OPERAND`, and from a remote at a
+  `file://` address with `error: unsupported: a pull of the revision chain
+  OPERAND from a remote at a file:// address`. An empty entry, a doubled `#`,
+  and a `^` after an entry give `error: invalid revision chain: OPERAND:
+  REASON`. A HEAD that the pull grammar refuses gives `error: Invalid refspec
+  OPERAND`. `pull-local` refuses a revision chain operand with `error: Invalid
+  refspec OPERAND`.
 - For an error of a revision chain, the port prints the `Display` text of the
   library error after `error: `. Examples: `error: invalid revision chain:
   main#x^: the entry x^ has ^ after it, and an entry takes no ^`, and `error:
@@ -6840,6 +6861,22 @@ commit writes no object. `refs --create=new#x` with no PREFIX reports `error:
 You must specify a revision when creating a new ref` first. Where the port
 resolves a revision chain, it exits 0 or prints the error text of the library,
 and the tool prints `error: Invalid refspec REV`. This is a recorded
+divergence.
+
+Observed behavior with `ostree` 2026.1 for `pull`, with a remote added with
+`--no-gpg-verify`, over HTTP and from a `file://` address: the tool refuses each
+operand that holds `#` at exit 1, before its first request, and writes no
+object, no ref, and no marker. The HTTP server got no request. `pull origin
+'main#x'`, `pull --commit-metadata-only origin 'main#x'`, `pull --depth=1
+origin 'main#x'`, `pull origin 'main#'`, `pull origin 'main#x^'`, and `pull
+origin 'CHECKSUM#x'` give `error: Invalid ref name OPERAND`, with the whole
+operand. `pull origin 'main@CHECKSUM#x'` gives `error: Invalid rev CHECKSUM`,
+with the checksum and without `#x`. `pull origin '@ID:main#x'` from a remote
+with the collection id ID gives `error: Invalid rev ID:main#x`. Where the port
+takes a revision chain operand with `--commit-metadata-only`, it exits 0 and
+fetches the commit objects of the path. Where it refuses the operand, it prints
+the error text of the library. The tool refuses the operand with `error:
+Invalid ref name OPERAND` or `error: Invalid rev ...`. This is a recorded
 divergence.
 
 ### `receive`

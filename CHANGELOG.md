@@ -28,6 +28,18 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   applies to the base ref of a revision chain alone. `Repo::read_commit`,
   `MutableTree::from_commit`, and `PushOntoOptions::rev` take a revision chain
   too.
+- `Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` take a
+  revision chain operand with `PullFlags::COMMIT_ONLY`, for example
+  `exampleos/stable#role/mp`. The pull fetches the commit objects of the path
+  alone, checks the base commit as a tip, and writes the ref at the base
+  commit. A revision chain operand without `PullFlags::COMMIT_ONLY` gives
+  `Error::Unsupported`. `PullReport::chains` gives the path of each revision
+  chain operand.
+- `PullOptions::on_step` is a callback that gets each step of the path of a
+  revision chain operand as a `PullStep`, and can refuse it. A refused step
+  gives `Error::RevChainStepRefused`.
+- Breaking: `PullOptions` is not `Clone`, because `PullOptions::on_step` holds
+  a callback. Its `Debug` text shows a callback as `<callback>`.
 
 ### CLI
 
@@ -41,6 +53,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   parent of that commit with the commit.
 - `refs --create` refuses a NEWREF with `#` with `Invalid refspec NEWREF`
   before it resolves NEWREF, also with `-A` and `-c`.
+- `pull --commit-metadata-only REMOTE 'REF#ENTRY...'` fetches the commit
+  objects of the path of a revision chain alone, and writes the ref at the
+  base commit. `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the
+  pull. `pull` refuses a revision chain operand without
+  `--commit-metadata-only`.
 
 ## [0.21.0] - 2026-12-17
 

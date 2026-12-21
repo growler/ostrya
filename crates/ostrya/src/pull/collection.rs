@@ -930,10 +930,13 @@ impl Repo {
     ) -> Result<CollectionPullStats> {
         let started = Instant::now();
         let CollectionPullOptions {
-            pull: opts,
+            pull: mut opts,
             mut on_event,
             allow_unbound,
         } = opts;
+        // The runs of the candidates borrow the callback of the steps of a
+        // revision chain in turn.
+        let mut on_step = opts.on_step.take();
         let (subpaths, operands) = check_collection_pull(collection_id, remotes, &opts)?;
         check_commit_operands(self, &opts).await?;
         let place = RefPlace::of_collection(self, collection_id);
@@ -1121,7 +1124,7 @@ impl Repo {
                 trust_group: None,
                 max_outstanding_fetches: None,
                 overrides: EndpointOverrides::default(),
-                ..opts.clone()
+                ..opts.copy_without_on_step()
             };
             let pinned = Pinned {
                 targets,
@@ -1144,6 +1147,7 @@ impl Repo {
                         Wanted::Pinned(&pinned),
                         subpaths.clone(),
                         None,
+                        on_step.as_deref_mut(),
                         Instant::now(),
                         true,
                     )
@@ -1168,6 +1172,7 @@ impl Repo {
                 Ok(PullReport {
                     stats: pulled,
                     changed_refs: changed,
+                    ..
                 }) => {
                     add_stats(&mut stats, &pulled);
                     if from_local {
@@ -3337,7 +3342,7 @@ mod tests {
                     &src,
                     trust.clone(),
                     related,
-                    run.clone(),
+                    run.copy_without_on_step(),
                     None,
                     &pinned_with(&dst),
                 )
@@ -3550,7 +3555,7 @@ mod tests {
                         &src,
                         PullTrust::unverified(),
                         related,
-                        run.clone(),
+                        run.copy_without_on_step(),
                         None,
                         &pinned,
                     )

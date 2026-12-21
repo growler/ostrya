@@ -1,9 +1,10 @@
 # Pull, push, and serve {#library-transfer}
 
 This page is for the developer who moves commits between repositories from Rust
-code. Its programs pull from a remote and from a local repository, push to a
-server, and receive a push. Other programs serve a repository over HTTP with the
-crate `ostrya-server`, and copy commits to removable media.
+code. Its programs pull from a remote and from a local repository, discover the
+path of a revision chain, push to a server, and receive a push. Other programs
+serve a repository over HTTP with the crate `ostrya-server`, and copy commits
+to removable media.
 
 ## Conditions {#library-transfer-conditions}
 
@@ -97,6 +98,63 @@ set to `false` and no
 [`sign-verify`](../man/ostrya-config.1.md#ostrya-config-1-remote-keys-sign-verify)
 key, the pull checks no signature. The page [Sign and verify](signing.md) adds
 the trusted keys.
+
+## Discover a revision chain {#library-transfer-chain}
+
+A revision chain operand is a ref, then one or more entries, each after a `#`.
+Each entry is the name of an attachment of the commit before it. With
+`PullFlags::COMMIT_ONLY`, `Repo::pull` fetches the commit objects of the path of
+the revision chain alone, and writes the ref at the base commit. A pull of a
+revision chain operand without `PullFlags::COMMIT_ONLY` is not supported.
+
+The pull checks the signatures and the bindings of the base commit alone. The
+callback `PullOptions::on_step` gets each step after the base: the entry, the
+commit, the bytes of the commit object, and the detached metadata. The callback
+can check the signatures of a step with `ostrya::sign::verify_all`, and an
+`Err` refuses the step. The pull then fails with `Error::RevChainStepRefused`,
+and publishes no object and no ref. `Repo::pull_with_report` gives the path of
+each revision chain operand in `PullReport::chains`.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::sign::verify_all;
+use ostrya::{Ed25519Verifier, PullFlags, PullOptions, PullStep, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("selective")).await?;
+        let public = smol::fs::read_to_string("ed25519.pub").await?;
+        let public = ostrya::base64::decode(public.trim())?;
+        let no_revoked: [&[u8]; 0] = [];
+        let verifier = Ed25519Verifier::new([public], no_revoked)?;
+
+        let opts = PullOptions {
+            refs: vec!["exampleos/release#docs/manual".to_owned()],
+            flags: PullFlags::COMMIT_ONLY,
+            on_step: Some(Box::new(move |step: &PullStep<'_>| {
+                let outcome = verify_all(&[&verifier], step.commit_bytes, step.detached, &[])?;
+                if !outcome.valid {
+                    return Err(format!("{}: no valid signature", step.entry).into());
+                }
+                Ok(())
+            })),
+            ..PullOptions::default()
+        };
+        let report = repo.pull_with_report("origin", opts).await?;
+        for (operand, path) in &report.chains {
+            println!("{operand}: {} -> {}", path.base_commit, path.commit);
+        }
+        Ok(())
+    })
+}
+```
+
+The pull marks each commit of the path partial, unless the repository holds it
+complete. After the pull, `Repo::resolve_rev_chain` reads the path again from
+the written ref, for example `origin:exampleos/release#docs/manual`. A pull of
+the ref with no entry completes the commits. See [Pull the commits of a
+revision chain](../transfer/pull.md#transfer-pull-chain).
 
 ## Pull from a local repository {#library-transfer-pull-local}
 

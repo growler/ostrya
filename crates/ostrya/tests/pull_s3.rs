@@ -827,3 +827,96 @@ fn a_session_to_a_bucket_reads_a_403_as_absent() {
         assert!(repo.list_refs(None).await.unwrap().is_empty());
     });
 }
+
+/// A discovery of a revision chain through a session to an `Endpoint::S3` reads
+/// the detached metadata and the commit object of each commit of the path
+/// product, release, role_mp, and no other object. The local ref moves to
+/// product, and each commit of the path keeps its marker.
+#[test]
+fn a_session_to_an_s3_endpoint_discovers_the_path_of_a_revision_chain() {
+    let scratch = TmpDir::new("pull-s3-rev-chain");
+    let source = scratch.path().join("remote");
+    let graph = block_on(async {
+        let remote = Repo::create(&source, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let graph = common::write_graph(&remote, &scratch.path().join("trees"), REF, None).await;
+        remote
+            .regenerate_summary(&SummaryOptions {
+                last_modified: Some(FIXED_TS),
+                ..SummaryOptions::default()
+            })
+            .await
+            .unwrap();
+        graph
+    });
+    let server = StandIn::start();
+    let mut pending = vec![source.clone()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let key = path.strip_prefix(&source).unwrap().to_str().unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                server.state().store(&format!("repo/{key}"), &bytes);
+            }
+        }
+    }
+    let operand = format!("{REF}#{}#{}", common::GRAPH_RELEASE, common::GRAPH_MP);
+    block_on(async {
+        let endpoint = common::s3::endpoint(&server.endpoint(), "s3://bkt/repo");
+        let session = PullSession::connect(Endpoint::S3(endpoint), StreamSessionOptions::default())
+            .await
+            .unwrap();
+        let repo = Repo::create(
+            &scratch.path().join("dest"),
+            CreateOptions::new(RepoMode::Archive),
+        )
+        .await
+        .unwrap();
+        let opts = PullOptions {
+            refs: vec![operand.clone()],
+            flags: ostrya::PullFlags::COMMIT_ONLY,
+            ..PullOptions::default()
+        };
+        repo.pull_with_session(session, PullTrust::unverified(), opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.list_refs(None).await.unwrap(),
+            [(REF.to_owned(), graph.product)]
+        );
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            assert_eq!(
+                repo.commit_state(&commit).await.unwrap(),
+                CommitState::Partial
+            );
+        }
+        let resolved = repo
+            .resolve_rev_chain(&operand.parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resolved.commit, graph.role_mp);
+    });
+    let objects: Vec<String> = server
+        .state()
+        .requests
+        .iter()
+        .filter(|(method, target)| method == "GET" && target.contains("/objects/"))
+        .map(|(_, target)| target.clone())
+        .collect();
+    let mut expected = Vec::new();
+    for commit in [graph.product, graph.release, graph.role_mp] {
+        let hex = commit.to_hex();
+        for ext in ["commitmeta", "commit"] {
+            expected.push(format!(
+                "/bkt/repo/objects/{}/{}.{ext}",
+                &hex[..2],
+                &hex[2..]
+            ));
+        }
+    }
+    assert_eq!(objects, expected);
+}

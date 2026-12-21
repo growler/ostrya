@@ -16777,6 +16777,136 @@ fn rev_parse_resolves_a_revision_chain_and_gives_its_path() {
     }
 }
 
+/// Serves an archive repository `base/repo` that holds the revision chain of
+/// [`commit_cli_chain`] over HTTP, and returns the server, the chain, and a
+/// destination `base/dest/repo` with the remote `origin` at the server.
+fn served_cli_chain(base: &Path) -> (FileServer, CliChain, PathBuf) {
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    ostrya(
+        &[&format!("--repo={}", source.display()), "summary", "-u"],
+        None,
+        &[],
+    )
+    .ok();
+    let server = FileServer::start(&source);
+    std::fs::create_dir(base.join("dest")).unwrap();
+    let dest = create_repo(&base.join("dest"), RepoMode::Archive);
+    configure_remote(&dest, &server.url(), "gpg-verify=false\n");
+    (server, chain, dest)
+}
+
+/// `pull --commit-metadata-only` of a revision chain fetches the commit
+/// object and the detached metadata of each commit of the path, and no
+/// other object. It writes the ref of the head at the base commit, and marks
+/// each commit of the path partial.
+#[test]
+fn pull_commit_metadata_only_discovers_a_revision_chain() {
+    let tmp = TmpDir::new("pull-rev-chain-cli");
+    let (server, chain, dest) = served_cli_chain(tmp.path());
+    let repo_arg = format!("--repo={}", dest.display());
+
+    ostrya(
+        &[
+            "pull",
+            &repo_arg,
+            "--commit-metadata-only",
+            "origin",
+            "main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+
+    let objects: Vec<String> = server
+        .seen()
+        .into_iter()
+        .filter(|path| path.starts_with("objects/"))
+        .collect();
+    let mut expected = Vec::new();
+    for commit in [&chain.r, &chain.c, &chain.d] {
+        for ext in ["commitmeta", "commit"] {
+            expected.push(format!("objects/{}/{}.{ext}", &commit[..2], &commit[2..]));
+        }
+    }
+    assert_eq!(objects, expected);
+    for commit in [&chain.r, &chain.c, &chain.d] {
+        assert!(
+            dest.join(format!("state/{commit}.commitpartial")).exists(),
+            "the marker of {commit}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dest.join("refs/remotes/origin/main")).unwrap(),
+        format!("{}\n", chain.r)
+    );
+}
+
+/// After a discovery, `rev-parse` of the remote ref and of each longer
+/// revision chain prints the path.
+#[test]
+fn rev_parse_prints_the_path_of_a_discovery() {
+    let tmp = TmpDir::new("pull-rev-chain-cli-rev-parse");
+    let (_server, chain, dest) = served_cli_chain(tmp.path());
+    let repo_arg = format!("--repo={}", dest.display());
+    ostrya(
+        &[
+            "pull",
+            &repo_arg,
+            "--commit-metadata-only",
+            "origin",
+            "main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+
+    let run = ostrya(
+        &[
+            &repo_arg,
+            "rev-parse",
+            "origin:main",
+            "origin:main#container/fe",
+            "origin:main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    );
+
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n{}\n{}\n", chain.r, chain.c, chain.d)
+    );
+}
+
+/// A pull of a revision chain without --commit-metadata-only is not
+/// supported. It fails at exit 1 before the first request, and writes no
+/// object and no ref.
+#[test]
+fn pull_refuses_a_revision_chain_without_commit_metadata_only() {
+    let tmp = TmpDir::new("pull-rev-chain-cli-refused");
+    let (server, _chain, dest) = served_cli_chain(tmp.path());
+    let repo_arg = format!("--repo={}", dest.display());
+
+    let run = ostrya(
+        &["pull", &repo_arg, "origin", "main#container/fe"],
+        None,
+        &[],
+    );
+
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "error: unsupported: a pull of the revision chain main#container/fe without the \
+         flag COMMIT_ONLY\n"
+    );
+    assert!(run.stdout.is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+    assert!(!dest.join("refs/remotes/origin/main").exists());
+}
+
 /// `show --print-related` prints field 2 of a partial commit, and of the
 /// partial commit that a revision chain selects. `checkout` and `ls` read
 /// the final commit of a revision chain whose commits before it are partial.

@@ -4668,7 +4668,8 @@ struct PullArgs {
     depth: i32,
     /// Fetch only the commit objects, and mark each commit partial.
     ///
-    /// The pull walks no tree and takes no static delta.
+    /// The pull walks no tree and takes no static delta. A revision chain
+    /// operand needs this option.
     #[arg(long)]
     commit_metadata_only: bool,
     /// Fetch only the part of the tree of each commit under this path.
@@ -4951,6 +4952,21 @@ struct PullArgs {
     /// with one checksum count as one operand. The command refuses two
     /// different operands that write one ref, also REF beside REF@CHECKSUM,
     /// before it reads a ref file or an object.
+    ///
+    /// An operand can also be a revision chain: REF, @ID:REF, or a commit
+    /// operand, then one or more entries, each after a `#`. An example is
+    /// `REF#release/appliance#role/mp`. Each entry is the name of an
+    /// attachment in field 2 of the commit before it. The pull fetches the
+    /// commit object and the detached metadata of each commit of the path,
+    /// and no other object. The base commit gets the checks of a ref, and
+    /// the pull writes the ref of the head at the base commit. The pull marks
+    /// each commit of the path partial, unless this repository holds it
+    /// complete. After the pull, `rev-parse REMOTE:REF#ENTRY...` prints the
+    /// final commit of the path. Operands with the same text before the
+    /// first `#` count as one ref. A revision chain needs
+    /// --commit-metadata-only. The command refuses a revision chain without
+    /// it, with a --depth other than 0, with --subpath, with --collection,
+    /// and from a remote at a `file://` address, before the first request.
     refs: Vec<String>,
 }
 

@@ -16881,17 +16881,83 @@ fn rev_parse_prints_the_path_of_a_discovery() {
     );
 }
 
-/// A pull of a revision chain without --commit-metadata-only is not
-/// supported. It fails at exit 1 before the first request, and writes no
-/// object and no ref.
+/// A pull of a revision chain without --commit-metadata-only fetches the
+/// commit objects of the path, and then the tree of the final commit D. R and
+/// C keep the marker of the pull, D is complete, and the ref moves to R.
 #[test]
-fn pull_refuses_a_revision_chain_without_commit_metadata_only() {
+fn pull_completes_a_revision_chain() {
+    let tmp = TmpDir::new("pull-rev-chain-cli-complete");
+    let (server, chain, dest) = served_cli_chain(tmp.path());
+    let repo_arg = format!("--repo={}", dest.display());
+    let operand = "main#container/fe#details/fe";
+
+    ostrya(&["pull", &repo_arg, "origin", operand], None, &[]).ok();
+
+    let objects: Vec<String> = server
+        .seen()
+        .into_iter()
+        .filter(|path| path.starts_with("objects/"))
+        .collect();
+    let mut expected = Vec::new();
+    for commit in [&chain.r, &chain.c, &chain.d] {
+        for ext in ["commitmeta", "commit"] {
+            expected.push(format!("objects/{}/{}.{ext}", &commit[..2], &commit[2..]));
+        }
+    }
+    assert_eq!(objects[..expected.len()], expected);
+    let mut tree: Vec<&str> = objects[expected.len()..]
+        .iter()
+        .map(|path| path.rsplit_once('.').unwrap().1)
+        .collect();
+    tree.sort();
+    assert_eq!(tree, ["dirmeta", "dirtree", "filez"]);
+    for (commit, partial) in [(&chain.r, true), (&chain.c, true), (&chain.d, false)] {
+        assert_eq!(
+            dest.join(format!("state/{commit}.commitpartial")).exists(),
+            partial,
+            "the marker of {commit}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dest.join("refs/remotes/origin/main")).unwrap(),
+        format!("{}\n", chain.r)
+    );
+    let out = tmp.path().join("out");
+    ostrya(
+        &[
+            &repo_arg,
+            "checkout",
+            "-U",
+            &format!("origin:{operand}"),
+            out.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_eq!(
+        std::fs::read(out.join("payload.txt")).unwrap(),
+        b"details\n"
+    );
+}
+
+/// A pull of a revision chain with --require-static-deltas and without
+/// --commit-metadata-only is not supported. It fails at exit 1 before the
+/// first request, and writes no object and no ref.
+#[test]
+fn pull_refuses_a_revision_chain_with_require_static_deltas() {
     let tmp = TmpDir::new("pull-rev-chain-cli-refused");
     let (server, _chain, dest) = served_cli_chain(tmp.path());
     let repo_arg = format!("--repo={}", dest.display());
 
     let run = ostrya(
-        &["pull", &repo_arg, "origin", "main#container/fe"],
+        &[
+            "pull",
+            &repo_arg,
+            "--require-static-deltas",
+            "origin",
+            "main#container/fe",
+        ],
         None,
         &[],
     );
@@ -16899,8 +16965,8 @@ fn pull_refuses_a_revision_chain_without_commit_metadata_only() {
     assert_eq!(run.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
-        "error: unsupported: a pull of the revision chain main#container/fe without the \
-         flag COMMIT_ONLY\n"
+        "error: unsupported: a pull of the revision chain main#container/fe with \
+         require_static_deltas\n"
     );
     assert!(run.stdout.is_empty());
     assert!(server.seen().is_empty(), "{:?}", server.seen());

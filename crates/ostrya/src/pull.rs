@@ -40,10 +40,15 @@
 //! - a pull with [`subpaths`](PullOptions::subpaths), which took part of
 //!   the content.
 //!
-//! A pull of a revision chain operand is a `COMMIT_ONLY` pull. It writes the
-//! marker of each commit of the path that this repository does not hold
-//! complete, and keeps it. It writes no marker for a commit that this
-//! repository holds complete.
+//! A pull of a revision chain operand decides for each commit if the
+//! commit becomes complete. It writes the marker of each commit of the path
+//! that this repository does not hold complete. The base commit and each
+//! commit between the base and the final commit keep their markers, unless
+//! another operand of the pull takes the commit complete. The final commit
+//! and its attachments lose their markers. Under `COMMIT_ONLY`, each commit
+//! of the path keeps its marker. The pull writes no marker for a commit that
+//! this repository holds complete before the pull, and such a commit stays
+//! complete.
 //!
 //! The pull does not write over an entry that is present at the name of a
 //! marker. So the one-byte state that fsck writes stays after a pull over
@@ -394,12 +399,11 @@ impl PullFlags {
     /// The pull does not walk the trees, and it keeps the `.commitpartial`
     /// marker of each commit. A pull takes no attachment under this flag.
     ///
-    /// [`Repo::pull`] and [`Repo::pull_with_session`] need this flag for a
-    /// revision chain operand. The pull then fetches the commit objects of
-    /// the path of the revision chain, and no other commit, as [`Repo::pull`]
-    /// states in "Revision chains". A pull of a revision chain operand
-    /// without this flag is not supported, and fails with
-    /// [`Error::Unsupported`] before the first request.
+    /// With a revision chain operand, [`Repo::pull`] and
+    /// [`Repo::pull_with_session`] fetch the commit objects of the path of
+    /// the revision chain under this flag, and no other commit. This is a
+    /// discovery, as [`Repo::pull`] states in "Revision chains". Without the
+    /// flag, the pull also completes the final commit of the path.
     pub const COMMIT_ONLY: PullFlags = PullFlags(1 << 1);
     /// The refusal of a regular file whose logical mode has bits outside
     /// `0775`.
@@ -758,9 +762,11 @@ pub struct PullOptions {
     /// `exampleos/stable#role/mp#boot/uki`. The text splits at the first `#`.
     /// The part before it, the head, has the rules of the forms above, and
     /// each entry must pass [`is_ref_name`](ostrya_core::is_ref_name). The pull
-    /// fetches the commit objects of the path of the revision chain alone,
-    /// with [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY). [`Repo::pull`] states
-    /// the rules in "Revision chains". [`Repo::pull_local`],
+    /// fetches the commit objects of the path of the revision chain, and then
+    /// the final commit of the path complete, with its recursive
+    /// attachments. With [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), it fetches
+    /// the commit objects of the path alone. [`Repo::pull`] states the rules
+    /// in "Revision chains". [`Repo::pull_local`],
     /// [`Repo::pull_collection`], and [`Repo::pull`] of a remote at a
     /// `file://` address refuse a revision chain operand.
     pub refs: Vec<String>,
@@ -1021,6 +1027,14 @@ pub struct PullOptions {
     /// A local pull reads the summary of the source and its signature under
     /// the size cap of a summary, 64 MiB. It refuses a file of the source that
     /// is not a regular file, so no read waits on a FIFO.
+    ///
+    /// [`Repo::pull`] and [`Repo::pull_with_session`] refuse a revision chain
+    /// operand under this option with [`Error::Unsupported`], before the
+    /// first request. The final commit of a path comes as loose objects, so
+    /// no delta satisfies the requirement. A pull with
+    /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), or with
+    /// [`disable_static_deltas`](PullOptions::disable_static_deltas), takes
+    /// the operand.
     pub require_static_deltas: bool,
     /// A list of static deltas that replaces the delta search of the pull.
     ///
@@ -1124,15 +1138,23 @@ pub struct PullOptions {
     /// - The call comes after the hash of the commit object, its parse, and
     ///   the format check of its field 2. It comes before the pull writes
     ///   the `.commitpartial` marker of the commit, stages the commit, and
-    ///   requests an object below the commit.
+    ///   requests an object below the commit. A step whose commit is also a
+    ///   requested tip is the exception: the base of another operand, or the
+    ///   target of an operand with no entry. The run of the targets marks and
+    ///   stages such a commit before the walk of the paths.
     /// - A step whose commit this repository holds also gets a call. The
     ///   bytes then come from the store of this repository.
     /// - A step that two operands share gets one call for each operand.
+    /// - A step whose commit is also the target of an operand with no entry
+    ///   gets its tree in the run of the targets, before the walk of the
+    ///   path. So the pull requests the objects below that commit before the
+    ///   call for the step.
     /// - The callback is synchronous. It runs on the task of the pull, so it
     ///   must return soon.
     ///
-    /// The pull checks no signature and no binding of the commit of a step.
-    /// The callback can check the signatures over the bytes with
+    /// The pull checks no signature and no binding of the commit of a step,
+    /// unless the commit is also a requested tip, which gets the checks of a
+    /// tip. The callback can check the signatures over the bytes with
     /// [`sign::verify_all`](crate::sign::verify_all). After the pull,
     /// [`Repo::verify_commit`] reads the stored commit.
     ///
@@ -1397,8 +1419,11 @@ pub struct PullReport {
     /// The list is in the order of the operands, and holds each operand text
     /// one time. An operand with no entry is not in the list. Each path holds
     /// the base commit, each step, and the final commit. The state of each
-    /// commit is its state after the pull: [`CommitState::Partial`], unless
-    /// this repository held the commit complete before the pull.
+    /// commit is its state after the pull: [`CommitState::Normal`] for a
+    /// commit that this repository held complete before the pull, and for a
+    /// commit that the pull completed, else [`CommitState::Partial`]. A pull
+    /// without [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) completes the final
+    /// commit of each path.
     ///
     /// The base of a path with a named head is the ref that the pull writes
     /// for the head, also under [`no_ref_writes`](PullOptions::no_ref_writes),
@@ -1407,6 +1432,7 @@ pub struct PullReport {
     /// a `CHECKSUM` head is a [`RevChainBase::Checksum`].
     /// [`Repo::pull_local_with_report`] gives an empty list.
     ///
+    /// [`CommitState::Normal`]: crate::CommitState::Normal
     /// [`CommitState::Partial`]: crate::CommitState::Partial
     /// [`RevChainBase::Ref`]: crate::rev_chain::RevChainBase::Ref
     /// [`RevChainBase::Checksum`]: crate::rev_chain::RevChainBase::Checksum
@@ -3724,7 +3750,9 @@ impl Repo {
 ///
 /// A commit-only pull fetches no tree, and a pull with subpaths fetches part
 /// of each tree, so both keep their markers. Each other pull removes its
-/// markers after the commit of its transaction.
+/// markers after the commit of its transaction. A pull of a revision chain
+/// operand from a remote keeps the marker of each commit of a path that it
+/// did not complete.
 pub(crate) fn completes_marked(opts: &PullOptions) -> bool {
     !opts.flags.contains(PullFlags::COMMIT_ONLY) && opts.subpaths.is_empty()
 }
@@ -5463,8 +5491,11 @@ fn check_remote_operands(opts: &PullOptions) -> Result<()> {
 ///   [`Error::InvalidInput`].
 /// - a [`subpaths`](PullOptions::subpaths) list that is not empty, with
 ///   [`Error::InvalidInput`].
-/// - a pull without [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), with
-///   [`Error::Unsupported`].
+/// - [`require_static_deltas`](PullOptions::require_static_deltas) without
+///   [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) and without
+///   [`disable_static_deltas`](PullOptions::disable_static_deltas), with
+///   [`Error::Unsupported`]. The final commit of a path comes as loose
+///   objects, so no static delta can satisfy the requirement.
 ///
 /// Each error names the first revision chain operand. The check reads
 /// `opts` alone, so a refusal sends no request. [`check_remote_operands`]
@@ -5484,9 +5515,12 @@ fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
             "a pull of the revision chain {chain} takes no subpath"
         )));
     }
-    if !opts.flags.contains(PullFlags::COMMIT_ONLY) {
+    if opts.require_static_deltas
+        && !opts.disable_static_deltas
+        && !opts.flags.contains(PullFlags::COMMIT_ONLY)
+    {
         return Err(Error::Unsupported(format!(
-            "a pull of the revision chain {chain} without the flag COMMIT_ONLY"
+            "a pull of the revision chain {chain} with require_static_deltas"
         )));
     }
     Ok(())

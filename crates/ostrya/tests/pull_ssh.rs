@@ -1904,3 +1904,81 @@ fn the_stream_source_discovers_the_path_of_a_revision_chain() {
         assert_eq!(resolved.commit, graph.role_mp);
     });
 }
+
+/// A completion of a revision chain through a stream session gets the commit
+/// objects of the path product, release, role_mp, and then the tree of
+/// role_mp and each recursive attachment of role_mp: uki, media, and oci. It
+/// gets no file of role_fe and role_as. Product and release keep the marker
+/// of the pull, and role_mp and its attachments are complete.
+#[test]
+fn the_stream_source_completes_the_path_of_a_revision_chain() {
+    block_on(async {
+        let dir = TmpDir::new("pull-ssh-rev-chain-complete");
+        let remote = Repo::create(
+            &dir.path().join("remote"),
+            CreateOptions::new(RepoMode::Archive),
+        )
+        .await
+        .unwrap();
+        let graph =
+            common::write_graph(&remote, &dir.path().join("trees"), "test/main", None).await;
+        summarize(&remote).await;
+        let dest_dir = dir.path().join("dest");
+        let dest = dest_at(&dest_dir, RepoMode::Archive, None).await;
+        let operand = format!("test/main#{}#{}", common::GRAPH_RELEASE, common::GRAPH_MP);
+
+        let (pulled, served, messages) = pull_session_ssh(
+            &dest,
+            &remote,
+            PullTrust::unverified(),
+            StreamSessionOptions::default(),
+            PullOptions {
+                refs: vec![operand.clone()],
+                ..PullOptions::default()
+            },
+        )
+        .await;
+        pulled.unwrap();
+        served.unwrap();
+
+        let gets = gets(&messages);
+        for commit in [graph.role_fe, graph.role_as] {
+            let hex = commit.to_hex();
+            assert!(
+                !gets.iter().any(|path| path.contains(&hex[2..])),
+                "{commit}: {gets:?}"
+            );
+        }
+        for commit in [graph.product, graph.release] {
+            assert_eq!(
+                dest.commit_state(&commit).await.unwrap(),
+                ostrya::CommitState::Partial
+            );
+        }
+        for commit in [graph.role_mp, graph.uki, graph.media, graph.oci] {
+            assert_eq!(
+                dest.commit_state(&commit).await.unwrap(),
+                ostrya::CommitState::Normal
+            );
+            let (parsed, _) = remote.load_commit(&commit).await.unwrap();
+            assert!(
+                dest.has_object(ObjectType::DirTree, &parsed.root_dirtree)
+                    .await
+                    .unwrap()
+            );
+        }
+        let mut markers = common::file_inventory(&dest_dir, "state");
+        markers.sort();
+        let mut expected = vec![
+            (format!("state/{}.commitpartial", graph.product), Vec::new()),
+            (format!("state/{}.commitpartial", graph.release), Vec::new()),
+        ];
+        expected.sort();
+        assert_eq!(markers, expected);
+        let resolved = dest
+            .resolve_rev_chain(&operand.parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resolved.commit, graph.role_mp);
+    });
+}

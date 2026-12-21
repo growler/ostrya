@@ -25,6 +25,7 @@
 //! transaction. Each run starts from the objects that the earlier runs
 //! queued.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -313,9 +314,14 @@ impl Repo {
     /// name of an attachment in field 2 of the commit before it. The path of
     /// the operand is the base commit, which the head names, and the commit
     /// of each entry. The [`rev_chain`](mod@crate::rev_chain) module states the
-    /// lookup of an entry. A pull of a revision chain operand is a discovery:
-    /// it needs [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), and fetches the
-    /// commit objects of the path alone.
+    /// lookup of an entry.
+    ///
+    /// A pull of a revision chain operand with
+    /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) is a discovery: it fetches the
+    /// commit objects of the path alone. A pull without `COMMIT_ONLY` is a
+    /// completion: it fetches the commit objects of the path, and then the
+    /// final commit complete, with its recursive attachments. The pull
+    /// decides for each commit if the commit becomes complete.
     ///
     /// - The base commit is a requested tip. It gets its `.commitmeta`, each
     ///   signature check, the ref-binding check, the collection-binding
@@ -330,7 +336,9 @@ impl Repo {
     ///   checks the format of its field 2, also of the final commit. It
     ///   checks no signature, no binding, and no timestamp of a step. The
     ///   callback [`on_step`](PullOptions::on_step) gets each step after
-    ///   these checks.
+    ///   these checks. A step whose commit is also the base of another
+    ///   operand, or the target of an operand with no entry, gets the checks
+    ///   of a tip in the run of the targets.
     /// - The pull requests the `.commitmeta` and then the commit object of a
     ///   step that this repository does not hold, from a localcache
     ///   repository first. It requests the `.commitmeta` alone of a step that
@@ -338,14 +346,21 @@ impl Repo {
     ///   this repository holds complete. A step that is also a requested tip,
     ///   or that the pull staged before the step, costs no request of its
     ///   own. A step that two operands share costs one read.
-    /// - The pull requests no sibling commit, no tree, no content object, and
-    ///   no static delta.
+    /// - For the base commit and each commit between the base and the final
+    ///   commit, the pull requests no tree, no content object, no static
+    ///   delta, and no sibling commit. A commit that the pull takes complete
+    ///   for another operand is the exception, as the list of a completion
+    ///   below states.
     /// - The pull writes the `.commitpartial` marker of each commit of the
-    ///   path that this repository does not hold complete, and keeps it. It
-    ///   never writes a marker for a commit that this repository holds
-    ///   complete. The base commit and each step stay partial until a pull
-    ///   without `COMMIT_ONLY` completes them, for example a pull of the ref
-    ///   with no entry.
+    ///   path that this repository does not hold complete. It never writes a
+    ///   marker for a commit that this repository holds complete.
+    /// - A discovery keeps the marker of each commit of the path. A
+    ///   completion removes the marker of the final commit, of its
+    ///   attachments, and of each commit of the path that it takes complete
+    ///   for another operand. It keeps the marker of each other commit of the
+    ///   path. Such a commit stays partial until a pull completes it, for
+    ///   example a pull of the ref with no entry. A commit that this
+    ///   repository holds complete before the pull stays complete.
     /// - [`PullReport::chains`] holds the path of each operand. After
     ///   [`pull`](Repo::pull), a caller reads the path with
     ///   [`resolve_rev_chain`](Repo::resolve_rev_chain) on the written ref
@@ -353,24 +368,79 @@ impl Repo {
     ///   [`no_ref_writes`](PullOptions::no_ref_writes), and a pull of a
     ///   `CHECKSUM` head, write no ref. No ref then keeps the path.
     ///
+    /// A completion fetches the final commit of each path after the walk of
+    /// the paths:
+    ///
+    /// - The final commit and its attachments follow the rules of an
+    ///   attachment of a full pull, as `# Attachments` states. The pull
+    ///   checks no signature of the final commit, and requests no commit
+    ///   object of the path again. The pull fetches the tree of the final
+    ///   commit as loose objects, and looks for the static delta of each
+    ///   attachment by the rules of an attachment, as `# Static deltas`
+    ///   states.
+    /// - A final commit with one more role in the pull gets the rules of
+    ///   that role. A final commit that is also the base of another operand,
+    ///   or the target of an operand with no entry, gets the checks of a tip.
+    ///   If it is the target of an operand with no entry, its tree comes in
+    ///   the run of the targets, and can come by the static delta of a
+    ///   target. A final commit that is also a
+    ///   recursive attachment of a commit that the pull takes complete comes
+    ///   in the run of the attachments of its level, and can come by the
+    ///   static delta of that attachment.
+    /// - A final commit that this repository holds complete needs no tree.
+    ///   The pull takes the attachments that its field 2 names, as for an
+    ///   attachment that this repository holds complete.
+    /// - A commit of a path that is also a commit that the pull takes
+    ///   complete becomes complete: a target of an operand with no entry,
+    ///   the final commit of a path, and a recursive attachment of such a
+    ///   commit. A target of an operand with no entry gets the checks of a
+    ///   tip and its tree in the run of the targets, before the walk of the
+    ///   paths, and can come by the static delta of a target. The pull
+    ///   completes each other such commit from the commit object that it
+    ///   took for the path, with no second request of the commit object, no
+    ///   signature check, and no new marker.
+    /// - The pinned forms `NAME@CHECKSUM#ENTRY...`,
+    ///   `@ID:NAME@CHECKSUM#ENTRY...`, and `CHECKSUM#ENTRY...` complete an
+    ///   earlier discovery at the same base with no read of the ref of the
+    ///   remote. If the remote does not hold an object of the pinned path,
+    ///   the pull fails and moves no ref. A later discovery then reads the
+    ///   new path.
+    /// - Under [`MIRROR`](PullFlags::MIRROR), the pull writes the mirrored
+    ///   ref at the base commit, and the base commit stays partial.
+    /// - A source that holds the base commit and the commits between the
+    ///   base and the final commit partial serves them as steps. The final
+    ///   commit and its attachments must be complete in the source.
+    ///
+    /// A repository after a completion holds the base commit and the commits
+    /// between the base and the final commit partial, unless it held such a
+    /// commit complete before the pull, or the pull took it complete for
+    /// another operand. `Repo::push`,
+    /// [`Repo::export_media`], and a full pull from this repository fail for
+    /// such a commit, as they fail for each partial commit.
+    ///
     /// Operands whose heads are the same text are one name: the pull fetches
     /// the base one time, writes its ref one time, and walks the path of
     /// each operand. The operands `<C>#...` and `<C>@<C>#...` also share one
-    /// base. Two operands with other heads that write one ref stop the pull
-    /// with [`Error::Pull`], as `# Refs` states. The error names the first
-    /// operand of each head, as given. An example is `NAME#a` with
-    /// `NAME@CHECKSUM#b`.
+    /// base. An operand with no entry and the same head, for example `NAME`
+    /// with `NAME#ENTRY`, takes the base commit complete, as a pull of
+    /// `NAME` alone does. Two operands with other heads that write one ref
+    /// stop the pull with [`Error::Pull`], as `# Refs` states. The error
+    /// names the first operand of each head, as given. An example is
+    /// `NAME#a` with `NAME@CHECKSUM#b`.
     ///
     /// The pull refuses these operands and options before its first request,
     /// as `# Errors` states: a head or an entry that the grammar refuses, a
     /// [`depth`](PullOptions::depth) other than 0, a
-    /// [`subpaths`](PullOptions::subpaths) list that is not empty, and a pull
-    /// without `COMMIT_ONLY`. A remote at a `file://` address does not take
-    /// a revision chain operand.
+    /// [`subpaths`](PullOptions::subpaths) list that is not empty, and a
+    /// completion with
+    /// [`require_static_deltas`](PullOptions::require_static_deltas). A
+    /// remote at a `file://` address does not take a revision chain operand.
     ///
-    /// The errors of a step fail the pull. The pull publishes no object,
-    /// moves no ref, and removes each marker that it wrote for a commit that
-    /// this repository does not hold:
+    /// The errors of a step, and of an object below the final commit, fail
+    /// the pull. The pull publishes no object, moves no ref, and removes each
+    /// marker that it wrote for a commit that this repository does not hold.
+    /// The errors of an object below the final commit are the errors of an
+    /// attachment of a full pull. The errors of a step are:
     ///
     /// - [`Error::RevChainEntryNotFound`] if a commit of the path has no
     ///   attachment with the name of the next entry, and
@@ -609,7 +679,12 @@ impl Repo {
     /// A [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) pull and a pull with
     /// [`subpaths`](PullOptions::subpaths) fetch no attachment. They check the
     /// format of the entries of field 2 of each commit that they read all the
-    /// same.
+    /// same. A completion of a revision chain operand takes the full set of
+    /// attachments of the final commit of the path alone, as
+    /// `# Revision chains` states. A final commit that a level reaches as an
+    /// attachment is an attachment of that level. Each other final commit
+    /// comes after the last level, and the levels go on with its
+    /// attachments.
     ///
     /// These cases fail the pull, and the pull writes no object and no ref:
     ///
@@ -955,9 +1030,11 @@ impl Repo {
     ///   revision chain operand and [`depth`](PullOptions::depth) is not 0,
     ///   and then if [`subpaths`](PullOptions::subpaths) is not empty.
     /// - [`Error::Unsupported`] if [`refs`](PullOptions::refs) holds a
-    ///   revision chain operand and [`flags`](PullOptions::flags) does not
-    ///   hold [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY). A pull of a revision
-    ///   chain operand without `COMMIT_ONLY` is not supported.
+    ///   revision chain operand and
+    ///   [`require_static_deltas`](PullOptions::require_static_deltas) is
+    ///   set, with neither [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) in
+    ///   [`flags`](PullOptions::flags) nor
+    ///   [`disable_static_deltas`](PullOptions::disable_static_deltas).
     /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) holds a
     ///   `CHECKSUM` operand and
     ///   [`timestamp_check`](PullOptions::timestamp_check) is
@@ -1662,6 +1739,7 @@ impl Repo {
                     summary,
                     signature,
                     chains,
+                    kept,
                 } = fetched;
                 if !opts.no_ref_writes {
                     for (name, tip) in &targets {
@@ -1670,11 +1748,11 @@ impl Repo {
                 }
                 txn.commit_reporting(record)
                     .await
-                    .map(|(stats, changed)| (stats, changed, summary, signature, chains))
+                    .map(|(stats, changed)| (stats, changed, summary, signature, chains, kept))
             }
             Err(e) => Err(e),
         };
-        let (stats, changed_refs, summary_bytes, signature, chains) = match published {
+        let (stats, changed_refs, summary_bytes, signature, chains, kept) = match published {
             Ok(published) => published,
             Err(e) => {
                 self.clear_markers_for_absent_commits(&marked, marker_fsync)
@@ -1685,8 +1763,13 @@ impl Repo {
 
         // The content that a marker guarded is published. A commit-only pull
         // keeps its markers, because it fetched no tree. A pull with subpaths
-        // keeps them too, because it fetched part of each tree.
+        // keeps them too, because it fetched part of each tree. A pull of a
+        // revision chain operand keeps the marker of each commit of a path
+        // that it took as a commit object alone.
         if completes_marked(opts) {
+            if !kept.is_empty() {
+                marked.retain(|commit| !kept.contains(commit));
+            }
             self.clear_markers(std::mem::take(&mut marked), marker_fsync)
                 .await?;
         }
@@ -1730,7 +1813,13 @@ impl Repo {
     ///
     /// After the run of the targets, the pull walks the path of each revision
     /// chain operand from its base, which is a target, and gives each step to
-    /// `on_step`.
+    /// `on_step`. The run of the targets takes the base commit of a path that
+    /// no operand with no entry names as a commit object alone. A pull that
+    /// follows attachments completes the final commit of each path in the
+    /// runs of the attachments: a final commit that a level reaches as an
+    /// attachment takes the delta of an attachment. When the levels drain,
+    /// the plan runs one time for the final commits that no level reached,
+    /// and the levels go on with their attachments.
     #[allow(clippy::too_many_arguments)]
     async fn fetch_from(
         &self,
@@ -1894,6 +1983,45 @@ impl Repo {
             },
         };
 
+        // The base commits that the pull takes as commit objects alone: the
+        // base of a revision chain operand that no other target names. A pull
+        // with no revision chain operand, and a commit-only pull, keep the set
+        // empty.
+        let alone: HashSet<Checksum> =
+            if paths.is_empty() || opts.flags.contains(PullFlags::COMMIT_ONLY) {
+                HashSet::new()
+            } else {
+                let bases: HashSet<usize> = paths
+                    .iter()
+                    .filter(|path| path.alone)
+                    .map(|path| path.tip)
+                    .collect();
+                let whole: HashSet<Checksum> = targets
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !bases.contains(index))
+                    .map(|(_, (_, commit))| *commit)
+                    .collect();
+                bases
+                    .iter()
+                    .map(|index| targets[*index].1)
+                    .filter(|commit| !whole.contains(commit))
+                    .collect()
+            };
+        // A static delta delivers the tree of its target, so the pull looks
+        // for no delta of a base commit that it takes alone.
+        let delta_targets: Cow<'_, [(String, Checksum)]> = if alone.is_empty() {
+            Cow::Borrowed(&targets)
+        } else {
+            Cow::Owned(
+                targets
+                    .iter()
+                    .filter(|(_, commit)| !alone.contains(commit))
+                    .cloned()
+                    .collect(),
+            )
+        };
+
         // The deltas that can deliver these commits, found before the first
         // object request. A commit that a delta carries has no `.commit`
         // request of its own.
@@ -1902,7 +2030,7 @@ impl Repo {
             self,
             &delta_source,
             advert.as_ref(),
-            &targets,
+            &delta_targets,
             opts,
             tip_checks,
             edges,
@@ -1911,6 +2039,7 @@ impl Repo {
             counters,
         )
         .await?;
+        drop(delta_targets);
         deltas.plan_parts(counters);
         // A commit-only pull and a pull with subpaths follow no attachment.
         // The search for the deltas of the attachments reads the list of
@@ -1931,6 +2060,8 @@ impl Repo {
         // commits ends before the next run starts. The jobs of a level live
         // for its run alone.
         let none = HashMap::new();
+        let no_commit = HashSet::new();
+        let no_taken = HashMap::new();
         let mut done = HashSet::new();
         let mut carry = Carry::default();
         // A pull that looks for no delta of an attachment pairs no attachment
@@ -1947,6 +2078,8 @@ impl Repo {
                 done: &done,
                 last: false,
                 attachment_run: false,
+                alone: &no_commit,
+                taken: &no_taken,
             };
             self.drive(
                 &txn,
@@ -1987,6 +2120,8 @@ impl Repo {
             done: &done,
             last: !follows && paths.is_empty(),
             attachment_run: false,
+            alone: &alone,
+            taken: &no_taken,
         };
         self.drive(
             &txn,
@@ -2026,9 +2161,34 @@ impl Repo {
             };
             let chains = walk.run(&paths, &targets, place).await?;
             carry.started = walk.started;
-            counters.report(u32::try_from(carry.started).unwrap_or(u32::MAX), false);
+            counters.report(u32::try_from(carry.started).unwrap_or(u32::MAX), follows);
             chains
         };
+        // The commits that the pull took as commit objects alone, and that
+        // no run completed: the base commits that the pull takes alone and
+        // the steps that the walk marked. The value is `false`. The final
+        // commit of each path follows with the value `true` if this
+        // repository holds it complete. A later run completes such a commit
+        // from the copy here, with no request of the commit object, no
+        // signature check, and no new marker.
+        let mut taken = HashMap::new();
+        // The final commit of each path that no run completed, one time, in
+        // the order of the operands.
+        let mut finals: Vec<Checksum> = Vec::new();
+        if follows && !chains.is_empty() {
+            taken.extend(
+                marked
+                    .iter()
+                    .filter(|commit| !carry.parents.contains_key(*commit))
+                    .map(|commit| (*commit, false)),
+            );
+            for (_, chain) in &chains {
+                if !carry.parents.contains_key(&chain.commit) && !finals.contains(&chain.commit) {
+                    taken.entry(chain.commit).or_insert(true);
+                    finals.push(chain.commit);
+                }
+            }
+        }
         if follows {
             // The attachments that no run reached, one level at a time. The
             // first level holds the attachments of the commits of the earlier
@@ -2039,9 +2199,16 @@ impl Repo {
             // is fetched object by object. Each commit of these runs is an
             // attachment alone, so the runs check no signature. The search for
             // the deltas checks no signature of a superblock. The levels stop
-            // when a level records no new attachment. The record of the
-            // attachments adds each attachment one time, and field 2 cannot
-            // make a cycle, so the number of levels is finite.
+            // when a level records no new attachment and each final commit of
+            // a path is complete. The record of the attachments adds each
+            // attachment one time, and field 2 cannot make a cycle, so the
+            // number of levels is finite.
+            //
+            // A final commit of a path that a level reaches is an attachment
+            // of that level, and takes its delta. When a level records no new
+            // attachment, the final commits that no level reached go through
+            // one run, and the levels go on with their attachments. So that
+            // run comes one time at most.
             //
             // `start` is the position in the record of the first attachment of
             // the next level. `above` holds each attachment of the level above,
@@ -2061,7 +2228,49 @@ impl Repo {
                     .collect();
                 start = order.len();
                 if pending.is_empty() {
-                    break;
+                    // The levels drained. A final commit of a path that no
+                    // level reached as an attachment goes through one run of
+                    // its own, and the levels resume with its attachments.
+                    finals.retain(|commit| !carry.parents.contains_key(commit));
+                    if finals.is_empty() {
+                        break;
+                    }
+                    // The run takes the trees of the final commits as loose
+                    // objects, and checks no signature.
+                    let roots = std::mem::take(&mut finals);
+                    let no_jobs = HashMap::new();
+                    let phase = Phase {
+                        roots: &roots,
+                        tips: &none,
+                        depth: 0,
+                        subpaths: None,
+                        deltas: RunDeltas::Ready(&no_jobs),
+                        done: &done,
+                        last: false,
+                        attachment_run: false,
+                        alone: &no_commit,
+                        taken: &taken,
+                    };
+                    self.drive(
+                        &txn,
+                        source,
+                        opts,
+                        tip_checks,
+                        phase,
+                        &DeltaPlan::default(),
+                        verification,
+                        related,
+                        counters,
+                        &mut carry,
+                        marked,
+                        *marker_fsync,
+                    )
+                    .await?;
+                    // The final commits are the level above of their
+                    // attachments. A final commit has no delta, so it gives
+                    // its attachments no pair.
+                    above = Some(roots.iter().map(|root| (*root, None)).collect());
+                    continue;
                 }
                 pending.sort_unstable();
                 let (roots, found) = if looks {
@@ -2115,6 +2324,8 @@ impl Repo {
                     done: &done,
                     last: false,
                     attachment_run: true,
+                    alone: &no_commit,
+                    taken: &taken,
                 };
                 self.drive(
                     &txn,
@@ -2141,6 +2352,34 @@ impl Repo {
             // is the units of work that the runs started.
             counters.report(u32::try_from(carry.started).unwrap_or(u32::MAX), false);
         }
+        // The commits that the pull marked and did not complete keep their
+        // markers: each commit of a commit-only pull, and each commit of a
+        // path that no run completed. A pull with no revision chain operand
+        // keeps the set empty, and completes each commit that it marked
+        // unless it is commit-only or has subpaths.
+        let kept: HashSet<Checksum> = if chains.is_empty() {
+            HashSet::new()
+        } else {
+            marked
+                .iter()
+                .filter(|commit| !carry.parents.contains_key(*commit))
+                .copied()
+                .collect()
+        };
+        let mut chains = chains;
+        let state = |commit: &Checksum| {
+            if kept.contains(commit) {
+                CommitState::Partial
+            } else {
+                CommitState::Normal
+            }
+        };
+        for (_, chain) in &mut chains {
+            chain.base_state = state(&chain.base_commit);
+            for step in &mut chain.steps {
+                step.state = state(&step.commit);
+            }
+        }
         // A commit operand with no ref writes no ref.
         let mut targets = targets;
         targets.retain(|(name, commit)| !by_checksum.is_bare(name, commit));
@@ -2150,6 +2389,7 @@ impl Repo {
             summary: root.summary,
             signature: root.signature,
             chains,
+            kept,
         })
     }
 
@@ -2497,13 +2737,10 @@ impl Repo {
                 .enumerate()
                 .map(|(index, (name, head, _, _))| (head.as_deref().unwrap_or(name), index))
                 .collect();
-            for name in &opts.refs {
-                let Some((head, rest)) = name.split_once('#') else {
-                    continue;
-                };
-                if paths.iter().any(|path| path.operand == *name) {
-                    continue;
-                }
+            // The position of the target of `head`, and the commit of a
+            // `CHECKSUM` head. A `<C>` head takes the target of `<C>@<C>`
+            // if the pull has one.
+            let position = |head: &str| {
                 let bare = match Operand::parse(head) {
                     Ok(Operand::Commit(commit)) => Some(commit),
                     _ => None,
@@ -2516,11 +2753,30 @@ impl Repo {
                     }
                     (None, None) => unreachable!("each head of an operand has a target"),
                 };
+                (tip, bare)
+            };
+            // The targets that an operand with no entry names. The pull
+            // fetches the commit of such a target complete.
+            let whole: HashSet<usize> = opts
+                .refs
+                .iter()
+                .filter(|name| !name.contains('#'))
+                .map(|name| position(name).0)
+                .collect();
+            for name in &opts.refs {
+                let Some((head, rest)) = name.split_once('#') else {
+                    continue;
+                };
+                if paths.iter().any(|path| path.operand == *name) {
+                    continue;
+                }
+                let (tip, bare) = position(head);
                 paths.push(OperandPath {
                     operand: name.clone(),
                     target: wanted_refs[tip].2.clone(),
                     tip,
                     bare: bare.is_some(),
+                    alone: !whole.contains(&tip),
                     entries: crate::rev_chain::parse_entries(name, rest)?,
                 });
             }
@@ -2611,6 +2867,8 @@ impl Repo {
             related,
             attachments: whole,
             attachment_run: phase.attachment_run,
+            alone: phase.alone,
+            taken: phase.taken,
             marking: Mutex::new(Vec::new()),
             marker_fsync,
             progress,
@@ -2699,9 +2957,14 @@ impl Repo {
         }
         carry.queued = plan.queued;
         carry.attachments = plan.attachments;
-        // The parents tell which commits a run reached, and give the chains
-        // of the targets. A pull that follows no attachment reads neither.
+        // The parents tell which commits a run completed, and give the
+        // chains of the targets. A pull that follows no attachment reads
+        // neither. A commit that the run took as a commit object alone stays
+        // out of them.
         if whole {
+            if !ctx.alone.is_empty() {
+                plan.parents.retain(|commit, _| !ctx.alone.contains(commit));
+            }
             if carry.parents.is_empty() {
                 carry.parents = plan.parents;
             } else {
@@ -2781,6 +3044,10 @@ impl Repo {
             ctx.deltas.release(&checksum);
             return self.done_commit(ctx, checksum).await;
         }
+        if let Some(&complete) = ctx.taken.get(&checksum) {
+            return self.taken_commit(ctx, checksum, complete).await;
+        }
+        let alone = ctx.alone.contains(&checksum);
         // Discovery checked the signatures of each commit of a chain, and kept
         // the verified `.commitmeta`: the result of the rule if the check
         // parsed it, else the bytes of the source. The step stages these bytes
@@ -3024,7 +3291,7 @@ impl Repo {
             ObjectName::new(commit.root_dirmeta, ObjectType::DirMeta),
             ObjectName::new(commit.root_dirtree, ObjectType::DirTree),
         ];
-        let next = if complete || ctx.flags.contains(PullFlags::COMMIT_ONLY) {
+        let next = if complete || alone || ctx.flags.contains(PullFlags::COMMIT_ONLY) {
             // The head of the delta of an attachment goes here.
             ctx.deltas.release(&checksum);
             CommitNext::Nothing
@@ -3040,7 +3307,7 @@ impl Repo {
             checksum,
             next,
             parent: commit.parent,
-            attachments: if ctx.attachments {
+            attachments: if ctx.attachments && !alone {
                 attachments
             } else {
                 Vec::new()
@@ -3097,6 +3364,52 @@ impl Repo {
             } else {
                 Vec::new()
             },
+            marked: false,
+        }))
+    }
+
+    /// Runs the step of a commit that this pull took as a commit object
+    /// alone, and that this run completes: a commit of the path of a
+    /// revision chain operand.
+    ///
+    /// The step reads and parses the commit that the transaction staged,
+    /// else the commit of this repository, and checks the format of its
+    /// field 2, in one call on the blocking pool. It requests nothing, checks no signature, writes no marker, and
+    /// stages nothing: the pull checked, marked, and staged the commit when
+    /// it took it. The plan walks the tree of the commit, unless `complete`
+    /// tells that this repository holds the commit complete, and records
+    /// its attachments.
+    async fn taken_commit(
+        &self,
+        ctx: &StepCtx<'_>,
+        checksum: Checksum,
+        complete: bool,
+    ) -> Result<Step> {
+        // Field 2 can hold many entries, so its check runs with the read and
+        // the parse on the blocking pool.
+        let (commit, attachments) = ctx
+            .txn
+            .load_commit_staged_first_then(&checksum, move |mut commit| {
+                let related = std::mem::take(&mut commit.related);
+                let attachments = related::checked_attachments(&checksum, related)?;
+                Ok((commit, attachments))
+            })
+            .await?;
+        let next = if complete {
+            ctx.deltas.release(&checksum);
+            CommitNext::Nothing
+        } else {
+            let tree = vec![
+                ObjectName::new(commit.root_dirmeta, ObjectType::DirMeta),
+                ObjectName::new(commit.root_dirtree, ObjectType::DirTree),
+            ];
+            ctx.deltas.commit_next(&checksum, tree)
+        };
+        Ok(Step::Commit(CommitOutcome {
+            checksum,
+            next,
+            parent: commit.parent,
+            attachments,
             marked: false,
         }))
     }
@@ -3312,6 +3625,10 @@ struct FetchedPull {
     signature: Option<Vec<u8>>,
     /// The path of each revision chain operand, for [`PullReport::chains`].
     chains: Vec<(String, ResolvedRevChain)>,
+    /// The commits whose markers stay after the transaction commits: the
+    /// commits that the pull marked and did not complete. The set is empty
+    /// for a pull with no revision chain operand.
+    kept: HashSet<Checksum>,
 }
 
 /// A revision chain operand of a pull from a remote.
@@ -3326,6 +3643,10 @@ pub(super) struct OperandPath {
     tip: usize,
     /// `true` if the head is a `CHECKSUM` with no ref.
     bare: bool,
+    /// `true` if no operand with no entry names the target of the head. The
+    /// pull then takes the base commit as a commit object alone, unless
+    /// another target names the same commit.
+    alone: bool,
     /// The entries of the operand, in the order of the path.
     entries: Vec<String>,
 }
@@ -3345,11 +3666,10 @@ enum StepOrigin {
 }
 
 /// A commit of a path that the walk read: the detached metadata that the
-/// callback gets, and the state of the commit after the pull. The walk reads
-/// the commit object again from its transaction or from this repository.
+/// callback gets. The walk reads the commit object again from its
+/// transaction or from this repository.
 struct WalkedCommit {
     detached: Option<Arc<Vec<u8>>>,
-    state: CommitState,
 }
 
 /// The walk of the paths of the revision chain operands of a pull from a
@@ -3388,7 +3708,9 @@ struct ChainWalk<'a> {
 
 impl ChainWalk<'_> {
     /// Walks the path of each operand of `paths`, one after the other, and
-    /// returns the path of each operand.
+    /// returns the path of each operand. The pull sets the state of each
+    /// commit of a path after its last run, so each state in the result is
+    /// [`CommitState::Partial`] until then.
     ///
     /// `targets` holds the base commit of each path, at the position that
     /// the path holds. `place` gives the ref of a named head.
@@ -3406,7 +3728,6 @@ impl ChainWalk<'_> {
             } else {
                 RevChainBase::Ref(place.named(&path.target))
             };
-            let base_state = self.state_after(&base_commit);
             // The walk reads field 2 of the base from the transaction, where
             // the run of the targets staged it.
             let mut commit = self.txn.load_commit_staged_first(&base_commit).await?;
@@ -3422,11 +3743,11 @@ impl ChainWalk<'_> {
                 })
                 .await
                 .map_err(|err| rev_chain::with_chain_text(err, &path.operand))?;
-                let (next_commit, state) = self.step(&path.operand, index, entry, next).await?;
+                let next_commit = self.step(&path.operand, index, entry, next).await?;
                 steps.push(RevChainStep {
                     entry: entry.clone(),
                     commit: next,
-                    state,
+                    state: CommitState::Partial,
                 });
                 current = next;
                 commit = next_commit;
@@ -3436,7 +3757,7 @@ impl ChainWalk<'_> {
                 ResolvedRevChain {
                     base,
                     base_commit,
-                    base_state,
+                    base_state: CommitState::Partial,
                     steps,
                     commit: current,
                 },
@@ -3447,7 +3768,7 @@ impl ChainWalk<'_> {
 
     /// Gets the commit `commit` of the step `index`, the entry `entry` of the
     /// operand `chain`, checks it, gives it to the callback, and marks and
-    /// stages it. Returns the parsed commit and its state after the pull.
+    /// stages it. Returns the parsed commit.
     ///
     /// A commit that an earlier step of the walk read costs no request and no
     /// write, and the callback gets it again.
@@ -3457,16 +3778,16 @@ impl ChainWalk<'_> {
         index: usize,
         entry: &str,
         commit: Checksum,
-    ) -> Result<(Commit, CommitState)> {
+    ) -> Result<Commit> {
         if let Some(walked) = self.walked.get(&commit) {
-            let (detached, state) = (walked.detached.clone(), walked.state);
+            let detached = walked.detached.clone();
             // The transaction staged the commit object, or this repository
             // holds it.
             let bytes = self.txn.load_commit_bytes_staged_first(&commit).await?;
             let (bytes, parsed, dict) =
                 check_step(commit, bytes, detached.as_ref(), false, true).await?;
             self.call(chain, index, entry, commit, &bytes, dict.as_ref())?;
-            return Ok((parsed, state));
+            return Ok(parsed);
         }
         self.started += 1;
         self.progress
@@ -3525,15 +3846,8 @@ impl ChainWalk<'_> {
             }
         }
         self.progress.object_done();
-        let state = self.state_after(&commit);
-        self.walked.insert(
-            commit,
-            WalkedCommit {
-                detached: kept,
-                state,
-            },
-        );
-        Ok((parsed, state))
+        self.walked.insert(commit, WalkedCommit { detached: kept });
+        Ok(parsed)
     }
 
     /// Gets the bytes of the commit object `commit` and its `.commitmeta`,
@@ -3646,16 +3960,6 @@ impl ChainWalk<'_> {
             entry: entry.to_owned(),
             cause,
         })
-    }
-
-    /// Returns the state of `commit` after the pull: partial if the pull
-    /// marked it, else complete.
-    fn state_after(&self, commit: &Checksum) -> CommitState {
-        if self.marked.contains(commit) {
-            CommitState::Partial
-        } else {
-            CommitState::Normal
-        }
     }
 }
 
@@ -3967,6 +4271,14 @@ struct StepCtx<'a> {
     /// of that run is an attachment alone, and the step checks no signature
     /// of it.
     attachment_run: bool,
+    /// The commits that the step takes as commit objects alone: the base
+    /// commits of the revision chain operands that no other target names.
+    /// The step follows no tree and no attachment of such a commit.
+    alone: &'a HashSet<Checksum>,
+    /// The commits that this pull took as commit objects alone, and that a
+    /// step of this run completes from the copy that the pull holds. The
+    /// value is `true` for a commit that this repository holds complete.
+    taken: &'a HashMap<Checksum, bool>,
     /// The commits whose `.commitpartial` marker a step of this run writes. A
     /// step adds the commit before it starts the write of the marker, and the
     /// write is a tracked job of the transaction. A failed run waits for the
@@ -4002,6 +4314,12 @@ struct Phase<'a> {
     last: bool,
     /// `true` for a run of the attachments, as [`StepCtx`] holds it.
     attachment_run: bool,
+    /// The commits that the run takes as commit objects alone, as
+    /// [`StepCtx`] holds them.
+    alone: &'a HashSet<Checksum>,
+    /// The commits that the run completes from the copy that the pull
+    /// holds, as [`StepCtx`] holds them.
+    taken: &'a HashMap<Checksum, bool>,
 }
 
 /// The static deltas of one run of the plan.

@@ -5933,17 +5933,25 @@ The rules:
   text of the library error. A missing base ref and a walk past a root commit
   keep the words of the `ostree` command.
 - `Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` read
-  PULL. A pull of a revision chain operand is a discovery: it needs
-  `PullFlags::COMMIT_ONLY` (`pull --commit-metadata-only`), and fetches the
-  commit objects of the path alone. A pull of a revision chain operand
-  without `COMMIT_ONLY` gives `Error::Unsupported` before the first request.
+  PULL. A pull of a revision chain operand with `PullFlags::COMMIT_ONLY`
+  (`pull --commit-metadata-only`) is a discovery: it fetches the commit
+  objects of the path alone. A pull without `COMMIT_ONLY` is a completion: it
+  fetches the commit objects of the path, and then the final commit complete,
+  with its full set of attachments. The completion of an earlier discovery at
+  the same base is the operand `REF@CHECKSUM#ENTRY...` or
+  `CHECKSUM#ENTRY...`, which reads no ref of the remote. If the remote does
+  not hold an object of such a pinned path, the pull fails and moves no ref.
+  An operand with no entry is the operand of a pull with no revision chain.
   The pull checks the head before the entries. A refused head gives
   `Error::InvalidRefspec` with the whole operand. A `depth` other than 0 and a
-  `subpaths` list that is not empty give `Error::InvalidInput`. The order of
-  the refusals is: the subpath syntax, the depth, the remote, the list of
-  static deltas, the operand parse, the depth of a revision chain, the
-  subpaths of a revision chain, `COMMIT_ONLY`, and the checks of a commit
-  operand. `Repo::pull` of a remote at a `file://` address gives
+  `subpaths` list that is not empty give `Error::InvalidInput`. A completion
+  with `require_static_deltas` gives `Error::Unsupported`, because the final
+  commit comes as loose objects. `COMMIT_ONLY` and `disable_static_deltas`
+  each lift this refusal. The order of the refusals is: the subpath syntax,
+  the depth, the remote, the list of static deltas, the operand parse, the
+  depth of a revision chain, the subpaths of a revision chain,
+  `require_static_deltas`, and the checks of a commit operand.
+  `Repo::pull` of a remote at a `file://` address gives
   `Error::Unsupported` for a revision chain operand before it opens the
   source. `Repo::pull_local` and `Repo::pull_collection` refuse a revision
   chain operand with `Error::InvalidRefspec`.
@@ -5953,9 +5961,54 @@ The rules:
   the checksum in field 2 of the commit before it. The pull hashes it, parses
   it, and checks the format of its field 2, also for the final commit. It
   checks no signature, no binding, and no timestamp of a step, because a step
-  reached by a signed checksum has no binding to the ref of the base. The
-  pull requests no sibling commit, no tree, no content object, and no static
-  delta.
+  reached by a signed checksum has no binding to the ref of the base. A step
+  whose commit is also the base of another operand, or the target of an
+  operand with no entry, gets the checks of a tip in the run of the targets.
+  For the base and each commit before the final commit, the pull requests no
+  sibling commit, no tree, no content object, and no static delta, unless the
+  pull takes the commit complete for another operand.
+- The pull decides for each commit if the commit becomes complete. The base
+  and each commit before the final commit stay commit objects alone, with
+  their markers, unless the pull takes the commit complete for another
+  operand. A commit that the repository holds complete before the pull stays
+  complete. The final commit and its full set of attachments become complete,
+  and lose their markers. A discovery keeps the marker of each commit of the
+  path. `PullReport::chains` gives the state of each commit after the pull.
+- A completion takes the final commit of each path in the runs of the
+  attachments, after the walk of the paths. A final commit that a level
+  reaches as a recursive attachment of a commit that the pull takes complete
+  is an attachment of that level, and takes the static delta of that
+  attachment. When the levels drain, the final commits that no level reached
+  go through one more run of the plan. That run takes the tree of each final
+  commit as loose objects, and checks no signature: the callback checks the
+  final step. The levels then go on with the attachments of these final
+  commits, by the rules of an attachment of a full pull, static deltas
+  included. The runs of the attachments come first, so that a final commit
+  that is also an attachment keeps the delta of that attachment. A final
+  commit that the repository holds complete needs no tree, and the runs of
+  the attachments take the attachments that its field 2 names.
+- A commit of a path that is also a commit that the pull takes complete
+  becomes complete: a target of an operand with no entry, the final commit of
+  a path, and a recursive attachment of such a commit. So `main` with
+  `main#a` is a full pull of `main`. A commit that is also the target of an
+  operand with no entry gets the checks of a tip and its tree in the run of
+  the targets, before the callback gets the step, and can come by the static
+  delta of a target. The pull completes each other such commit from the
+  commit object that it took for the path, with no second request of the
+  commit object, no signature check, and no new marker.
+- The run of the targets takes the base commit of a path that no operand
+  with no entry names as a commit object alone, and looks for no static delta
+  of it. The checksum of the base decides: two heads that name one commit,
+  where one of them has no entry, take the commit complete.
+- Under `PullFlags::MIRROR`, a revision chain operand writes the mirrored ref
+  at the base commit, and the base commit stays partial, as for a mirror pull
+  with `COMMIT_ONLY`.
+- A source that holds the base and each commit before the final commit
+  partial serves them as steps. The final commit and its attachments must be
+  complete in the source, or the pull fails, as for a partial attachment in
+  the source. A repository after a completion is no full source for its
+  partial commits: a push, a media export, and a full pull from it fail for
+  such a commit, as for each partial commit.
 - The pull requests nothing for a step that the repository holds complete,
   and never writes a marker for a complete commit. A step that the repository
   holds partial gets a new request of its `.commitmeta`. A step that is also a
@@ -6024,6 +6077,18 @@ These alternatives were rejected:
   with the resolver.
 - A refusal of two revision chain operands in one pull. Operands with one head
   share the base, and the pull walks each path.
+- A refusal of a revision chain operand without `COMMIT_ONLY`. The
+  completion is the purpose of a selective pull: the consumer needs the final
+  commit complete, and the commits before it as commit objects alone.
+- One rule for the whole pull, under which each commit of a pull becomes
+  complete or none does. A pull with a revision chain operand and an operand
+  with no entry then cannot complete the commit of the operand with no entry
+  and keep the base of the revision chain partial.
+- A second request of a path commit that the pull completes. The pull holds
+  the commit object, so the request costs time and gives no new byte.
+- A completion that ignores `require_static_deltas`. The final commit comes
+  as loose objects, so such a pull fetches loose objects under an option that
+  refuses them.
 
 ## The own collection id
 

@@ -24,20 +24,25 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{
-    GRAPH_AS, GRAPH_FE, GRAPH_MP, GRAPH_RELEASE, Graph, TmpDir, file_inventory, store_with_field2,
-    write_graph,
+    DIAMOND_A, DIAMOND_B, GRAPH_AS, GRAPH_FE, GRAPH_MP, GRAPH_RELEASE, Graph, TmpDir,
+    file_inventory, store_with_field2, write_diamond, write_graph,
 };
+use ostrya::endpoint::EndpointOverrides;
 use ostrya::fetch::{Fetcher, FetcherOptions, Proxy};
 use ostrya::remote::PullSession;
 use ostrya::rev_chain::{RevChain, RevChainBase};
 use ostrya::verify::PullTrust;
 use ostrya::{
-    Checksum, CollectionPullOptions, CommitState, CreateOptions, Ed25519Signer, Error, FsckOptions,
-    ObjectType, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode, SummaryOptions,
-    TimestampCheck, Type, Value,
+    Checksum, CollectionPullOptions, CommitState, CreateOptions, DeltaOptions, Ed25519Signer,
+    Error, FsckOptions, ObjectType, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode,
+    SummaryOptions, TimestampCheck, Type, Value,
 };
 use ostrya_rt::block_on;
-use pull::{FIXED_TS, RepoServer, build_dest, meta_path, ref_binding};
+use pull::{
+    FIXED_TS, RepoServer, build_dest, build_tree, commit_tree, commit_tree_related,
+    content_checksums, delta_index_request_path, delta_request_dir, filez_path, meta_path,
+    ref_binding,
+};
 
 /// The ref of the remote that names product.
 const BRANCH: &str = "channels/stable";
@@ -108,8 +113,16 @@ async fn summarize(repo: &Repo) {
 /// Returns the options of a discovery of the operands `refs`.
 fn discovery(refs: &[&str]) -> PullOptions {
     PullOptions {
-        refs: refs.iter().map(|name| (*name).to_owned()).collect(),
         flags: PullFlags::COMMIT_ONLY,
+        ..completion(refs)
+    }
+}
+
+/// Returns the options of a completion of the operands `refs`: a pull with
+/// no flag.
+fn completion(refs: &[&str]) -> PullOptions {
+    PullOptions {
+        refs: refs.iter().map(|name| (*name).to_owned()).collect(),
         ..PullOptions::default()
     }
 }
@@ -838,8 +851,8 @@ type Expected = fn(&Error) -> bool;
 /// for `Repo::pull` and for `Repo::pull_with_session`. The refusals of the
 /// operand parse come before the refusals of the options, and the head comes
 /// before the entries. The refusals of the depth and of the subpaths come
-/// before the refusal of a pull without `COMMIT_ONLY`, which comes before the
-/// checks of a commit operand.
+/// before the refusal of `require_static_deltas` without `COMMIT_ONLY`, which
+/// comes before the checks of a commit operand.
 #[test]
 fn the_refusals_come_before_the_first_request() {
     block_on(async {
@@ -866,19 +879,39 @@ fn the_refusals_come_before_the_first_request() {
                 |err| matches!(err, Error::InvalidInput(_)),
             ),
             (
-                "full",
+                "deltas",
                 PullOptions {
-                    flags: PullFlags::NONE,
-                    ..discovery(&[CHAIN])
+                    require_static_deltas: true,
+                    ..completion(&[CHAIN])
                 },
-                |err| matches!(err, Error::Unsupported(_)),
+                |err| {
+                    matches!(err, Error::Unsupported(text)
+                        if *text == format!("a pull of the revision chain {CHAIN} with require_static_deltas"))
+                },
+            ),
+            (
+                "deltas-depth",
+                PullOptions {
+                    depth: 1,
+                    require_static_deltas: true,
+                    ..completion(&[CHAIN])
+                },
+                |err| matches!(err, Error::InvalidInput(_)),
+            ),
+            (
+                "deltas-subpaths",
+                PullOptions {
+                    subpaths: vec!["/".to_owned()],
+                    require_static_deltas: true,
+                    ..completion(&[CHAIN])
+                },
+                |err| matches!(err, Error::InvalidInput(_)),
             ),
             (
                 "full-depth",
                 PullOptions {
                     depth: 1,
-                    flags: PullFlags::NONE,
-                    ..discovery(&[CHAIN])
+                    ..completion(&[CHAIN])
                 },
                 |err| matches!(err, Error::InvalidInput(_)),
             ),
@@ -886,19 +919,26 @@ fn the_refusals_come_before_the_first_request() {
                 "full-subpaths",
                 PullOptions {
                     subpaths: vec!["/".to_owned()],
-                    flags: PullFlags::NONE,
-                    ..discovery(&[CHAIN])
+                    ..completion(&[CHAIN])
                 },
                 |err| matches!(err, Error::InvalidInput(_)),
             ),
             (
-                "full-checksum-current-ref",
+                "deltas-checksum-current-ref",
                 PullOptions {
-                    flags: PullFlags::NONE,
+                    require_static_deltas: true,
                     timestamp_check: TimestampCheck::CurrentRef,
-                    ..discovery(&[&by_checksum])
+                    ..completion(&[&by_checksum])
                 },
                 |err| matches!(err, Error::Unsupported(_)),
+            ),
+            (
+                "full-checksum-current-ref",
+                PullOptions {
+                    timestamp_check: TimestampCheck::CurrentRef,
+                    ..completion(&[&by_checksum])
+                },
+                |err| matches!(err, Error::InvalidInput(_)),
             ),
             (
                 "empty",
@@ -944,6 +984,7 @@ fn the_refusals_come_before_the_first_request() {
                 depth: opts.depth,
                 subpaths: opts.subpaths.clone(),
                 timestamp_check: opts.timestamp_check.clone(),
+                require_static_deltas: opts.require_static_deltas,
                 ..PullOptions::default()
             };
             let err = dest.pull("origin", opts).await.unwrap_err();
@@ -964,9 +1005,9 @@ fn the_refusals_come_before_the_first_request() {
 }
 
 /// A pull from a local repository, a collection pull, and a pull of a remote
-/// at a `file://` address refuse a revision chain operand. The remote at the
-/// `file://` address does not exist, so the refusal comes before the open of
-/// the source.
+/// at a `file://` address refuse a revision chain operand, with and without
+/// `COMMIT_ONLY`. The remote at the `file://` address does not exist, so the
+/// refusal comes before the open of the source.
 #[test]
 fn the_other_pulls_refuse_a_revision_chain_operand() {
     block_on(async {
@@ -981,28 +1022,35 @@ fn the_other_pulls_refuse_a_revision_chain_operand() {
         )
         .await;
 
-        let err = dest
-            .pull_local(&remote, discovery(&[CHAIN]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
-            "{err:?}"
-        );
+        for options in [discovery, completion] {
+            let err = dest
+                .pull_local(&remote, options(&[CHAIN]))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
+                "{err:?}"
+            );
 
-        let mut collection = CollectionPullOptions::default();
-        collection.pull = discovery(&[CHAIN]);
-        let err = dest
-            .pull_collection(ID, &["origin"], collection)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
-            "{err:?}"
-        );
+            let mut collection = CollectionPullOptions::default();
+            collection.pull = options(&[CHAIN]);
+            let err = dest
+                .pull_collection(ID, &["origin"], collection)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
+                "{err:?}"
+            );
+        }
 
-        let err = dest.pull("origin", discovery(&[CHAIN])).await.unwrap_err();
-        assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
+        for (tag, opts) in [
+            ("discovery", discovery(&[CHAIN])),
+            ("completion", completion(&[CHAIN])),
+        ] {
+            let err = dest.pull("origin", opts).await.unwrap_err();
+            assert!(matches!(err, Error::Unsupported(_)), "{tag}: {err:?}");
+        }
         assert_left_nothing(&dest).await;
     });
 }
@@ -1248,5 +1296,1207 @@ fn a_step_that_is_a_held_complete_tip_gets_the_staged_copy() {
             dest.commit_state(&graph.release).await.unwrap(),
             CommitState::Normal
         );
+    });
+}
+
+/// Returns the request paths of the root dirtree and of each content object of
+/// `commit` in the repository `remote`. The commits of the graph share their
+/// root dirmeta, so the list holds no dirmeta.
+async fn tree_requests(remote: &Repo, commit: &Checksum) -> Vec<String> {
+    let (parsed, _) = remote.load_commit(commit).await.unwrap();
+    let mut out = vec![meta_path(&parsed.root_dirtree, "dirtree")];
+    for content in content_checksums(remote, commit).await {
+        out.push(filez_path(&content.to_hex()));
+    }
+    out
+}
+
+/// Returns the number of requests of `server` for the tree of `commit` in
+/// `remote`, as [`tree_requests`] lists it.
+async fn tree_requests_of(server: &RepoServer, remote: &Repo, commit: &Checksum) -> usize {
+    tree_requests(remote, commit)
+        .await
+        .iter()
+        .map(|path| server.requests_for(path))
+        .sum()
+}
+
+/// Returns the entries under `state/` of `dest`.
+fn markers(dest: &Repo) -> Vec<(String, Vec<u8>)> {
+    file_inventory(dest.path(), "state")
+}
+
+/// Returns the empty marker of a pull for each of `commits`, in the order of
+/// [`markers`].
+fn pull_markers(commits: &[Checksum]) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = commits
+        .iter()
+        .map(|commit| (format!("state/{commit}.commitpartial"), Vec::new()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Asserts that `dest` holds each of `commits` complete, with each content
+/// object of its tree in `remote`.
+async fn assert_complete(dest: &Repo, remote: &Repo, commits: &[Checksum]) {
+    for commit in commits {
+        assert_eq!(
+            dest.commit_state(commit).await.unwrap(),
+            CommitState::Normal,
+            "{commit}"
+        );
+        for content in content_checksums(remote, commit).await {
+            assert!(
+                dest.has_object(ObjectType::File, &content).await.unwrap(),
+                "{commit}: {content}"
+            );
+        }
+    }
+}
+
+/// Asserts that `dest` holds each of `commits` partial, with no content object
+/// of its tree in `remote`.
+async fn assert_partial(dest: &Repo, remote: &Repo, commits: &[Checksum]) {
+    for commit in commits {
+        assert_eq!(
+            dest.commit_state(commit).await.unwrap(),
+            CommitState::Partial,
+            "{commit}"
+        );
+        for content in content_checksums(remote, commit).await {
+            assert!(
+                !dest.has_object(ObjectType::File, &content).await.unwrap(),
+                "{commit}: {content}"
+            );
+        }
+    }
+}
+
+/// Returns the state of the base and of each step of `path`.
+fn path_states(path: &ostrya::rev_chain::ResolvedRevChain) -> Vec<CommitState> {
+    std::iter::once(path.base_state)
+        .chain(path.steps.iter().map(|step| step.state))
+        .collect()
+}
+
+/// A completion from an empty destination fetches the commit objects of the
+/// path, and then the tree of role_mp and each recursive attachment of
+/// role_mp: uki, media, and oci, each complete. Product and release stay
+/// commit objects alone with the empty marker of a pull, and no other marker
+/// stays. The pull requests no file of role_fe and role_as, and no tree of
+/// product and release. It requests each file one time. The ref moves to
+/// product. The case runs with the plain ref and with the collection ref of
+/// the head.
+#[test]
+fn a_completion_fetches_the_final_commit_and_its_attachments() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-complete");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let collection_chain = format!("@{ID}:{CHAIN}");
+        for (tag, operand, base) in [
+            ("plain", CHAIN.to_owned(), Ref::remote("origin", BRANCH)),
+            ("collection", collection_chain, Ref::collection(ID, BRANCH)),
+        ] {
+            server.forget();
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+
+            let report = dest
+                .pull_with_report("origin", completion(&[&operand]))
+                .await
+                .unwrap();
+
+            let completed = [graph.role_mp, graph.uki, graph.media, graph.oci];
+            assert_complete(&dest, &remote, &completed).await;
+            assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+            for commit in [graph.role_fe, graph.role_as] {
+                assert!(
+                    !dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                    "{tag}"
+                );
+                assert_eq!(requests_of(&server, &commit), 0, "{tag}");
+            }
+            for commit in [graph.product, graph.release, graph.role_fe, graph.role_as] {
+                assert_eq!(
+                    tree_requests_of(&server, &remote, &commit).await,
+                    0,
+                    "{tag}"
+                );
+            }
+            let seen = server.seen();
+            assert_eq!(seen.len(), server.seen_set().len(), "{tag}: {seen:?}");
+            assert_eq!(
+                markers(&dest),
+                pull_markers(&[graph.product, graph.release]),
+                "{tag}"
+            );
+            assert_eq!(
+                dest.resolve_ref_tip(&base).await.unwrap(),
+                Some(graph.product)
+            );
+            assert_eq!(report.changed_refs.len(), 1, "{tag}");
+            let path = &report.chains[0].1;
+            assert_eq!(path.commit, graph.role_mp);
+            assert_eq!(
+                path_states(path),
+                [
+                    CommitState::Partial,
+                    CommitState::Partial,
+                    CommitState::Normal
+                ],
+                "{tag}"
+            );
+        }
+    });
+}
+
+/// A completion after a discovery requests `summary.sig`, `summary`,
+/// `config`, and the detached metadata of product, release, and role_mp, in
+/// this order. It then requests the tree of role_mp, and the delta index, the
+/// commit object, the detached metadata, and the tree of uki, media, and oci.
+/// The summary of the remote states indexed deltas, so the pull looks for the
+/// delta of each attachment in its delta index. It requests no commit object
+/// of the path again, and no delta index of role_mp.
+#[test]
+fn a_completion_after_a_discovery_requests_no_commit_object_of_the_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-complete-after");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", discovery(&[CHAIN])).await.unwrap();
+        server.forget();
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        let mut first = vec![
+            "summary.sig".to_owned(),
+            "summary".to_owned(),
+            "config".to_owned(),
+        ];
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            first.push(meta_path(&commit, "commitmeta"));
+        }
+        let seen = server.seen();
+        assert_eq!(seen[..first.len()], first, "{seen:?}");
+        let (parsed, _) = remote.load_commit(&graph.role_mp).await.unwrap();
+        let mut rest = vec![meta_path(&parsed.root_dirmeta, "dirmeta")];
+        rest.extend(tree_requests(&remote, &graph.role_mp).await);
+        for commit in [graph.uki, graph.media, graph.oci] {
+            rest.push(delta_index_request_path(&commit));
+            rest.extend(commit_requests(&commit));
+            rest.extend(tree_requests(&remote, &commit).await);
+        }
+        let mut got = seen[first.len()..].to_vec();
+        got.sort();
+        rest.sort();
+        assert_eq!(got, rest);
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+    });
+}
+
+/// A second completion of the same operand requests `summary.sig`,
+/// `summary`, `config`, and the detached metadata of product and release
+/// alone. The repository holds role_mp and its attachments complete.
+#[test]
+fn a_completion_with_a_warm_cache_requests_the_partial_commits_alone() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-complete-warm");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+        server.forget();
+
+        let report = dest
+            .pull_with_report("origin", completion(&[CHAIN]))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            server.seen(),
+            [
+                "summary.sig".to_owned(),
+                "summary".to_owned(),
+                "config".to_owned(),
+                meta_path(&graph.product, "commitmeta"),
+                meta_path(&graph.release, "commitmeta"),
+            ]
+        );
+        assert_eq!(
+            path_states(&report.chains[0].1),
+            [
+                CommitState::Partial,
+                CommitState::Partial,
+                CommitState::Normal
+            ]
+        );
+        assert_eq!(
+            markers(&dest),
+            pull_markers(&[graph.product, graph.release])
+        );
+    });
+}
+
+/// Writes the diamond of `common::write_diamond` into `remote` under the ref
+/// `diamond`, and writes the summary again.
+async fn add_diamond(remote: &Repo, dir: &Path) -> common::Diamond {
+    let diamond = write_diamond(remote, &dir.join("diamond"), "diamond").await;
+    summarize(remote).await;
+    diamond
+}
+
+/// Two operands whose final commits A and B share the attachment D fetch D
+/// one time. A later pull of the second operand alone requests no file of D.
+/// R stays a commit object alone.
+#[test]
+fn a_shared_descendant_is_fetched_one_time() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-shared-descendant");
+        let (remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let diamond = add_diamond(&remote, dir.path()).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let to_a = format!("diamond#{DIAMOND_A}");
+        let to_b = format!("diamond#{DIAMOND_B}");
+
+        let at = dir.path().join("together");
+        std::fs::create_dir(&at).unwrap();
+        let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", completion(&[&to_a, &to_b]))
+            .await
+            .unwrap();
+        for path in commit_requests(&diamond.d)
+            .into_iter()
+            .chain(tree_requests(&remote, &diamond.d).await)
+        {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+        assert_complete(&dest, &remote, &[diamond.a, diamond.b, diamond.d]).await;
+        assert_partial(&dest, &remote, &[diamond.r]).await;
+
+        let at = dir.path().join("apart");
+        std::fs::create_dir(&at).unwrap();
+        let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", completion(&[&to_a])).await.unwrap();
+        server.forget();
+        dest.pull("origin", completion(&[&to_b])).await.unwrap();
+        assert_eq!(requests_of(&server, &diamond.d), 0);
+        assert_eq!(tree_requests_of(&server, &remote, &diamond.d).await, 0);
+        assert_complete(&dest, &remote, &[diamond.a, diamond.b, diamond.d]).await;
+        assert_eq!(markers(&dest), pull_markers(&[diamond.r]));
+    });
+}
+
+/// A full pull of the ref after a completion completes the graph. It requests
+/// no file of role_mp and of its attachments, and leaves no marker.
+#[test]
+fn a_full_pull_after_a_completion_completes_the_graph() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-complete-then-full");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+        server.forget();
+
+        dest.pull("origin", completion(&[BRANCH])).await.unwrap();
+
+        for commit in [graph.role_mp, graph.uki, graph.media, graph.oci] {
+            assert_eq!(requests_of(&server, &commit), 0, "{commit}");
+            assert_eq!(tree_requests_of(&server, &remote, &commit).await, 0);
+        }
+        let mut all = vec![graph.product, graph.release];
+        all.extend([graph.role_mp, graph.uki, graph.media, graph.oci]);
+        all.extend([graph.role_fe, graph.role_as]);
+        assert_complete(&dest, &remote, &all).await;
+        assert_eq!(markers(&dest), Vec::new());
+    });
+}
+
+/// The pinned forms `@ID:REF@CHECKSUM#ENTRY...` and `CHECKSUM#ENTRY...`
+/// complete an earlier discovery. They read no summary and no ref of the
+/// remote. The ref of the discovery stays at product, and `CHECKSUM#...`
+/// writes no ref.
+///
+/// The destination has no collection id, so the form `REF@CHECKSUM` refuses
+/// product, which states the collection binding of the remote. The case takes
+/// the collection form.
+#[test]
+fn a_pinned_form_completes_a_discovery() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-pinned");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let entries = format!("#{GRAPH_RELEASE}#{GRAPH_MP}");
+        let collection_chain = format!("@{ID}:{CHAIN}");
+        for (tag, operand) in [
+            (
+                "named",
+                format!("@{ID}:{BRANCH}@{}{entries}", graph.product),
+            ),
+            ("checksum", format!("{}{entries}", graph.product)),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            dest.pull("origin", discovery(&[&collection_chain]))
+                .await
+                .unwrap();
+            server.forget();
+
+            let report = dest
+                .pull_with_report("origin", completion(&[&operand]))
+                .await
+                .unwrap();
+
+            let seen = server.seen();
+            assert!(
+                !seen
+                    .iter()
+                    .any(|path| path.starts_with("summary") || path.starts_with("refs/")),
+                "{tag}: {seen:?}"
+            );
+            assert!(report.changed_refs.is_empty(), "{tag}");
+            assert_eq!(
+                dest.resolve_ref_tip(&Ref::collection(ID, BRANCH))
+                    .await
+                    .unwrap(),
+                Some(graph.product),
+                "{tag}"
+            );
+            assert!(dest.list_remote_refs().await.unwrap().is_empty(), "{tag}");
+            assert_complete(
+                &dest,
+                &remote,
+                &[graph.role_mp, graph.uki, graph.media, graph.oci],
+            )
+            .await;
+            assert_eq!(
+                markers(&dest),
+                pull_markers(&[graph.product, graph.release]),
+                "{tag}"
+            );
+        }
+    });
+}
+
+/// Writes a second graph into `remote` under the prefix `channels/next`, moves
+/// [`BRANCH`] to its product, and writes the summary again. Product of the
+/// second graph binds to [`BRANCH`] and to [`ID`].
+async fn move_branch(remote: &Repo, dir: &Path) -> Graph {
+    let next = write_graph(
+        remote,
+        &dir.join("next"),
+        "channels/next",
+        Some(bindings(BRANCH, ID)),
+    )
+    .await;
+    let txn = remote.transaction().await.unwrap();
+    txn.set_ref(&Ref::local(BRANCH), Some(&next.product));
+    txn.commit().await.unwrap();
+    summarize(remote).await;
+    next
+}
+
+/// The base moves on the remote between a discovery and its completion. The
+/// pinned form completes the path of the discovery, requests no object of
+/// the new path, and keeps the ref. The plain operand takes the new path and
+/// moves the ref.
+#[test]
+fn a_moved_base_keeps_the_pinned_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-moved");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let collection_chain = format!("@{ID}:{CHAIN}");
+        dest.pull("origin", discovery(&[&collection_chain]))
+            .await
+            .unwrap();
+        let next = move_branch(&remote, dir.path()).await;
+        server.forget();
+        let pinned = format!(
+            "@{ID}:{BRANCH}@{}#{GRAPH_RELEASE}#{GRAPH_MP}",
+            graph.product
+        );
+
+        dest.pull("origin", completion(&[&pinned])).await.unwrap();
+
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        for commit in [next.product, next.release, next.role_mp] {
+            assert_eq!(requests_of(&server, &commit), 0, "{commit}");
+        }
+        let base = Ref::collection(ID, BRANCH);
+        assert_eq!(
+            dest.resolve_ref_tip(&base).await.unwrap(),
+            Some(graph.product)
+        );
+
+        dest.pull("origin", completion(&[&collection_chain]))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            dest.resolve_ref_tip(&base).await.unwrap(),
+            Some(next.product)
+        );
+        assert_complete(
+            &dest,
+            &remote,
+            &[next.role_mp, next.uki, next.media, next.oci],
+        )
+        .await;
+        let stored = dest
+            .resolve_rev_chain(&collection_chain.parse::<RevChain>().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(stored.commit, next.role_mp);
+    });
+}
+
+/// After a completion of the path of product, the base moves to the product of
+/// a second graph, and the remote does not hold one object below the new
+/// final commit: its commit object, the commit object of an attachment, or a
+/// content object of its tree. A completion fails, moves no ref, and keeps no
+/// object of the new path. The path of the old ref still resolves, complete.
+/// The pinned form of the new path fails in the same way.
+#[test]
+fn a_missing_object_below_the_final_commit_fails_the_completion() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-missing-child");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let next = move_branch(&remote, dir.path()).await;
+        let txn = remote.transaction().await.unwrap();
+        txn.set_ref(&Ref::local(BRANCH), Some(&graph.product));
+        txn.commit().await.unwrap();
+        summarize(&remote).await;
+        let next_content = content_checksums(&remote, &next.role_mp).await;
+        let pinned = format!("@{ID}:{BRANCH}@{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+        let cases: Vec<(&str, String, String, Expected)> = vec![
+            (
+                "final",
+                meta_path(&next.role_mp, "commit"),
+                CHAIN.to_owned(),
+                |err| {
+                    matches!(
+                        err,
+                        Error::ObjectNotFound {
+                            ty: ObjectType::Commit,
+                            ..
+                        }
+                    )
+                },
+            ),
+            (
+                "attachment",
+                meta_path(&next.oci, "commit"),
+                CHAIN.to_owned(),
+                |err| matches!(err, Error::InvalidRelations { .. }),
+            ),
+            (
+                "content",
+                filez_path(&next_content[0].to_hex()),
+                CHAIN.to_owned(),
+                |err| {
+                    matches!(
+                        err,
+                        Error::ObjectNotFound {
+                            ty: ObjectType::File,
+                            ..
+                        }
+                    )
+                },
+            ),
+            (
+                "pinned",
+                meta_path(&next.role_mp, "commit"),
+                pinned,
+                |err| {
+                    matches!(
+                        err,
+                        Error::ObjectNotFound {
+                            ty: ObjectType::Commit,
+                            ..
+                        }
+                    )
+                },
+            ),
+        ];
+        let base = Ref::remote("origin", BRANCH);
+        for (tag, hidden, operand, expected) in cases {
+            // A server of its own for each case: the server keeps a hidden
+            // path hidden.
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+            let txn = remote.transaction().await.unwrap();
+            txn.set_ref(&Ref::local(BRANCH), Some(&next.product));
+            txn.commit().await.unwrap();
+            summarize(&remote).await;
+            server.hide(&hidden);
+
+            let err = dest
+                .pull(
+                    "origin",
+                    PullOptions {
+                        overrides: EndpointOverrides {
+                            max_retries: Some(0),
+                            ..EndpointOverrides::default()
+                        },
+                        ..completion(&[&operand])
+                    },
+                )
+                .await
+                .unwrap_err();
+
+            assert!(expected(&err), "{tag}: {err:?}");
+            assert_eq!(
+                dest.resolve_ref_tip(&base).await.unwrap(),
+                Some(graph.product),
+                "{tag}"
+            );
+            for commit in [next.product, next.release, next.role_mp] {
+                assert!(
+                    !dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                    "{tag}: {commit}"
+                );
+            }
+            let stored = dest
+                .resolve_rev_chain(&format!("origin:{CHAIN}").parse::<RevChain>().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(stored.commit, graph.role_mp, "{tag}");
+            assert_complete(
+                &dest,
+                &remote,
+                &[graph.role_mp, graph.uki, graph.media, graph.oci],
+            )
+            .await;
+            assert_eq!(
+                markers(&dest),
+                pull_markers(&[graph.product, graph.release]),
+                "{tag}"
+            );
+            let txn = remote.transaction().await.unwrap();
+            txn.set_ref(&Ref::local(BRANCH), Some(&graph.product));
+            txn.commit().await.unwrap();
+            summarize(&remote).await;
+        }
+    });
+}
+
+/// A content object of role_mp whose body the connection cuts fails the
+/// completion: the pull leaves nothing. A second completion completes the
+/// path.
+#[test]
+fn an_interrupted_completion_can_be_run_again() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-interrupted");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let content = content_checksums(&remote, &graph.role_mp).await;
+        server.truncate_times(&filez_path(&content[0].to_hex()), 1);
+
+        let err = dest
+            .pull(
+                "origin",
+                PullOptions {
+                    overrides: EndpointOverrides {
+                        max_retries: Some(0),
+                        ..EndpointOverrides::default()
+                    },
+                    ..completion(&[CHAIN])
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(".filez"), "{err}");
+        assert_left_nothing(&dest).await;
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_eq!(
+            markers(&dest),
+            pull_markers(&[graph.product, graph.release])
+        );
+    });
+}
+
+/// A revision chain operand and an operand with no entry in one pull: the
+/// operand with no entry completes its graph, and the revision chain operand
+/// completes its final commit alone.
+#[test]
+fn a_revision_chain_operand_beside_a_plain_operand() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-beside");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let diamond = add_diamond(&remote, dir.path()).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+        let report = dest
+            .pull_with_report("origin", completion(&[CHAIN, "diamond"]))
+            .await
+            .unwrap();
+
+        assert_complete(
+            &dest,
+            &remote,
+            &[diamond.r, diamond.a, diamond.b, diamond.d],
+        )
+        .await;
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+        assert_eq!(
+            markers(&dest),
+            pull_markers(&[graph.product, graph.release])
+        );
+        assert_eq!(report.chains.len(), 1);
+        assert_eq!(report.changed_refs.len(), 2);
+    });
+}
+
+/// A ref beside a revision chain operand of the same ref is a full pull of
+/// the ref, in each order of the operands: each commit of the graph is
+/// complete, no marker stays, and the pull requests each file one time.
+#[test]
+fn a_ref_beside_its_own_revision_chain_is_a_full_pull() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-ref-beside");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let mut all = vec![graph.product, graph.release];
+        all.extend([graph.role_mp, graph.uki, graph.media, graph.oci]);
+        all.extend([graph.role_fe, graph.role_as]);
+        for (tag, operands) in [
+            ("ref-first", [BRANCH, SHORT]),
+            ("ref-last", [SHORT, BRANCH]),
+        ] {
+            server.forget();
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+
+            let report = dest
+                .pull_with_report("origin", completion(&operands))
+                .await
+                .unwrap();
+
+            assert_complete(&dest, &remote, &all).await;
+            assert_eq!(markers(&dest), Vec::new(), "{tag}");
+            let seen = server.seen();
+            assert_eq!(seen.len(), server.seen_set().len(), "{tag}: {seen:?}");
+            assert_eq!(
+                path_states(&report.chains[0].1),
+                [CommitState::Normal, CommitState::Normal],
+                "{tag}"
+            );
+        }
+    });
+}
+
+/// A commit of a path that is a recursive attachment of the final commit of
+/// another operand becomes complete. With `CHAIN` and `SHORT`, release is the
+/// final commit of `SHORT` and a step of `CHAIN`, so the pull completes
+/// release and its attachments role_fe, role_mp, and role_as. Product stays
+/// partial. The pull requests the commit object of release one time.
+#[test]
+fn a_path_commit_that_another_operand_completes_becomes_complete() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-promoted");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+        let report = dest
+            .pull_with_report("origin", completion(&[CHAIN, SHORT]))
+            .await
+            .unwrap();
+
+        let mut complete = vec![graph.release, graph.role_fe, graph.role_as];
+        complete.extend([graph.role_mp, graph.uki, graph.media, graph.oci]);
+        assert_complete(&dest, &remote, &complete).await;
+        assert_partial(&dest, &remote, &[graph.product]).await;
+        assert_eq!(markers(&dest), pull_markers(&[graph.product]));
+        for path in commit_requests(&graph.release) {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+        let seen = server.seen();
+        assert_eq!(seen.len(), server.seen_set().len(), "{seen:?}");
+        let states: Vec<Vec<CommitState>> = report
+            .chains
+            .iter()
+            .map(|(_, path)| path_states(path))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                vec![
+                    CommitState::Partial,
+                    CommitState::Normal,
+                    CommitState::Normal
+                ],
+                vec![CommitState::Partial, CommitState::Normal],
+            ]
+        );
+    });
+}
+
+/// A step that is an attachment of a full target is complete after the
+/// pull. The ref `wrapper` names a copy of role_fe whose one attachment is
+/// release. The pull completes release from the commit object that the walk
+/// took, with no second request.
+#[test]
+fn a_step_that_a_full_target_names_becomes_complete() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-promoted-target");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let wrapper = store_with_field2(
+            &remote,
+            &graph.role_fe,
+            &[("wrapped", graph.release.as_bytes())],
+        )
+        .await;
+        let txn = remote.transaction().await.unwrap();
+        txn.set_ref(&"wrapper".parse::<Ref>().unwrap(), Some(&wrapper));
+        txn.commit().await.unwrap();
+        summarize(&remote).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+        dest.pull("origin", completion(&[CHAIN, "wrapper"]))
+            .await
+            .unwrap();
+
+        let mut complete = vec![wrapper, graph.release, graph.role_fe, graph.role_as];
+        complete.extend([graph.role_mp, graph.uki, graph.media, graph.oci]);
+        assert_complete(&dest, &remote, &complete).await;
+        assert_partial(&dest, &remote, &[graph.product]).await;
+        assert_eq!(markers(&dest), pull_markers(&[graph.product]));
+        for path in commit_requests(&graph.release) {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+    });
+}
+
+/// Under `MIRROR`, a revision chain operand writes the mirrored ref at
+/// product, and product stays partial, with and without `COMMIT_ONLY`.
+/// Without the flag the pull completes role_mp and its attachments.
+#[test]
+fn a_mirror_pull_of_a_revision_chain_holds_the_base_partial() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-mirror");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        for (tag, flags) in [
+            ("commit-only", PullFlags::MIRROR | PullFlags::COMMIT_ONLY),
+            ("complete", PullFlags::MIRROR),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+
+            dest.pull(
+                "origin",
+                PullOptions {
+                    flags,
+                    ..completion(&[CHAIN])
+                },
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                dest.resolve_ref_tip(&Ref::collection(ID, BRANCH))
+                    .await
+                    .unwrap(),
+                Some(graph.product),
+                "{tag}"
+            );
+            assert!(dest.list_remote_refs().await.unwrap().is_empty(), "{tag}");
+            assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+            let final_state = dest.commit_state(&graph.role_mp).await.unwrap();
+            if tag == "complete" {
+                assert_complete(
+                    &dest,
+                    &remote,
+                    &[graph.role_mp, graph.uki, graph.media, graph.oci],
+                )
+                .await;
+            } else {
+                assert_eq!(final_state, CommitState::Partial);
+            }
+        }
+    });
+}
+
+/// A selective pull over HTTP from a repository that a `MIRROR` completion
+/// filled: the source holds product and release partial, and role_mp and its
+/// attachments complete. A completion of the same operand from it completes
+/// role_mp and its attachments.
+#[test]
+fn a_completion_from_a_repository_that_a_mirror_completion_filled() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-mirror-source");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let middle_dir = dir.path().join("middle");
+        std::fs::create_dir(&middle_dir).unwrap();
+        let middle = build_dest(&middle_dir, RepoMode::Archive, &server.url(), "").await;
+        middle
+            .pull(
+                "origin",
+                PullOptions {
+                    flags: PullFlags::MIRROR,
+                    ..completion(&[CHAIN])
+                },
+            )
+            .await
+            .unwrap();
+        summarize(&middle).await;
+        let mirror = RepoServer::start(middle.path(), false).await;
+        let collection_chain = format!("@{ID}:{CHAIN}");
+        let dest = build_dest(dir.path(), RepoMode::Archive, &mirror.url(), "").await;
+
+        dest.pull("origin", completion(&[&collection_chain]))
+            .await
+            .unwrap();
+
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+        assert_eq!(
+            dest.resolve_ref_tip(&Ref::collection(ID, BRANCH))
+                .await
+                .unwrap(),
+            Some(graph.product)
+        );
+    });
+}
+
+/// A content object of role_mp whose bytes do not hash to its name fails the
+/// completion with `Error::ChecksumMismatch`. The pull moves no ref and leaves
+/// nothing.
+#[test]
+fn a_corrupt_content_object_of_the_final_tree_fails_the_completion() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-corrupt-content");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let wanted = content_checksums(&remote, &graph.role_mp).await[0];
+        let other = content_checksums(&remote, &graph.oci).await[0];
+        let other_bytes = std::fs::read(remote.path().join(filez_path(&other.to_hex()))).unwrap();
+        server.tamper(&filez_path(&wanted.to_hex()), other_bytes);
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+        let err = dest.pull("origin", completion(&[CHAIN])).await.unwrap_err();
+
+        assert!(
+            matches!(err, Error::ChecksumMismatch { expected, .. } if expected == wanted),
+            "{err:?}"
+        );
+        assert_left_nothing(&dest).await;
+    });
+}
+
+/// A callback that refuses the final step fails the completion before the
+/// pull requests an object below role_mp. The pull leaves nothing.
+#[test]
+fn a_refused_final_step_fails_the_completion_before_its_tree() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-refused-final");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+
+        let err = dest
+            .pull(
+                "origin",
+                PullOptions {
+                    flags: PullFlags::NONE,
+                    ..recording(&[CHAIN], &calls, Some(1))
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, Error::RevChainStepRefused { step: 1, commit, .. } if *commit == graph.role_mp),
+            "{err:?}"
+        );
+        assert_eq!(tree_requests_of(&server, &remote, &graph.role_mp).await, 0);
+        for commit in [graph.uki, graph.media, graph.oci] {
+            assert_eq!(requests_of(&server, &commit), 0, "{commit}");
+        }
+        assert_left_nothing(&dest).await;
+    });
+}
+
+/// `require_static_deltas` takes a revision chain operand with `COMMIT_ONLY`,
+/// and with `disable_static_deltas`.
+#[test]
+fn require_static_deltas_takes_a_revision_chain_with_no_delta_to_fetch() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-deltas");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        for (tag, opts) in [
+            (
+                "commit-only",
+                PullOptions {
+                    require_static_deltas: true,
+                    ..discovery(&[CHAIN])
+                },
+            ),
+            (
+                "disabled",
+                PullOptions {
+                    require_static_deltas: true,
+                    disable_static_deltas: true,
+                    ..completion(&[CHAIN])
+                },
+            ),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            let report = dest.pull_with_report("origin", opts).await.unwrap();
+            assert_eq!(report.chains[0].1.commit, graph.role_mp, "{tag}");
+        }
+    });
+}
+
+/// Under a signature policy, a completion checks the signature of the base
+/// alone. Product is signed with the trusted key, and no other commit is
+/// signed. A completion of `CHAIN` completes role_mp and its attachments, and
+/// a completion of `CHAIN` with `SHORT` also completes release and its
+/// attachments.
+#[test]
+fn a_completion_checks_the_signature_of_the_base_alone() {
+    block_on(async {
+        let policy = format!("sign-verify=ed25519\nverification-ed25519-key={PUBLIC_B64}\n");
+        let signer = Ed25519Signer::from_base64(SECRET_B64).unwrap();
+        for (tag, operands) in [("chain", vec![CHAIN]), ("chain-short", vec![CHAIN, SHORT])] {
+            let dir = TmpDir::new(&format!("pull-rev-chain-signed-complete-{tag}"));
+            let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+            remote.sign_commit(&graph.product, &signer).await.unwrap();
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), &policy).await;
+
+            dest.pull("origin", completion(&operands)).await.unwrap();
+
+            let mut complete = vec![graph.role_mp, graph.uki, graph.media, graph.oci];
+            let mut partial = vec![graph.product];
+            if tag == "chain" {
+                partial.push(graph.release);
+            } else {
+                complete.extend([graph.release, graph.role_fe, graph.role_as]);
+            }
+            assert_complete(&dest, &remote, &complete).await;
+            assert_partial(&dest, &remote, &partial).await;
+            assert_eq!(markers(&dest), pull_markers(&partial), "{tag}");
+        }
+    });
+}
+
+/// Writes a static delta from scratch to each of `commits` in `remote`, and
+/// writes the summary again.
+async fn add_scratch_deltas(remote: &Repo, commits: &[Checksum]) {
+    for commit in commits {
+        remote
+            .generate_static_delta(
+                None,
+                commit,
+                &DeltaOptions {
+                    timestamp: Some(FIXED_TS),
+                    ..DeltaOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    summarize(remote).await;
+}
+
+/// Returns the number of requests of `server` for the delta index of
+/// `commit` and for a file of the delta from scratch to `commit`.
+fn delta_requests_of(server: &RepoServer, commit: &Checksum) -> usize {
+    let index = delta_index_request_path(commit);
+    let dir = format!("{}/", delta_request_dir(None, commit));
+    server
+        .seen()
+        .iter()
+        .filter(|path| **path == index || path.starts_with(&dir))
+        .count()
+}
+
+/// A completion requests no delta index and no delta of the base, of a
+/// commit between the base and the final commit, and of the final commit,
+/// also when the remote has a delta from scratch to product and to role_mp.
+/// The attachment uki of role_mp takes its delta from scratch by the rules of
+/// an attachment: the pull requests its superblock, and no commit object and
+/// no tree of uki.
+#[test]
+fn a_completion_takes_no_delta_of_the_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-complete-deltas");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        add_scratch_deltas(&remote, &[graph.product, graph.role_mp, graph.uki]).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        let seen = server.seen();
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            assert_eq!(delta_requests_of(&server, &commit), 0, "{commit}: {seen:?}");
+        }
+        let superblock = format!("{}/superblock", delta_request_dir(None, &graph.uki));
+        assert_eq!(server.requests_for(&superblock), 1, "{seen:?}");
+        assert_eq!(server.requests_for(&meta_path(&graph.uki, "commit")), 0);
+        assert_eq!(tree_requests_of(&server, &remote, &graph.uki).await, 0);
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+        assert_eq!(
+            markers(&dest),
+            pull_markers(&[graph.product, graph.release])
+        );
+    });
+}
+
+/// A final commit that is also an attachment of a full target takes the
+/// delta of that attachment. The destination holds `test/main` complete at
+/// T1, whose attachment `boot/uki` is D1. The remote moves `test/main` to T2,
+/// whose attachment `boot/uki` is D2, and publishes the delta from D1 to D2.
+/// A pull of `test/main` with `test/main#boot/uki` requests the superblock of
+/// that delta one time, and no tree of D2, as a pull of `test/main` alone
+/// does. It requests the commit object of D2 one time, for the step of the
+/// path, and the run of the attachments requests it no second time. D2 is
+/// complete, and no marker stays.
+#[test]
+fn a_final_commit_that_a_full_target_names_takes_the_delta_of_an_attachment() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-final-delta");
+        let base = dir.path();
+        for sub in ["uki1", "uki2", "main1", "main2"] {
+            build_tree(&base.join(sub), format!("{sub}\n").as_bytes());
+        }
+        let remote = Repo::create(&base.join("remote"), CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let d1 = commit_tree(&remote, base, "uki1", "dep/uki", None, FIXED_TS).await;
+        let d2 = commit_tree(&remote, base, "uki2", "dep/uki", Some(d1), FIXED_TS + 1).await;
+        let t1 = commit_tree_related(
+            &remote,
+            base,
+            "main1",
+            "test/main",
+            None,
+            &[("boot/uki", d1)],
+        )
+        .await;
+        let t2 = commit_tree_related(
+            &remote,
+            base,
+            "main2",
+            "test/main",
+            Some(t1),
+            &[("boot/uki", d2)],
+        )
+        .await;
+        let set_main = async |commit: &Checksum| {
+            let txn = remote.transaction().await.unwrap();
+            txn.set_ref(&Ref::local("test/main"), Some(commit));
+            txn.commit().await.unwrap();
+            summarize(&remote).await;
+        };
+        set_main(&t1).await;
+        let server = RepoServer::start(remote.path(), false).await;
+        let mut dests = Vec::new();
+        for tag in ["ref", "ref-and-chain"] {
+            let at = base.join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            dest.pull("origin", completion(&["test/main"]))
+                .await
+                .unwrap();
+            dests.push((tag, dest));
+        }
+        remote
+            .generate_static_delta(
+                Some(&d1),
+                &d2,
+                &DeltaOptions {
+                    timestamp: Some(FIXED_TS),
+                    ..DeltaOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        set_main(&t2).await;
+        let superblock = format!("{}/superblock", delta_request_dir(Some(&d1), &d2));
+
+        for (tag, dest) in &dests {
+            server.forget();
+            let operands: &[&str] = if *tag == "ref" {
+                &["test/main"]
+            } else {
+                &["test/main", "test/main#boot/uki"]
+            };
+
+            dest.pull("origin", completion(operands)).await.unwrap();
+
+            let seen = server.seen();
+            assert_eq!(server.requests_for(&superblock), 1, "{tag}: {seen:?}");
+            let step = usize::from(*tag == "ref-and-chain");
+            assert_eq!(
+                server.requests_for(&meta_path(&d2, "commit")),
+                step,
+                "{tag}: {seen:?}"
+            );
+            assert_eq!(
+                tree_requests_of(&server, &remote, &d2).await,
+                0,
+                "{tag}: {seen:?}"
+            );
+            assert_complete(dest, &remote, &[t2, d2]).await;
+            assert_eq!(markers(dest), Vec::new(), "{tag}");
+        }
     });
 }

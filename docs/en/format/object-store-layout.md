@@ -444,8 +444,9 @@ reports `error: Invalid refspec <rev>` for each revision that holds `#`. The
 line names the revision without its trailing `^` characters, so `ostree
 rev-parse 'main#x^'` reports `error: Invalid refspec main#x`. A pull operand of
 Ostrya also takes entries: a ref, a collection ref, or a commit operand, then
-entries with `#` before each, and a pull with `--commit-metadata-only` fetches
-the commit objects of the path alone ([ostrya-pull(1)](../man/ostrya-pull.1.md)).
+entries with `#` before each. A pull with `--commit-metadata-only` fetches the
+commit objects of the path alone, and a pull without it also fetches the final
+commit complete ([ostrya-pull(1)](../man/ostrya-pull.1.md)).
 
 `~N` and `^N` are not revision syntax. `ostree rev-parse test/main~1` and
 `test/main^2` each report `error: Invalid refspec <rev>`. The ref-name rule

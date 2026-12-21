@@ -6783,7 +6783,7 @@ with the tool.
 ostrya rev-parse [--repo=PATH] 'REV#ENTRY[#ENTRY]...'...
 ostrya show|cat|ls|log|checkout|export|sign|diff ... 'REV#ENTRY[#ENTRY]...'
 mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
-ostrya pull [--repo=PATH] --commit-metadata-only REMOTE 'HEAD#ENTRY[#ENTRY]...'...
+ostrya pull [--repo=PATH] [--commit-metadata-only] REMOTE 'HEAD#ENTRY[#ENTRY]...'...
 ```
 
 A revision chain is a revision, then one or more entries, with `#` before each
@@ -6817,20 +6817,33 @@ the tool.
   names BRANCH as given, with its trailing `^` characters: `commit -b
   'main#x^'` reports `error: Invalid refspec main#x^`, and the tool reports
   `error: Invalid refspec main#x`. This is a recorded divergence.
-- `pull --commit-metadata-only REMOTE 'HEAD#ENTRY...'` takes a revision chain
-  operand. HEAD is REF, @ID:REF, CHECKSUM, REF@CHECKSUM, or @ID:REF@CHECKSUM.
-  The pull fetches the `.commitmeta` and the commit object of each commit of
-  the path, and no other object. The base commit gets the checks of a ref,
-  and the pull writes the ref of HEAD at the base commit. Each commit of the
-  path that the repository does not hold complete gets a `.commitpartial`
-  marker. The output of the pull is the statistics line of a pull.
-  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. Operands
-  with one HEAD text share the base commit.
+- `pull REMOTE 'HEAD#ENTRY...'` takes a revision chain operand. HEAD is REF,
+  @ID:REF, CHECKSUM, REF@CHECKSUM, or @ID:REF@CHECKSUM. The pull fetches the
+  `.commitmeta` and the commit object of each commit of the path. The base
+  commit gets the checks of a ref, and the pull writes the ref of HEAD at the
+  base commit. Each commit of the path that the repository does not hold
+  complete gets a `.commitpartial` marker. With `--commit-metadata-only`, the
+  pull fetches no other object, and each marker stays. Without it, the pull
+  then fetches the tree of the final commit as loose objects, and the full
+  set of attachments of the final commit by the rules of an attachment. The
+  final commit and its attachments lose their markers, and the base and each
+  commit before the final commit keep them. A commit that the repository
+  holds complete before the pull stays complete. A commit of the path that
+  another operand takes complete becomes complete under the rules of that
+  operand: a target of an operand with no entry gets the checks of a ref and
+  can come by a static delta, and a recursive attachment of a complete commit
+  can come by the static delta of an attachment. The pinned forms
+  `REF@CHECKSUM#ENTRY...` and `CHECKSUM#ENTRY...` complete an earlier
+  discovery with no read of the ref of the remote. REF beside `REF#ENTRY`
+  takes the base commit complete. The output of the pull is the statistics
+  line of a pull. `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the
+  pull. Operands with one HEAD text share the base commit.
 - The port refuses a revision chain operand of `pull` before the first
-  request, at exit 1: without `--commit-metadata-only` with `error:
-  unsupported: a pull of the revision chain OPERAND without the flag
-  COMMIT_ONLY`, with a `--depth` other than 0, with `--subpath`, with
-  `--collection` with `error: Invalid refspec OPERAND`, and from a remote at a
+  request, at exit 1: with `--require-static-deltas` and without
+  `--commit-metadata-only` with `error: unsupported: a pull of the revision
+  chain OPERAND with require_static_deltas`, with a `--depth` other than 0,
+  with `--subpath`, with `--collection` with `error: Invalid refspec
+  OPERAND`, and from a remote at a
   `file://` address with `error: unsupported: a pull of the revision chain
   OPERAND from a remote at a file:// address`. An empty entry, a doubled `#`,
   and a `^` after an entry give `error: invalid revision chain: OPERAND:
@@ -6873,8 +6886,9 @@ origin 'CHECKSUM#x'` give `error: Invalid ref name OPERAND`, with the whole
 operand. `pull origin 'main@CHECKSUM#x'` gives `error: Invalid rev CHECKSUM`,
 with the checksum and without `#x`. `pull origin '@ID:main#x'` from a remote
 with the collection id ID gives `error: Invalid rev ID:main#x`. Where the port
-takes a revision chain operand with `--commit-metadata-only`, it exits 0 and
-fetches the commit objects of the path. Where it refuses the operand, it prints
+takes a revision chain operand, it exits 0 and fetches the commit objects of
+the path, and without `--commit-metadata-only` also the final commit complete.
+Where it refuses the operand, it prints
 the error text of the library. The tool refuses the operand with `error:
 Invalid ref name OPERAND` or `error: Invalid rev ...`. This is a recorded
 divergence.

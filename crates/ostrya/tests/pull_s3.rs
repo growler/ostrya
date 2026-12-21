@@ -37,7 +37,8 @@ use ostrya::remote::s3::{Address, Credentials, Location, S3Endpoint};
 use ostrya::remote::{Endpoint, PullSession, StreamSessionOptions};
 use ostrya::verify::PullTrust;
 use ostrya::{
-    Checksum, CommitState, CreateOptions, Error, Proxy, PullOptions, Repo, RepoMode, SummaryOptions,
+    Checksum, CommitState, CreateOptions, Error, ObjectType, Proxy, PullOptions, Repo, RepoMode,
+    SummaryOptions,
 };
 use ostrya_rt::block_on;
 use pull::{FIXED_TS, ID_X, build_tree, commit_bound, commit_tree, commit_tree_related};
@@ -919,4 +920,108 @@ fn a_session_to_an_s3_endpoint_discovers_the_path_of_a_revision_chain() {
         }
     }
     assert_eq!(objects, expected);
+}
+
+/// A completion of a revision chain through a session to an `Endpoint::S3`
+/// reads the commit objects of the path product, release, role_mp, and then
+/// the tree of role_mp and each recursive attachment of role_mp: uki, media,
+/// and oci. It reads no file of role_fe and role_as. Product and release stay
+/// partial, and role_mp and its attachments are complete.
+#[test]
+fn a_session_to_an_s3_endpoint_completes_the_path_of_a_revision_chain() {
+    let scratch = TmpDir::new("pull-s3-rev-chain-complete");
+    let source = scratch.path().join("remote");
+    let (remote, graph) = block_on(async {
+        let remote = Repo::create(&source, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let graph = common::write_graph(&remote, &scratch.path().join("trees"), REF, None).await;
+        remote
+            .regenerate_summary(&SummaryOptions {
+                last_modified: Some(FIXED_TS),
+                ..SummaryOptions::default()
+            })
+            .await
+            .unwrap();
+        (remote, graph)
+    });
+    let server = StandIn::start();
+    let mut pending = vec![source.clone()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let key = path.strip_prefix(&source).unwrap().to_str().unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                server.state().store(&format!("repo/{key}"), &bytes);
+            }
+        }
+    }
+    let operand = format!("{REF}#{}#{}", common::GRAPH_RELEASE, common::GRAPH_MP);
+    block_on(async {
+        let endpoint = common::s3::endpoint(&server.endpoint(), "s3://bkt/repo");
+        let session = PullSession::connect(Endpoint::S3(endpoint), StreamSessionOptions::default())
+            .await
+            .unwrap();
+        let repo = Repo::create(
+            &scratch.path().join("dest"),
+            CreateOptions::new(RepoMode::Archive),
+        )
+        .await
+        .unwrap();
+        let opts = PullOptions {
+            refs: vec![operand.clone()],
+            ..PullOptions::default()
+        };
+        repo.pull_with_session(session, PullTrust::unverified(), opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.list_refs(None).await.unwrap(),
+            [(REF.to_owned(), graph.product)]
+        );
+        for commit in [graph.product, graph.release] {
+            assert_eq!(
+                repo.commit_state(&commit).await.unwrap(),
+                CommitState::Partial
+            );
+        }
+        for commit in [graph.role_mp, graph.uki, graph.media, graph.oci] {
+            assert_eq!(
+                repo.commit_state(&commit).await.unwrap(),
+                CommitState::Normal
+            );
+            let (parsed, _) = remote.load_commit(&commit).await.unwrap();
+            assert!(
+                repo.has_object(ObjectType::DirTree, &parsed.root_dirtree)
+                    .await
+                    .unwrap()
+            );
+        }
+    });
+    let objects: Vec<String> = server
+        .state()
+        .requests
+        .iter()
+        .filter(|(method, target)| method == "GET" && target.contains("/objects/"))
+        .map(|(_, target)| target.clone())
+        .collect();
+    for commit in [graph.product, graph.release, graph.role_mp] {
+        let hex = commit.to_hex();
+        let path = format!("/bkt/repo/objects/{}/{}.commit", &hex[..2], &hex[2..]);
+        assert_eq!(
+            objects.iter().filter(|target| **target == path).count(),
+            1,
+            "{commit}: {objects:?}"
+        );
+    }
+    for commit in [graph.role_fe, graph.role_as] {
+        let hex = commit.to_hex();
+        assert!(
+            !objects.iter().any(|target| target.contains(&hex[2..])),
+            "{commit}: {objects:?}"
+        );
+    }
 }

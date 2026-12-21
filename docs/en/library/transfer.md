@@ -1,10 +1,10 @@
 # Pull, push, and serve {#library-transfer}
 
 This page is for the developer who moves commits between repositories from Rust
-code. Its programs pull from a remote and from a local repository, discover the
-path of a revision chain, push to a server, and receive a push. Other programs
-serve a repository over HTTP with the crate `ostrya-server`, and copy commits
-to removable media.
+code. Its programs pull from a remote and from a local repository, discover and
+complete the path of a revision chain, push to a server, and receive a push.
+Other programs serve a repository over HTTP with the crate `ostrya-server`, and
+copy commits to removable media.
 
 ## Conditions {#library-transfer-conditions}
 
@@ -39,6 +39,11 @@ to removable media.
 - For the receive: the repository `/srv/repo` has the client group `builder`, as
   [Make the repositories](../transfer/push.md#transfer-push-repositories) writes
   it.
+
+- For the revision chains: the repository `selective` has the remote `origin`,
+  and the remote holds the ref `exampleos/release` of [Pull the commits of a
+  revision chain](../transfer/pull.md#transfer-pull-chain). The commit at
+  `exampleos/release` has no collection binding.
 
 - For the media: a volume is mounted at `/run/media/usb`. The repository `host`
   has the remote `origin`, whose key
@@ -104,8 +109,9 @@ the trusted keys.
 A revision chain operand is a ref, then one or more entries, each after a `#`.
 Each entry is the name of an attachment of the commit before it. With
 `PullFlags::COMMIT_ONLY`, `Repo::pull` fetches the commit objects of the path of
-the revision chain alone, and writes the ref at the base commit. A pull of a
-revision chain operand without `PullFlags::COMMIT_ONLY` is not supported.
+the revision chain alone, and writes the ref at the base commit. This is a
+discovery. Without the flag, the pull also completes the final commit of the
+path. See [Complete a revision chain](#library-transfer-chain-complete).
 
 The pull checks the signatures and the bindings of the base commit alone. The
 callback `PullOptions::on_step` gets each step after the base: the entry, the
@@ -155,6 +161,71 @@ complete. After the pull, `Repo::resolve_rev_chain` reads the path again from
 the written ref, for example `origin:exampleos/release#docs/manual`. A pull of
 the ref with no entry completes the commits. See [Pull the commits of a
 revision chain](../transfer/pull.md#transfer-pull-chain).
+
+## Complete a revision chain {#library-transfer-chain-complete}
+
+A pull of a revision chain operand without `PullFlags::COMMIT_ONLY` is a
+completion. The pull fetches the commit objects of the path, and then the tree
+of the final commit and its attachments, level by level. The final commit and
+its attachments come as loose objects or as the static delta of an attachment.
+The pull checks no signature of the final commit and of its attachments, so the
+callback `PullOptions::on_step` checks the final step too. A commit of the path
+that another operand of the pull also names gets the rules of that operand. For
+example, the target of an operand with no entry gets the signature checks of a
+tip, and its tree can come as the static delta of a target.
+
+The base commit and each commit between the base and the final commit stay
+commit objects alone. They keep their `.commitpartial` markers, unless another
+operand of the pull takes them complete. A commit that the repository holds
+complete before the pull stays complete. The final commit and its
+attachments are complete after the pull. `PullReport::chains` gives the state
+of each commit of the path after the pull.
+
+The operand `REF@CHECKSUM#ENTRY...` completes an earlier discovery at the same
+base. The pull reads no summary and no ref of the remote for it, so a ref that
+moved on the remote does not change the path. If the remote does not hold an
+object of the path, the pull fails and moves no ref. The program discovers the
+path, and then completes the discovered path:
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{PullFlags, PullOptions, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("selective")).await?;
+
+        let discovery = PullOptions {
+            refs: vec!["exampleos/release#docs/manual".to_owned()],
+            flags: PullFlags::COMMIT_ONLY,
+            ..PullOptions::default()
+        };
+        let report = repo.pull_with_report("origin", discovery).await?;
+        let Some((_, path)) = report.chains.first() else {
+            return Ok(());
+        };
+
+        // The pinned operand selects the base commit of the discovery.
+        let operand = format!("exampleos/release@{}#docs/manual", path.base_commit);
+        let completion = PullOptions {
+            refs: vec![operand],
+            ..PullOptions::default()
+        };
+        let report = repo.pull_with_report("origin", completion).await?;
+        for (operand, path) in &report.chains {
+            println!("{operand}: {} is complete", path.commit);
+        }
+        Ok(())
+    })
+}
+```
+
+A repository after a completion holds the base commit and the commits between
+the base and the final commit partial, unless it held them complete before the
+pull, or another operand took them complete. A push, a media export, and a full
+pull from this repository fail for such a partial commit. `PullOptions::require_static_deltas`
+refuses a completion: the final commit comes as loose objects.
 
 ## Pull from a local repository {#library-transfer-pull-local}
 

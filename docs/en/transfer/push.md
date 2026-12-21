@@ -228,7 +228,11 @@ The local revision can be a revision chain, for example
 `'exampleos/stable#role/mp'`. The push then sends the tree of the final commit
 of the revision chain. A commit before the final commit can be partial, and the
 final commit must be complete. See [Revision
-chains](../guide/refs.md#guide-refs-chains).
+chains](../guide/refs.md#guide-refs-chains). A pull of a revision chain holds
+each commit before the final commit partial, unless the repository held it
+complete before the pull, or another operand fetched it complete. A push of the
+ref of such a pull then fails. See [Pull the commits of a revision
+chain](pull.md#transfer-pull-chain).
 
 1. Send the tree of `exampleos/stable` to the branch `exampleos/server`. The
    command prints the checksum of the new commit:

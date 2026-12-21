@@ -1097,12 +1097,29 @@ impl Transaction {
     /// parse run in one call on the blocking pool. The errors are those of the
     /// read, then [`Error::Core`] if the bytes do not parse as a commit.
     pub(crate) async fn load_commit_staged_first(&self, checksum: &Checksum) -> Result<Commit> {
+        self.load_commit_staged_first_then(checksum, Ok).await
+    }
+
+    /// Loads and parses a commit object as
+    /// [`load_commit_staged_first`](Transaction::load_commit_staged_first)
+    /// does, and gives the parsed commit to `then`, in the same call on the
+    /// blocking pool. The errors are those of the load, then the errors of
+    /// `then`.
+    pub(crate) async fn load_commit_staged_first_then<T, F>(
+        &self,
+        checksum: &Checksum,
+        then: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Commit) -> Result<T> + Send + 'static,
+    {
         if !self.is_staged(checksum, ObjectType::Commit) {
             let repo = self.repo.clone();
             let checksum = *checksum;
             return ostrya_rt::unblock(move || {
                 let bytes = repo.load_object_bytes_blocking(ObjectType::Commit, &checksum)?;
-                Ok(Commit::parse(&bytes)?)
+                then(Commit::parse(&bytes)?)
             })
             .await;
         }
@@ -1110,7 +1127,7 @@ impl Transaction {
         let staging = self.staging_dir().clone();
         ostrya_rt::unblock(move || {
             let bytes = staging.read_capped(&name, crate::object::MAX_METADATA_SIZE)?;
-            Ok(Commit::parse(&bytes)?)
+            then(Commit::parse(&bytes)?)
         })
         .await
     }

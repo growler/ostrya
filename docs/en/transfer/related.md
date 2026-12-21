@@ -118,8 +118,10 @@ output of this procedure.
   parent and no ref. A pull with
   [`--commit-metadata-only`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-commit-metadata-only)
   fetches no attachment. With a revision chain operand, such a pull from a
-  remote fetches the commit objects of the path of the revision chain alone. See
-  [Pull the commits of a revision chain](pull.md#transfer-pull-chain). A pull
+  remote fetches the commit objects of the path of the revision chain alone.
+  Without the option, the pull also fetches the final commit of the path and its
+  full set of attachments, and no other attachment. See [Pull the commits of a
+  revision chain](pull.md#transfer-pull-chain). A pull
   from a remote with
   [`--subpath`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-subpath) also fetches
   no attachment. A pull checks no signature of an attachment, unless the

@@ -4668,8 +4668,8 @@ struct PullArgs {
     depth: i32,
     /// Fetch only the commit objects, and mark each commit partial.
     ///
-    /// The pull walks no tree and takes no static delta. A revision chain
-    /// operand needs this option.
+    /// The pull walks no tree and takes no static delta. With a revision
+    /// chain operand, the pull fetches the commit objects of the path alone.
     #[arg(long)]
     commit_metadata_only: bool,
     /// Fetch only the part of the tree of each commit under this path.
@@ -4957,16 +4957,27 @@ struct PullArgs {
     /// operand, then one or more entries, each after a `#`. An example is
     /// `REF#release/appliance#role/mp`. Each entry is the name of an
     /// attachment in field 2 of the commit before it. The pull fetches the
-    /// commit object and the detached metadata of each commit of the path,
-    /// and no other object. The base commit gets the checks of a ref, and
-    /// the pull writes the ref of the head at the base commit. The pull marks
-    /// each commit of the path partial, unless this repository holds it
-    /// complete. After the pull, `rev-parse REMOTE:REF#ENTRY...` prints the
-    /// final commit of the path. Operands with the same text before the
-    /// first `#` count as one ref. A revision chain needs
-    /// --commit-metadata-only. The command refuses a revision chain without
-    /// it, with a --depth other than 0, with --subpath, with --collection,
-    /// and from a remote at a `file://` address, before the first request.
+    /// commit object and the detached metadata of each commit of the path.
+    /// The base commit gets the checks of a ref, and the pull writes the ref
+    /// of the head at the base commit. Then the pull fetches the tree of the
+    /// final commit as loose objects, and each of its attachments, with their
+    /// attachments, as a pull of a ref does. The base commit and the commits
+    /// between stay partial with no tree, and the pull fetches no other
+    /// attachment. A commit that this repository holds complete before the
+    /// pull stays complete. A commit that another operand fetches complete
+    /// becomes complete, with the rules of that operand. With
+    /// --commit-metadata-only, the pull fetches the commit objects of the
+    /// path alone, and each commit of the path that this repository does not
+    /// hold complete stays partial. After the pull,
+    /// `rev-parse REMOTE:REF#ENTRY...` prints the final commit of the path.
+    /// Operands with the same text before the first `#` count as one ref, and
+    /// REF beside REF#ENTRY fetches the commit of REF complete.
+    /// REF@CHECKSUM#ENTRY... and CHECKSUM#ENTRY... take the path from that
+    /// commit, with no read of the ref of the remote. The command refuses a
+    /// revision chain with a --depth other than 0, with --subpath, with
+    /// --collection, with --require-static-deltas without
+    /// --commit-metadata-only, and from a remote at a `file://` address,
+    /// before the first request.
     refs: Vec<String>,
 }
 

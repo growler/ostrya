@@ -219,9 +219,14 @@ writes, here `origin:REF`. See
 
 A revision chain operand is a ref, then one or more entries, each after a `#`.
 Each entry is the name of an attachment of the commit before it. See
-[Attachments and supplements](related.md). With `--commit-metadata-only`, the
-pull fetches the commit objects of the path of the revision chain, and no tree
-and no other commit. It writes the ref at the first commit of the path.
+[Attachments and supplements](related.md). The pull fetches the commit objects
+of the path of the revision chain, and writes the ref at the first commit of the
+path. Then it fetches the tree of the last commit of the path, and each of its
+attachments, with their attachments. It fetches no tree of the other commits of
+the path, and no other attachment. A commit that the client holds complete
+before the pull stays complete. A commit that another operand of the pull
+fetches complete gets its tree. With `--commit-metadata-only`, the pull fetches
+the commit objects of the path alone.
 
 1. In the source repository, commit the directory `docs` with no ref. Then
    commit the directory `rootfs` with the manual as its attachment
@@ -234,10 +239,10 @@ and no other commit. It writes the ref at the first commit of the path.
    ```
 
    ```text
-   b4e16b3817093900e61c7d5caae0e8b59c4afcc77c398560432383657d8dbc74
+   ec954fbf1f620bd4116cd05042a6e78cf29e701ae896f0c5af7b3add442c9ff7
    ```
 
-2. Make a client repository, and pull the commits of the revision chain:
+2. Make a client repository, and pull the commit objects of the revision chain:
 
    ```sh
    ostrya init --repo=selective --mode=bare-user
@@ -257,35 +262,64 @@ and no other commit. It writes the ref at the first commit of the path.
    ```
 
    ```text
-   b4e16b3817093900e61c7d5caae0e8b59c4afcc77c398560432383657d8dbc74
-   3174081d8040bf55dbcecf15418125474026b5ec9d693b0b6f70da37b982fceb
+   ec954fbf1f620bd4116cd05042a6e78cf29e701ae896f0c5af7b3add442c9ff7
+   6ec3a31f8aa6d8b49848f576f227d2dd8b5f99d198f7140385371ea48edb623a
+   ```
+
+4. Pull the tree of the manual. The operand `REF@CHECKSUM#ENTRY` starts the path
+   at the commit that the client got in step 2, so the pull reads no ref of the
+   remote:
+
+   ```sh
+   ostrya pull --repo=selective origin "exampleos/release@$(ostrya rev-parse --repo=selective origin:exampleos/release)#docs/manual"
+   ```
+
+   ```text
+   2 metadata, 1 content objects fetched; 101 B transferred in 0 seconds; 7 bytes content written
+   ```
+
+5. List the tree of the manual:
+
+   ```sh
+   ostrya ls --repo=selective 'origin:exampleos/release#docs/manual'
+   ```
+
+   ```text
+   d00755 1000 100      0 /
+   -00644 1000 100      7 /manual.txt
    ```
 
 The pull checks the signatures and the bindings of the commit of the ref alone.
-It marks each commit of the path partial, so the commits have no tree. A pull of
-the ref with no entry completes the commits:
+The commit of the ref stays partial, with no tree, and the manual is complete.
+An operand with no `@CHECKSUM` part, for example `exampleos/release#docs/manual`,
+reads the ref of the remote again, and fetches the commit objects and the tree
+of the manual in one pull. See
+[`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) for the refusals of a
+revision chain operand.
+
+A repository that holds a partial commit is not a full source for that commit.
+`ostrya push`, `ostrya media export`, and a full pull from the repository
+`selective` fail for the commit of `exampleos/release`. A pull of the ref with
+no entry completes the commit:
 
 ```sh
 ostrya pull --repo=selective origin exampleos/release
 ```
 
 ```text
-6 metadata, 2 content objects fetched; 261 B transferred in 0 seconds; 15 bytes content written
+3 metadata, 1 content objects fetched; 160 B transferred in 0 seconds; 8 bytes content written
 ```
 
-A pull of a revision chain without `--commit-metadata-only` is not supported,
-and the command refuses it before the first request:
+The last commit of the path comes as loose objects, so the command refuses a
+revision chain with `--require-static-deltas` before the first request:
 
 ```sh
-ostrya pull --repo=selective origin 'exampleos/release#docs/manual'
+ostrya pull --repo=selective --require-static-deltas origin 'exampleos/release#docs/manual'
 ```
 
 ```text
-error: unsupported: a pull of the revision chain exampleos/release#docs/manual without the flag COMMIT_ONLY
+error: unsupported: a pull of the revision chain exampleos/release#docs/manual with require_static_deltas
 ```
-
-See [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) for the refusals of
-a revision chain operand.
 
 ## Mirror a repository {#transfer-pull-mirror}
 

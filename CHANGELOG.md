@@ -29,12 +29,19 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `MutableTree::from_commit`, and `PushOntoOptions::rev` take a revision chain
   too.
 - `Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` take a
-  revision chain operand with `PullFlags::COMMIT_ONLY`, for example
-  `exampleos/stable#role/mp`. The pull fetches the commit objects of the path
-  alone, checks the base commit as a tip, and writes the ref at the base
-  commit. A revision chain operand without `PullFlags::COMMIT_ONLY` gives
-  `Error::Unsupported`. `PullReport::chains` gives the path of each revision
-  chain operand.
+  revision chain operand, for example `exampleos/stable#role/mp`. The pull
+  fetches the commit objects of the path, checks the base commit as a tip, and
+  writes the ref at the base commit. Then it fetches the final commit of the
+  path complete, with its full set of attachments. The base and each commit
+  before the final commit stay partial, unless the repository holds them
+  complete before the pull, or another operand of the pull takes them
+  complete. With `PullFlags::COMMIT_ONLY`, the
+  pull fetches the commit objects of the path alone. The operands
+  `REF@CHECKSUM#ENTRY...` and `CHECKSUM#ENTRY...` complete an earlier
+  discovery with no read of the ref of the remote. A revision chain operand
+  with `require_static_deltas`, without `PullFlags::COMMIT_ONLY` and without
+  `disable_static_deltas`, gives `Error::Unsupported`. `PullReport::chains`
+  gives the path of each revision chain operand.
 - `PullOptions::on_step` is a callback that gets each step of the path of a
   revision chain operand as a `PullStep`, and can refuse it. A refused step
   gives `Error::RevChainStepRefused`.
@@ -53,10 +60,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   parent of that commit with the commit.
 - `refs --create` refuses a NEWREF with `#` with `Invalid refspec NEWREF`
   before it resolves NEWREF, also with `-A` and `-c`.
-- `pull --commit-metadata-only REMOTE 'REF#ENTRY...'` fetches the commit
-  objects of the path of a revision chain alone, and writes the ref at the
-  base commit. `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the
-  pull. `pull` refuses a revision chain operand without
+- `pull REMOTE 'REF#ENTRY...'` fetches the commit objects of the path of a
+  revision chain, writes the ref at the base commit, and fetches the final
+  commit of the path complete, with its attachments. With
+  `--commit-metadata-only`, it fetches the commit objects of the path alone.
+  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. `pull`
+  refuses a revision chain operand with `--require-static-deltas` without
   `--commit-metadata-only`.
 
 ## [0.21.0] - 2026-12-17

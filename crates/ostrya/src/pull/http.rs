@@ -65,7 +65,8 @@ use crate::write::FileMeta;
 use super::attachment;
 use super::chain::Edges;
 use super::delta::{
-    self, AttachmentDeltas, CommitCheck, DeltaAdvert, DeltaJob, DeltaPlan, DeltaSource, PART_CAP,
+    self, AttachmentDeltas, AttachmentLookup, CommitCheck, DeltaAdvert, DeltaJob, DeltaPlan,
+    DeltaSource, PART_CAP,
 };
 use super::drive::Slots;
 use super::source::{Connection, RemoteSource, RootFiles, Transfer, http_error, session_error};
@@ -381,10 +382,9 @@ impl Repo {
     /// - The final commit and its attachments follow the rules of an
     ///   attachment of a full pull, as `# Attachments` states. The pull
     ///   checks no signature of the final commit, and requests no commit
-    ///   object of the path again. The pull fetches the tree of the final
-    ///   commit as loose objects, and looks for the static delta of each
-    ///   attachment by the rules of an attachment, as `# Static deltas`
-    ///   states.
+    ///   object of the path again. The final commit takes the static delta
+    ///   from its old final commit, and its attachments pair below the old
+    ///   final commit, as `# Static deltas` states.
     /// - A final commit with one more role in the pull gets the rules of
     ///   that role. A final commit that is also the base of another operand,
     ///   or the target of an operand with no entry, gets the checks of a tip.
@@ -437,11 +437,9 @@ impl Repo {
     ///
     /// The pull refuses these operands and options before its first request,
     /// as `# Errors` states: a head or an entry that the grammar refuses, a
-    /// [`depth`](PullOptions::depth) other than 0, a
-    /// [`subpaths`](PullOptions::subpaths) list that is not empty, and a
-    /// completion with
-    /// [`require_static_deltas`](PullOptions::require_static_deltas). A
-    /// remote at a `file://` address does not take a revision chain operand.
+    /// [`depth`](PullOptions::depth) other than 0, and a
+    /// [`subpaths`](PullOptions::subpaths) list that is not empty. A remote
+    /// at a `file://` address does not take a revision chain operand.
     ///
     /// The errors of a step, and of an object below the final commit, fail
     /// the pull. The pull publishes no object, moves no ref, and removes each
@@ -980,14 +978,55 @@ impl Repo {
     /// or of a level reaches, for example as a parent, gets no delta of its
     /// own.
     ///
+    /// A completion of a revision chain operand looks for a static delta of
+    /// the final commit of the path alone. The base commit and each commit
+    /// between the base and the final commit come as commit objects with no
+    /// delta. A [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) pull looks for no
+    /// delta. The search for the delta of a final commit that no run of the
+    /// targets or of a level reaches is the search for the delta of an
+    /// attachment, with these changes:
+    ///
+    /// - The old final commit gives the `from`. The pull reads the commit
+    ///   that the ref of the head names in this repository before the pull,
+    ///   and follows the same entries from it through field 2 of each
+    ///   commit, also of a partial commit. The last commit of this old path
+    ///   is the old final commit. If the old final commit is held complete
+    ///   here, it is the `from`. If two operands have one final commit, the
+    ///   first old final commit held complete, in the order of the operands,
+    ///   applies.
+    /// - A `CHECKSUM` head, an absent ref, a commit of the old path that
+    ///   this repository does not hold, a field 2 that does not decode or
+    ///   has a defective entry, and an entry name that is absent or occurs
+    ///   two or more times give no old path. A ref that names the base
+    ///   commit gives no `from`.
+    /// - With no old final commit held complete, the search has no `from`.
+    ///   The step `<c>-<to>` still finds a delta from each commit held
+    ///   complete. If no summary map, no delta index, and no list advertises
+    ///   deltas, the pull makes no such search, because a request by name
+    ///   would fetch the from-scratch delta.
+    /// - The final commit never takes the from-scratch delta. Under
+    ///   `require_static_deltas`, a from-scratch delta that the search does
+    ///   not take counts as none for a final commit with no old final commit
+    ///   held complete, and the pull fails. With an old final commit held
+    ///   complete, it counts as found, and the pull fetches the final commit
+    ///   loose.
+    /// - The attachments of the final commit pair with field 2 of the old
+    ///   final commit, also when this repository holds the old final commit
+    ///   partial. A paired entry must be held complete to be a `from`.
+    /// - The pull checks no signature of the superblock, as for an
+    ///   attachment. The error of `require_static_deltas` names the operand
+    ///   as given.
+    ///
     /// After its checks, the pull keeps the superblock of the delta of each
     /// attachment of a level, and the commit that it carries, in one temp
     /// file in `tmp/` of this repository until the run of the level ends. Each
     /// level has a file of its own, and the pull removes it before the search
-    /// of the next level. A search holds the superblock that it
-    /// fetched and the parse of it until its checks end, so during the search
-    /// the heap holds at most one superblock and its parse for each search in
-    /// flight. The pull reads the commit from the file in the step of the
+    /// of the next level. The run of the final commits of the revision chain
+    /// operands keeps the superblocks of their deltas in such a file too, with
+    /// no commit: the run takes the commit that the walk of the path staged.
+    /// A search holds the superblock that it fetched and the parse of it
+    /// until its checks end, so during the search the heap holds at most one
+    /// superblock and its parse for each search in flight. The pull reads the commit from the file in the step of the
     /// commit. It parses the superblock again from the file just before the
     /// parts of the delta, and drops the parse after the last part. So the pull
     /// requests each superblock one time, also from a remote with no summary,
@@ -1036,12 +1075,6 @@ impl Repo {
     /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) holds a
     ///   revision chain operand and [`depth`](PullOptions::depth) is not 0,
     ///   and then if [`subpaths`](PullOptions::subpaths) is not empty.
-    /// - [`Error::Unsupported`] if [`refs`](PullOptions::refs) holds a
-    ///   revision chain operand and
-    ///   [`require_static_deltas`](PullOptions::require_static_deltas) is
-    ///   set, with neither [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) in
-    ///   [`flags`](PullOptions::flags) nor
-    ///   [`disable_static_deltas`](PullOptions::disable_static_deltas).
     /// - [`Error::InvalidRefspec`] if [`hold_ref`](PullOptions::hold_ref)
     ///   fails [`Ref::validate`]. The error holds the text of the ref.
     /// - [`Error::InvalidInput`] if [`hold_ref`](PullOptions::hold_ref) is set
@@ -1052,14 +1085,16 @@ impl Repo {
     ///   [`timestamp_check`](PullOptions::timestamp_check) is
     ///   [`TimestampCheck::CurrentRef`](crate::TimestampCheck::CurrentRef).
     ///   A revision chain operand with a `CHECKSUM` head is a `CHECKSUM`
-    ///   operand in this item and in the next two items.
+    ///   operand in this item and in the item of the key `collection-id`.
     /// - [`Error::Pull`] if
     ///   [`require_static_deltas`](PullOptions::require_static_deltas) is set
     ///   and [`refs`](PullOptions::refs) holds a `CHECKSUM` operand whose
     ///   commit this repository does not hold complete. The pull does not
     ///   make this check with
     ///   [`disable_static_deltas`](PullOptions::disable_static_deltas) or
-    ///   under [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY).
+    ///   under [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY). A revision chain
+    ///   operand with a `CHECKSUM` head is outside this item: the final
+    ///   commit of its path can take a static delta.
     /// - [`Error::Core`] if [`refs`](PullOptions::refs) holds a `CHECKSUM`
     ///   operand and the value of the key `collection-id` of the section of
     ///   the remote holds a malformed escape sequence.
@@ -1199,6 +1234,17 @@ impl Repo {
     ///   publishes nothing. The search comes before the fetch of the
     ///   attachment. So an attachment with no delta that no source holds gives
     ///   this error, and not [`Error::InvalidRelations`].
+    /// - [`Error::Pull`] if
+    ///   [`require_static_deltas`](PullOptions::require_static_deltas) is set
+    ///   and the pull finds no delta for the final commit of a revision chain
+    ///   operand, as `# Static deltas` states. The error names the operand as
+    ///   given and the final commit. The pull looks for the delta after the
+    ///   walk of the paths and the runs of the attachments that a level
+    ///   reached, and before it fetches the tree of the final commit. If no
+    ///   summary map, no delta index, and no list advertises deltas, a final
+    ///   commit with no old final commit held complete fails before the pull
+    ///   requests a superblock of a final commit. If more than one final
+    ///   commit has no delta, the error names the operand of one of them.
     /// - [`Error::InvalidRelations`] if an entry of field 2 of a commit has an
     ///   empty name or a checksum that is not 32 bytes. If the commit is an
     ///   attachment with a delta, the pull fetches and checks the superblock
@@ -1565,14 +1611,14 @@ impl Repo {
     ///   not a ref `NAME` or `@ID:NAME` or a commit operand, as for
     ///   [`pull`](Repo::pull). For a revision chain operand, the rule applies
     ///   to the head.
-    /// - [`Error::InvalidRevChain`], [`Error::InvalidInput`], and
-    ///   [`Error::Unsupported`] for a revision chain operand, as for
-    ///   [`pull`](Repo::pull).
+    /// - [`Error::InvalidRevChain`] and [`Error::InvalidInput`] for a revision
+    ///   chain operand, as for [`pull`](Repo::pull).
     /// - [`Error::InvalidRefspec`] and [`Error::InvalidInput`] for
     ///   [`hold_ref`](PullOptions::hold_ref), as for [`pull`](Repo::pull).
     /// - The errors of [`pull`](Repo::pull) for a `CHECKSUM` operand under
     ///   [`TimestampCheck::CurrentRef`](crate::TimestampCheck::CurrentRef) and
     ///   under [`require_static_deltas`](PullOptions::require_static_deltas).
+    ///   For a revision chain operand, the second rule does not apply.
     /// - [`Error::InvalidInput`] if [`verify`](PullOptions::verify) is not the
     ///   default, or if [`trust_group`](PullOptions::trust_group) is set.
     ///   `trust` holds the keys.
@@ -1850,7 +1896,9 @@ impl Repo {
     /// runs of the attachments: a final commit that a level reaches as an
     /// attachment takes the delta of an attachment. When the levels drain,
     /// the plan runs one time for the final commits that no level reached,
-    /// and the levels go on with their attachments.
+    /// and the levels go on with their attachments. Before that run, the
+    /// pull walks the old path of each operand here, and looks for the delta
+    /// of each such final commit from its old final commit.
     #[allow(clippy::too_many_arguments)]
     async fn fetch_from(
         &self,
@@ -2243,13 +2291,27 @@ impl Repo {
             //
             // `start` is the position in the record of the first attachment of
             // the next level. `above` holds each attachment of the level above,
-            // in the order of the roots of that level, with the `from` of its
-            // delta, if it has one. It is `None` for the first level.
+            // in the order of the roots of that level, with the commit whose
+            // field 2 gives the paired entries of its attachments: the `from`
+            // of its delta, if it has one. For a final commit, it is the old
+            // final commit. It is `None` for the first level.
             //
             // The scanning state of the pull stays on through the runs of all
             // levels, and ends one time after the last level.
             let mut start = 0;
             let mut above: Option<Vec<(Checksum, Option<Checksum>)>> = None;
+            // The path of each operand, for the walk of its old path.
+            let final_paths: Vec<attachment::FinalPath<'_>> = paths
+                .iter()
+                .zip(&chains)
+                .map(|(path, (_, chain))| attachment::FinalPath {
+                    operand: &path.operand,
+                    target: (!path.bare).then_some(path.target.as_str()),
+                    base: chain.base_commit,
+                    steps: &chain.steps,
+                    commit: chain.commit,
+                })
+                .collect();
             loop {
                 let order = carry.attachments.inner.order();
                 let mut pending: Vec<Checksum> = order[start..]
@@ -2266,16 +2328,37 @@ impl Repo {
                     if finals.is_empty() {
                         break;
                     }
-                    // The run takes the trees of the final commits as loose
-                    // objects, and checks no signature.
+                    // The run checks no signature of a final commit. The old
+                    // final commit of a final commit gives the `from` of its
+                    // delta and the pair of its attachments.
                     let roots = std::mem::take(&mut finals);
-                    let no_jobs = HashMap::new();
+                    let (olds, known) = if looks {
+                        attachment::old_finals(self, place, &final_paths, &roots).await?
+                    } else {
+                        (HashMap::new(), HashMap::new())
+                    };
+                    let found = if looks {
+                        self.final_deltas(
+                            &delta_source,
+                            advert.as_ref(),
+                            edges.as_ref(),
+                            &roots,
+                            &taken,
+                            &olds,
+                            &known,
+                            opts,
+                            counters,
+                        )
+                        .await?
+                    } else {
+                        AttachmentDeltas::default()
+                    };
                     let phase = Phase {
                         roots: &roots,
                         tips: &none,
                         depth: 0,
                         subpaths: None,
-                        deltas: RunDeltas::Ready(&no_jobs),
+                        deltas: RunDeltas::Lazy(&found),
                         done: &done,
                         last: false,
                         attachment_run: false,
@@ -2297,10 +2380,17 @@ impl Repo {
                         *marker_fsync,
                     )
                     .await?;
+                    drop(found);
                     // The final commits are the level above of their
-                    // attachments. A final commit has no delta, so it gives
-                    // its attachments no pair.
-                    above = Some(roots.iter().map(|root| (*root, None)).collect());
+                    // attachments. The attachments of a final commit pair
+                    // with field 2 of its old final commit, also when this
+                    // repository holds the old final commit partial.
+                    above = Some(
+                        roots
+                            .iter()
+                            .map(|root| (*root, olds.get(root).and_then(|old| old.pair)))
+                            .collect(),
+                    );
                     continue;
                 }
                 pending.sort_unstable();
@@ -2431,6 +2521,92 @@ impl Repo {
             chains,
             kept,
         })
+    }
+
+    /// Finds the static delta of each final commit of `roots` that the run
+    /// of the final commits takes from the copy of the walk, and whose tree
+    /// this repository does not hold: the commits whose value in `taken` is
+    /// `false`.
+    ///
+    /// `olds` holds the old final commit of each final commit, as
+    /// [`attachment::old_finals`] gives it, and `known` the completeness that
+    /// it checked. The search of a final commit is the search for the delta
+    /// of an attachment, with the operand as its subject and no from-scratch
+    /// delta. With an old final commit that this repository holds complete,
+    /// the `from` is that commit. With no such commit, the search has no
+    /// `from`, and takes a delta from a commit that this repository holds
+    /// complete. If no map and no list advertises deltas, a search with no
+    /// `from` would request the from-scratch delta by name, so the call makes
+    /// no such search. The searches check no signature of a superblock.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Pull`] under
+    ///   [`require_static_deltas`](PullOptions::require_static_deltas) if no
+    ///   map and no list advertises deltas, and a final commit has no old
+    ///   final commit held complete. The call then makes no search, so it
+    ///   requests no superblock. The error names the first operand of the
+    ///   first such final commit of `roots`.
+    /// - The errors of [`delta::discover_attachments`].
+    /// - [`Error::Pull`] under
+    ///   [`require_static_deltas`](PullOptions::require_static_deltas) if a
+    ///   final commit with no old final commit held complete has no delta. A
+    ///   from-scratch delta that the search does not take counts as none
+    ///   for such a commit. The error names the first operand of the final
+    ///   commit.
+    #[allow(clippy::too_many_arguments)]
+    async fn final_deltas(
+        &self,
+        source: &DeltaSource<'_>,
+        advert: Option<&DeltaAdvert>,
+        edges: Option<&Edges>,
+        roots: &[Checksum],
+        taken: &HashMap<Checksum, bool>,
+        olds: &HashMap<Checksum, attachment::OldFinal>,
+        known: &HashMap<Checksum, bool>,
+        opts: &PullOptions,
+        progress: &PullCounters,
+    ) -> Result<AttachmentDeltas> {
+        let open: Vec<(&Checksum, &attachment::OldFinal)> = roots
+            .iter()
+            .filter(|root| taken.get(*root) == Some(&false))
+            .filter_map(|root| olds.get(root).map(|old| (root, old)))
+            .collect();
+        let listed = advert.is_some() || edges.is_some();
+        // With nothing that advertises deltas, a final commit with no `from`
+        // gets no search, so the requirement fails for it whatever the other
+        // searches find. The pull fails before it requests a superblock.
+        if opts.require_static_deltas
+            && !listed
+            && let Some((root, old)) = open.iter().find(|(_, old)| old.from.is_none())
+        {
+            return Err(delta::none_found_error(&old.subject, root));
+        }
+        let lookups: Vec<AttachmentLookup> = open
+            .iter()
+            .filter(|(_, old)| old.from.is_some() || listed)
+            .map(|(root, old)| AttachmentLookup {
+                checksum: **root,
+                subject: old.subject.clone(),
+                from: old.from,
+                scratch: false,
+                commit: false,
+            })
+            .collect();
+        let found = if lookups.is_empty() {
+            AttachmentDeltas::default()
+        } else {
+            delta::discover_attachments(self, source, advert, edges, lookups, known, opts, progress)
+                .await?
+        };
+        if opts.require_static_deltas
+            && let Some((root, old)) = open
+                .iter()
+                .find(|(root, old)| old.from.is_none() && !found.has_delta(root))
+        {
+            return Err(delta::none_found_error(&old.subject, root));
+        }
+        Ok(found)
     }
 
     /// Fetches the `summary` and `summary.sig` files of a remote, as
@@ -3416,9 +3592,10 @@ impl Repo {
     /// else the commit of this repository, and checks the format of its
     /// field 2, in one call on the blocking pool. It requests nothing, checks no signature, writes no marker, and
     /// stages nothing: the pull checked, marked, and staged the commit when
-    /// it took it. The plan walks the tree of the commit, unless `complete`
-    /// tells that this repository holds the commit complete, and records
-    /// its attachments.
+    /// it took it. The plan walks the tree of the commit, or applies the
+    /// delta of the commit that the run holds, unless `complete` tells that
+    /// this repository holds the commit complete, and records its
+    /// attachments.
     async fn taken_commit(
         &self,
         ctx: &StepCtx<'_>,

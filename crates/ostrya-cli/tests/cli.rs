@@ -16942,12 +16942,14 @@ fn pull_completes_a_revision_chain() {
 }
 
 /// A pull of a revision chain with --require-static-deltas and without
-/// --commit-metadata-only is not supported. It fails at exit 1 before the
-/// first request, and writes no object and no ref.
+/// --commit-metadata-only needs a static delta of the final commit. The
+/// remote publishes no delta, so the pull walks the path and then fails at
+/// exit 1 with the error that names the operand and the final commit. It
+/// writes no object and no ref.
 #[test]
-fn pull_refuses_a_revision_chain_with_require_static_deltas() {
-    let tmp = TmpDir::new("pull-rev-chain-cli-refused");
-    let (server, _chain, dest) = served_cli_chain(tmp.path());
+fn pull_of_a_revision_chain_with_require_static_deltas_needs_a_final_delta() {
+    let tmp = TmpDir::new("pull-rev-chain-cli-require-deltas");
+    let (server, chain, dest) = served_cli_chain(tmp.path());
     let repo_arg = format!("--repo={}", dest.display());
 
     let run = ostrya(
@@ -16965,12 +16967,22 @@ fn pull_refuses_a_revision_chain_with_require_static_deltas() {
     assert_eq!(run.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
-        "error: unsupported: a pull of the revision chain main#container/fe with \
-         require_static_deltas\n"
+        format!(
+            "error: pull: Static deltas required, but none found for main#container/fe to {}\n",
+            chain.c
+        )
     );
     assert!(run.stdout.is_empty());
-    assert!(server.seen().is_empty(), "{:?}", server.seen());
+    let object = |commit: &str| format!("objects/{}/{}.commit", &commit[..2], &commit[2..]);
+    assert!(
+        server.seen().contains(&object(&chain.c)),
+        "{:?}",
+        server.seen()
+    );
     assert!(!dest.join("refs/remotes/origin/main").exists());
+    for commit in [&chain.r, &chain.c] {
+        assert!(!dest.join(object(commit)).exists(), "{commit}");
+    }
 }
 
 /// Asserts that `repo` holds R and C of `chain` partial and D complete, and

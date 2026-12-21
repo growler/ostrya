@@ -252,22 +252,21 @@ supplements](../transfer/related.md) describes attachments. Examples:
   `docs/manual` of the commit of `exampleos/stable`.
 - `exampleos/stable^#docs/manual` names the attachment `docs/manual` of the
   parent of that commit.
-- `origin:exampleos/stable#release/appliance#role/mp` follows two entries from
-  a remote ref.
+- `origin:exampleos/stable#release/appliance#role/mp` follows two entries from a
+  remote ref.
 
 These rules apply:
 
-- The name of the attachment must be equal to the entry, byte for byte. An
-  entry does not select a supplement.
-- An entry must be a valid ref name. Ostrya refuses an empty entry and an
-  entry with `^` after it. A stored name that is not a valid ref name, for
-  example `a=b`, cannot be an entry. For such an attachment, use the checksum
-  that `ostrya show --print-related` prints.
-- If a commit has two attachments with the name of the entry, the command
-  fails.
-- A commit before the final commit can be partial, for example after a pull
-  with `--commit-metadata-only`. Each command applies its own rules to the
-  final commit.
+- The name of the attachment must be equal to the entry, byte for byte. An entry
+  does not select a supplement.
+- An entry must be a valid ref name. Ostrya refuses an empty entry and an entry
+  with `^` after it. A stored name that is not a valid ref name, for example
+  `a=b`, cannot be an entry. For such an attachment, use the checksum that
+  `ostrya show --print-related` prints.
+- If a commit has two attachments with the name of the entry, the command fails.
+- A commit before the final commit can be partial, for example after a pull with
+  `--commit-metadata-only`. Each command applies its own rules to the final
+  commit.
 - A shell can read `#` as the start of a comment. Put a revision chain in
   quotes.
 

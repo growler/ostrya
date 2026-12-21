@@ -745,19 +745,20 @@ impl FetchedDelta {
 
     /// Returns the head of a delta from `from` whose superblock and commit
     /// the record file keeps at `superblock` and `commit`, and drops the
-    /// parsed superblock.
+    /// parsed superblock. `commit` is `None` if the record file keeps no
+    /// commit.
     fn into_head(
         self,
         from: Option<Checksum>,
         superblock: Range<u64>,
-        commit: Range<u64>,
+        commit: Option<Range<u64>>,
     ) -> AttachmentHead {
         AttachmentHead {
             from,
             superblock,
             parts: self.meta_entries.len(),
             fallbacks: loose_fallbacks(&self.fallbacks),
-            commit: Some(commit),
+            commit,
         }
     }
 
@@ -993,33 +994,47 @@ pub(crate) async fn discover(
     })
 }
 
-/// The search for the delta of one attachment of a pull.
+/// The search for the delta of one attachment of a pull, or of the final
+/// commit of a revision chain operand.
 ///
 /// The module `attachment` builds it from the paired entries of the
-/// attachment.
+/// attachment. The pull from a remote builds it for a final commit from its
+/// old final commit.
 pub(crate) struct AttachmentLookup {
-    /// The attachment.
+    /// The attachment or the final commit.
     pub(crate) checksum: Checksum,
     /// The attachment in an error: `<name> of <ref>`. `<ref>` is the first
     /// target whose chain names the attachment, and `<name>` is the name of
     /// the entry nearest to its tip. If no chain of a target names the
     /// attachment, `<ref>` is the first target of the pull, and `<name>` comes
     /// from the commit of the pull with the lowest checksum that names it. An
-    /// attachment that only an attachment names is such a case.
+    /// attachment that only an attachment names is such a case. For a final
+    /// commit, the subject is the first operand of the final commit, as
+    /// given.
     pub(crate) subject: String,
-    /// The first paired entry that this repository holds complete.
+    /// The first paired entry that this repository holds complete. For a
+    /// final commit, the first old final commit that this repository holds
+    /// complete.
     pub(crate) from: Option<Checksum>,
     /// `true` if this repository holds no paired entry complete, so the pull
-    /// can take the from-scratch delta.
+    /// can take the from-scratch delta. A final commit takes no from-scratch
+    /// delta, so its value is `false`.
     pub(crate) scratch: bool,
+    /// `true` if the search keeps the commit that the superblock carries in
+    /// the record file, for the step of the commit. The run of a final commit
+    /// takes the commit that the walk of the path staged, so its value is
+    /// `false`.
+    pub(crate) commit: bool,
 }
 
 /// The deltas that [`discover_attachments`] found, keyed by attachment.
 ///
 /// A delta from a remote keeps an [`AttachmentHead`] on the heap, and its
 /// checked superblock and the commit that it carries in the record file of
-/// the search. The step of the commit reads the commit from the record file,
-/// and takes the fallbacks of the head. The head then keeps the number of
+/// the search. The delta of the final commit of a revision chain operand
+/// keeps no commit there, as [`AttachmentLookup::commit`] states. The step of
+/// the commit reads the commit from the record file, and takes the fallbacks
+/// of the head. The head then keeps the number of
 /// parts and the range of the superblock alone. Just before the parts of the
 /// delta, [`load_job`] parses the superblock again from the record file, and
 /// the job lives until [`release_job`] after the last part. The run loads at
@@ -1203,6 +1218,17 @@ impl AttachmentDeltas {
             .is_some_and(|head| head.commit.is_some() || !head.fallbacks.is_empty())
     }
 
+    /// Returns `true` if the search found a delta of `attachment`. The call
+    /// gives the answer before the run takes the delta.
+    pub(crate) fn has_delta(&self, attachment: &Checksum) -> bool {
+        self.local.contains_key(attachment)
+            || self
+                .heads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(attachment)
+    }
+
     /// Returns `true` if the delta of `attachment` from a remote has a head.
     #[cfg(test)]
     pub(crate) fn has_head(&self, attachment: &Checksum) -> bool {
@@ -1232,16 +1258,20 @@ impl AttachmentDeltas {
                 None,
                 None,
                 &progress,
-                Some(Keep::Shared(&shared)),
+                Some(Keep::Shared {
+                    store: &shared,
+                    commit: true,
+                }),
             )
             .await
             .unwrap()
             .unwrap();
             let kept = kept.unwrap();
-            found.heads.get_mut().unwrap().insert(
-                *to,
-                fetched.into_head(*from, kept.superblock, kept.commit.unwrap()),
-            );
+            found
+                .heads
+                .get_mut()
+                .unwrap()
+                .insert(*to, fetched.into_head(*from, kept.superblock, kept.commit));
         }
         found.store = Arc::into_inner(shared).map(|store| store.into_inner().unwrap());
         found
@@ -1278,6 +1308,8 @@ impl AttachmentDeltas {
 }
 
 /// Finds the delta of each attachment of `lookups`, keyed by the attachment.
+/// The pull from a remote also finds the delta of the final commit of a
+/// revision chain operand with this call.
 ///
 /// The search of each attachment is the search of [`discover_one`] for a
 /// target, with the `from` and the scratch rule of its lookup. With `edges`,
@@ -1288,7 +1320,8 @@ impl AttachmentDeltas {
 /// sizes to the planned counts in `progress`.
 ///
 /// The searches check no signature of a superblock. Field 2 of the commit
-/// that names an attachment holds its checksum, the `to` of the search. The
+/// that names an attachment holds its checksum, the `to` of the search. For
+/// a final commit, field 2 of the commit before it on the path holds it. The
 /// parse of a superblock checks that the commit that it carries hashes to
 /// its `to`, and [`fetch_job`] checks that `to` against the search. The
 /// digest, the `from`, and the inline parts get their checks, as for a
@@ -1301,8 +1334,9 @@ impl AttachmentDeltas {
 ///
 /// For a remote, the searches share one record file, which opens at the
 /// first write. Each search writes the superblock that it fetched to the file
-/// after the digest check, and the commit that the superblock carries after
-/// the parse, as [`fetch_job`] states. The file has the limit
+/// after the digest check, and, if its lookup sets
+/// [`commit`](AttachmentLookup::commit), the commit that the superblock
+/// carries after the parse, as [`fetch_job`] states. The file has the limit
 /// [`MAX_RECORD_FILE`]. A failed check fails the pull, so the file holds
 /// checked bytes. The result keeps an [`AttachmentHead`] of each delta, and
 /// the parsed superblock drops. A search holds the superblock that it fetched
@@ -1380,7 +1414,10 @@ pub(crate) async fn discover_attachments(
                         opts,
                         None,
                         progress,
-                        store,
+                        store.map(|store| Keep::Shared {
+                            store,
+                            commit: lookup.commit,
+                        }),
                     )
                     .await?
                     else {
@@ -1388,11 +1425,10 @@ pub(crate) async fn discover_attachments(
                     };
                     let parts = delta.fetched.parts();
                     let delta = match delta.kept {
-                        Some(KeptRanges {
-                            superblock,
-                            commit: Some(commit),
-                        }) => Found::Head(delta.fetched.into_head(delta.from, superblock, commit)),
-                        _ => Found::Local(delta.from, delta.digest),
+                        Some(KeptRanges { superblock, commit }) => {
+                            Found::Head(delta.fetched.into_head(delta.from, superblock, commit))
+                        }
+                        None => Found::Local(delta.from, delta.digest),
                     };
                     Ok(Some(Kept {
                         attachment: lookup.checksum,
@@ -2262,9 +2298,9 @@ pub(crate) fn no_summary_error() -> Error {
 ///
 /// The error names `subject` and the commit `to`. For a target, `subject` is
 /// the ref, and the message is the message of the `ostree` command. For an
-/// attachment, it is `<name> of <ref>`, as [`AttachmentLookup::subject`]
-/// states.
-fn none_found_error(subject: &str, to: &Checksum) -> Error {
+/// attachment and for the final commit of a revision chain operand, it is as
+/// [`AttachmentLookup::subject`] states.
+pub(super) fn none_found_error(subject: &str, to: &Checksum) -> Error {
     Error::Pull(format!(
         "Static deltas required, but none found for {subject} to {to}"
     ))
@@ -2515,7 +2551,7 @@ async fn discover_one(
     opts: &PullOptions,
     verification: Option<&Verification>,
     progress: &PullCounters,
-    keep: Option<&Arc<Mutex<RecordStore>>>,
+    keep: Option<Keep<'_>>,
 ) -> Result<Option<FoundDelta>> {
     let advertised = advertisement(source, advert, edges, &to, progress).await?;
     search_advertised(
@@ -2575,7 +2611,7 @@ async fn search_advertised(
     opts: &PullOptions,
     verification: Option<&Verification>,
     progress: &PullCounters,
-    keep: Option<&Arc<Mutex<RecordStore>>>,
+    keep: Option<Keep<'_>>,
 ) -> Result<Option<FoundDelta>> {
     let none_found = || -> Result<Option<FoundDelta>> {
         if opts.require_static_deltas {
@@ -2607,7 +2643,6 @@ async fn search_advertised(
     // If the remote does not hold an advertised superblock, the advertisement
     // is stale. The pull then fetches the objects loose. If the pull requires
     // static deltas, it fails.
-    let keep = keep.map(Keep::Shared);
     let Some((fetched, kept)) =
         fetch_job(source, from, to, digest, verification, progress, keep).await?
     else {
@@ -2641,9 +2676,12 @@ enum Keep<'a> {
     /// superblock at a time.
     Own(&'a mut RecordStore),
     /// The record file that the concurrent searches of
-    /// [`discover_attachments`] share. The file also keeps the commit that
-    /// each superblock carries.
-    Shared(&'a Arc<Mutex<RecordStore>>),
+    /// [`discover_attachments`] share. If `commit` is set, the file also
+    /// keeps the commit that the superblock carries.
+    Shared {
+        store: &'a Arc<Mutex<RecordStore>>,
+        commit: bool,
+    },
 }
 
 /// The ranges of one delta in the record file of [`fetch_job`].
@@ -2671,9 +2709,10 @@ struct KeptRanges {
 /// its limit, and reserves their range. A superblock that would pass the
 /// limit fails before the function opens the file or writes to it. A record
 /// file that concurrent searches share gives each search its own range. To
-/// such a file, the function also appends the normal-form bytes of the
-/// commit that the superblock carries, after the parse verified that they
-/// hash to `to`, and returns their range too.
+/// such a file, if `commit` of [`Keep::Shared`] is set, the function also
+/// appends the normal-form bytes of the commit that the superblock carries,
+/// after the parse verified that they hash to `to`, and returns their range
+/// too.
 ///
 /// The digest check, the writes to the record file, the parse, and the check
 /// of the inline parts run in one call on the blocking pool. The check of the
@@ -2721,17 +2760,17 @@ async fn fetch_job(
             let file = store.file().await?;
             (Some((file, store.reserve(len, what)?)), None)
         }
-        Some(Keep::Shared(store)) => {
+        Some(Keep::Shared { store, commit }) => {
             let start = store
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .reserve(len, what)?;
-            (None, Some((Arc::clone(store), start)))
+            (None, Some((Arc::clone(store), start, commit)))
         }
         None => (None, None),
     };
     let (parsed, kept) = ostrya_rt::unblock(move || {
-        let Some((store, start)) = shared else {
+        let Some((store, start, keeps_commit)) = shared else {
             let (parsed, kept) = parse_superblock(bytes, digest, own, from, to, true)?;
             let kept = kept.map(|superblock| KeptRanges {
                 superblock,
@@ -2751,6 +2790,13 @@ async fn fetch_job(
             to,
             true,
         )?;
+        if !keeps_commit {
+            let kept = superblock.map(|superblock| KeptRanges {
+                superblock,
+                commit: None,
+            });
+            return Ok((parsed, kept));
+        }
         let commit = &parsed.delta.commit_bytes;
         let len = commit.len() as u64;
         let start = store
@@ -4763,7 +4809,10 @@ mod tests {
                     Some(delta.superblock),
                     None,
                     &PullCounters::new(None),
-                    Some(Keep::Shared(&store)),
+                    Some(Keep::Shared {
+                        store: &store,
+                        commit: true,
+                    }),
                 )
                 .await;
                 let store = Arc::into_inner(store).unwrap().into_inner().unwrap();
@@ -4809,6 +4858,45 @@ mod tests {
                 assert_eq!(store.file.is_some(), opened);
                 assert_eq!(store.len, if opened { len } else { 0 });
             }
+        });
+    }
+
+    /// A search that keeps no commit, as the search of a final commit of a
+    /// revision chain operand, writes the superblock alone to the record file
+    /// of the attachment search. So a limit that holds the superblock and no
+    /// more byte passes.
+    #[test]
+    fn the_attachment_record_file_keeps_no_commit_of_a_final_commit() {
+        ostrya_rt::block_on(async {
+            let f = Fixture::new().await;
+            let delta = f.delta(Some(f.a), f.b).await;
+            let len = std::fs::metadata(f.superblock(delta.from, delta.to))
+                .unwrap()
+                .len();
+            let store = Arc::new(Mutex::new(RecordStore {
+                limit: len,
+                ..RecordStore::for_attachments(&f.dst)
+            }));
+            let (_, kept) = fetch_job(
+                &DeltaSource::Local(&f.src),
+                delta.from,
+                delta.to,
+                Some(delta.superblock),
+                None,
+                &PullCounters::new(None),
+                Some(Keep::Shared {
+                    store: &store,
+                    commit: false,
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let kept = kept.unwrap();
+            assert_eq!(kept.superblock, 0..len);
+            assert_eq!(kept.commit, None);
+            let store = Arc::into_inner(store).unwrap().into_inner().unwrap();
+            assert_eq!(store.len, len);
         });
     }
 

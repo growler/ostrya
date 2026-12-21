@@ -31,7 +31,7 @@ output on this page.
    ```
 
    ```text
-   6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   9f429cf54ec16b47153650988abc1dd0f18e728549ff52cd0d6504428b1b193f
    ```
 
 2. Start the HTTP server of the repository in the background:
@@ -180,7 +180,7 @@ commit and its tree, and writes no ref. It reads no summary for such an operand.
    ```
 
    ```text
-   6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   9f429cf54ec16b47153650988abc1dd0f18e728549ff52cd0d6504428b1b193f
    ```
 
 2. Make a client repository, and pull the commit:
@@ -203,9 +203,9 @@ commit and its tree, and writes no ref. It reads no summary for such an operand.
    ```
 
    ```text
-   commit 6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
+   commit 9f429cf54ec16b47153650988abc1dd0f18e728549ff52cd0d6504428b1b193f
    ContentChecksum:  fb2b61c80410355ba0a94b2c96b97cb7bace3415e5db0ba11fb549d5d87d388f
-   Date:  2026-12-07 08:07:58 +0000
+   Date:  2026-12-21 12:54:44 +0000
 
        Build 1
 
@@ -239,7 +239,7 @@ the commit objects of the path alone.
    ```
 
    ```text
-   ec954fbf1f620bd4116cd05042a6e78cf29e701ae896f0c5af7b3add442c9ff7
+   664389e59d8298c4e20454c155f3b3f7a877270ab2eb7276ec49eb902875beb5
    ```
 
 2. Make a client repository, and pull the commit objects of the revision chain:
@@ -262,8 +262,8 @@ the commit objects of the path alone.
    ```
 
    ```text
-   ec954fbf1f620bd4116cd05042a6e78cf29e701ae896f0c5af7b3add442c9ff7
-   6ec3a31f8aa6d8b49848f576f227d2dd8b5f99d198f7140385371ea48edb623a
+   664389e59d8298c4e20454c155f3b3f7a877270ab2eb7276ec49eb902875beb5
+   7466eb7f2c429b28d5682cd8354e57c5f5c662f8c6d5316efd7b3570458392ac
    ```
 
 4. Pull the tree of the manual. The operand `REF@CHECKSUM#ENTRY` starts the path
@@ -293,10 +293,9 @@ The pull checks the signatures and the bindings of the commit of the ref alone.
 The commit of the ref stays partial, with no tree, and the manual is complete.
 The ref `origin:exampleos/release` names the base commit of the path, so
 `ostrya prune --refs-only` keeps each commit of the path and the tree of the
-manual.
-An operand with no `@CHECKSUM` part, for example `exampleos/release#docs/manual`,
-reads the ref of the remote again, and fetches the commit objects and the tree
-of the manual in one pull. See
+manual. An operand with no `@CHECKSUM` part, for example
+`exampleos/release#docs/manual`, reads the ref of the remote again, and fetches
+the commit objects and the tree of the manual in one pull. See
 [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) for the refusals of a
 revision chain operand.
 
@@ -313,16 +312,8 @@ ostrya pull --repo=selective origin exampleos/release
 3 metadata, 1 content objects fetched; 160 B transferred in 0 seconds; 8 bytes content written
 ```
 
-The last commit of the path comes as loose objects, so the command refuses a
-revision chain with `--require-static-deltas` before the first request:
-
-```sh
-ostrya pull --repo=selective --require-static-deltas origin 'exampleos/release#docs/manual'
-```
-
-```text
-error: unsupported: a pull of the revision chain exampleos/release#docs/manual with require_static_deltas
-```
+The last commit of the path can come through a static delta. See [Pull through a
+static delta](#transfer-pull-deltas).
 
 ## Mirror a repository {#transfer-pull-mirror}
 
@@ -381,10 +372,10 @@ object that the delta does not carry as a loose object.
    ```
 
    ```text
-   c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d
+   e15eb0cc82d4015288455c71410051db9ff7772f75b0f00afb664f5e5bc5b1f0
    Generating static delta:
-     From: 6e2557aa5f0114b94d5fc5404b6e3a6b670d2de273310883531940af1c342753
-     To:   c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d
+     From: 9f429cf54ec16b47153650988abc1dd0f18e728549ff52cd0d6504428b1b193f
+     To:   e15eb0cc82d4015288455c71410051db9ff7772f75b0f00afb664f5e5bc5b1f0
    ```
 
 2. Write the summary again, so that it names the delta:
@@ -401,6 +392,49 @@ object that the delta does not carry as a loose object.
 
    ```text
    1 delta parts, 2 loose fetched; 693 B transferred in 0 seconds; 0 bytes content written
+   ```
+
+A pull of a revision chain looks for a static delta of the last commit of the
+path alone. The first commit of the path and each commit between come as commit
+objects with no delta. The `from` of the delta is the old last commit: the last
+commit of the same entries below the commit that the ref names in the client
+before the pull. The client must hold the old last commit complete. If it does
+not, the pull takes a delta from another commit that the client holds complete,
+and never takes the delta from scratch. The attachments of the last commit pair
+with the attachments of the old last commit. With `--require-static-deltas`, the
+pull fails if the last commit or one of its attachments has no delta. For the
+last commit, a delta from scratch counts only if the client holds the old last
+commit complete. The pull then fetches the last commit as loose objects.
+
+4. Commit a second manual with no ref, and a second release with the second
+   manual as its attachment `docs/manual`. Generate a static delta from the
+   first manual to the second manual, and write the summary again:
+
+   ```sh
+   echo 'manual 2' > docs/manual.txt
+   manual2=$(ostrya commit --repo=repo --orphan --subject='Manual 2' docs)
+   ostrya commit --repo=repo --branch=exampleos/release --subject='Release 2' --related=docs/manual=$manual2 rootfs
+   ostrya static-delta --repo=repo generate --from=$manual --to=$manual2
+   ostrya summary --repo=repo -u
+   ```
+
+   ```text
+   f2490795203ea7f6f5605dd50f51561833413b3cccdaa8993d97b7387602bbb5
+   Generating static delta:
+     From: 7466eb7f2c429b28d5682cd8354e57c5f5c662f8c6d5316efd7b3570458392ac
+     To:   4fae3a3caf4c380cad8aa674bffec5df105139d164a2b2649e161ce1a14f5696
+   ```
+
+5. Pull the revision chain into the client `selective`, which holds the first
+   manual complete. The pull fetches the commit object of the second release,
+   and the second manual through the delta:
+
+   ```sh
+   ostrya pull --repo=selective --require-static-deltas origin 'exampleos/release#docs/manual'
+   ```
+
+   ```text
+   1 delta parts, 4 loose fetched; 841 B transferred in 0 seconds; 0 bytes content written
    ```
 
 With the option
@@ -434,7 +468,7 @@ verifies](../guide/signing.md#guide-signing-pull) lists.
    ```
 
    ```text
-   error: signature: commit c8e47dddd033fea14f910c300838209acac36b642985e14d498b933c85c69d5d: GPG verification is enabled, but it carries no signature
+   error: signature: commit e15eb0cc82d4015288455c71410051db9ff7772f75b0f00afb664f5e5bc5b1f0: GPG verification is enabled, but it carries no signature
    ```
 
 3. Stop the server:
@@ -484,9 +518,11 @@ HTTPS](serve.md#transfer-serve-tls) shows a pull with a client certificate.
 The repositories `client`, `client-ssh`, `client-file`, and `host` hold the
 commit of `exampleos/stable`. The repository `client` also holds the second
 commit, from the static delta. The repository `pinned` holds the commit with no
-ref. The repository `selective` holds the commit of `exampleos/release` and its
-attachment. The repository `mirror` holds the refs `exampleos/release` and
-`exampleos/stable`, and the summary of the source.
+ref. The repository `selective` holds the first commit of `exampleos/release`
+and its attachment. It also holds the second commit of `exampleos/release`
+partial, and the second manual from the static delta. The repository `mirror`
+holds the refs `exampleos/release` and `exampleos/stable`, and the summary of
+the source.
 
 ## Reference {#transfer-pull-reference}
 

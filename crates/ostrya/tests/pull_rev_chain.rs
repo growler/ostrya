@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{
     DIAMOND_A, DIAMOND_B, GRAPH_AS, GRAPH_FE, GRAPH_MP, GRAPH_RELEASE, Graph, TmpDir,
-    file_inventory, store_with_field2, write_diamond, write_graph,
+    file_inventory, store_with_field2, store_with_undecodable_field2, write_diamond, write_graph,
 };
 use ostrya::endpoint::EndpointOverrides;
 use ostrya::fetch::{Fetcher, FetcherOptions, Proxy};
@@ -852,8 +852,9 @@ type Expected = fn(&Error) -> bool;
 /// for `Repo::pull` and for `Repo::pull_with_session`. The refusals of the
 /// operand parse come before the refusals of the options, and the head comes
 /// before the entries. The refusals of the depth and of the subpaths come
-/// before the refusal of `require_static_deltas` without `COMMIT_ONLY`, which
-/// comes before the checks of a commit operand.
+/// before the checks of a commit operand. Under `require_static_deltas`, the
+/// timestamp check against the current ref refuses a `CHECKSUM` head, and
+/// the delta rule of a commit operand does not refuse it.
 #[test]
 fn the_refusals_come_before_the_first_request() {
     block_on(async {
@@ -878,17 +879,6 @@ fn the_refusals_come_before_the_first_request() {
                     ..discovery(&[CHAIN])
                 },
                 |err| matches!(err, Error::InvalidInput(_)),
-            ),
-            (
-                "deltas",
-                PullOptions {
-                    require_static_deltas: true,
-                    ..completion(&[CHAIN])
-                },
-                |err| {
-                    matches!(err, Error::Unsupported(text)
-                        if *text == format!("a pull of the revision chain {CHAIN} with require_static_deltas"))
-                },
             ),
             (
                 "deltas-depth",
@@ -931,7 +921,7 @@ fn the_refusals_come_before_the_first_request() {
                     timestamp_check: TimestampCheck::CurrentRef,
                     ..completion(&[&by_checksum])
                 },
-                |err| matches!(err, Error::Unsupported(_)),
+                |err| matches!(err, Error::InvalidInput(_)),
             ),
             (
                 "full-checksum-current-ref",
@@ -1456,11 +1446,13 @@ fn a_completion_fetches_the_final_commit_and_its_attachments() {
 
 /// A completion after a discovery requests `summary.sig`, `summary`,
 /// `config`, and the detached metadata of product, release, and role_mp, in
-/// this order. It then requests the tree of role_mp, and the delta index, the
-/// commit object, the detached metadata, and the tree of uki, media, and oci.
-/// The summary of the remote states indexed deltas, so the pull looks for the
-/// delta of each attachment in its delta index. It requests no commit object
-/// of the path again, and no delta index of role_mp.
+/// this order. It then requests the delta index and the tree of role_mp, and
+/// the delta index, the commit object, the detached metadata, and the tree
+/// of uki, media, and oci. The summary of the remote states indexed deltas,
+/// so the pull looks for the delta of role_mp and of each attachment in its
+/// delta index. The discovery moved the ref to product, so role_mp has no old
+/// final commit, and the pull looks for a delta from a commit that it holds
+/// complete. It requests no commit object of the path again.
 #[test]
 fn a_completion_after_a_discovery_requests_no_commit_object_of_the_path() {
     block_on(async {
@@ -1484,7 +1476,10 @@ fn a_completion_after_a_discovery_requests_no_commit_object_of_the_path() {
         let seen = server.seen();
         assert_eq!(seen[..first.len()], first, "{seen:?}");
         let (parsed, _) = remote.load_commit(&graph.role_mp).await.unwrap();
-        let mut rest = vec![meta_path(&parsed.root_dirmeta, "dirmeta")];
+        let mut rest = vec![
+            delta_index_request_path(&graph.role_mp),
+            meta_path(&parsed.root_dirmeta, "dirmeta"),
+        ];
         rest.extend(tree_requests(&remote, &graph.role_mp).await);
         for commit in [graph.uki, graph.media, graph.oci] {
             rest.push(delta_index_request_path(&commit));
@@ -2362,12 +2357,13 @@ fn delta_requests_of(server: &RepoServer, commit: &Checksum) -> usize {
         .count()
 }
 
-/// A completion requests no delta index and no delta of the base, of a
-/// commit between the base and the final commit, and of the final commit,
-/// also when the remote has a delta from scratch to product and to role_mp.
-/// The attachment uki of role_mp takes its delta from scratch by the rules of
-/// an attachment: the pull requests its superblock, and no commit object and
-/// no tree of uki.
+/// A completion requests no delta index and no delta of the base and of a
+/// commit between the base and the final commit, also when the remote has a
+/// delta from scratch to product. The final commit role_mp takes no delta
+/// from scratch: the pull reads its delta index, and requests no file of the
+/// delta from scratch to role_mp. The attachment uki of role_mp takes its
+/// delta from scratch by the rules of an attachment: the pull requests its
+/// superblock, and no commit object and no tree of uki.
 #[test]
 fn a_completion_takes_no_delta_of_the_path() {
     block_on(async {
@@ -2380,9 +2376,15 @@ fn a_completion_takes_no_delta_of_the_path() {
         dest.pull("origin", completion(&[CHAIN])).await.unwrap();
 
         let seen = server.seen();
-        for commit in [graph.product, graph.release, graph.role_mp] {
+        for commit in [graph.product, graph.release] {
             assert_eq!(delta_requests_of(&server, &commit), 0, "{commit}: {seen:?}");
         }
+        assert_eq!(delta_requests_of(&server, &graph.role_mp), 1, "{seen:?}");
+        assert_eq!(
+            server.requests_for(&delta_index_request_path(&graph.role_mp)),
+            1,
+            "{seen:?}"
+        );
         let superblock = format!("{}/superblock", delta_request_dir(None, &graph.uki));
         assert_eq!(server.requests_for(&superblock), 1, "{seen:?}");
         assert_eq!(server.requests_for(&meta_path(&graph.uki, "commit")), 0);
@@ -2499,6 +2501,1147 @@ fn a_final_commit_that_a_full_target_names_takes_the_delta_of_an_attachment() {
             assert_complete(dest, &remote, &[t2, d2]).await;
             assert_eq!(markers(dest), Vec::new(), "{tag}");
         }
+    });
+}
+
+/// Writes the static delta from `from`, or from scratch if `from` is `None`,
+/// to `to` for each pair of `deltas` in `remote`, and writes the summary
+/// again.
+async fn add_deltas(remote: &Repo, deltas: &[(Option<Checksum>, Checksum)]) {
+    for (from, to) in deltas {
+        remote
+            .generate_static_delta(
+                from.as_ref(),
+                to,
+                &DeltaOptions {
+                    timestamp: Some(FIXED_TS),
+                    ..DeltaOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    summarize(remote).await;
+}
+
+/// Returns the request path of the superblock of the static delta from
+/// `from`, or from scratch, to `to`.
+fn superblock(from: Option<&Checksum>, to: &Checksum) -> String {
+    format!("{}/superblock", delta_request_dir(from, to))
+}
+
+/// Returns each request of `server` for a delta index or a file of a static
+/// delta.
+fn delta_paths(server: &RepoServer) -> Vec<String> {
+    server
+        .seen()
+        .into_iter()
+        .filter(|path| path.starts_with("deltas/") || path.starts_with("delta-indexes/"))
+        .collect()
+}
+
+/// Returns the number of requests of `server` for the delta index of
+/// `commit` and for a file of a static delta to `commit`, from scratch or
+/// from a commit.
+fn delta_requests_to(server: &RepoServer, commit: &Checksum) -> usize {
+    let to = commit.to_base64_modified();
+    delta_paths(server)
+        .iter()
+        .filter(|path| path.contains(&to[2..]))
+        .count()
+}
+
+/// Returns the static deltas from the final commit of [`CHAIN`] in `graph`
+/// and from each of its attachments to the same commit in `next`.
+fn path_deltas(graph: &Graph, next: &Graph) -> Vec<(Option<Checksum>, Checksum)> {
+    vec![
+        (Some(graph.role_mp), next.role_mp),
+        (Some(graph.uki), next.uki),
+        (Some(graph.media), next.media),
+        (Some(graph.oci), next.oci),
+    ]
+}
+
+/// The remote of the tests of the static deltas of a path, after [`BRANCH`]
+/// moved to a second graph.
+struct Moved {
+    remote: Repo,
+    server: RepoServer,
+    /// The first graph.
+    graph: Graph,
+    /// The second graph, whose product [`BRANCH`] names.
+    next: Graph,
+}
+
+/// Builds the remote under `dir` and its server. For each tag of `complete`,
+/// a destination under `dir/<tag>` completes [`CHAIN`] on the first graph.
+/// For each tag of `fresh`, an empty destination comes under `dir/<tag>`.
+/// The call then moves [`BRANCH`] to a second graph and forgets the requests
+/// of the server. The destinations come in the order of `complete`, then of
+/// `fresh`.
+async fn moved(dir: &Path, complete: &[&str], fresh: &[&str]) -> (Moved, Vec<Repo>) {
+    let (remote, graph) = graph_remote(dir, bindings(BRANCH, ID)).await;
+    let server = RepoServer::start(&dir.join("remote"), false).await;
+    let mut dests = Vec::new();
+    for tag in complete.iter().chain(fresh) {
+        let at = dir.join(tag);
+        std::fs::create_dir(&at).unwrap();
+        let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+        if complete.contains(tag) {
+            dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+        }
+        dests.push(dest);
+    }
+    let next = move_branch(&remote, dir).await;
+    server.forget();
+    (
+        Moved {
+            remote,
+            server,
+            graph,
+            next,
+        },
+        dests,
+    )
+}
+
+/// The base moves on the remote, and the remote publishes the static delta
+/// from the final commit role_mp of the old path, and from each of its
+/// attachments, to the same commit of the new path. A completion of
+/// [`CHAIN`] in a destination that holds the old path complete takes each
+/// delta: it requests each superblock one time and no tree of the four new
+/// commits. It requests the commit object of the new role_mp one time, for
+/// the step of the path, and no commit object of a commit that a delta
+/// carries. The new role_mp and its attachments are complete, the new
+/// product and release are partial, and the markers of the old and the new
+/// path stay.
+#[test]
+fn an_update_of_the_base_takes_the_delta_of_the_final_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-update-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        let deltas = path_deltas(graph, next);
+        add_deltas(remote, &deltas).await;
+        server.forget();
+
+        let report = dest
+            .pull_with_report("origin", completion(&[CHAIN]))
+            .await
+            .unwrap();
+
+        let seen = server.seen();
+        for (from, to) in &deltas {
+            assert_eq!(
+                server.requests_for(&superblock(from.as_ref(), to)),
+                1,
+                "{to}: {seen:?}"
+            );
+            assert_eq!(tree_requests_of(server, remote, to).await, 0, "{to}");
+        }
+        assert_eq!(server.requests_for(&meta_path(&next.role_mp, "commit")), 1);
+        for commit in [next.uki, next.media, next.oci] {
+            assert_eq!(server.requests_for(&meta_path(&commit, "commit")), 0);
+        }
+        assert_complete(
+            dest,
+            remote,
+            &[next.role_mp, next.uki, next.media, next.oci],
+        )
+        .await;
+        assert_partial(dest, remote, &[next.product, next.release]).await;
+        assert_eq!(
+            markers(dest),
+            pull_markers(&[graph.product, graph.release, next.product, next.release])
+        );
+        assert_eq!(report.chains[0].1.commit, next.role_mp);
+        assert_eq!(
+            dest.resolve_ref_tip(&Ref::remote("origin", BRANCH))
+                .await
+                .unwrap(),
+            Some(next.product)
+        );
+    });
+}
+
+/// The remote publishes static deltas to the new product and release, from
+/// the old commits and from scratch, with the deltas of the final commit and
+/// its attachments. A completion of [`CHAIN`] requests no delta index and no
+/// file of a delta to the new product and release, and takes the delta of
+/// the new role_mp.
+#[test]
+fn the_pull_requests_no_delta_for_the_base_and_an_intermediate_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-no-base-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        let mut deltas = path_deltas(graph, next);
+        deltas.extend([
+            (Some(graph.product), next.product),
+            (Some(graph.release), next.release),
+            (None, next.product),
+            (None, next.release),
+        ]);
+        add_deltas(remote, &deltas).await;
+        server.forget();
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        let seen = server.seen();
+        for commit in [next.product, next.release] {
+            assert_eq!(delta_requests_to(server, &commit), 0, "{commit}: {seen:?}");
+        }
+        assert_eq!(
+            server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+            1,
+            "{seen:?}"
+        );
+        assert_partial(dest, remote, &[next.product, next.release]).await;
+        assert_complete(dest, remote, &[next.role_mp]).await;
+    });
+}
+
+/// An empty destination has no old path. The remote publishes the delta
+/// from the old role_mp to the new role_mp, and the destination does not
+/// hold the old role_mp, so a completion of [`CHAIN`] takes the new role_mp
+/// as loose objects: it requests no superblock of a delta to it, and
+/// requests each object of its tree one time.
+#[test]
+fn no_local_old_path_gives_loose_objects() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-no-old-path");
+        let (moved, dests) = moved(dir.path(), &[], &["dest"]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        add_deltas(remote, &[(Some(graph.role_mp), next.role_mp)]).await;
+        server.forget();
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        let seen = server.seen();
+        assert_eq!(
+            server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+            0,
+            "{seen:?}"
+        );
+        assert_eq!(
+            server.requests_for(&delta_index_request_path(&next.role_mp)),
+            1,
+            "{seen:?}"
+        );
+        for path in tree_requests(remote, &next.role_mp).await {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+        assert_complete(dest, remote, &[next.role_mp]).await;
+    });
+}
+
+/// Writes the delta index of each commit with a static delta in `remote`, and
+/// sets `indexed-deltas=true` in its `config`. A pull of a `CHECKSUM` head
+/// reads no summary, and then reads the delta indexes.
+async fn index_deltas(remote: &Repo) {
+    let config = remote.path().join("config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let text = text.replacen("[core]\n", "[core]\nindexed-deltas=true\n", 1);
+    std::fs::write(&config, text).unwrap();
+    remote.reindex_static_deltas().await.unwrap();
+}
+
+/// Writes into `dest` a copy of the old product whose release names role_mp
+/// under the entries `role` instead of [`GRAPH_MP`], and moves the ref of
+/// [`BRANCH`] to the copy.
+async fn rewrite_old_path(dest: &Repo, graph: &Graph, role: &[(&str, &Checksum)]) {
+    let entries: Vec<(&str, &[u8])> = role
+        .iter()
+        .map(|(name, commit)| (*name, commit.as_bytes().as_slice()))
+        .collect();
+    let release = store_with_field2(dest, &graph.release, &entries).await;
+    let product =
+        store_with_field2(dest, &graph.product, &[(GRAPH_RELEASE, release.as_bytes())]).await;
+    let txn = dest.transaction().await.unwrap();
+    txn.set_ref(&Ref::remote("origin", BRANCH), Some(&product));
+    txn.commit().await.unwrap();
+}
+
+/// An operand with no old path takes the delta of its final commit from a
+/// commit that the destination holds complete, and gives the attachments of
+/// the final commit no pair. Each destination holds the old path of
+/// [`CHAIN`] complete. The remote publishes the delta from the old role_mp
+/// to the new role_mp, and the delta from scratch to the new uki.
+///
+/// - With the old path, the final commit takes the delta from the old
+///   role_mp. The new uki pairs with the old uki, which the destination
+///   holds complete, so it takes no delta from scratch and comes as loose
+///   objects.
+/// - An old release with no entry `role/mp`, an old release with two such
+///   entries, and a `CHECKSUM` head give no old path. The final commit takes
+///   the delta from the old role_mp, which the destination holds complete.
+///   The new uki has no pair, so it takes the delta from scratch. A
+///   `CHECKSUM` head reads no summary, so for that case the remote writes
+///   its delta indexes and its `config` states `indexed-deltas=true`. The
+///   pull then reads the delta index of each commit.
+#[test]
+fn an_operand_with_no_old_path_takes_a_delta_from_a_held_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-no-old-path-held");
+        let tags = ["old-path", "missing", "duplicate", "checksum"];
+        let (moved, dests) = moved(dir.path(), &tags, &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(
+            remote,
+            &[(Some(graph.role_mp), next.role_mp), (None, next.uki)],
+        )
+        .await;
+        rewrite_old_path(&dests[1], graph, &[(GRAPH_FE, &graph.role_fe)]).await;
+        rewrite_old_path(
+            &dests[2],
+            graph,
+            &[(GRAPH_MP, &graph.role_mp), (GRAPH_MP, &graph.role_fe)],
+        )
+        .await;
+        let pinned = format!("{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+        for (tag, dest) in tags.iter().zip(&dests) {
+            let operand = if *tag == "checksum" {
+                index_deltas(remote).await;
+                &pinned
+            } else {
+                CHAIN
+            };
+            server.forget();
+
+            dest.pull("origin", completion(&[operand])).await.unwrap();
+
+            let seen = server.seen();
+            assert_eq!(
+                server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+                1,
+                "{tag}: {seen:?}"
+            );
+            assert_eq!(
+                tree_requests_of(server, remote, &next.role_mp).await,
+                0,
+                "{tag}"
+            );
+            let scratch = usize::from(*tag != "old-path");
+            assert_eq!(
+                server.requests_for(&superblock(None, &next.uki)),
+                scratch,
+                "{tag}: {seen:?}"
+            );
+            assert_eq!(
+                tree_requests_of(server, remote, &next.uki).await,
+                tree_requests(remote, &next.uki).await.len() * (1 - scratch),
+                "{tag}"
+            );
+            assert_complete(
+                dest,
+                remote,
+                &[next.role_mp, next.uki, next.media, next.oci],
+            )
+            .await;
+        }
+    });
+}
+
+/// A discovery leaves the old final role_mp partial. A completion of
+/// [`CHAIN`] after the base moves has no old final commit held complete, and
+/// the destination holds no commit complete that a delta to the new role_mp
+/// starts from. So the new role_mp comes as loose objects: the pull
+/// requests no superblock of the delta from the old role_mp, and requests
+/// each object of its tree one time. The attachments of the new role_mp
+/// still pair below the partial old role_mp: the destination holds the old
+/// uki complete, so the new uki takes no delta from scratch and comes as
+/// loose objects.
+#[test]
+fn an_old_final_commit_held_partial_gives_loose_objects() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-old-final-partial");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", discovery(&[CHAIN])).await.unwrap();
+        dest.pull("origin", completion(&[&graph.uki.to_hex()]))
+            .await
+            .unwrap();
+        let next = move_branch(&remote, dir.path()).await;
+        add_deltas(
+            &remote,
+            &[(Some(graph.role_mp), next.role_mp), (None, next.uki)],
+        )
+        .await;
+        server.forget();
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        let seen = server.seen();
+        for (from, to) in [(Some(&graph.role_mp), &next.role_mp), (None, &next.uki)] {
+            assert_eq!(
+                server.requests_for(&superblock(from, to)),
+                0,
+                "{to}: {seen:?}"
+            );
+            for path in tree_requests(&remote, to).await {
+                assert_eq!(server.requests_for(&path), 1, "{path}");
+            }
+        }
+        assert_complete(
+            &dest,
+            &remote,
+            &[next.role_mp, next.uki, next.media, next.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.role_mp]).await;
+    });
+}
+
+/// Under `require_static_deltas`, a completion of [`CHAIN`] in a destination
+/// that holds the old path complete takes the delta of the new role_mp and
+/// of each attachment, and passes. A second completion passes with no
+/// request of a delta: the destination holds the final commit complete.
+#[test]
+fn require_static_deltas_takes_the_delta_of_the_final_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-final-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        let deltas = path_deltas(graph, next);
+        add_deltas(remote, &deltas).await;
+        server.forget();
+        let require = || PullOptions {
+            require_static_deltas: true,
+            ..completion(&[CHAIN])
+        };
+
+        dest.pull("origin", require()).await.unwrap();
+
+        for (from, to) in &deltas {
+            assert_eq!(server.requests_for(&superblock(from.as_ref(), to)), 1);
+        }
+        assert_complete(
+            dest,
+            remote,
+            &[next.role_mp, next.uki, next.media, next.oci],
+        )
+        .await;
+
+        server.forget();
+        dest.pull("origin", require()).await.unwrap();
+        assert_eq!(delta_paths(server), Vec::<String>::new());
+    });
+}
+
+/// Under `require_static_deltas`, a completion fails with [`Error::Pull`]
+/// that names the operand and the new role_mp when the final commit has no
+/// delta:
+///
+/// - The destination holds the old path complete, and the remote publishes
+///   the deltas of the attachments alone.
+/// - The destination is empty, so it holds no commit that a delta of the
+///   path starts from.
+/// - A `CHECKSUM` head reads no summary, and the remote states no delta
+///   index, so nothing advertises a delta.
+/// - The remote publishes the delta from scratch to the new role_mp alone. A
+///   final commit takes no delta from scratch, so that delta counts as none.
+///
+/// The pull moves no ref, keeps no commit object of the new path, and keeps
+/// the markers of before the pull.
+#[test]
+fn require_static_deltas_fails_with_no_delta_of_the_final_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-no-final-delta");
+        let (moved, dests) = moved(dir.path(), &["held"], &["fresh", "checksum", "scratch"]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let mut deltas = path_deltas(graph, next);
+        deltas.remove(0);
+        deltas.push((None, next.role_mp));
+        let pinned = format!("{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+        for (tag, dest) in ["held", "fresh", "checksum", "scratch"].iter().zip(&dests) {
+            let published = match *tag {
+                "held" => &deltas[..3],
+                "fresh" => &path_deltas(graph, next)[..],
+                "checksum" => &[][..],
+                _ => &deltas[3..],
+            };
+            std::fs::remove_dir_all(remote.path().join("deltas")).ok();
+            std::fs::remove_dir_all(remote.path().join("delta-indexes")).ok();
+            add_deltas(remote, published).await;
+            server.forget();
+            let operand = if *tag == "checksum" { &pinned } else { CHAIN };
+
+            let err = dest
+                .pull(
+                    "origin",
+                    PullOptions {
+                        require_static_deltas: true,
+                        ..completion(&[operand])
+                    },
+                )
+                .await
+                .unwrap_err();
+
+            let expected = format!(
+                "Static deltas required, but none found for {operand} to {}",
+                next.role_mp
+            );
+            assert!(
+                matches!(&err, Error::Pull(text) if *text == expected),
+                "{tag}: {err:?}"
+            );
+            let held = *tag == "held";
+            assert_eq!(
+                dest.resolve_ref_tip(&Ref::remote("origin", BRANCH))
+                    .await
+                    .unwrap(),
+                held.then_some(graph.product),
+                "{tag}"
+            );
+            for commit in [next.product, next.release, next.role_mp] {
+                assert!(
+                    !dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                    "{tag}: {commit}"
+                );
+            }
+            let kept = if held {
+                pull_markers(&[graph.product, graph.release])
+            } else {
+                Vec::new()
+            };
+            assert_eq!(markers(dest), kept, "{tag}");
+        }
+    });
+}
+
+/// A discovery of [`CHAIN`] requests no delta index and no file of a delta,
+/// also under `require_static_deltas`, also when the remote publishes a
+/// delta to each commit of the new path, from the old commit and from
+/// scratch.
+#[test]
+fn a_discovery_requests_no_delta() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-discovery-no-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let mut deltas = path_deltas(graph, next);
+        for commit in [next.product, next.release, next.role_mp] {
+            deltas.push((None, commit));
+        }
+        deltas.extend([
+            (Some(graph.product), next.product),
+            (Some(graph.release), next.release),
+        ]);
+        add_deltas(remote, &deltas).await;
+        for require in [false, true] {
+            server.forget();
+            dests[0]
+                .pull(
+                    "origin",
+                    PullOptions {
+                        require_static_deltas: require,
+                        ..discovery(&[CHAIN])
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(delta_paths(server), Vec::<String>::new(), "{require}");
+        }
+    });
+}
+
+/// The remote publishes deltas to the new role_fe and role_as, the siblings
+/// of role_mp, from the old commits and from scratch. A completion of
+/// [`CHAIN`] requests no delta index and no file of a delta to a sibling,
+/// requests no commit object of a sibling, and stores no content object of
+/// a sibling.
+#[test]
+fn the_pull_requests_no_delta_and_no_object_of_a_sibling() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-no-sibling-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        let mut deltas = path_deltas(graph, next);
+        deltas.extend([
+            (Some(graph.role_fe), next.role_fe),
+            (Some(graph.role_as), next.role_as),
+            (None, next.role_fe),
+            (None, next.role_as),
+        ]);
+        add_deltas(remote, &deltas).await;
+        server.forget();
+
+        dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+        for commit in [next.role_fe, next.role_as] {
+            assert_eq!(delta_requests_to(server, &commit), 0, "{commit}");
+            assert_eq!(requests_of(server, &commit), 0, "{commit}");
+            assert!(!dest.has_object(ObjectType::Commit, &commit).await.unwrap());
+            for content in content_checksums(remote, &commit).await {
+                assert!(!dest.has_object(ObjectType::File, &content).await.unwrap());
+            }
+        }
+        assert_complete(dest, remote, &[next.role_mp]).await;
+    });
+}
+
+/// A destination completes [`CHAIN`] on the first graph, and discovers it
+/// again after the base moves, so its ref names the new product. A
+/// completion of [`CHAIN`], and of the pinned form `CHECKSUM#...` of the new
+/// path, has no old final commit held complete. It takes the delta from the
+/// old role_mp, which the destination holds complete, through the step
+/// `<c>-<to>` of the search. The pinned form reads no summary, so the remote
+/// writes its delta indexes, as [`index_deltas`] states.
+#[test]
+fn a_completion_after_a_discovery_takes_a_delta_from_a_held_final_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-discovered-delta");
+        let (moved, dests) = moved(dir.path(), &["plain", "pinned"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(remote, &[(Some(graph.role_mp), next.role_mp)]).await;
+        index_deltas(remote).await;
+        let pinned = format!("{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+        for (operand, dest) in [CHAIN, &pinned].iter().zip(&dests) {
+            dest.pull("origin", discovery(&[CHAIN])).await.unwrap();
+            server.forget();
+
+            dest.pull("origin", completion(&[operand])).await.unwrap();
+
+            let seen = server.seen();
+            assert_eq!(
+                server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+                1,
+                "{operand}: {seen:?}"
+            );
+            assert_eq!(
+                tree_requests_of(server, remote, &next.role_mp).await,
+                0,
+                "{operand}"
+            );
+            assert_complete(dest, remote, &[next.role_mp]).await;
+        }
+    });
+}
+
+/// With no summary, no delta index, and no list, nothing advertises a
+/// delta. The remote publishes the delta from the old role_mp and the delta
+/// from scratch to the new role_mp, and each destination holds the old path
+/// complete.
+///
+/// - A `CHECKSUM` head reads no summary and has no old path. The pull makes
+///   no search for the new role_mp, so it requests no file of a delta to it
+///   and fetches it as loose objects.
+/// - A plain operand from a remote with no summary has the old final commit
+///   held complete. The pull requests the delta from it by name, as for an
+///   attachment, and takes it.
+#[test]
+fn a_pull_with_no_advertised_delta_requests_no_delta_from_scratch_of_the_final_commit() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-unlisted-delta");
+        let (moved, dests) = moved(dir.path(), &["checksum", "plain"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(
+            remote,
+            &[(Some(graph.role_mp), next.role_mp), (None, next.role_mp)],
+        )
+        .await;
+        let pinned = format!("{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+
+        server.forget();
+        dests[0]
+            .pull("origin", completion(&[&pinned]))
+            .await
+            .unwrap();
+        let seen = server.seen();
+        assert!(
+            !seen.iter().any(|path| path.starts_with("summary")),
+            "{seen:?}"
+        );
+        assert_eq!(delta_requests_to(server, &next.role_mp), 0, "{seen:?}");
+        for path in tree_requests(remote, &next.role_mp).await {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+        assert_complete(&dests[0], remote, &[next.role_mp]).await;
+
+        for name in ["summary", "summary.sig"] {
+            std::fs::remove_file(remote.path().join(name)).ok();
+        }
+        server.forget();
+        dests[1].pull("origin", completion(&[CHAIN])).await.unwrap();
+        let seen = server.seen();
+        assert_eq!(
+            server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(
+            server.requests_for(&superblock(None, &next.role_mp)),
+            0,
+            "{seen:?}"
+        );
+        assert_eq!(tree_requests_of(server, remote, &next.role_mp).await, 0);
+        assert_complete(&dests[1], remote, &[next.role_mp]).await;
+    });
+}
+
+/// Under `require_static_deltas`, a destination that holds the old path of
+/// [`CHAIN`] complete pulls the new path from a remote that publishes the
+/// delta from scratch to the new role_mp alone, with the deltas of the
+/// attachments. The old final commit is held complete, so the delta from
+/// scratch counts as found: the pull passes, requests no file of that delta,
+/// and fetches the tree of the new role_mp as loose objects.
+#[test]
+fn require_static_deltas_passes_with_a_held_old_final_commit_and_a_delta_from_scratch() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-scratch-held");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        let mut deltas = path_deltas(graph, next);
+        deltas[0] = (None, next.role_mp);
+        add_deltas(remote, &deltas).await;
+        server.forget();
+
+        dest.pull(
+            "origin",
+            PullOptions {
+                require_static_deltas: true,
+                ..completion(&[CHAIN])
+            },
+        )
+        .await
+        .unwrap();
+
+        let seen = server.seen();
+        assert_eq!(
+            server.requests_for(&superblock(None, &next.role_mp)),
+            0,
+            "{seen:?}"
+        );
+        assert!(
+            tree_requests_of(server, remote, &next.role_mp).await > 0,
+            "{seen:?}"
+        );
+        for (from, to) in &deltas[1..] {
+            assert_eq!(
+                server.requests_for(&superblock(from.as_ref(), to)),
+                1,
+                "{to}: {seen:?}"
+            );
+        }
+        assert_complete(
+            dest,
+            remote,
+            &[next.role_mp, next.uki, next.media, next.oci],
+        )
+        .await;
+    });
+}
+
+/// Returns the operand `channels/beta@<release>#role/mp`: a second operand
+/// whose final commit is the role_mp of `release`, with the target
+/// `channels/beta`.
+fn beta_operand(release: &Checksum) -> String {
+    format!("channels/beta@{release}#{GRAPH_MP}")
+}
+
+/// Writes into `dest` a copy of the old release whose entry [`GRAPH_MP`]
+/// names `role_mp`, and sets the remote ref `origin:channels/beta` of `dest`
+/// to the copy. The old path of [`beta_operand`] then ends at `role_mp`.
+async fn beta_old_path(dest: &Repo, graph: &Graph, role_mp: &Checksum) {
+    let release = store_with_field2(dest, &graph.release, &[(GRAPH_MP, role_mp.as_bytes())]).await;
+    let txn = dest.transaction().await.unwrap();
+    txn.set_ref(&Ref::remote("origin", "channels/beta"), Some(&release));
+    txn.commit().await.unwrap();
+}
+
+/// Two operands have the new role_mp as their final commit, and their old
+/// final commits differ: the old role_mp for [`CHAIN`], and the old uki for
+/// [`beta_operand`]. The destination holds both complete. The remote
+/// publishes the delta from each of them to the new role_mp. The first
+/// operand, in the order of the operands, gives the `from`: the pull
+/// requests the superblock of its delta alone.
+#[test]
+fn the_first_operand_with_an_old_final_commit_held_complete_gives_the_from() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-two-old-finals");
+        let (moved, dests) = moved(dir.path(), &["chain-first", "beta-first"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(
+            remote,
+            &[
+                (Some(graph.role_mp), next.role_mp),
+                (Some(graph.uki), next.role_mp),
+            ],
+        )
+        .await;
+        let beta = beta_operand(&next.release);
+        for dest in &dests {
+            beta_old_path(dest, graph, &graph.uki).await;
+        }
+        for (first, dest) in [graph.role_mp, graph.uki].iter().zip(&dests) {
+            let operands: [&str; 2] = if *first == graph.role_mp {
+                [CHAIN, &beta]
+            } else {
+                [&beta, CHAIN]
+            };
+            server.forget();
+
+            dest.pull("origin", completion(&operands)).await.unwrap();
+
+            let seen = server.seen();
+            for from in [graph.role_mp, graph.uki] {
+                assert_eq!(
+                    server.requests_for(&superblock(Some(&from), &next.role_mp)),
+                    usize::from(from == *first),
+                    "{operands:?}: {seen:?}"
+                );
+            }
+            assert_eq!(
+                tree_requests_of(server, remote, &next.role_mp).await,
+                0,
+                "{operands:?}"
+            );
+            assert_complete(dest, remote, &[next.role_mp]).await;
+        }
+    });
+}
+
+/// Under `require_static_deltas`, two operands have the new role_mp as
+/// their final commit, an empty destination holds no old final commit, and
+/// the remote publishes no delta to the new role_mp. The error names the
+/// first of the two operands, in the order of the operands.
+#[test]
+fn the_error_of_a_final_commit_with_no_delta_names_its_first_operand() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-first-operand");
+        let (moved, dests) = moved(dir.path(), &[], &["chain-first", "beta-first"]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(remote, &path_deltas(graph, next)[1..]).await;
+        let beta = beta_operand(&next.release);
+        for (first, dest) in [CHAIN, &beta].iter().zip(&dests) {
+            let operands: [&str; 2] = if *first == CHAIN {
+                [CHAIN, &beta]
+            } else {
+                [&beta, CHAIN]
+            };
+            server.forget();
+
+            let err = dest
+                .pull(
+                    "origin",
+                    PullOptions {
+                        require_static_deltas: true,
+                        ..completion(&operands)
+                    },
+                )
+                .await
+                .unwrap_err();
+
+            let expected = format!(
+                "Static deltas required, but none found for {first} to {}",
+                next.role_mp
+            );
+            assert!(
+                matches!(&err, Error::Pull(text) if *text == expected),
+                "{operands:?}: {err:?}"
+            );
+        }
+    });
+}
+
+/// An old path through a commit that the destination does not hold, and an
+/// old path through a commit whose field 2 does not decode, give no old
+/// path, and the pull passes. Each destination holds the old path of
+/// [`CHAIN`] complete, and its ref names a copy of the old product: one
+/// whose entry `release/appliance` names an absent commit, and one whose
+/// field 2 does not decode. The remote publishes the delta from the old
+/// role_mp to the new role_mp, and the delta from scratch to the new uki.
+/// The final commit takes the delta from the old role_mp, which the
+/// destination holds complete. The new uki has no pair, so it takes the
+/// delta from scratch.
+#[test]
+fn an_absent_commit_and_an_undecodable_field_2_give_no_old_path() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-old-path-defects");
+        let tags = ["absent", "undecodable"];
+        let (moved, dests) = moved(dir.path(), &tags, &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        add_deltas(
+            remote,
+            &[(Some(graph.role_mp), next.role_mp), (None, next.uki)],
+        )
+        .await;
+        let absent = Checksum::from_bytes([0xab; 32]);
+        let products = [
+            store_with_field2(
+                &dests[0],
+                &graph.product,
+                &[(GRAPH_RELEASE, absent.as_bytes())],
+            )
+            .await,
+            store_with_undecodable_field2(&dests[1], &graph.product).await,
+        ];
+        for ((tag, dest), product) in tags.iter().zip(&dests).zip(&products) {
+            assert!(!dest.has_object(ObjectType::Commit, &absent).await.unwrap());
+            let txn = dest.transaction().await.unwrap();
+            txn.set_ref(&Ref::remote("origin", BRANCH), Some(product));
+            txn.commit().await.unwrap();
+            server.forget();
+
+            dest.pull("origin", completion(&[CHAIN])).await.unwrap();
+
+            let seen = server.seen();
+            assert_eq!(
+                server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+                1,
+                "{tag}: {seen:?}"
+            );
+            assert_eq!(
+                server.requests_for(&superblock(None, &next.uki)),
+                1,
+                "{tag}: {seen:?}"
+            );
+            assert_complete(
+                dest,
+                remote,
+                &[next.role_mp, next.uki, next.media, next.oci],
+            )
+            .await;
+        }
+    });
+}
+
+/// A pull with `no_ref_writes` walks the old path from the ref that it does
+/// not write. The destination holds the old path of [`CHAIN`] complete. The
+/// remote publishes the delta from the old role_mp to the new role_mp, and
+/// the delta from scratch to the new uki. The new role_mp takes the delta
+/// from the old role_mp. The new uki pairs with the old uki below the old
+/// final commit, which the destination holds complete, so it takes no delta
+/// from scratch. The ref stays at the old product.
+#[test]
+fn a_pull_with_no_ref_writes_walks_the_old_path_of_its_ref() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-no-ref-writes-delta");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        add_deltas(
+            remote,
+            &[(Some(graph.role_mp), next.role_mp), (None, next.uki)],
+        )
+        .await;
+        server.forget();
+
+        dest.pull(
+            "origin",
+            PullOptions {
+                no_ref_writes: true,
+                ..completion(&[CHAIN])
+            },
+        )
+        .await
+        .unwrap();
+
+        let seen = server.seen();
+        assert_eq!(
+            server.requests_for(&superblock(Some(&graph.role_mp), &next.role_mp)),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(
+            server.requests_for(&superblock(None, &next.uki)),
+            0,
+            "{seen:?}"
+        );
+        for path in tree_requests(remote, &next.uki).await {
+            assert_eq!(server.requests_for(&path), 1, "{path}");
+        }
+        assert_eq!(
+            dest.resolve_ref_tip(&Ref::remote("origin", BRANCH))
+                .await
+                .unwrap(),
+            Some(graph.product)
+        );
+        assert_complete(dest, remote, &[next.role_mp, next.uki]).await;
+    });
+}
+
+/// Under `require_static_deltas`, the check of a final commit comes after
+/// the runs of the attachments. An empty destination pulls `test/main` and
+/// `test/main#boot/uki`. The final commit D of the revision chain is the
+/// attachment `boot/uki` of the target, and the remote publishes the delta
+/// from scratch to the target and to D alone. The run of the first level of
+/// attachments reaches D, and D takes the delta from scratch by the rules of
+/// an attachment, so the pull passes. A check of the final commits before
+/// that run finds no delta that a final commit takes, and fails the pull.
+#[test]
+fn require_static_deltas_checks_a_final_commit_after_the_runs_of_the_attachments() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-after-levels");
+        let base = dir.path();
+        for sub in ["uki", "main"] {
+            build_tree(&base.join(sub), format!("{sub}\n").as_bytes());
+        }
+        let remote = Repo::create(&base.join("remote"), CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap();
+        let d = commit_tree(&remote, base, "uki", "dep/uki", None, FIXED_TS).await;
+        let t =
+            commit_tree_related(&remote, base, "main", "test/main", None, &[("boot/uki", d)]).await;
+        add_deltas(&remote, &[(None, t), (None, d)]).await;
+        let server = RepoServer::start(remote.path(), false).await;
+        let dest = build_dest(base, RepoMode::Archive, &server.url(), "").await;
+
+        dest.pull(
+            "origin",
+            PullOptions {
+                require_static_deltas: true,
+                ..completion(&["test/main", "test/main#boot/uki"])
+            },
+        )
+        .await
+        .unwrap();
+
+        let seen = server.seen();
+        assert_eq!(server.requests_for(&superblock(None, &d)), 1, "{seen:?}");
+        assert_eq!(tree_requests_of(&server, &remote, &d).await, 0, "{seen:?}");
+        assert_complete(&dest, &remote, &[t, d]).await;
+    });
+}
+
+/// Under `require_static_deltas`, with no summary, no delta index, and no
+/// list, a final commit with no old final commit held complete fails the
+/// pull before the search for the delta of another final commit. The
+/// destination holds the old path of [`CHAIN`] complete, and its collection
+/// ref `(ID, channels/stable)` names the old product. The operand
+/// `@ID:channels/stable@<product>#release/appliance#role/mp` has the old
+/// role_mp as its old final commit, and the remote publishes the delta from
+/// it. The operand `<product>#release/appliance` has no ref, so its final
+/// commit, the new release, has no `from`. Each operand names its commit, so
+/// the pull reads no summary. It fails with the error that names the second
+/// operand, and requests no delta index and no file of a delta.
+#[test]
+fn a_final_commit_with_no_advertised_delta_fails_before_a_superblock_request() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-require-unlisted");
+        let (moved, dests) = moved(dir.path(), &["dest"], &[]).await;
+        let Moved {
+            remote,
+            server,
+            graph,
+            next,
+        } = &moved;
+        let dest = &dests[0];
+        add_deltas(remote, &[(Some(graph.role_mp), next.role_mp)]).await;
+        let txn = dest.transaction().await.unwrap();
+        txn.set_ref(&Ref::collection(ID, BRANCH), Some(&graph.product));
+        txn.commit().await.unwrap();
+        let pinned = format!("@{ID}:{BRANCH}@{}#{GRAPH_RELEASE}#{GRAPH_MP}", next.product);
+        let bare = format!("{}#{GRAPH_RELEASE}", next.product);
+        server.forget();
+
+        let err = dest
+            .pull(
+                "origin",
+                PullOptions {
+                    require_static_deltas: true,
+                    ..completion(&[&pinned, &bare])
+                },
+            )
+            .await
+            .unwrap_err();
+
+        let expected = format!(
+            "Static deltas required, but none found for {bare} to {}",
+            next.release
+        );
+        assert!(
+            matches!(&err, Error::Pull(text) if *text == expected),
+            "{err:?}"
+        );
+        let seen = server.seen();
+        assert!(
+            !seen.iter().any(|path| path.starts_with("summary")),
+            "{seen:?}"
+        );
+        assert_eq!(delta_paths(server), Vec::<String>::new(), "{seen:?}");
     });
 }
 

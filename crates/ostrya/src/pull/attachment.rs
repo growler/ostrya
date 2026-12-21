@@ -20,6 +20,13 @@
 //! attachments of the level above. The pull takes the from-scratch delta only
 //! if it holds no paired entry complete.
 //!
+//! The final commit of a revision chain operand is the D of its attachments.
+//! [`old_finals`] walks the old path of the operand here and finds its old
+//! final commit. The old final commit gives the `from` of the delta of the
+//! final commit if this repository holds it complete. The attachments of the
+//! final commit pair with field 2 of the old final commit, also when this
+//! repository holds it partial.
+//!
 //! [`Attachments`] holds the attachments that a pull met, the commits that
 //! name them, and the errors that name a commit that names an attachment, for
 //! the local pull and for the pull over HTTP.
@@ -30,8 +37,10 @@ use std::collections::{HashMap, HashSet};
 use ostrya_core::{Checksum, ObjectType};
 
 use crate::error::{Error, Result};
+use crate::read::CommitState;
 use crate::related::{self, RelationField};
 use crate::repo::Repo;
+use crate::rev_chain::RevChainStep;
 
 use super::RefPlace;
 use super::delta::{AttachmentLookup, complete_here_blocking};
@@ -198,7 +207,8 @@ enum Pair {
     /// before the pull.
     Target(usize),
     /// A commit of this repository: the `from` of the delta of an attachment
-    /// of the level above.
+    /// of the level above, or the old final commit of a final commit of a
+    /// revision chain operand.
     Commit(Checksum),
 }
 
@@ -208,9 +218,11 @@ pub(super) enum Level<'a> {
     /// the pull. The local pull pairs its attachments as a first level.
     First,
     /// A later level. The slice holds each attachment D of the level above,
-    /// in the order of the roots of that level, with the `from` of the delta
-    /// of D, or `None` if the delta of D has no `from`. Only the attachments
-    /// of the level above name an attachment of a later level.
+    /// in the order of the roots of that level, with the commit whose field
+    /// 2 gives the paired entries below D: the `from` of the delta of D, or
+    /// the old final commit if D is a final commit of a revision chain
+    /// operand. `None` gives no paired entry. Only the attachments of the
+    /// level above name an attachment of a later level.
     Later(&'a [(Checksum, Option<Checksum>)]),
 }
 
@@ -234,9 +246,9 @@ pub(super) enum Level<'a> {
 /// attachment that a commit of a chain names is an attachment of the first
 /// level. So the call walks no chain, and the result holds `pending` in the
 /// given order. An attachment X takes one pair for each attachment D of the
-/// level above that names X and whose delta has a `from`, in the order of
-/// the level above: the `from` of D, with the name of the first entry of
-/// field 2 of D that names X. A D with no `from` gives X no pair.
+/// level above that names X and that has a commit in `level`, in the order
+/// of the level above: that commit, with the name of the first entry of
+/// field 2 of D that names X. A D with no commit gives X no pair.
 ///
 /// An attachment that no chain names gets its name from the commit of
 /// `naming` with the lowest checksum that names it. If that commit names it
@@ -460,6 +472,7 @@ pub(super) async fn lookups(
                 subject: format!("{} of {target}", named.name),
                 from,
                 scratch: from.is_none(),
+                commit: true,
             });
         }
         Ok((out, complete))
@@ -482,12 +495,7 @@ fn held_entries(repo: &Repo, relpath: &str) -> Result<Option<HashMap<String, Che
 /// that does not decode or has a defective entry. The read of the commit
 /// object has the size limit of a metadata object.
 fn commit_entries(repo: &Repo, commit: &Checksum) -> Result<Option<HashMap<String, Checksum>>> {
-    let Some(bytes) = repo.held_object_bytes_blocking(ObjectType::Commit, commit)? else {
-        return Ok(None);
-    };
-    let Ok(entries) = related::parse_attachments(&bytes).and_then(|entries| {
-        related::checked_entries(RelationField::Attachments, Some(*commit), entries)
-    }) else {
+    let Some(entries) = field_2(repo, commit)? else {
         return Ok(None);
     };
     let mut map = HashMap::with_capacity(entries.len());
@@ -495,6 +503,223 @@ fn commit_entries(repo: &Repo, commit: &Checksum) -> Result<Option<HashMap<Strin
         map.entry(name).or_insert(checksum);
     }
     Ok(Some(map))
+}
+
+/// Returns the entries of field 2 of `commit` in `repo`, in the stored
+/// order, on the calling thread, under the rules of [`commit_entries`].
+fn field_2(repo: &Repo, commit: &Checksum) -> Result<Option<Vec<(String, Checksum)>>> {
+    let Some(bytes) = repo.held_object_bytes_blocking(ObjectType::Commit, commit)? else {
+        return Ok(None);
+    };
+    Ok(related::parse_attachments(&bytes)
+        .and_then(|entries| {
+            related::checked_entries(RelationField::Attachments, Some(*commit), entries)
+        })
+        .ok())
+}
+
+/// A revision chain operand of a pull whose final commit a run of the pull
+/// takes, as [`old_finals`] reads it.
+pub(super) struct FinalPath<'a> {
+    /// The operand as given.
+    pub(super) operand: &'a str,
+    /// The target of the head, the name of the ref of the base at the place
+    /// of the pull, or `None` for a `CHECKSUM` head with no ref.
+    pub(super) target: Option<&'a str>,
+    /// The base commit that the pull resolved.
+    pub(super) base: Checksum,
+    /// The steps of the path that the pull resolved, one for each entry of
+    /// the operand, in the order of the path.
+    pub(super) steps: &'a [RevChainStep],
+    /// The final commit that the pull resolved.
+    pub(super) commit: Checksum,
+}
+
+/// The old final commits of one final commit of a pull, as [`old_finals`]
+/// gives them.
+pub(super) struct OldFinal {
+    /// The first operand, in the order of the operands, whose final commit
+    /// this is. The search for its delta names it in an error.
+    pub(super) subject: String,
+    /// The `from` of the delta of the final commit: the first old final
+    /// commit that this repository holds complete, in the order of the
+    /// operands.
+    pub(super) from: Option<Checksum>,
+    /// The commit whose field 2 gives the paired entries of the attachments
+    /// of the final commit: `from`, else the first old final commit that
+    /// this repository holds partial.
+    pub(super) pair: Option<Checksum>,
+}
+
+/// Returns the old final commit of each final commit of `finals`, keyed by
+/// the final commit, and the completeness of each old final commit that the
+/// call checked.
+///
+/// `paths` holds each revision chain operand of the pull, in the order of
+/// the operands. The call reads the operands whose final commit is in
+/// `finals`. `place` is the place of the pulled refs here. The old path of
+/// an operand starts at the commit that the ref of its target names here.
+/// The pull writes its refs when its transaction commits, so this is the
+/// commit of the ref before the pull. From that commit, the walk takes each
+/// entry of the operand, in order, through field 2 of each commit. The last
+/// commit of the walk is the old final commit. The walk reads field 2 of
+/// partial commits too, reads field 2 of a commit one time, and reads the
+/// ref of a target one time.
+///
+/// An operand has no old path in these cases:
+///
+/// - A `CHECKSUM` head with no ref, a target whose name is the full hex form
+///   of the base commit, and a target that is not a ref path at `place`.
+/// - A ref that is absent.
+/// - A commit of the walk that is the commit of the new path at the same
+///   step, the base commit included. The rest of the old path is then the
+///   new path, and the old final commit is the final commit.
+/// - A commit of the walk that this repository does not hold, a field 2
+///   that does not decode or has a defective entry, and an entry name that
+///   field 2 does not hold one time exactly.
+/// - An old final commit that this repository does not hold.
+///
+/// Each final commit of `finals` gets an entry. An operand with no old path
+/// gives the entry no `from` and no `pair`.
+///
+/// The reads and the checks of completeness run in one call on the blocking
+/// pool.
+///
+/// # Errors
+///
+/// [`Error::Io`] or [`Error::InvalidFormat`] if a ref file cannot be read or
+/// parsed, and the errors of the read of a commit object other than an
+/// absent object.
+pub(super) async fn old_finals(
+    repo: &Repo,
+    place: RefPlace<'_>,
+    paths: &[FinalPath<'_>],
+    finals: &[Checksum],
+) -> Result<(HashMap<Checksum, OldFinal>, HashMap<Checksum, bool>)> {
+    // The walk of each operand: the final commit, the operand, the ref path
+    // of the target, the base commit, and the entry and the commit of each
+    // step of the new path.
+    type Walk = (
+        Checksum,
+        String,
+        Option<String>,
+        Checksum,
+        Vec<(String, Checksum)>,
+    );
+    let finals: HashSet<&Checksum> = finals.iter().collect();
+    let walks: Vec<Walk> = paths
+        .iter()
+        .filter(|path| finals.contains(&path.commit))
+        .map(|path| {
+            let relpath = path
+                .target
+                .filter(|target| *target != path.base.to_hex())
+                .and_then(|target| place.ref_path(target).ok());
+            let steps = path
+                .steps
+                .iter()
+                .map(|step| (step.entry.clone(), step.commit))
+                .collect();
+            (
+                path.commit,
+                path.operand.to_owned(),
+                relpath,
+                path.base,
+                steps,
+            )
+        })
+        .collect();
+    let repo = repo.clone();
+    ostrya_rt::unblock(move || {
+        let mut tips: HashMap<String, Option<Checksum>> = HashMap::new();
+        let mut fields: HashMap<Checksum, Option<Vec<(String, Checksum)>>> = HashMap::new();
+        let mut complete: HashMap<Checksum, bool> = HashMap::new();
+        let mut out: HashMap<Checksum, OldFinal> = HashMap::new();
+        for (commit, operand, relpath, base, steps) in walks {
+            let slot = out.entry(commit).or_insert_with(|| OldFinal {
+                subject: operand,
+                from: None,
+                pair: None,
+            });
+            if slot.from.is_some() {
+                continue;
+            }
+            let Some(relpath) = relpath else {
+                continue;
+            };
+            let tip = match tips.entry(relpath) {
+                Entry::Occupied(slot) => *slot.get(),
+                Entry::Vacant(slot) => {
+                    let tip = repo.resolve_relpath_tip_blocking(slot.key())?;
+                    *slot.insert(tip)
+                }
+            };
+            let Some(tip) = tip else {
+                continue;
+            };
+            let Some(old) = walk_old_path(&repo, tip, &base, &steps, &mut fields)? else {
+                continue;
+            };
+            let held = match complete.get(&old) {
+                Some(held) => *held,
+                None => {
+                    if !repo.has_object_blocking(ObjectType::Commit, &old)? {
+                        continue;
+                    }
+                    let held = repo.commit_state_blocking(&old)? == CommitState::Normal;
+                    complete.insert(old, held);
+                    held
+                }
+            };
+            if held {
+                slot.from = Some(old);
+                slot.pair = Some(old);
+            } else if slot.pair.is_none() {
+                slot.pair = Some(old);
+            }
+        }
+        Ok((out, complete))
+    })
+    .await
+}
+
+/// Walks the entries of `steps` from the commit `tip` in `repo`, on the
+/// calling thread, and returns the last commit of the walk. `base` and
+/// `steps` give the commit of each step of the new path. Returns `None` if
+/// the operand has no old path, as [`old_finals`] states. `fields` keeps
+/// field 2 of each commit that a walk read.
+fn walk_old_path(
+    repo: &Repo,
+    tip: Checksum,
+    base: &Checksum,
+    steps: &[(String, Checksum)],
+    fields: &mut HashMap<Checksum, Option<Vec<(String, Checksum)>>>,
+) -> Result<Option<Checksum>> {
+    let mut commit = tip;
+    if commit == *base {
+        return Ok(None);
+    }
+    for (entry, new) in steps {
+        let field = match fields.entry(commit) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => slot.insert(field_2(repo, &commit)?),
+        };
+        let Some(field) = field else {
+            return Ok(None);
+        };
+        let mut named = field
+            .iter()
+            .filter(|(name, _)| name == entry)
+            .map(|(_, checksum)| *checksum);
+        match (named.next(), named.next()) {
+            (Some(next), None) => commit = next,
+            _ => return Ok(None),
+        }
+        if commit == *new {
+            return Ok(None);
+        }
+    }
+    Ok(Some(commit))
 }
 
 #[cfg(test)]

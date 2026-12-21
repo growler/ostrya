@@ -118,6 +118,14 @@ deltas](../repository/model.md#repository-model-static-deltas).
    Total Uncompressed Size: 158 (158 bytes)
    ```
 
+A client that pulls a revision chain takes no delta for the first commit of the
+path and for each commit between. The last commit takes a delta from the last
+commit of the same path that the client pulled before, or from another commit
+that the client holds complete. So to serve such clients, generate deltas
+between the successive last commits, for example between two commits of one
+attachment, with `--from` and `--to`. See [Pull through a static
+delta](../transfer/pull.md#transfer-pull-deltas).
+
 To sign a delta, see [Sign a static delta](signing.md#guide-signing-delta).
 
 ## Write the summary {#guide-maintain-summary}

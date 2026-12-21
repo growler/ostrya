@@ -7,8 +7,12 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
   * pull takes a revision chain operand. It fetches the commit objects
     of the path, and the final commit complete with its attachments.
     With --commit-metadata-only, it fetches the commit objects alone.
-    It refuses the operand with --require-static-deltas without
-    --commit-metadata-only.
+    The final commit takes a static delta from the old final commit:
+    the final commit of the same entries below the commit of the local
+    ref before the pull. With --require-static-deltas, the pull fails
+    if the final commit or one of its attachments has no static delta.
+    For the final commit, a static delta from scratch counts only if
+    the repository holds the old final commit complete.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

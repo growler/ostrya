@@ -15,8 +15,8 @@ a file as a stream.
 - For the section [Resolve a revision chain](#library-read-chain), the commit at
   `exampleos/stable` has the attachment `docs/manual`. The option
   [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
-  of `ostrya commit` writes an attachment. The page
-  [Attachments and supplements](../transfer/related.md) makes such a commit.
+  of `ostrya commit` writes an attachment. The page [Attachments and
+  supplements](../transfer/related.md) makes such a commit.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 
@@ -162,9 +162,9 @@ fn main() -> ostrya::Result<()> {
 }
 ```
 
-The resolution reads field 2 of each commit object alone, so a supplement is
-not an attachment of the revision chain. A commit of the path with no attachment
-of the name gives `Error::RevChainEntryNotFound`. The error holds the step, the
+The resolution reads field 2 of each commit object alone, so a supplement is not
+an attachment of the revision chain. A commit of the path with no attachment of
+the name gives `Error::RevChainEntryNotFound`. The error holds the step, the
 commit, the name, and the names of the attachments of the commit. A commit with
 two or more attachments of the name gives `Error::RevChainDuplicateEntry`. The
 resolution takes no lock, writes no file, and changes no partial marker.

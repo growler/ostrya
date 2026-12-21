@@ -6799,8 +6799,7 @@ the tool.
   --timestamp-check-from-rev`, `composefs-image --add`, `commit --parent`,
   `--base`, and `--tree=ref=`, the PREFIX of `refs --create` without `-A`,
   `push --onto` REF, and the REV of `mount.ostrya`. A commit before the final
-  commit can be partial. Each command applies its own rules to the final
-  commit.
+  commit can be partial. Each command applies its own rules to the final commit.
 - `rev-parse` prints one commit for each operand, so `rev-parse A 'A#x'
   'A#x#y'` prints the path.
 - `diff REV` with one operand resolves REV to a commit C, and compares the
@@ -6812,9 +6811,9 @@ the tool.
   BRANCH`, and writes no object and no ref. `refs --create` refuses a NEWREF
   with `#` at exit 1 with `error: Invalid refspec NEWREF`, before it resolves
   NEWREF, also with `--force`, `-A`, and `-c`. The checks of the PREFIX count
-  come first. The line of `refs --create` names NEWREF without its trailing
-  `^` characters, and the tool gives the same lines. The line of `commit -b`
-  names BRANCH as given, with its trailing `^` characters: `commit -b
+  come first. The line of `refs --create` names NEWREF without its trailing `^`
+  characters, and the tool gives the same lines. The line of `commit -b` names
+  BRANCH as given, with its trailing `^` characters: `commit -b
   'main#x^'` reports `error: Invalid refspec main#x^`, and the tool reports
   `error: Invalid refspec main#x`. This is a recorded divergence.
 - `pull REMOTE 'HEAD#ENTRY...'` takes a revision chain operand. HEAD is REF,
@@ -6823,28 +6822,36 @@ the tool.
   commit gets the checks of a ref, and the pull writes the ref of HEAD at the
   base commit. Each commit of the path that the repository does not hold
   complete gets a `.commitpartial` marker. With `--commit-metadata-only`, the
-  pull fetches no other object, and each marker stays. Without it, the pull
-  then fetches the tree of the final commit as loose objects, and the full
-  set of attachments of the final commit by the rules of an attachment. The
-  final commit and its attachments lose their markers, and the base and each
-  commit before the final commit keep them. A commit that the repository
-  holds complete before the pull stays complete. A commit of the path that
-  another operand takes complete becomes complete under the rules of that
-  operand: a target of an operand with no entry gets the checks of a ref and
-  can come by a static delta, and a recursive attachment of a complete commit
-  can come by the static delta of an attachment. The pinned forms
-  `REF@CHECKSUM#ENTRY...` and `CHECKSUM#ENTRY...` complete an earlier
-  discovery with no read of the ref of the remote. REF beside `REF#ENTRY`
-  takes the base commit complete. The output of the pull is the statistics
-  line of a pull. `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the
-  pull. Operands with one HEAD text share the base commit.
-- The port refuses a revision chain operand of `pull` before the first
-  request, at exit 1: with `--require-static-deltas` and without
-  `--commit-metadata-only` with `error: unsupported: a pull of the revision
-  chain OPERAND with require_static_deltas`, with a `--depth` other than 0,
-  with `--subpath`, with `--collection` with `error: Invalid refspec
-  OPERAND`, and from a remote at a
-  `file://` address with `error: unsupported: a pull of the revision chain
+  pull fetches no other object, and each marker stays. Without it, the pull then
+  fetches the tree of the final commit, and the full set of attachments of the
+  final commit by the rules of an attachment. The final commit takes the static
+  delta from the final commit of the same entries below the commit of the local
+  ref of HEAD before the pull, or from another commit that the repository holds
+  complete, and never the delta from scratch. Its attachments pair below that
+  old final commit. The base and each commit before the final commit take no
+  static delta. With `--require-static-deltas`, a final commit with no delta
+  fails the pull at exit 1 with
+  `error: pull: Static deltas required, but none found for
+  OPERAND to CHECKSUM`, and the pull writes no ref. A delta from scratch to the
+  final commit counts as a delta only if the repository holds the old final
+  commit complete, and the final commit then comes as loose objects. The final
+  commit and its attachments lose their markers, and the base and each commit
+  before the final commit keep them. A commit that the repository holds complete
+  before the pull stays complete. A commit of the path that another operand
+  takes complete becomes complete under the rules of that operand: a target of
+  an operand with no entry gets the checks of a ref and can come by a static
+  delta, and a recursive attachment of a complete commit can come by the static
+  delta of an attachment. The pinned forms `REF@CHECKSUM#ENTRY...` and
+  `CHECKSUM#ENTRY...` complete an earlier discovery with no read of the ref of
+  the remote. REF beside `REF#ENTRY` takes the base commit complete. The output
+  of the pull is the statistics line of a pull.
+  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. Operands
+  with one HEAD text share the base commit.
+- The port refuses a revision chain operand of `pull` before the first request,
+  at exit 1: with a `--depth` other than 0, with `--subpath`, with
+  `--collection` with `error: Invalid refspec
+  OPERAND`, and from a remote at a `file://` address with
+  `error: unsupported: a pull of the revision chain
   OPERAND from a remote at a file:// address`. An empty entry, a doubled `#`,
   and a `^` after an entry give `error: invalid revision chain: OPERAND:
   REASON`. A HEAD that the pull grammar refuses gives `error: Invalid refspec
@@ -6862,19 +6869,18 @@ Observed behavior with `ostree` 2026.1: the tool refuses each revision that
 holds `#` at exit 1 with `error: Invalid refspec REV` and writes nothing to
 standard output. REV is the revision without its trailing `^` characters. The
 observed revisions are `main#x`, `main#`, `absent#x`, `main^#x`, `#x`,
-`ma:x:y#z`, `main#x^`, and `main#x^^` at `rev-parse`, and `main#x` at `show`
-and at `diff` with one operand. `main#x^` and `main#x^^` each give `error:
-Invalid refspec main#x`. The tool also refuses `refs --create=main#x main`,
-with and without `--force` and `-A`, `refs --create=new#x main`, `refs -c
+`ma:x:y#z`, `main#x^`, and `main#x^^` at `rev-parse`, and `main#x` at `show` and
+at `diff` with one operand. `main#x^` and `main#x^^` each give `error:
+Invalid refspec main#x`. The tool also refuses `refs --create=main#x main`, with
+and without `--force` and `-A`, `refs --create=new#x main`, `refs -c
 --create=org.example.Fresh:x#y main`, `refs --create='main#x^' main`, with and
 without `-A` and `-c`, `commit -b main#x`, and `commit -b 'main#x^'` with
 `error: Invalid refspec NEWREF` or `error: Invalid refspec main#x` at exit 1.
-NEWREF is the name without its trailing `^` characters. The
-commit writes no object. `refs --create=new#x` with no PREFIX reports `error:
+NEWREF is the name without its trailing `^` characters. The commit writes no
+object. `refs --create=new#x` with no PREFIX reports `error:
 You must specify a revision when creating a new ref` first. Where the port
 resolves a revision chain, it exits 0 or prints the error text of the library,
-and the tool prints `error: Invalid refspec REV`. This is a recorded
-divergence.
+and the tool prints `error: Invalid refspec REV`. This is a recorded divergence.
 
 Observed behavior with `ostree` 2026.1 for `pull`, with a remote added with
 `--no-gpg-verify`, over HTTP and from a `file://` address: the tool refuses each
@@ -6886,10 +6892,10 @@ origin 'CHECKSUM#x'` give `error: Invalid ref name OPERAND`, with the whole
 operand. `pull origin 'main@CHECKSUM#x'` gives `error: Invalid rev CHECKSUM`,
 with the checksum and without `#x`. `pull origin '@ID:main#x'` from a remote
 with the collection id ID gives `error: Invalid rev ID:main#x`. Where the port
-takes a revision chain operand, it exits 0 and fetches the commit objects of
-the path, and without `--commit-metadata-only` also the final commit complete.
-Where it refuses the operand, it prints
-the error text of the library. The tool refuses the operand with `error:
+takes a revision chain operand, it exits 0 and fetches the commit objects of the
+path, and without `--commit-metadata-only` also the final commit complete. Where
+it refuses the operand, it prints the error text of the library. The tool
+refuses the operand with `error:
 Invalid ref name OPERAND` or `error: Invalid rev ...`. This is a recorded
 divergence.
 

@@ -38,10 +38,18 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   complete. With `PullFlags::COMMIT_ONLY`, the
   pull fetches the commit objects of the path alone. The operands
   `REF@CHECKSUM#ENTRY...` and `CHECKSUM#ENTRY...` complete an earlier
-  discovery with no read of the ref of the remote. A revision chain operand
-  with `require_static_deltas`, without `PullFlags::COMMIT_ONLY` and without
-  `disable_static_deltas`, gives `Error::Unsupported`. `PullReport::chains`
-  gives the path of each revision chain operand.
+  discovery with no read of the ref of the remote. The final commit takes a
+  static delta from the final commit of the same entries below the commit
+  that the local ref of the head names before the pull, or from another
+  commit that the repository holds complete, and never the delta from
+  scratch. Its attachments pair below that old final commit. The base and
+  each commit before the final commit take no delta. Under
+  `require_static_deltas`, the pull fails with `Error::Pull` if the final
+  commit or one of its attachments has no delta. For the final commit, a
+  delta from scratch counts as a delta only if the repository holds the old
+  final commit complete, and the pull then fetches the final commit as loose
+  objects. `PullReport::chains` gives the path of each revision chain
+  operand.
 - `PullOptions::on_step` is a callback that gets each step of the path of a
   revision chain operand as a `PullStep`, and can refuse it. A refused step
   gives `Error::RevChainStepRefused`.
@@ -72,9 +80,13 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   revision chain, writes the ref at the base commit, and fetches the final
   commit of the path complete, with its attachments. With
   `--commit-metadata-only`, it fetches the commit objects of the path alone.
-  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. `pull`
-  refuses a revision chain operand with `--require-static-deltas` without
-  `--commit-metadata-only`.
+  `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. The final
+  commit takes a static delta from the old final commit: the final commit of
+  the same entries below the commit of the local ref before the pull. With
+  `--require-static-deltas`, `pull` fails if the final commit of the path or
+  one of its attachments has no static delta. For the final commit, a static
+  delta from scratch counts only if the repository holds the old final commit
+  complete.
 
 ## [0.21.0] - 2026-12-17
 

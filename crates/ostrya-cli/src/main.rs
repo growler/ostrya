@@ -4831,8 +4831,16 @@ struct PullArgs {
     /// states `[core] indexed-deltas=true`, else by name. A CHECKSUM operand
     /// takes no delta, so the command refuses it before the first request,
     /// unless this repository holds the commit complete or
-    /// --commit-metadata-only is given. The option conflicts with
-    /// --disable-static-deltas.
+    /// --commit-metadata-only is given. For a revision chain, also with a
+    /// CHECKSUM head, the option applies to the final commit of the path and
+    /// to its attachments alone.
+    /// The final commit takes the delta from the old final commit, the final
+    /// commit of the same entries below the commit that the local ref of the
+    /// head names before the pull, or from another commit that this
+    /// repository holds complete. It takes no delta from scratch. Such a
+    /// delta counts only if this repository holds the old final commit
+    /// complete, and the pull then fetches the final commit loose. The option
+    /// conflicts with --disable-static-deltas.
     #[arg(long, conflicts_with = "disable_static_deltas")]
     require_static_deltas: bool,
     /// Require a GPG signature on the commits that the pull carries.
@@ -4960,9 +4968,12 @@ struct PullArgs {
     /// commit object and the detached metadata of each commit of the path.
     /// The base commit gets the checks of a ref, and the pull writes the ref
     /// of the head at the base commit. Then the pull fetches the tree of the
-    /// final commit as loose objects, and each of its attachments, with their
-    /// attachments, as a pull of a ref does. The base commit and the commits
-    /// between stay partial with no tree, and the pull fetches no other
+    /// final commit, and each of its attachments, with their attachments, as
+    /// a pull of a ref does. The final commit takes the static delta from the
+    /// final commit of the same entries below the commit that the local ref
+    /// of the head names before the pull, and its attachments pair below
+    /// that commit. The base commit and the commits between stay partial
+    /// with no tree and no static delta, and the pull fetches no other
     /// attachment. A commit that this repository holds complete before the
     /// pull stays complete. A commit that another operand fetches complete
     /// becomes complete, with the rules of that operand. With
@@ -4975,9 +4986,8 @@ struct PullArgs {
     /// REF@CHECKSUM#ENTRY... and CHECKSUM#ENTRY... take the path from that
     /// commit, with no read of the ref of the remote. The command refuses a
     /// revision chain with a --depth other than 0, with --subpath, with
-    /// --collection, with --require-static-deltas without
-    /// --commit-metadata-only, and from a remote at a `file://` address,
-    /// before the first request.
+    /// --collection, and from a remote at a `file://` address, before the
+    /// first request.
     refs: Vec<String>,
 }
 

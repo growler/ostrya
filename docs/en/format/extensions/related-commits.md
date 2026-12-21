@@ -385,6 +385,11 @@ paired entry
   delta if no other D gives it a paired entry that the repository holds
   complete. The paired entries follow the order of the attachments of the level
   above.
+- If D is the final commit of a revision chain operand of a pull from a remote,
+  the old final commit of D takes the place of the `from` of D, also if the
+  repository holds it partial. The old final commit is the final commit of the
+  same entries below the commit that the local ref of the head names before the
+  pull (the rustdoc of `Repo::pull`, "Static deltas").
 - The `from` is the first paired entry that the repository holds complete. The
   order is the order of the targets of the pull, or of the attachments of the
   level above.
@@ -404,6 +409,11 @@ a pull from a remote requests `<from>-<to>` by name, or the from-scratch `<to>`
 if it has no `from`. With a list of static deltas, the pull takes one entry of
 the list whose target is the attachment, in the order above. It plans no chain
 of deltas to the attachment. Step 2 then goes in list order.
+
+The final commit of a revision chain operand of a pull from a remote gets the
+same search, with its old final commit as the `from` if the repository holds it
+complete, and with no step 3. With no `from`, the pull looks for the delta only
+if a summary, a delta index, or a list advertises deltas.
 
 The option that disables static deltas applies to each attachment. Under the
 option that requires static deltas, an attachment with no delta fails the pull
@@ -438,10 +448,12 @@ The `to` is the checksum in field 2. A failed check fails the pull.
 A pull from a remote requests the superblock of the delta of each attachment one
 time. After the digest check, it writes each superblock of a level to one temp
 file in `tmp/` of the repository. After the parse of the superblock, it writes
-the commit that the superblock carries to the same file. Each level has a file
-of its own. The file opens at the first write, and the pull keeps it until the
-run of the level ends. The pull removes it before the search of the next level,
-so `tmp/` holds at most one such file at a time.
+the commit that the superblock carries to the same file. For the delta of the
+final commit of a revision chain operand, it writes no commit, because the walk
+of the path fetched the commit object. Each level has a file of its own. The
+file opens at the first write, and the pull keeps it until the run of the level
+ends. The pull removes it before the search of the next level, so `tmp/` holds
+at most one such file at a time.
 
 The step of an attachment parses field 2 when it reads the commit bytes. The
 bytes come from the remote or from a localcache repository. For a commit that a

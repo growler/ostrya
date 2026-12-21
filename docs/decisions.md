@@ -5836,8 +5836,8 @@ These alternatives were rejected:
 A revision chain selects a commit through the attachments of other commits. Its
 text is a revision, then zero or more entries, with `#` before each entry. The
 prose of each document writes "revision chain", because "chain" alone is the
-chain of static deltas in the format reference and in the pull code. The path
-of a revision chain is the base commit and the commit of each entry.
+chain of static deltas in the format reference and in the pull code. The path of
+a revision chain is the base commit and the commit of each entry.
 
 ```text
 LOCAL = REV *( "#" ENTRY )
@@ -5854,25 +5854,24 @@ The rules:
 - The text splits at the first `#`. The part before it keeps its grammar. Each
   later `#` starts one entry. A pin `@CHECKSUM` is a part of the head of a pull
   operand, so it comes before the first `#`. A local revision takes no pin, and
-  `main@CHECKSUM#x` gives `Error::InvalidRefspec` with the whole text. Each
-  base that the parse refuses gives `Error::InvalidRefspec` with the whole
-  text, as a revision with no `#` gives it.
+  `main@CHECKSUM#x` gives `Error::InvalidRefspec` with the whole text. Each base
+  that the parse refuses gives `Error::InvalidRefspec` with the whole text, as a
+  revision with no `#` gives it.
 - `#` starts an entry because no ref name, remote name, or collection id holds
   `#`. The character `@` already pins a pull operand to a checksum, and an entry
   can have the name of a checksum. With `@` before each entry, the parser must
   guess if a field of 64 hex characters is a pin or an entry.
-- The parse reads the whole text before I/O. It refuses an empty entry
-  (`main#`, `main##x`), a `^` after an entry (`main#x^`), and an entry that
-  fails `is_ref_name`. A `/` in an entry is a part of its name. An entry of 64
-  hex characters is a name.
+- The parse reads the whole text before I/O. It refuses an empty entry (`main#`,
+  `main##x`), a `^` after an entry (`main#x^`), and an entry that fails
+  `is_ref_name`. A `/` in an entry is a part of its name. An entry of 64 hex
+  characters is a name.
 - `ostrya::rev_chain::RevChain` holds the base and the entries as separate
-  parts. `RevChainBase` gives the kind of the base: a revision of
-  `resolve_rev`, a `Ref` that the resolution reads from the ref store alone,
-  or a `Checksum`. `RevChain::from_ref` makes a revision chain with a ref base,
-  so an updater can name a ref with a hex name and get no checksum, no
-  abbreviation, and no ancestry. The text of such a revision chain parses to
-  another base, so the text form round-trips for a parsed revision chain
-  alone.
+  parts. `RevChainBase` gives the kind of the base: a revision of `resolve_rev`,
+  a `Ref` that the resolution reads from the ref store alone, or a `Checksum`.
+  `RevChain::from_ref` makes a revision chain with a ref base, so an updater can
+  name a ref with a hex name and get no checksum, no abbreviation, and no
+  ancestry. The text of such a revision chain parses to another base, so the
+  text form round-trips for a parsed revision chain alone.
 - The resolution walks field 2 of each commit of the path. It matches the name
   of an entry byte for byte, with no glob and no prefix. It does not read a
   supplement in the key `ostrya.related` of the detached metadata, because the
@@ -5886,184 +5885,220 @@ The rules:
 - If no attachment has the name, the resolution fails with
   `Error::RevChainEntryNotFound`. The error names the step, the commit, the
   entry, and the stored names of the attachments of the commit. The message
-  lists the first 32 names, then the number of the other names. The error
-  keeps each name.
+  lists the first 32 names, then the number of the other names. The error keeps
+  each name.
 - A stored name that fails `is_ref_name`, for example `a=b`, is not a valid
   entry, so a revision chain cannot select it. The commit write of Ostrya
   accepts such a name. `ostrya show --print-related` prints its checksum, and
   the operator uses the checksum.
 - `Repo::resolve_rev_chain` is metadata resolution: each commit object of the
-  path must be present, and a commit can be partial. Its state is in the
-  result. `Repo::resolve_rev_chain_strict` also gives `Error::PartialCommit`
-  for a base commit or a commit of an entry with a `.commitpartial` marker.
-  Both read each commit object of the path one time and check each marker. They
-  read no detached metadata and no tree, verify no checksum, write no file, and
-  take no lock.
+  path must be present, and a commit can be partial. Its state is in the result.
+  `Repo::resolve_rev_chain_strict` also gives `Error::PartialCommit` for a base
+  commit or a commit of an entry with a `.commitpartial` marker. Both read each
+  commit object of the path one time and check each marker. They read no
+  detached metadata and no tree, verify no checksum, write no file, and take no
+  lock.
 - `Repo::resolve_rev` reads LOCAL with metadata resolution, and gives the final
-  commit. A revision with no `#` resolves by the rules of a revision. A
-  revision chain loads each commit of its path, also a base checksum. The
-  internal `resolve_rev_kind` reads no revision chain, because the resolver of
-  a revision chain resolves its base with it, and the two calls must not call
-  each other.
-- The parameter `allow_noent` of `resolve_rev` applies to the base ref alone.
-  An absent base ref gives no result and no error. A missing entry, a
-  duplicate entry, and an absent commit of the path give an error.
-  `MutableTree::from_commit` maps the absent result to `Error::RefNotFound`
-  with the whole text of the revision.
-- Each command that resolves a revision with `resolve_rev`, and
-  `mount.ostrya`, takes a revision chain. A commit before the final commit can
-  be partial, as for `^`, and each command applies its own rules to the final
-  commit. `ostrya rev-parse A 'A#x' 'A#x#y'` prints the path. The result of the
-  resolver holds no commit object, so `show`, `checkout`, `log`, and `ls` read
-  the final commit again.
+  commit. A revision with no `#` resolves by the rules of a revision. A revision
+  chain loads each commit of its path, also a base checksum. The internal
+  `resolve_rev_kind` reads no revision chain, because the resolver of a revision
+  chain resolves its base with it, and the two calls must not call each other.
+- The parameter `allow_noent` of `resolve_rev` applies to the base ref alone. An
+  absent base ref gives no result and no error. A missing entry, a duplicate
+  entry, and an absent commit of the path give an error.
+  `MutableTree::from_commit` maps the absent result to `Error::RefNotFound` with
+  the whole text of the revision.
+- Each command that resolves a revision with `resolve_rev`, and `mount.ostrya`,
+  takes a revision chain. A commit before the final commit can be partial, as
+  for `^`, and each command applies its own rules to the final commit.
+  `ostrya rev-parse A 'A#x' 'A#x#y'` prints the path. The result of the resolver
+  holds no commit object, so `show`, `checkout`, `log`, and `ls` read the final
+  commit again.
 - `push --onto REV` takes a revision chain, because it resolves REV with
   `resolve_rev`. The final commit must be complete. The SRC of a refspec of
   `push` and `send` takes no revision chain: a SRC that is a ref is also the
   default DST, and a ref name cannot hold `#`.
 - `ostrya diff REV` with one operand resolves REV to a commit C, and compares
-  the parent of C with C. An operand with the spelling of a directory keeps
-  its text, and the command appends `^` to it.
+  the parent of C with C. An operand with the spelling of a directory keeps its
+  text, and the command appends `^` to it.
 - `refs --create=NEWREF` refuses a NEWREF with `#` with `Invalid refspec
   NEWREF`, before the existence check, also with `-A` and `-c`. The message
   names NEWREF without its trailing `^` characters, as the `ostree` command
-  does. The existence
-  check resolves NEWREF as a revision, so it reads `#` as the start of an
-  entry.
+  does. The existence check resolves NEWREF as a revision, so it reads `#` as
+  the start of an entry.
 - For an error of a revision chain, the `ostrya` command prints the `Display`
   text of the library error. A missing base ref and a walk past a root commit
   keep the words of the `ostree` command.
 - `Repo::pull`, `Repo::pull_with_report`, and `Repo::pull_with_session` read
   PULL. A pull of a revision chain operand with `PullFlags::COMMIT_ONLY`
-  (`pull --commit-metadata-only`) is a discovery: it fetches the commit
-  objects of the path alone. A pull without `COMMIT_ONLY` is a completion: it
-  fetches the commit objects of the path, and then the final commit complete,
-  with its full set of attachments. The completion of an earlier discovery at
-  the same base is the operand `REF@CHECKSUM#ENTRY...` or
-  `CHECKSUM#ENTRY...`, which reads no ref of the remote. If the remote does
-  not hold an object of such a pinned path, the pull fails and moves no ref.
-  An operand with no entry is the operand of a pull with no revision chain.
-  The pull checks the head before the entries. A refused head gives
-  `Error::InvalidRefspec` with the whole operand. A `depth` other than 0 and a
-  `subpaths` list that is not empty give `Error::InvalidInput`. A completion
-  with `require_static_deltas` gives `Error::Unsupported`, because the final
-  commit comes as loose objects. `COMMIT_ONLY` and `disable_static_deltas`
-  each lift this refusal. The order of the refusals is: the subpath syntax,
-  the depth, the remote, the list of static deltas, the operand parse, the
-  depth of a revision chain, the subpaths of a revision chain,
-  `require_static_deltas`, and the checks of a commit operand.
-  `Repo::pull` of a remote at a `file://` address gives
-  `Error::Unsupported` for a revision chain operand before it opens the
-  source. `Repo::pull_local` and `Repo::pull_collection` refuse a revision
-  chain operand with `Error::InvalidRefspec`.
+  (`pull --commit-metadata-only`) is a discovery: it fetches the commit objects
+  of the path alone. A pull without `COMMIT_ONLY` is a completion: it fetches
+  the commit objects of the path, and then the final commit complete, with its
+  full set of attachments. The completion of an earlier discovery at the same
+  base is the operand `REF@CHECKSUM#ENTRY...` or `CHECKSUM#ENTRY...`, which
+  reads no ref of the remote. If the remote does not hold an object of such a
+  pinned path, the pull fails and moves no ref. An operand with no entry is the
+  operand of a pull with no revision chain. The pull checks the head before the
+  entries. A refused head gives `Error::InvalidRefspec` with the whole operand.
+  A `depth` other than 0 and a `subpaths` list that is not empty give
+  `Error::InvalidInput`. The order of the refusals is: the subpath syntax, the
+  depth, the remote, the list of static deltas, the operand parse, the depth of
+  a revision chain, the subpaths of a revision chain, and the checks of a commit
+  operand. The delta rule of a commit operand under `require_static_deltas` does
+  not apply to a revision chain operand, also with a `CHECKSUM` head, and the
+  timestamp rule applies. `Repo::pull` of a remote at a `file://` address gives
+  `Error::Unsupported` for a revision chain operand before it opens the source.
+  `Repo::pull_local` and `Repo::pull_collection` refuse a revision chain operand
+  with `Error::InvalidRefspec`.
 - The base commit is a tip. It gets its `.commitmeta` and each check of a tip:
   the signatures, the ref binding, the collection binding, and the timestamp.
   The pull writes the ref of the head at the base commit. A step is fetched by
   the checksum in field 2 of the commit before it. The pull hashes it, parses
-  it, and checks the format of its field 2, also for the final commit. It
-  checks no signature, no binding, and no timestamp of a step, because a step
-  reached by a signed checksum has no binding to the ref of the base. A step
-  whose commit is also the base of another operand, or the target of an
-  operand with no entry, gets the checks of a tip in the run of the targets.
-  For the base and each commit before the final commit, the pull requests no
-  sibling commit, no tree, no content object, and no static delta, unless the
-  pull takes the commit complete for another operand.
-- The pull decides for each commit if the commit becomes complete. The base
-  and each commit before the final commit stay commit objects alone, with
-  their markers, unless the pull takes the commit complete for another
-  operand. A commit that the repository holds complete before the pull stays
-  complete. The final commit and its full set of attachments become complete,
-  and lose their markers. A discovery keeps the marker of each commit of the
-  path. `PullReport::chains` gives the state of each commit after the pull.
+  it, and checks the format of its field 2, also for the final commit. It checks
+  no signature, no binding, and no timestamp of a step, because a step reached
+  by a signed checksum has no binding to the ref of the base. A step whose
+  commit is also the base of another operand, or the target of an operand with
+  no entry, gets the checks of a tip in the run of the targets. For the base and
+  each commit before the final commit, the pull requests no sibling commit, no
+  tree, no content object, and no static delta, unless the pull takes the commit
+  complete for another operand.
+- The pull decides for each commit if the commit becomes complete. The base and
+  each commit before the final commit stay commit objects alone, with their
+  markers, unless the pull takes the commit complete for another operand. A
+  commit that the repository holds complete before the pull stays complete. The
+  final commit and its full set of attachments become complete, and lose their
+  markers. A discovery keeps the marker of each commit of the path.
+  `PullReport::chains` gives the state of each commit after the pull.
 - A completion takes the final commit of each path in the runs of the
-  attachments, after the walk of the paths. A final commit that a level
-  reaches as a recursive attachment of a commit that the pull takes complete
-  is an attachment of that level, and takes the static delta of that
-  attachment. When the levels drain, the final commits that no level reached
-  go through one more run of the plan. That run takes the tree of each final
-  commit as loose objects, and checks no signature: the callback checks the
-  final step. The levels then go on with the attachments of these final
-  commits, by the rules of an attachment of a full pull, static deltas
-  included. The runs of the attachments come first, so that a final commit
-  that is also an attachment keeps the delta of that attachment. A final
-  commit that the repository holds complete needs no tree, and the runs of
-  the attachments take the attachments that its field 2 names.
-- A commit of a path that is also a commit that the pull takes complete
-  becomes complete: a target of an operand with no entry, the final commit of
-  a path, and a recursive attachment of such a commit. So `main` with
-  `main#a` is a full pull of `main`. A commit that is also the target of an
-  operand with no entry gets the checks of a tip and its tree in the run of
-  the targets, before the callback gets the step, and can come by the static
-  delta of a target. The pull completes each other such commit from the
-  commit object that it took for the path, with no second request of the
-  commit object, no signature check, and no new marker.
-- The run of the targets takes the base commit of a path that no operand
-  with no entry names as a commit object alone, and looks for no static delta
-  of it. The checksum of the base decides: two heads that name one commit,
-  where one of them has no entry, take the commit complete.
-- Under `PullFlags::MIRROR`, a revision chain operand writes the mirrored ref
-  at the base commit, and the base commit stays partial, as for a mirror pull
-  with `COMMIT_ONLY`.
-- A source that holds the base and each commit before the final commit
-  partial serves them as steps. The final commit and its attachments must be
-  complete in the source, or the pull fails, as for a partial attachment in
-  the source. A repository after a completion is no full source for its
-  partial commits: a push, a media export, and a full pull from it fail for
-  such a commit, as for each partial commit.
-- The pull requests nothing for a step that the repository holds complete,
-  and never writes a marker for a complete commit. A step that the repository
-  holds partial gets a new request of its `.commitmeta`. A step that is also a
+  attachments, after the walk of the paths. A final commit that a level reaches
+  as a recursive attachment of a commit that the pull takes complete is an
+  attachment of that level, and takes the static delta of that attachment. When
+  the levels drain, the final commits that no level reached go through one more
+  run of the plan. That run takes the tree of each final commit by the static
+  delta rule below or as loose objects, and checks no signature: the callback
+  checks the final step. The levels then go on with the attachments of these
+  final commits, by the rules of an attachment of a full pull, static deltas
+  included. The runs of the attachments come first, so that a final commit that
+  is also an attachment keeps the delta of that attachment. A final commit that
+  the repository holds complete needs no tree, and the runs of the attachments
+  take the attachments that its field 2 names.
+- The base and each commit before the final commit take no static delta. A delta
+  delivers each tree and each content object of its target, and these commits
+  stay commit objects alone. Such a commit is held partial, so it is never the
+  `from` of a delta. Under `COMMIT_ONLY`, no commit of the path takes a delta.
+- The old final commit of a path is the final commit of the same entries below
+  the commit that the local ref of the head names before the pull. This ref is
+  the ref that the pull writes for the head. The walk reads field 2 of each
+  commit, partial commits included, before the run of the final commits, and
+  reads no other object. A head with no ref (`CHECKSUM#ENTRY...`), an absent
+  ref, a ref that names the base commit, a missing entry, a duplicate entry
+  name, an absent commit, and a malformed field 2 give no old path. An I/O error
+  and a ref-file error fail the pull. A pull with `no_ref_writes` walks the ref
+  that it does not write. A discovery moves the ref to the new base, so a
+  completion after it walks from the new base and finds the new final commit,
+  which is no old final commit.
+- The search of the final commit is the search of an attachment: the delta
+  `<old>-<to>` if the old final commit is held complete, then `<c>-<to>` for
+  each commit `c` held complete. The final commit never takes the delta from
+  scratch. With no old final commit held complete, the search runs with no
+  `from`, unless no summary, no delta index, and no list advertise deltas,
+  because a request by name then fetches the delta from scratch. With two
+  operands of one final commit, the first operand whose old final commit is held
+  complete gives the `from`. The pull checks no signature of the superblock, as
+  for the delta of an attachment. The temp file of the search keeps the
+  superblock and no copy of the commit that it carries, because the run of the
+  final commit takes the commit that the walk of the path staged.
+- The attachments of the final commit pair below its old final commit, also when
+  the old final commit is held partial. A paired entry must be held complete to
+  be a `from`.
+- Under `require_static_deltas`, the rule applies to the final commit and its
+  attachments alone. The pull raises `Error::Pull` in the run of the final
+  commits, after the levels of the attachments, if the final commit has no
+  delta. A from-scratch delta that the pull declines counts as none for a final
+  commit with no old final commit held complete. With the old final commit held
+  complete, that delta counts as found, and the final commit comes as loose
+  objects, as for an attachment. The error names the operand as given and the
+  final commit. If no summary, no delta index, and no list advertise deltas, a
+  final commit with no old final commit held complete fails before the search
+  for the deltas of the other final commits, so the pull requests no superblock.
+  If more than one final commit has no delta, the error names the operand of one
+  of them.
+- A commit of a path that is also a commit that the pull takes complete becomes
+  complete: a target of an operand with no entry, the final commit of a path,
+  and a recursive attachment of such a commit. So `main` with `main#a` is a full
+  pull of `main`. A commit that is also the target of an operand with no entry
+  gets the checks of a tip and its tree in the run of the targets, before the
+  callback gets the step, and can come by the static delta of a target. The pull
+  completes each other such commit from the commit object that it took for the
+  path, with no second request of the commit object, no signature check, and no
+  new marker.
+- The run of the targets takes the base commit of a path that no operand with no
+  entry names as a commit object alone, and looks for no static delta of it. The
+  checksum of the base decides: two heads that name one commit, where one of
+  them has no entry, take the commit complete.
+- Under `PullFlags::MIRROR`, a revision chain operand writes the mirrored ref at
+  the base commit, and the base commit stays partial, as for a mirror pull with
+  `COMMIT_ONLY`.
+- A source that holds the base and each commit before the final commit partial
+  serves them as steps. The final commit and its attachments must be complete in
+  the source, or the pull fails, as for a partial attachment in the source. A
+  repository after a completion is no full source for its partial commits: a
+  push, a media export, and a full pull from it fail for such a commit, as for
+  each partial commit.
+- The pull requests nothing for a step that the repository holds complete, and
+  never writes a marker for a complete commit. A step that the repository holds
+  partial gets a new request of its `.commitmeta`. A step that is also a
   requested tip, or that the transaction of the pull staged before the step,
   costs no request of its own: the pull reads its bytes from the staging
-  directory or from the repository, and does not mark or stage it again. A
-  step from a localcache repository costs no commit request. A step that the
-  remote does not hold gives `Error::ObjectNotFound`.
-- Operands whose heads are the same text are one base: the pull fetches the
-  base one time, writes its ref one time, and walks the path of each operand,
-  one after the other, in the order of the operands. The operands `<C>#...`
-  and `<C>@<C>#...` also share one base. Two operands with other heads that
-  write one ref fail with `Error::Pull`, which names the first operand of each
-  head as given.
+  directory or from the repository, and does not mark or stage it again. A step
+  from a localcache repository costs no commit request. A step that the remote
+  does not hold gives `Error::ObjectNotFound`.
+- Operands whose heads are the same text are one base: the pull fetches the base
+  one time, writes its ref one time, and walks the path of each operand, one
+  after the other, in the order of the operands. The operands `<C>#...` and
+  `<C>@<C>#...` also share one base. Two operands with other heads that write
+  one ref fail with `Error::Pull`, which names the first operand of each head as
+  given.
 - `PullOptions::on_step` is `Option<Box<dyn FnMut(&PullStep<'_>) ->
   Result<(), Box<dyn Error + Send + Sync>> + Send + Sync>>`. `Sync` keeps
   `PullOptions` `Send + Sync`, so each pull future stays `Send`. `PullOptions`
-  is not `Clone`, and has a `Debug` that shows the callback as `<callback>`.
-  The callback is synchronous and runs on the task of the pull. It runs one
-  time for each step of each operand, also for the final commit and for a
-  step that the repository holds, after the hash, the parse, and the check of
-  field 2, and before the marker and the stage of the commit. The base gets no
-  call. `PullStep` gives the operand, the index and the name of the entry, the
-  commit, the bytes of the commit object, and the detached metadata, parsed
-  only for the callback. The detached metadata is the copy as served. For a
-  step that is also a requested tip, or that the pull staged before the step,
-  it is the staged copy, and for another step that the repository holds
-  complete, the copy of the repository. A refusal gives
-  `Error::RevChainStepRefused` with the error of the callback as its source,
-  and the pull publishes no object and no ref. `Repo::pull_collection` lends
-  the callback to the run of each remote.
+  is not `Clone`, and has a `Debug` that shows the callback as `<callback>`. The
+  callback is synchronous and runs on the task of the pull. It runs one time for
+  each step of each operand, also for the final commit and for a step that the
+  repository holds, after the hash, the parse, and the check of field 2, and
+  before the marker and the stage of the commit. The base gets no call.
+  `PullStep` gives the operand, the index and the name of the entry, the commit,
+  the bytes of the commit object, and the detached metadata, parsed only for the
+  callback. The detached metadata is the copy as served. For a step that is also
+  a requested tip, or that the pull staged before the step, it is the staged
+  copy, and for another step that the repository holds complete, the copy of the
+  repository. A refusal gives `Error::RevChainStepRefused` with the error of the
+  callback as its source, and the pull publishes no object and no ref.
+  `Repo::pull_collection` lends the callback to the run of each remote.
 - `PullReport::chains` gives the path of each revision chain operand, keyed by
   the operand text, in the order of the operands. The base of a named head is
   the ref that the pull writes, also under `no_ref_writes`, and the base of a
   `CHECKSUM` head is the checksum. The state of each commit is its state after
   the pull. `PullStats` does not change. A caller of `Repo::pull` or
-  `Repo::pull_with_session` reads the path with `Repo::resolve_rev_chain` on
-  the written ref or on the hold ref after the pull.
+  `Repo::pull_with_session` reads the path with `Repo::resolve_rev_chain` on the
+  written ref or on the hold ref after the pull.
 - `PullOptions::hold_ref` is an `Option<Ref>`: the hold ref. `Repo::pull`,
   `Repo::pull_with_report`, and `Repo::pull_with_session` write it at the base
   commit of their one operand, in the transaction of the pull, with the refs of
-  the operand. The pull writes it also under `no_ref_writes` and under
-  `MIRROR`. The hold ref can be a local ref, a remote ref, or a collection ref,
-  as for `Transaction::set_ref`. The base commit of an operand with no entry is
-  the commit of the operand, also for a `CHECKSUM` operand. The `ostrya`
-  command has no option for the hold ref: the tracking ref that `ostrya pull`
-  writes at the base commit keeps the path.
-- A pull with a hold ref takes one operand. The count is the length of
-  `refs`, so a name that occurs two times is two operands. The checks come
-  after the refusals of a revision chain operand and before the checks of a
-  commit operand, in `Repo::pull` and in `Repo::pull_with_session`. A hold ref
-  that fails `Ref::validate` gives `Error::InvalidRefspec` with the text of the
-  ref, and then a count other than one gives `Error::InvalidInput`. With an
-  empty `refs`, `Repo::pull` refuses the count before it reads the `branches`
-  of the remote, and `Repo::pull_with_session` refuses the empty list first.
+  the operand. The pull writes it also under `no_ref_writes` and under `MIRROR`.
+  The hold ref can be a local ref, a remote ref, or a collection ref, as for
+  `Transaction::set_ref`. The base commit of an operand with no entry is the
+  commit of the operand, also for a `CHECKSUM` operand. The `ostrya` command has
+  no option for the hold ref: the tracking ref that `ostrya pull` writes at the
+  base commit keeps the path.
+- A pull with a hold ref takes one operand. The count is the length of `refs`,
+  so a name that occurs two times is two operands. The checks come after the
+  refusals of a revision chain operand and before the checks of a commit
+  operand, in `Repo::pull` and in `Repo::pull_with_session`. A hold ref that
+  fails `Ref::validate` gives `Error::InvalidRefspec` with the text of the ref,
+  and then a count other than one gives `Error::InvalidInput`. With an empty
+  `refs`, `Repo::pull` refuses the count before it reads the `branches` of the
+  remote, and `Repo::pull_with_session` refuses the empty list first.
 - The pull makes no early check of a hold ref whose path is an alias or
   conflicts with the path of the ref of the operand. The commit of the
   transaction refuses such a ref with `Error::RefNotWritable`. The published
@@ -6073,28 +6108,27 @@ The rules:
   a partial commit, so the prune keeps each commit of the path and each object
   below the final commit. A prune whose `weak_ref_filter` marks the hold ref
   weak is the exception: a weak ref is not a root, and if no strong ref reaches
-  the base commit, the prune deletes the hold ref and removes each object of
-  the path that no strong ref reaches. The
-  transaction of the pull holds the repository lock from its open to its last
-  ref write, and a prune holds that lock exclusive. So a prune in another
-  handle or another process waits for the pull, and then reads the hold ref. A
-  pull that fails before the commit of its transaction writes no hold ref. The
-  prune, the transaction, and the ref store need no change for the hold ref.
+  the base commit, the prune deletes the hold ref and removes each object of the
+  path that no strong ref reaches. The transaction of the pull holds the
+  repository lock from its open to its last ref write, and a prune holds that
+  lock exclusive. So a prune in another handle or another process waits for the
+  pull, and then reads the hold ref. A pull that fails before the commit of its
+  transaction writes no hold ref. The prune, the transaction, and the ref store
+  need no change for the hold ref.
 - `PullReport::changed_refs` lists the hold ref when the pull changes it, also
   under `no_ref_writes`. A hold ref that is the ref of the operand is one ref,
   and the list holds it one time. The base of a path in `PullReport::chains`
-  stays the ref of the operand. The caller takes the path from the report, and
-  a new handle reads the path from the hold ref with the resolver.
+  stays the ref of the operand. The caller takes the path from the report, and a
+  new handle reads the path from the hold ref with the resolver.
 - The hold ref is a ref of the repository, with three effects until the caller
-  deletes it. `fsck --verify-bindings` fails for a local or a remote hold ref
-  if the base commit has an `ostree.ref-binding` that does not hold the name.
-  For a collection hold ref of another collection, it fails if the base commit
-  has an `ostree.collection-binding` that is not the id of the ref. A base
-  commit with no such key passes the check.
-  `summary -u` lists a local and a collection hold ref, and the commit of such
-  a ref can be partial. A pull of `CHECKSUM#ENTRY` with no hold ref writes no
-  ref, so no ref keeps its path. The caller deletes the hold ref after the
-  handoff.
+  deletes it. `fsck --verify-bindings` fails for a local or a remote hold ref if
+  the base commit has an `ostree.ref-binding` that does not hold the name. For a
+  collection hold ref of another collection, it fails if the base commit has an
+  `ostree.collection-binding` that is not the id of the ref. A base commit with
+  no such key passes the check. `summary -u` lists a local and a collection hold
+  ref, and the commit of such a ref can be partial. A pull of `CHECKSUM#ENTRY`
+  with no hold ref writes no ref, so no ref keeps its path. The caller deletes
+  the hold ref after the handoff.
 - `Repo::pull_local`, `Repo::pull_local_with_report`, `Repo::pull_collection`,
   and `Repo::pull` of a remote at a `file://` address refuse a hold ref with
   `Error::Unsupported`, before they read the source. These pulls also refuse a
@@ -6110,15 +6144,15 @@ These alternatives were rejected:
 - A refusal of a revision chain in the one-operand form of `diff`. The text
   `REV^` is not valid for a revision chain, so the command resolves the operand
   first.
-- The resolution of NEWREF before the check of its name for `refs --create`.
-  A NEWREF with `#` then gives the result of a revision chain, an existing ref
-  or an error of the revision chain, in place of the refusal of the name.
+- The resolution of NEWREF before the check of its name for `refs --create`. A
+  NEWREF with `#` then gives the result of a revision chain, an existing ref or
+  an error of the revision chain, in place of the refusal of the name.
 - New commands `resolve-chain` and `pull-chain`, and new options
   `--metadata-only` and `--trace`. A revision chain is a form of an operand, so
   it needs no command and no option of its own.
 - A strict mode or an option for a duplicate name, and a rule that takes the
-  first entry of a duplicate name. A duplicate name selects no single commit,
-  so each resolution refuses it.
+  first entry of a duplicate name. A duplicate name selects no single commit, so
+  each resolution refuses it.
 - A callback of the type `FnMut + Send` with no `Sync`. `PullOptions` then is
   not `Sync`, and a pull future that holds `&PullOptions` is not `Send`.
 - A callback in an `Arc<dyn Fn + Send + Sync>` field, and new pull functions
@@ -6129,31 +6163,44 @@ These alternatives were rejected:
   with the resolver.
 - A refusal of two revision chain operands in one pull. Operands with one head
   share the base, and the pull walks each path.
-- A refusal of a revision chain operand without `COMMIT_ONLY`. The
-  completion is the purpose of a selective pull: the consumer needs the final
-  commit complete, and the commits before it as commit objects alone.
+- A refusal of a revision chain operand without `COMMIT_ONLY`. The completion is
+  the purpose of a selective pull: the consumer needs the final commit complete,
+  and the commits before it as commit objects alone.
 - One rule for the whole pull, under which each commit of a pull becomes
   complete or none does. A pull with a revision chain operand and an operand
-  with no entry then cannot complete the commit of the operand with no entry
-  and keep the base of the revision chain partial.
-- A second request of a path commit that the pull completes. The pull holds
-  the commit object, so the request costs time and gives no new byte.
-- A completion that ignores `require_static_deltas`. The final commit comes
-  as loose objects, so such a pull fetches loose objects under an option that
-  refuses them.
+  with no entry then cannot complete the commit of the operand with no entry and
+  keep the base of the revision chain partial.
+- A second request of a path commit that the pull completes. The pull holds the
+  commit object, so the request costs time and gives no new byte.
+- A completion that ignores `require_static_deltas`. The final commit can come
+  by a static delta, and the option sets that the pull takes no loose objects of
+  a missing commit.
+- A revision chain operand that never takes a static delta. A completion that
+  follows the updates of one attachment then fetches each new final commit as
+  loose objects, also when the remote serves a delta from the old final commit.
+- A final commit that comes as loose objects with no old final commit held
+  complete. A completion after a discovery and a `CHECKSUM#ENTRY...` head then
+  never take a delta, also when the repository holds another commit complete
+  that a delta of the remote starts from.
+- A walk of the old path from the parent of the base commit. The parent is not
+  the commit that this repository held, and a parent that the repository does
+  not hold gives no old path.
+- A new field of `PullOptions` that gives the old final commit as a hint. The
+  search of `<c>-<to>` finds the delta from each commit held complete, so the
+  field adds an option with no new result.
 - A pin store under `extensions/ostrya/` that keeps the path of a revision
   chain. A ref is a root of each prune, so the hold ref keeps the path with no
   new file and no new rule of the prune.
-- A limit of the hold ref to local refs. Each kind of ref is a root of a
-  prune, and the caller selects the place of its refs.
-- A refusal of a hold ref with an operand that has no entry. The base commit
-  of such an operand is its commit, so the hold ref has the same meaning.
+- A limit of the hold ref to local refs. Each kind of ref is a root of a prune,
+  and the caller selects the place of its refs.
+- A refusal of a hold ref with an operand that has no entry. The base commit of
+  such an operand is its commit, so the hold ref has the same meaning.
 - A count of the distinct names of `refs`. The count of the list as the caller
   gives it needs no rule for a name that occurs two times.
 - A list of changed refs without the hold ref under `no_ref_writes`. The list
   then does not hold a ref that the pull wrote.
-- The hold ref as the base of a path in `PullReport::chains`. The base stays
-  the ref of the operand for each pull, and the caller has the hold ref.
+- The hold ref as the base of a path in `PullReport::chains`. The base stays the
+  ref of the operand for each pull, and the caller has the hold ref.
 - A check of the path of the hold ref before the first request. The commit of
   the transaction checks each queued ref path under the update lock.
 

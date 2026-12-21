@@ -1139,13 +1139,23 @@ pub struct PullOptions {
     /// the size cap of a summary, 64 MiB. It refuses a file of the source that
     /// is not a regular file, so no read waits on a FIFO.
     ///
-    /// [`Repo::pull`] and [`Repo::pull_with_session`] refuse a revision chain
-    /// operand under this option with [`Error::Unsupported`], before the
-    /// first request. The final commit of a path comes as loose objects, so
-    /// no delta satisfies the requirement. A pull with
-    /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY), or with
-    /// [`disable_static_deltas`](PullOptions::disable_static_deltas), takes
-    /// the operand.
+    /// For a revision chain operand of [`Repo::pull`] and
+    /// [`Repo::pull_with_session`], the option applies to the final commit
+    /// of the path and to its attachments alone. The base commit and each
+    /// commit between the base and the final commit take no delta. The final
+    /// commit takes the delta from its old final commit, the final commit of
+    /// the same entries below the commit that the ref of the head names here
+    /// before the pull, or from another commit held complete here. It never
+    /// takes the from-scratch delta, so a pull that finds only that delta
+    /// for a final commit with no old final commit held complete fails. With
+    /// an old final commit held complete, that delta counts as found, and the
+    /// pull fetches the final commit loose. [`Repo::pull`] states the rule
+    /// under `# Static deltas`. A pull with
+    /// [`disable_static_deltas`](PullOptions::disable_static_deltas) takes no
+    /// delta of the path, and passes. A pull with
+    /// [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) takes no delta of the path,
+    /// and the rule above of a source that serves no summary still applies
+    /// to it.
     pub require_static_deltas: bool,
     /// A list of static deltas that replaces the delta search of the pull.
     ///
@@ -5617,11 +5627,6 @@ fn check_remote_operands(opts: &PullOptions) -> Result<()> {
 ///   [`Error::InvalidInput`].
 /// - a [`subpaths`](PullOptions::subpaths) list that is not empty, with
 ///   [`Error::InvalidInput`].
-/// - [`require_static_deltas`](PullOptions::require_static_deltas) without
-///   [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) and without
-///   [`disable_static_deltas`](PullOptions::disable_static_deltas), with
-///   [`Error::Unsupported`]. The final commit of a path comes as loose
-///   objects, so no static delta can satisfy the requirement.
 ///
 /// Each error names the first revision chain operand. The check reads
 /// `opts` alone, so a refusal sends no request. [`check_remote_operands`]
@@ -5639,14 +5644,6 @@ fn check_rev_chain_operands(opts: &PullOptions) -> Result<()> {
     if !opts.subpaths.is_empty() {
         return Err(Error::InvalidInput(format!(
             "a pull of the revision chain {chain} takes no subpath"
-        )));
-    }
-    if opts.require_static_deltas
-        && !opts.disable_static_deltas
-        && !opts.flags.contains(PullFlags::COMMIT_ONLY)
-    {
-        return Err(Error::Unsupported(format!(
-            "a pull of the revision chain {chain} with require_static_deltas"
         )));
     }
     Ok(())
@@ -5688,7 +5685,10 @@ fn check_hold_ref(opts: &PullOptions) -> Result<()> {
 ///   [`disable_static_deltas`](PullOptions::disable_static_deltas) or under
 ///   [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY).
 ///
-/// A revision chain operand whose head is a `CHECKSUM` is such an operand.
+/// A revision chain operand whose head is a `CHECKSUM` is such an operand
+/// for the first rule. The second rule does not apply to it: the final
+/// commit of its path can take a static delta, and the pull checks the
+/// requirement when it looks for that delta.
 ///
 /// The check reads this repository alone, so a refusal sends no request.
 /// [`check_remote_operands`] checked each name.
@@ -5698,23 +5698,24 @@ fn check_hold_ref(opts: &PullOptions) -> Result<()> {
 /// - [`Error::InvalidInput`] for the first rule.
 /// - [`Error::Pull`] for the second rule. The error names the commit.
 async fn check_commit_operands(repo: &Repo, opts: &PullOptions) -> Result<()> {
-    let bare = || {
+    let bare = |chains: bool| {
         opts.refs
             .iter()
+            .filter(move |name| chains || !name.contains('#'))
             .filter_map(|name| match Operand::parse(operand_head(name)) {
                 Ok(Operand::Commit(commit)) => Some(commit),
                 _ => None,
             })
     };
     if opts.timestamp_check == TimestampCheck::CurrentRef
-        && let Some(commit) = bare().next()
+        && let Some(commit) = bare(true).next()
     {
         return Err(Error::InvalidInput(format!(
             "the timestamp check against the current ref takes no commit named by its checksum \
              with no ref: {commit}"
         )));
     }
-    check_commit_operand_deltas(repo, opts, bare()).await
+    check_commit_operand_deltas(repo, opts, bare(false)).await
 }
 
 /// Refuses a commit operand with no ref under

@@ -125,6 +125,17 @@ revision chain operand in `PullReport::chains`.
 a `file://` address take the same operand. See [Pull from a local
 repository](#library-transfer-pull-local).
 
+`Repo::pull_collection` also takes the operand. It selects the remote for the
+head of the operand as for a ref, and takes each commit of the path from that
+remote alone, and from the repositories of `localcache_repos`.
+`CollectionPullStats::chains` gives the path of each revision chain operand,
+with the remote. The pull from each selected remote has its own transaction. If
+the pull from a later remote fails, for example because `on_step` refuses a
+step, the objects and the refs of the earlier remotes stay in the repository.
+The pull from a server calls `on_step` inside its transaction, and the pull from
+a `file://` remote calls it before its transaction opens. See [Pull a revision
+chain of a collection](../transfer/collections.md#transfer-collections-chain).
+
 ```rust no_run
 use std::path::Path;
 
@@ -348,10 +359,10 @@ deletes it:
   its path.
 
 `Repo::pull`, `Repo::pull_with_report`, `Repo::pull_with_session`,
-`Repo::pull_local`, and `Repo::pull_local_with_report` write the hold ref, also
-from a remote at a `file://` address. A pull with a hold ref takes one operand,
-and gives `Error::InvalidInput` for each other number of operands.
-`Repo::pull_collection` refuses a hold ref with `Error::Unsupported`.
+`Repo::pull_local`, `Repo::pull_local_with_report`, and `Repo::pull_collection`
+write the hold ref, also from a remote at a `file://` address. A pull with a
+hold ref takes one operand, and gives `Error::InvalidInput` for each other
+number of operands.
 
 ## Pull from a local repository {#library-transfer-pull-local}
 

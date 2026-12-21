@@ -5947,8 +5947,7 @@ The rules:
   a revision chain, the subpaths of a revision chain, and the checks of a commit
   operand. The delta rule of a commit operand under `require_static_deltas` does
   not apply to a revision chain operand, also with a `CHECKSUM` head, and the
-  timestamp rule applies. `Repo::pull_collection` refuses a revision chain
-  operand with `Error::InvalidRefspec`.
+  timestamp rule applies.
 - The base commit is a tip. It gets its `.commitmeta` and each check of a tip:
   the signatures, the ref binding, the collection binding, and the timestamp.
   The pull writes the ref of the head at the base commit. A step is fetched by
@@ -6128,8 +6127,36 @@ The rules:
   ref, and the commit of such a ref can be partial. A pull of `CHECKSUM#ENTRY`
   with no hold ref writes no ref, so no ref keeps its path. The caller deletes
   the hold ref after the handoff.
-- `Repo::pull_collection` refuses a hold ref with `Error::Unsupported`, before
-  it reads a source. It also refuses a revision chain operand.
+- `Repo::pull_collection` reads a revision chain operand and a hold ref. The
+  head of the operand has the forms of a collection operand: `REF`, `@ID:REF`,
+  `REF@CHECKSUM`, `@ID:REF@CHECKSUM`, and `CHECKSUM`. The order of the refusals
+  is: the collection id, the list of remotes, the subpaths, the depth, the
+  options that a collection pull refuses, the heads, the entries, the depth and
+  the subpaths of a revision chain, and the hold ref. The pull checks the
+  entries after the names of all heads, so a refused head of a later operand
+  comes before a refused entry of an earlier operand. `REF#E` and `@ID:REF#E`
+  are one operand, and the report keys the path by the first of the two texts.
+- The candidate of a revision chain operand is the candidate of its head: the
+  selected candidate for `REF`, and the first candidate that serves the commit
+  for `REF@CHECKSUM` and `CHECKSUM`. The pull of that candidate walks the path
+  and completes the final commit, with the engine of a remote or the engine of a
+  local pull for a `file://` candidate. The objects of the path come from that
+  candidate, or from a localcache repository. If that candidate does not hold a
+  commit of the path, the pull fails with `Error::ObjectNotFound`. The pull asks
+  no other candidate for the commit. A caller that wants the path of a candidate
+  with an older commit of the ref names the commit: `@ID:REF@CHECKSUM#ENTRY...`.
+- The pull of each candidate has its own transaction. A failure of a later
+  candidate keeps the objects and the refs that an earlier candidate published,
+  as for a collection pull with no revision chain. The hold ref goes into the
+  transaction of the candidate of the one operand.
+- `CollectionPullStats::chains` gives the path of each revision chain operand,
+  in the order of the operands, with the name of the remote that served it. The
+  base of the path of a named head is the collection ref of the head, or the
+  local ref if the collection id of the repository is the id of the pull. The
+  base of the path of a `CHECKSUM` head is the commit. If more than one
+  candidate ran, the pull reads the states of the commits of each path again
+  after the last run, because a later candidate can complete a commit that an
+  earlier path holds partial.
 - `Repo::pull_local`, `Repo::pull_local_with_report`, and `Repo::pull` of a
   remote at a `file://` address read PULL in the local engine. The head of
   `pull_local` keeps the grammar of a local name, so it also takes
@@ -6270,6 +6297,17 @@ These alternatives were rejected:
 - A pairing of each level of the attachments below a final commit in the local
   engine. The local engine pairs no deeper level of the attachments of other
   commits either.
+- A request of a missing path commit to a second candidate of a collection pull.
+  Each candidate serves its own history of the attachments, so a commit of
+  another candidate can make a path that no single source holds, and the keys of
+  the selected candidate do not apply to that source.
+- A probe of a collection pull that reads the path of each revision chain from
+  each candidate before the selection. The selection reads the commit of the ref
+  alone, as for an operand with no entry, and the probe would cost one request
+  for each step and each candidate.
+- One transaction for all candidates of a collection pull with a revision chain
+  operand. A collection pull with no revision chain keeps a transaction for each
+  candidate, and one rule applies to both.
 
 ## The own collection id
 

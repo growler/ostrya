@@ -365,7 +365,8 @@ mod verify;
 
 pub(crate) use collection::collection_refs;
 pub use collection::{
-    CollectionPullEvent, CollectionPullOptions, CollectionPullRef, CollectionPullStats,
+    CollectionPullChain, CollectionPullEvent, CollectionPullOptions, CollectionPullRef,
+    CollectionPullStats,
 };
 use subpath::{Scope, Subpaths};
 
@@ -719,15 +720,13 @@ pub struct PullVerify {
 ///   than the default, a set `trust_group`, `overrides` other than the
 ///   default, and a set `max_outstanding_fetches`.
 /// - [`Repo::pull`], [`Repo::pull_with_report`],
-///   [`Repo::pull_with_session`], [`Repo::pull_local`], and
-///   [`Repo::pull_local_with_report`] read [`on_step`](PullOptions::on_step)
-///   for a revision chain operand. [`Repo::pull_collection`] refuses a
-///   revision chain operand, so the callback gets no call.
+///   [`Repo::pull_with_session`], [`Repo::pull_local`],
+///   [`Repo::pull_local_with_report`], and [`Repo::pull_collection`] read
+///   [`on_step`](PullOptions::on_step) for a revision chain operand.
 /// - [`Repo::pull`], [`Repo::pull_with_report`],
-///   [`Repo::pull_with_session`], [`Repo::pull_local`], and
-///   [`Repo::pull_local_with_report`] read
-///   [`hold_ref`](PullOptions::hold_ref). [`Repo::pull_collection`] refuses
-///   a hold ref.
+///   [`Repo::pull_with_session`], [`Repo::pull_local`],
+///   [`Repo::pull_local_with_report`], and [`Repo::pull_collection`] read
+///   [`hold_ref`](PullOptions::hold_ref).
 ///
 /// The options are not [`Clone`], because [`on_step`](PullOptions::on_step)
 /// holds a callback. The [`Debug`] text shows a callback that is set as
@@ -764,9 +763,10 @@ pub struct PullOptions {
     /// time. [`Repo::pull_collection`] takes the same forms, as it states in
     /// "Commit operands".
     ///
-    /// [`Repo::pull`], [`Repo::pull_with_session`], and [`Repo::pull_local`]
-    /// also read a revision chain operand: a head, then one or more entries,
-    /// each after a `#`. An example is `exampleos/stable#role/mp#boot/uki`.
+    /// [`Repo::pull`], [`Repo::pull_with_session`], [`Repo::pull_local`],
+    /// and [`Repo::pull_collection`] also read a revision chain operand: a
+    /// head, then one or more entries, each after a `#`. An example is
+    /// `exampleos/stable#role/mp#boot/uki`.
     /// The text splits at the first `#`. The part before it, the head, has
     /// the rules of the forms above for that pull, and each entry must pass
     /// [`is_ref_name`](ostrya_core::is_ref_name). So the head of a local pull
@@ -777,7 +777,8 @@ pub struct PullOptions {
     /// of the path alone. [`Repo::pull`] states the rules in "Revision
     /// chains", and [`Repo::pull_local`] states the rules of a local pull and
     /// of a remote at a `file://` address in "Revision chains".
-    /// [`Repo::pull_collection`] refuses a revision chain operand.
+    /// [`Repo::pull_collection`] states the rules of a collection pull in
+    /// "Revision chains".
     pub refs: Vec<String>,
     /// The remote name under which the pull writes the refs
     /// (`refs/remotes/<remote>/<ref>`).
@@ -922,10 +923,11 @@ pub struct PullOptions {
     /// # Pulls
     ///
     /// [`Repo::pull`], [`Repo::pull_with_report`],
-    /// [`Repo::pull_with_session`], [`Repo::pull_local`], and
-    /// [`Repo::pull_local_with_report`] write the hold ref, also from a
-    /// remote at a `file://` address. [`Repo::pull_collection`] refuses a
-    /// hold ref with [`Error::Unsupported`], before it reads a source.
+    /// [`Repo::pull_with_session`], [`Repo::pull_local`],
+    /// [`Repo::pull_local_with_report`], and [`Repo::pull_collection`] write
+    /// the hold ref, also from a remote at a `file://` address. A collection
+    /// pull writes it in the transaction of the remote that it selected for
+    /// the one operand.
     ///
     /// # Errors
     ///
@@ -1304,10 +1306,11 @@ pub struct PullOptions {
     /// pull publishes no object and moves no ref.
     ///
     /// [`Repo::pull`], [`Repo::pull_with_report`],
-    /// [`Repo::pull_with_session`], [`Repo::pull_local`], and
-    /// [`Repo::pull_local_with_report`] call the callback.
-    /// [`Repo::pull_collection`] refuses a revision chain operand, so it
-    /// never calls the callback.
+    /// [`Repo::pull_with_session`], [`Repo::pull_local`],
+    /// [`Repo::pull_local_with_report`], and [`Repo::pull_collection`] call
+    /// the callback. A collection pull calls it from the pull of each
+    /// selected remote, in the order of the remotes. A remote at a `file://`
+    /// address has the order of a local pull.
     #[allow(clippy::type_complexity)]
     pub on_step: Option<
         Box<
@@ -2812,6 +2815,7 @@ impl Repo {
             false,
         )
         .await?;
+        let mut on_step = opts.on_step.take();
         self.pull_local_from(
             src,
             trust,
@@ -2820,6 +2824,7 @@ impl Repo {
             None,
             LocalWanted::Named(&operands),
             edges,
+            on_step.as_deref_mut(),
             started,
             record,
         )
@@ -2831,6 +2836,8 @@ impl Repo {
     ///
     /// The caller made each check of `opts` that applies to its entry, and
     /// took the list of static deltas out of `opts` as the index `edges`.
+    /// `on_step` is the callback of the steps of the revision chain
+    /// operands, which the caller took out of `opts`.
     /// With [`LocalWanted::Pinned`], the refs of the pull are at the place of
     /// the [`Pinned`]. With [`LocalWanted::Named`] and
     /// [`LocalWanted::Config`], they are at [`RefPlace::Operands`] of
@@ -2850,14 +2857,14 @@ impl Repo {
         src: &Repo,
         trust: crate::verify::PullTrust,
         related: RelatedRule,
-        mut opts: PullOptions,
+        opts: PullOptions,
         subpaths: Option<Subpaths>,
         wanted: LocalWanted<'_>,
         edges: Option<chain::Edges>,
+        on_step: Option<&mut StepFn>,
         started: Instant,
         record: bool,
     ) -> Result<PullReport> {
-        let mut on_step = opts.on_step.take();
         let verification = verify::Verification::from_trust(trust).caching_crls(self);
         // A pull that requires static deltas reads the source as a fetch
         // reads a remote: the summary, then the deltas that it advertises. A
@@ -3044,7 +3051,7 @@ impl Repo {
                     bare: pinned.bare.clone(),
                     ..ChecksumTargets::default()
                 };
-                paths = local_chain::Paths::default();
+                paths = local_chain::Paths::of_operands(&pinned.targets, pinned.paths.clone());
                 (pinned.targets.as_slice(), Some(pinned))
             }
         };
@@ -3327,7 +3334,7 @@ impl Repo {
                 &bases,
                 taken,
                 follows,
-                on_step.as_deref_mut(),
+                on_step,
             )
             .await?;
             drop(bases);
@@ -5873,6 +5880,10 @@ struct Pinned<'a> {
     /// dict of its summary check, so each commit check and delta check gets
     /// it as a context dict.
     summary_dict: Option<Arc<Value>>,
+    /// The path of each revision chain operand whose base is a target of
+    /// this candidate, in the order of the operands. Each path holds the
+    /// position of its base in [`targets`](Pinned::targets).
+    paths: Vec<http::OperandPath>,
 }
 
 /// The refs of a local pull.
@@ -5903,7 +5914,8 @@ enum LocalWanted<'a> {
         commit_collection: Option<&'a str>,
     },
     /// The refs of a collection pull from a local candidate, each at the
-    /// commit that the probe of the candidate selected.
+    /// commit that the probe of the candidate selected, and the paths of the
+    /// revision chain operands whose bases are among them.
     ///
     /// The pull reads no ref of the source, and does not read
     /// [`refs`](PullOptions::refs). It reads each tip commit from the source,
@@ -5950,6 +5962,7 @@ impl Repo {
             place: RefPlace::of_collection(self, collection),
             summary: Mutex::new(None),
             summary_dict: None,
+            paths: Vec::new(),
         };
         let flags = if trust.checks_signatures() {
             PullFlags::UNTRUSTED
@@ -5969,6 +5982,7 @@ impl Repo {
             opts,
             None,
             LocalWanted::Pinned(&pinned),
+            None,
             None,
             Instant::now(),
             false,

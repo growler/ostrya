@@ -13,6 +13,8 @@
 mod common;
 #[path = "common/pull.rs"]
 mod pull;
+#[path = "common/rev_chain.rs"]
+mod rev_chain;
 
 use std::os::fd::AsFd;
 use std::path::Path;
@@ -4818,6 +4820,7 @@ mod s3_remote {
                 "rclone-wrong-secret" => rclone(true).await,
                 "query" => query_bucket().await,
                 "rclone-query" => rclone_query().await,
+                "rev-chain" => rev_chain_path().await,
                 other => panic!("unknown case {other}"),
             }
         });
@@ -4927,6 +4930,41 @@ mod s3_remote {
             ] => (remote.clone(), message.clone()),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A completion of a revision chain operand from a bucket repository
+    /// requests the commit object of each commit of the path one time, and
+    /// no commit object and no detached metadata of a sibling of the path.
+    /// The report gives the path with the remote.
+    #[test]
+    fn a_bucket_gives_the_path_of_a_revision_chain() {
+        run_case("rev-chain", SECRET_KEY);
+    }
+
+    async fn rev_chain_path() {
+        use crate::rev_chain::{BRANCH, CHAIN, ID, bindings, graph_remote};
+
+        let dir = TmpDir::new("pull-collection-s3-rev-chain");
+        let (_source, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = StandIn::start();
+        store_tree(&server, &dir.path().join("remote"));
+        let keys = bucket(&server.endpoint(), "s3://bkt/repo");
+        let dest = bucket_dest(dir.path(), "dest", None, &[("bkt", &keys)]).await;
+        let (opts, events) = bucket_options(&[CHAIN]);
+        let pulled = dest.pull_collection(ID, &["bkt"], opts).await.unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(pulled.chains.len(), 1);
+        assert_eq!(pulled.chains[0].remote, "bkt");
+        assert_eq!(pulled.chains[0].path.commit, graph.role_mp);
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            assert_eq!(requests_for(&server, &meta_path(&commit, "commit")), 1);
+        }
+        for commit in [graph.role_fe, graph.role_as] {
+            for ext in ["commit", "commitmeta"] {
+                assert_eq!(requests_for(&server, &meta_path(&commit, ext)), 0);
+            }
+        }
+        assert_signed_with_no_listing(&server);
     }
 
     /// A bucket repository with no collection id holds the ref of the

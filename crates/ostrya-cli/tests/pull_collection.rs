@@ -102,6 +102,11 @@ fn init(path: &Path, own: Option<&str>) {
 /// command binds the commit to the ref and to the collection of the
 /// repository.
 fn commit(repo: &Path, marker: &str, name: &str, timestamp: u64) -> String {
+    commit_with(repo, marker, name, timestamp, &[])
+}
+
+/// Commits as [`commit`] does, with the extra arguments `extra`.
+fn commit_with(repo: &Path, marker: &str, name: &str, timestamp: u64, extra: &[&str]) -> String {
     let tree = repo.with_file_name(format!("tree-{marker}"));
     std::fs::create_dir_all(tree.join("dir")).unwrap();
     std::fs::write(tree.join("a"), format!("{marker}\n")).unwrap();
@@ -114,8 +119,11 @@ fn commit(repo: &Path, marker: &str, name: &str, timestamp: u64) -> String {
             &format!("--timestamp=@{timestamp}"),
             "-s",
             marker,
-            tree.to_str().unwrap(),
-        ],
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .chain([tree.to_str().unwrap()])
+        .collect::<Vec<_>>(),
     );
     out.trim().to_owned()
 }
@@ -475,6 +483,67 @@ fn collection_operands_take_plain_and_at_id_forms() {
     assert_eq!(ref_file(&own, &format!("refs/heads/{REF}")), Some(stable));
     assert_eq!(ref_file(&own, "refs/heads/os/next"), Some(next));
     assert!(!own.join("refs/mirrors").join(ID).exists());
+}
+
+/// `pull --collection --commit-metadata-only` of a revision chain fetches
+/// the commit objects of the path, and writes the collection ref of the
+/// head at the base commit. `rev-parse @ID:REF#ENTRY...` then prints the
+/// final commit. A revision chain with --depth=1 fails with exit 1 before
+/// the first request.
+#[test]
+fn a_collection_pull_takes_a_revision_chain() {
+    let dir = TmpDir::new("rev-chain");
+    let a = dir.path().join("a");
+    init(&a, Some(ID));
+    let leaf = commit(&a, "leaf", "parts/leaf", TS);
+    let mid = commit_with(
+        &a,
+        "mid",
+        "parts/mid",
+        TS,
+        &[&format!("--related=leaf/x={leaf}")],
+    );
+    let base = commit_with(&a, "base", REF, TS, &[&format!("--related=mid/x={mid}")]);
+    let serving = Serving::start(&a);
+    let client = dir.path().join("client");
+    init(&client, None);
+    configure(&client, &http_remote("a", &serving.url, ID));
+    let operand = format!("{REF}#mid/x#leaf/x");
+
+    let out = ostrya(
+        &client,
+        &[
+            "pull",
+            "--collection",
+            ID,
+            "--commit-metadata-only",
+            &operand,
+        ],
+    );
+    assert_pulled(&out, 0);
+    assert_eq!(
+        ref_file(&client, &format!("refs/mirrors/{ID}/{REF}")),
+        Some(base)
+    );
+    for commit in [&mid, &leaf] {
+        assert!(holds_commit(&client, commit), "{commit}");
+    }
+    let chain = format!("@{ID}:{operand}");
+    assert_eq!(ok(&client, &["rev-parse", &chain]), format!("{leaf}\n"));
+
+    let other = dir.path().join("other");
+    init(&other, None);
+    configure(&other, &http_remote("a", "http://127.0.0.1:1", ID));
+    let out = ostrya(&other, &["pull", "--collection", ID, "--depth=1", &operand]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: invalid input: a pull of the revision chain {operand} takes the depth 0 \
+             alone, and the depth is 1\n"
+        )
+    );
+    assert!(!other.join("refs/mirrors").join(ID).exists());
 }
 
 /// An operand @C:REF of another collection fails the pull with exit 1

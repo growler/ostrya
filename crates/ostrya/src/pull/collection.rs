@@ -46,6 +46,7 @@ use crate::endpoint::{EndpointOverrides, Origin, resolve_origin};
 use crate::error::{Error, Result};
 use crate::fetch::{Fetcher, Priority};
 use crate::object::MAX_METADATA_SIZE;
+use crate::read::CommitState;
 use crate::refs::{check_ref_path, is_ref_path};
 use crate::related::RelatedRule;
 use crate::remote::proto::{MAX_REF_ENTRY_LEN, MAX_REF_ENTRY_PARTS, MAX_REF_PATTERNS};
@@ -53,6 +54,7 @@ use crate::remote::proto::{MAX_REF_ENTRY_LEN, MAX_REF_ENTRY_PARTS, MAX_REF_PATTE
 use crate::remote::s3::{Bucket, S3Endpoint};
 use crate::remote::{Endpoint, PullSession, StreamSession, StreamSessionOptions};
 use crate::repo::Repo;
+use crate::rev_chain::ResolvedRevChain;
 use crate::send::write_escaped;
 use crate::summary::{
     COMMIT_TIMESTAMP_KEY, SUMMARY_FILE, Summary, SummaryRef, collection_map_refs, parse_ref_list,
@@ -63,14 +65,16 @@ use crate::verify::trust::FieldGroup;
 
 #[cfg(feature = "s3")]
 use super::http::s3_fetcher;
-use super::http::{Wanted, connect, object_path, open_local_blocking, session_options};
+use super::http::{
+    OperandPath, Wanted, connect, object_path, open_local_blocking, session_options,
+};
 use super::source::{Connection, RemoteSource};
 use super::subpath::Subpaths;
 use super::verify::Verification;
 use super::{
     LocalWanted, Operand, Pinned, PullFlags, PullOptions, PullReport, PullStats, PullVerify,
-    RefChange, RefPlace, check_commit_operands, check_depth, check_hash, check_one_place,
-    read_checked_local_summary,
+    RefChange, RefPlace, StepFn, check_commit_operands, check_depth, check_hash, check_hold_ref,
+    check_one_place, check_rev_chain_operands, read_checked_local_summary,
 };
 
 /// The path of the ref listing under the base URL of a remote.
@@ -100,9 +104,10 @@ pub struct CollectionPullOptions {
     /// The options of the pull from each selected remote.
     ///
     /// [`refs`](PullOptions::refs) names the refs of the collection, and
-    /// holds the commit operands. An empty list takes each ref of the
-    /// collection that a remote lists. [`Repo::pull_collection`] states the
-    /// fields that it refuses, and the fields that apply to each remote.
+    /// holds the commit operands and the revision chain operands. An empty
+    /// list takes each ref of the collection that a remote lists.
+    /// [`Repo::pull_collection`] states the fields that it refuses, and the
+    /// fields that apply to each remote.
     pub pull: PullOptions,
     /// The callback for each [`CollectionPullEvent`] of the pull, or `None`.
     ///
@@ -223,8 +228,17 @@ pub struct CollectionPullStats {
     /// The order is the order of [`refs`](PullOptions::refs), or the
     /// byte-wise order of the names for a pull of each ref of the
     /// collection. A `REF@CHECKSUM` operand gives an entry for `REF`. A
-    /// `CHECKSUM` operand gives no entry.
+    /// `CHECKSUM` operand gives no entry. A revision chain operand gives the
+    /// entry of its head.
     pub refs: Vec<CollectionPullRef>,
+    /// The path of each revision chain operand, in the order of
+    /// [`refs`](PullOptions::refs).
+    ///
+    /// Two operands with one head and the same entries give one path, under
+    /// the first of them. An operand with no entry gives no path. The state
+    /// of each commit of a path is its state after the pull, as
+    /// [`Repo::commit_state`] gives it.
+    pub chains: Vec<CollectionPullChain>,
     /// The sum of the statistics of the pulls from the selected remotes.
     ///
     /// [`elapsed`](PullStats::elapsed) is the run time of the whole call. A
@@ -263,6 +277,29 @@ pub struct CollectionPullRef {
     /// seconds since the Unix epoch. For a `REF@CHECKSUM` operand, the
     /// timestamp of the commit that the probe read from the selected remote.
     pub timestamp: u64,
+}
+
+/// The path of one revision chain operand of a collection pull, and the
+/// remote that gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CollectionPullChain {
+    /// The operand as given.
+    pub operand: String,
+    /// The name of the remote that the pull selected for the head of the
+    /// operand. This remote, or a repository of
+    /// [`localcache_repos`](PullOptions::localcache_repos), gave the base
+    /// commit, each step, the final commit, and the attachments of the final
+    /// commit.
+    pub remote: String,
+    /// The path: the base commit, each step, and the final commit.
+    ///
+    /// The base of a named head is the ref of the head that
+    /// [`Repo::pull_collection`] writes, as its section "Refs" states: the
+    /// collection ref [`Ref::Collection`] of `collection_id`, or the local
+    /// ref [`Ref::Local`] if the `[core] collection-id` of this repository
+    /// is `collection_id`. The base of a `CHECKSUM` head is its commit.
+    pub path: ResolvedRevChain,
 }
 
 /// A remote of a collection pull: its name, its endpoint, and its trust.
@@ -406,6 +443,34 @@ struct Operands {
     /// The commit of each `CHECKSUM` operand, in the given order, each one
     /// time.
     bare: Vec<Checksum>,
+    /// Each revision chain operand, in the given order. Two operands with one
+    /// head and the same entries are one operand, the first of them.
+    chains: Vec<ChainOperand>,
+    /// The head of each operand with no entry.
+    whole: HashSet<ChainHead>,
+}
+
+/// A revision chain operand of a collection pull.
+#[derive(Debug, PartialEq, Eq)]
+struct ChainOperand {
+    /// The operand as given.
+    given: String,
+    /// The head of the operand.
+    head: ChainHead,
+    /// The entries of the operand, in the order of the path.
+    entries: Vec<String>,
+}
+
+/// The head of an operand of a collection pull, with no `@ID:` part.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ChainHead {
+    /// A ref name, and the commit of a `REF@CHECKSUM` head.
+    Ref {
+        name: String,
+        commit: Option<Checksum>,
+    },
+    /// The commit of a `CHECKSUM` head.
+    Bare(Checksum),
 }
 
 /// An operand of a collection pull that names a ref.
@@ -461,7 +526,8 @@ impl Repo {
     /// collection. An empty list takes each ref of the collection that a
     /// remote lists. A name that occurs again adds nothing, also in the
     /// other form. A name can also be a commit operand: `CHECKSUM`,
-    /// `NAME@CHECKSUM`, or `@ID:NAME@CHECKSUM`, as "Commit operands" states.
+    /// `NAME@CHECKSUM`, or `@ID:NAME@CHECKSUM`, as "Commit operands" states,
+    /// or a revision chain operand, as "Revision chains" states.
     ///
     /// # Address and trust
     ///
@@ -676,6 +742,58 @@ impl Repo {
     /// under [`require_static_deltas`](PullOptions::require_static_deltas),
     /// as "Errors" states.
     ///
+    /// # Revision chains
+    ///
+    /// A revision chain operand is a head, then one or more entries, each
+    /// after a `#`. The head is `NAME`, `@ID:NAME`, or a commit operand, and
+    /// each entry must pass [`is_ref_name`](ostrya_core::is_ref_name). An
+    /// example is `exampleos/stable#release/appliance#role/mp`. The head
+    /// counts as an operand: the probe and the selection take it as they
+    /// take an operand with no entry, and the pull writes its ref at the
+    /// base commit. So the probe selects a remote for the base commit alone,
+    /// and reads no step.
+    ///
+    /// The pull from the remote of the base then takes the path, as
+    /// [`Repo::pull`] states in "Revision chains" for a remote, and
+    /// [`Repo::pull_local`] for a local repository. It takes each step, the
+    /// final commit, and the attachments of the final commit from that
+    /// remote alone, and from
+    /// [`localcache_repos`](PullOptions::localcache_repos). So the objects
+    /// of one path never come from two remotes. If the remote of the base
+    /// does not hold a step, the pull fails with [`Error::ObjectNotFound`].
+    /// The pull asks no other remote for the step, and
+    /// [`on_event`](CollectionPullOptions::on_event) gets no event. To take
+    /// the path from a remote that holds an older base, give the base by its
+    /// commit, as `@ID:NAME@CHECKSUM#ENTRY...`: the probe selects the first
+    /// remote that serves that commit.
+    ///
+    /// The steps get the checks of a step of [`Repo::pull`]: the hash, the
+    /// parse, and field 2. The pull makes no binding check and no check of
+    /// a listed timestamp of a step. The final commit takes the static
+    /// delta from the final commit of the same entries below the ref of the
+    /// head before the pull, as for [`Repo::pull`].
+    ///
+    /// `NAME#E` and `@ID:NAME#E` are one operand. A head that occurs beside
+    /// the same head with no entry takes the base commit complete. A head
+    /// `NAME` beside `NAME@CHECKSUM#E` writes one ref with two commits, and
+    /// the pull refuses it before its first request, unless
+    /// [`no_ref_writes`](PullOptions::no_ref_writes) is set.
+    ///
+    /// [`on_step`](PullOptions::on_step) gets each step. The pull from each
+    /// selected remote calls it for the paths whose base comes from that
+    /// remote, in the order of the remotes. The pull from a server calls it
+    /// in its transaction, and the pull from a local repository before its
+    /// transaction opens. A callback that refuses a step fails the pull of
+    /// that remote. The pulls of earlier remotes stay published, as "Pull"
+    /// states. The probe opens the session to each selected remote, and the
+    /// session of a later remote stays open while the callback runs in the
+    /// pull of an earlier remote.
+    ///
+    /// [`CollectionPullStats::chains`] gives the path of each operand, with
+    /// the remote that gave it. The state of each commit of a path is its
+    /// state after the last pull, so a commit that a later remote completed
+    /// is complete in the path that an earlier remote gave.
+    ///
     /// # Pull
     ///
     /// The pull then takes all objects of each ref from the selected remote,
@@ -818,8 +936,9 @@ impl Repo {
     /// - [`flags`](PullOptions::flags) of a pull from a local repository
     ///   also hold [`UNTRUSTED`](PullFlags::UNTRUSTED) if the trust of the
     ///   remote checks signatures, as "Local repository" states.
-    /// - [`hold_ref`](PullOptions::hold_ref) is refused, as `# Errors`
-    ///   states.
+    /// - [`hold_ref`](PullOptions::hold_ref) takes one operand. The pull
+    ///   writes the hold ref at the commit of the head of the operand, in the
+    ///   transaction of the remote that it selected for the operand.
     ///
     /// # Errors
     ///
@@ -839,19 +958,32 @@ impl Repo {
     ///   [`DISABLE_VERIFY_BINDINGS`](PullFlags::DISABLE_VERIFY_BINDINGS), if
     ///   [`static_deltas`](PullOptions::static_deltas) is set, or if
     ///   [`overrides`](PullOptions::overrides) holds a `url`.
-    /// - [`Error::Unsupported`] if [`hold_ref`](PullOptions::hold_ref) is set.
     /// - [`Error::InvalidInput`] if a name in [`refs`](PullOptions::refs)
     ///   is an `@ID:NAME` ref of a collection other than `collection_id`.
     /// - [`Error::InvalidRefspec`] if a name in [`refs`](PullOptions::refs)
     ///   is not a valid ref name, a valid `@ID:NAME` ref, or a commit operand
     ///   with such a ref part and a checksum part of 64 lowercase hex
-    ///   characters. The error holds the name as given.
+    ///   characters. For a revision chain operand, the head before the first
+    ///   `#` has these rules, and the error holds the operand as given.
     /// - [`Error::InvalidInput`] if a name in [`refs`](PullOptions::refs)
     ///   does not fit in a ref listing request alone: if its entry `ID/NAME`
     ///   is longer than [`MAX_REF_ENTRY_LEN`] bytes or has more than
     ///   [`MAX_REF_ENTRY_PARTS`] parts, or if the request target of the name
     ///   alone over HTTP is longer than 16 KiB. The limits do not apply to
     ///   the ref part of a commit operand, which no listing request holds.
+    ///   For a revision chain operand, the error names the ref name of its
+    ///   head.
+    /// - [`Error::InvalidRevChain`] if an entry of a revision chain operand
+    ///   is empty, has `^` after it, or fails
+    ///   [`is_ref_name`](ostrya_core::is_ref_name). The error holds the
+    ///   operand as given.
+    /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) holds a
+    ///   revision chain operand and [`depth`](PullOptions::depth) is not 0,
+    ///   or [`subpaths`](PullOptions::subpaths) is not empty.
+    /// - The errors of [`hold_ref`](PullOptions::hold_ref):
+    ///   [`Error::InvalidRefspec`] if the hold ref fails [`Ref::validate`],
+    ///   and [`Error::InvalidInput`] if [`refs`](PullOptions::refs) does not
+    ///   hold one name.
     /// - [`Error::InvalidInput`] if [`refs`](PullOptions::refs) holds a
     ///   `CHECKSUM` operand and
     ///   [`timestamp_check`](PullOptions::timestamp_check) is
@@ -902,6 +1034,17 @@ impl Repo {
     /// fetches, and at any request or write. [`Error::Pull`] also comes from
     /// the checks of each commit above. [`Error::ChecksumMismatch`] comes
     /// from an object of a local repository that does not hash to its name.
+    /// The errors of a revision chain operand are the errors of
+    /// [`Repo::pull`] and of [`Repo::pull_local`] in "Revision chains", for
+    /// example [`Error::ObjectNotFound`] for a step that the remote of the
+    /// base does not hold, and [`Error::RevChainStepRefused`] for a step
+    /// that the callback refuses.
+    ///
+    /// If a revision chain operand gives a path and more than one remote
+    /// pulls, the pull reads the state of the commits of the paths again
+    /// after the pull from the last remote. An error of this read, for
+    /// example [`Error::Io`], comes after each selected remote published its
+    /// objects and its refs, and the hold ref.
     ///
     /// # Examples
     ///
@@ -1078,9 +1221,31 @@ impl Repo {
         end_sessions(unselected).await;
 
         let candidate_names: Vec<&str> = candidates.iter().map(|c| c.name).collect();
+        // The candidate of the base of each head: the remote that the pull
+        // selected for a ref name, or the first remote that serves a commit.
+        let mut selected_remote: HashMap<&str, usize> = HashMap::new();
+        if !operands.chains.is_empty() {
+            for selected in &selected {
+                selected_remote
+                    .entry(selected.listed.name.as_str())
+                    .or_insert(selected.remote);
+            }
+        }
+        let owner = |head: &ChainHead| match head {
+            ChainHead::Ref { name, commit: None } => selected_remote.get(name.as_str()).copied(),
+            ChainHead::Ref {
+                commit: Some(commit),
+                ..
+            }
+            | ChainHead::Bare(commit) => served.get(commit).map(|(remote, _)| *remote),
+        };
         let mut stats = PullStats::default();
         let mut local = PullStats::default();
         let mut changed_refs = Vec::new();
+        // The path of each revision chain operand, by the operand as given,
+        // with the position of its remote.
+        let mut paths: HashMap<String, (usize, ResolvedRevChain)> = HashMap::new();
+        let mut runs = 0;
         for (index, candidate) in candidates.into_iter().enumerate() {
             // The find step gives no session for a remote that it did not
             // probe.
@@ -1119,6 +1284,54 @@ impl Repo {
                 })
                 .collect();
             targets.extend(bare.iter().map(|commit| (commit.to_hex(), *commit)));
+            // The position of the target of each head whose base this remote
+            // gives. A `CHECKSUM` head takes the target of its commit under
+            // the hex form, which a listed ref or a `REF@CHECKSUM` operand of
+            // that name can give.
+            let chain_paths: Vec<OperandPath> = if operands.chains.is_empty() {
+                Vec::new()
+            } else {
+                // The first position of each target.
+                let mut target_position: HashMap<(&str, Checksum), usize> = HashMap::new();
+                for (tip, (name, commit)) in targets.iter().enumerate() {
+                    target_position
+                        .entry((name.as_str(), *commit))
+                        .or_insert(tip);
+                }
+                let position = |head: &ChainHead| {
+                    if owner(head) != Some(index) {
+                        return None;
+                    }
+                    match head {
+                        ChainHead::Ref { name, commit: None } => target_position
+                            .get(&(name.as_str(), listed.get(name)?.0))
+                            .copied(),
+                        ChainHead::Ref {
+                            name,
+                            commit: Some(commit),
+                        } => target_position.get(&(name.as_str(), *commit)).copied(),
+                        ChainHead::Bare(commit) => target_position
+                            .get(&(commit.to_hex().as_str(), *commit))
+                            .copied(),
+                    }
+                };
+                let whole: HashSet<usize> = operands.whole.iter().filter_map(position).collect();
+                operands
+                    .chains
+                    .iter()
+                    .filter_map(|chain| {
+                        let tip = position(&chain.head)?;
+                        Some(OperandPath {
+                            operand: chain.given.clone(),
+                            target: targets[tip].0.clone(),
+                            tip,
+                            bare: matches!(chain.head, ChainHead::Bare(_)),
+                            alone: !whole.contains(&tip),
+                            entries: chain.entries.clone(),
+                        })
+                    })
+                    .collect()
+            };
             let (summary, summary_dict) = summaries[index].take().unzip();
             // The trust and the session hold what these fields gave.
             let run = PullOptions {
@@ -1139,7 +1352,9 @@ impl Repo {
                 place,
                 summary: Mutex::new(summary),
                 summary_dict: summary_dict.flatten(),
+                paths: chain_paths,
             };
+            runs += 1;
             let pulled = match session {
                 Session::Remote(connection) => {
                     self.run_session(
@@ -1167,6 +1382,7 @@ impl Repo {
                         run,
                         subpaths.clone(),
                         &pinned,
+                        on_step.as_deref_mut(),
                     )
                     .await
                 }
@@ -1175,6 +1391,7 @@ impl Repo {
                 Ok(PullReport {
                     stats: pulled,
                     changed_refs: changed,
+                    chains,
                     ..
                 }) => {
                     add_stats(&mut stats, &pulled);
@@ -1183,6 +1400,11 @@ impl Repo {
                         local.elapsed += pulled.elapsed;
                     }
                     changed_refs.extend(changed);
+                    paths.extend(
+                        chains
+                            .into_iter()
+                            .map(|(operand, path)| (operand, (index, path))),
+                    );
                 }
                 Err(e) => {
                     end_sessions(sessions.into_iter().flatten()).await;
@@ -1190,6 +1412,24 @@ impl Repo {
                 }
             }
         }
+        // A later run can complete a commit that an earlier run reported
+        // partial. A run never marks a complete commit, so the pull reads the
+        // state of each commit that a report gives partial again, one time.
+        if runs > 1 {
+            refresh_states(self, paths.values_mut().map(|(_, path)| path)).await?;
+        }
+        let chains = operands
+            .chains
+            .iter()
+            .filter_map(|chain| {
+                let (remote, path) = paths.remove(&chain.given)?;
+                Some(CollectionPullChain {
+                    operand: chain.given.clone(),
+                    remote: candidate_names[remote].to_owned(),
+                    path,
+                })
+            })
+            .collect();
         stats.elapsed = started.elapsed();
 
         // The selection follows the order of the operands with no commit.
@@ -1218,6 +1458,7 @@ impl Repo {
         refs.extend(selected);
         Ok(CollectionPullStats {
             refs,
+            chains,
             stats,
             local,
             changed_refs,
@@ -1495,7 +1736,8 @@ impl Repo {
     /// [`Repo::pull_collection`] from the repository `src` that its probe
     /// opened, under the trust `trust` of the candidate, with the rule
     /// `related`, the options `run`, and the parsed subpaths `subpaths` of
-    /// `run`.
+    /// `run`. `on_step` gets each step of the path of each revision chain
+    /// operand of `pinned`.
     ///
     /// If `trust` checks the signatures of the commits or of the summary, the
     /// call adds [`UNTRUSTED`](PullFlags::UNTRUSTED) to the flags. A
@@ -1505,6 +1747,7 @@ impl Repo {
     /// tree reads from `src`, and each object that it imports, against its
     /// name. So each imported object is an object of the tree of the verified
     /// commit.
+    #[allow(clippy::too_many_arguments)]
     async fn pull_local_candidate(
         &self,
         src: &Repo,
@@ -1513,6 +1756,7 @@ impl Repo {
         run: PullOptions,
         subpaths: Option<Subpaths>,
         pinned: &Pinned<'_>,
+        on_step: Option<&mut StepFn>,
     ) -> Result<PullReport> {
         let started = Instant::now();
         let flags = if trust.checks_signatures() {
@@ -1529,11 +1773,52 @@ impl Repo {
             subpaths,
             LocalWanted::Pinned(pinned),
             None,
+            on_step,
             started,
             true,
         )
         .await
     }
+}
+
+/// Sets the state of each commit of `paths` that a path gives as
+/// [`CommitState::Partial`] to the state that `repo` holds now.
+///
+/// The call reads the state of each such commit one time, in one job on the
+/// blocking pool.
+async fn refresh_states<'a>(
+    repo: &Repo,
+    paths: impl Iterator<Item = &'a mut ResolvedRevChain>,
+) -> Result<()> {
+    let mut paths: Vec<&mut ResolvedRevChain> = paths.collect();
+    let partial: HashSet<Checksum> = paths
+        .iter()
+        .flat_map(|path| {
+            std::iter::once((path.base_commit, path.base_state))
+                .chain(path.steps.iter().map(|step| (step.commit, step.state)))
+        })
+        .filter(|(_, state)| *state == CommitState::Partial)
+        .map(|(commit, _)| commit)
+        .collect();
+    if partial.is_empty() {
+        return Ok(());
+    }
+    let src = repo.clone();
+    let states: HashMap<Checksum, CommitState> = ostrya_rt::unblock(move || {
+        partial
+            .into_iter()
+            .map(|commit| Ok((commit, src.commit_state_blocking(&commit)?)))
+            .collect::<Result<_>>()
+    })
+    .await?;
+    let state = |commit: &Checksum, old: CommitState| states.get(commit).copied().unwrap_or(old);
+    for path in &mut paths {
+        path.base_state = state(&path.base_commit, path.base_state);
+        for step in &mut path.steps {
+            step.state = state(&step.commit, step.state);
+        }
+    }
+    Ok(())
 }
 
 /// Returns the first appearance of each value of `values`, in order.
@@ -1668,12 +1953,9 @@ fn check_collection_pull(
                 .into(),
         ));
     }
-    if let Some(hold) = &opts.hold_ref {
-        return Err(Error::Unsupported(format!(
-            "a collection pull with the hold ref {hold}"
-        )));
-    }
     let operands = collection_names(collection_id, &opts.refs)?;
+    check_rev_chain_operands(&opts.refs, opts)?;
+    check_hold_ref(&opts.refs, opts)?;
     Ok((subpaths, operands))
 }
 
@@ -1688,9 +1970,18 @@ fn check_collection_pull(
 /// `REF@CHECKSUM` operand names its commit under the hex form of that commit
 /// as `REF`.
 ///
-/// Each ref name with no commit passes the checks of [`check_ref_names`].
-/// The pull sends no ref name of a `REF@CHECKSUM` operand in a ref listing
-/// request, so such a name passes the ref-name rule alone.
+/// A revision chain operand is a head of these forms, then one or more
+/// entries, each after a `#`. Its head counts as an operand by the rules
+/// above, and its entries go to [`Operands::chains`]. Two revision chain
+/// operands whose heads give one ref name and one commit, and whose entries
+/// are the same, are one operand: the first of them, as given. So `NAME#E`
+/// and `@ID:NAME#E` are one operand. The call checks the head of each
+/// operand, and then the entries of each revision chain operand.
+///
+/// Each ref name with no commit passes the checks of [`check_ref_names`]:
+/// first the ref-name rule of each name, then the listing limits of each
+/// name. The pull sends no ref name of a `REF@CHECKSUM` operand in a ref
+/// listing request, so such a name passes the ref-name rule alone.
 ///
 /// # Errors
 ///
@@ -1703,16 +1994,37 @@ fn check_collection_pull(
 ///   `@ID:NAME` ref that [`Ref`] reads, or if the ref name of a
 ///   `REF@CHECKSUM` operand fails the ref-name rule. The error holds the
 ///   operand as given.
-/// - The errors of [`check_ref_names`].
+/// - [`Error::InvalidRefspec`] if a ref name with no commit fails the
+///   ref-name rule. For a revision chain operand, the error holds the
+///   operand as given. For another operand, it holds the ref name.
+/// - [`Error::InvalidInput`] if a ref listing request cannot hold a ref name
+///   with no commit alone ([`check_listing_name`]). The error names the ref
+///   name, also for a revision chain operand.
+/// - [`Error::InvalidRevChain`] if an entry of a revision chain operand is
+///   empty, has `^` after it, or fails the ref-name rule.
 fn collection_names(collection_id: &str, names: &[String]) -> Result<Operands> {
     let mut out = Operands::default();
     let mut seen = HashSet::new();
     let mut seen_bare = HashSet::new();
+    // The head and the text after the first `#` of each revision chain
+    // operand, in the given order.
+    let mut chains: Vec<(&String, ChainHead, &str)> = Vec::new();
     for given in names {
-        let (r, commit) = match Operand::parse(given)? {
+        let (head, rest) = match given.split_once('#') {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (given.as_str(), None),
+        };
+        let parsed = Operand::parse(head).map_err(|_| Error::InvalidRefspec(given.clone()))?;
+        let (r, commit) = match parsed {
             Operand::Commit(commit) => {
                 if seen_bare.insert(commit) {
                     out.bare.push(commit);
+                }
+                match rest {
+                    Some(rest) => chains.push((given, ChainHead::Bare(commit), rest)),
+                    None => {
+                        out.whole.insert(ChainHead::Bare(commit));
+                    }
                 }
                 continue;
             }
@@ -1735,6 +2047,16 @@ fn collection_names(collection_id: &str, names: &[String]) -> Result<Operands> {
         if commit.is_some() && !is_ref_path(&name) {
             return Err(Error::InvalidRefspec(given.clone()));
         }
+        let key = ChainHead::Ref {
+            name: name.clone(),
+            commit,
+        };
+        match rest {
+            Some(rest) => chains.push((given, key, rest)),
+            None => {
+                out.whole.insert(key);
+            }
+        }
         if seen.insert((name.clone(), commit)) {
             out.refs.push(RefOperand {
                 given: given.clone(),
@@ -1743,13 +2065,36 @@ fn collection_names(collection_id: &str, names: &[String]) -> Result<Operands> {
             });
         }
     }
-    let plain: Vec<&str> = out
+    let plain: Vec<&RefOperand> = out
         .refs
         .iter()
         .filter(|operand| operand.commit.is_none())
-        .map(|operand| operand.name.as_str())
         .collect();
-    check_ref_names(collection_id, &plain)?;
+    // The ref-name rule of a revision chain head names the operand as given.
+    for operand in &plain {
+        if !is_ref_path(&operand.name) {
+            return Err(Error::InvalidRefspec(if operand.given.contains('#') {
+                operand.given.clone()
+            } else {
+                operand.name.clone()
+            }));
+        }
+    }
+    for operand in &plain {
+        check_listing_name(collection_id, &operand.name)?;
+    }
+    // The entries come after the heads of all operands.
+    let mut seen_chains = HashSet::new();
+    for (given, head, rest) in chains {
+        let entries = crate::rev_chain::parse_entries(given, rest)?;
+        if seen_chains.insert((head.clone(), entries.clone())) {
+            out.chains.push(ChainOperand {
+                given: given.clone(),
+                head,
+                entries,
+            });
+        }
+    }
     // The operand that writes a ref wins over the operand `CHECKSUM` of the
     // same commit, when the name of that ref is the hex form of the commit.
     let own_name: HashSet<Checksum> = out
@@ -2646,6 +2991,88 @@ mod tests {
         ));
     }
 
+    /// The head of a revision chain operand counts as an operand, and the
+    /// entries go to the chains. `NAME#E` and `@ID:NAME#E` are one chain,
+    /// under the first text. The same head with other entries is another
+    /// chain, and a head with no entry is whole. A bad head gives the whole
+    /// operand, and a bad entry comes after the heads of all operands.
+    #[test]
+    fn a_revision_chain_operand_splits_into_its_head_and_its_entries() {
+        let id = "org.example.Os";
+        let c1 = csum(1);
+        let given: Vec<String> = [
+            "os/a#r#m".to_owned(),
+            format!("@{id}:os/a#r#m"),
+            "os/a#r".to_owned(),
+            format!("os/b@{c1}#r"),
+            format!("{c1}#r"),
+            c1.to_hex(),
+        ]
+        .into();
+        let operands = collection_names(id, &given).unwrap();
+        let refs: Vec<(&str, &str, Option<Checksum>)> = operands
+            .refs
+            .iter()
+            .map(|r| (r.given.as_str(), r.name.as_str(), r.commit))
+            .collect();
+        assert_eq!(
+            refs,
+            [
+                ("os/a#r#m", "os/a", None),
+                (given[3].as_str(), "os/b", Some(c1)),
+            ]
+        );
+        assert_eq!(operands.bare, [c1]);
+        let chains: Vec<(&str, &ChainHead, Vec<&str>)> = operands
+            .chains
+            .iter()
+            .map(|chain| {
+                let entries = chain.entries.iter().map(String::as_str).collect();
+                (chain.given.as_str(), &chain.head, entries)
+            })
+            .collect();
+        let a = ChainHead::Ref {
+            name: "os/a".to_owned(),
+            commit: None,
+        };
+        let b = ChainHead::Ref {
+            name: "os/b".to_owned(),
+            commit: Some(c1),
+        };
+        assert_eq!(
+            chains,
+            [
+                ("os/a#r#m", &a, vec!["r", "m"]),
+                ("os/a#r", &a, vec!["r"]),
+                (given[3].as_str(), &b, vec!["r"]),
+                (given[4].as_str(), &ChainHead::Bare(c1), vec!["r"]),
+            ]
+        );
+        assert_eq!(operands.whole, HashSet::from([ChainHead::Bare(c1)]));
+
+        let bad = format!("os/a@{}#r", &c1.to_hex()[..10]);
+        match collection_names(id, std::slice::from_ref(&bad)) {
+            Err(Error::InvalidRefspec(got)) => assert_eq!(got, bad),
+            other => panic!("{bad}: {other:?}"),
+        }
+        let names = ["os/a#".to_owned(), "a:b".to_owned()];
+        assert!(matches!(
+            collection_names(id, &names),
+            Err(Error::InvalidRefspec(got)) if got == "a:b"
+        ));
+        match collection_names(id, &names[..1]) {
+            Err(Error::InvalidRevChain { chain, .. }) => assert_eq!(chain, "os/a#"),
+            other => panic!("{other:?}"),
+        }
+        // A head that fails the ref-name rule gives the operand as given.
+        for bad in ["a:b#x", "#x", "@org.example.Os:a:b#x"] {
+            match collection_names(id, &["os/a".to_owned(), bad.to_owned()]) {
+                Err(Error::InvalidRefspec(got)) => assert_eq!(got, bad),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+    }
+
     fn listed(name: &str, byte: u8, timestamp: u64) -> Listed {
         Listed {
             name: name.to_owned(),
@@ -3181,7 +3608,7 @@ mod tests {
             ..pinned_of(dst, &listed)
         };
         let related = RelatedRule::of(dst.config()).unwrap();
-        dst.pull_local_candidate(src, trust, related, run, None, &pinned)
+        dst.pull_local_candidate(src, trust, related, run, None, &pinned, None)
             .await
             .map(|report| report.stats)
     }
@@ -3203,6 +3630,7 @@ mod tests {
             place: RefPlace::of_collection(dst, LOCAL_ID),
             summary: Mutex::new(None),
             summary_dict: None,
+            paths: Vec::new(),
         }
     }
 
@@ -3353,6 +3781,7 @@ mod tests {
                     run.copy_without_on_step(),
                     None,
                     &pinned_with(&dst),
+                    None,
                 )
                 .await
                 .unwrap()
@@ -3378,6 +3807,7 @@ mod tests {
                         run,
                         None,
                         &pinned_with(&dst),
+                        None,
                     )
                     .await
                     .unwrap_or_else(|e| panic!("{name}: {e:?}"))
@@ -3511,6 +3941,7 @@ mod tests {
                         run,
                         None,
                         &pinned,
+                        None,
                     )
                     .await;
                 match pulled {
@@ -3566,6 +3997,7 @@ mod tests {
                         run.copy_without_on_step(),
                         None,
                         &pinned,
+                        None,
                     )
                     .await;
                 match pulled {
@@ -3580,9 +4012,17 @@ mod tests {
             let dst = scratch.create("dst").await;
             let pinned = pinned_of(&dst, &listed);
             let related = RelatedRule::of(dst.config()).unwrap();
-            dst.pull_local_candidate(&src, PullTrust::unverified(), related, run, None, &pinned)
-                .await
-                .unwrap();
+            dst.pull_local_candidate(
+                &src,
+                PullTrust::unverified(),
+                related,
+                run,
+                None,
+                &pinned,
+                None,
+            )
+            .await
+            .unwrap();
             for name in names {
                 let cref = crate::Ref::collection(LOCAL_ID, name);
                 assert_eq!(dst.resolve_ref_tip(&cref).await.unwrap(), Some(tip));

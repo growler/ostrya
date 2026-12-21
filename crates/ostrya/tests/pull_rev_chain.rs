@@ -35,10 +35,9 @@ use ostrya::remote::PullSession;
 use ostrya::rev_chain::{RevChain, RevChainBase};
 use ostrya::verify::PullTrust;
 use ostrya::{
-    Checksum, CollectionPullOptions, CommitState, CreateOptions, DeltaOptions, Ed25519Signer,
-    Error, FsckBindingError, FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType,
-    PruneOptions, PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions,
-    TimestampCheck,
+    Checksum, CommitState, CreateOptions, DeltaOptions, Ed25519Signer, Error, FsckBindingError,
+    FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType, PruneOptions, PullFlags,
+    PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions, TimestampCheck,
 };
 use ostrya_rt::block_on;
 use pull::{
@@ -858,38 +857,6 @@ fn the_refusals_come_before_the_first_request() {
                 .unwrap_err();
             assert!(expected(&err), "{tag} with a session: {err:?}");
             assert!(server.seen().is_empty(), "{tag}: {:?}", server.seen());
-        }
-        assert_left_nothing(&dest).await;
-    });
-}
-
-/// A collection pull refuses a revision chain operand, with and without
-/// `COMMIT_ONLY`.
-#[test]
-fn a_collection_pull_refuses_a_revision_chain_operand() {
-    block_on(async {
-        let dir = TmpDir::new("pull-rev-chain-collection-refused");
-        let (_remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
-        let absent = dir.path().join("absent");
-        let dest = build_dest(
-            dir.path(),
-            RepoMode::Archive,
-            &format!("file://{}", absent.display()),
-            "",
-        )
-        .await;
-
-        for options in [discovery, completion] {
-            let mut collection = CollectionPullOptions::default();
-            collection.pull = options(&[CHAIN]);
-            let err = dest
-                .pull_collection(ID, &["origin"], collection)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(&err, Error::InvalidRefspec(text) if text == CHAIN),
-                "{err:?}"
-            );
         }
         assert_left_nothing(&dest).await;
     });
@@ -3754,43 +3721,6 @@ fn a_hold_ref_with_other_than_one_operand_is_refused() {
                 "{tag} with a session"
             );
             assert!(server.seen().is_empty(), "{tag}: {:?}", server.seen());
-        }
-        assert_left_nothing(&dest).await;
-    });
-}
-
-/// A collection pull refuses a hold ref with `Error::Unsupported`, for an
-/// operand with no entry and for a revision chain operand.
-#[test]
-fn a_collection_pull_refuses_a_hold_ref() {
-    block_on(async {
-        let dir = TmpDir::new("pull-rev-chain-hold-collection");
-        let (_remote, _graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
-        let absent = dir.path().join("absent");
-        let dest = build_dest(
-            dir.path(),
-            RepoMode::Archive,
-            &format!("file://{}", absent.display()),
-            "",
-        )
-        .await;
-        let hold = Ref::local(HOLD);
-
-        for operand in [BRANCH, CHAIN] {
-            let mut collection = CollectionPullOptions::default();
-            collection.pull = holding(&hold, true, completion(&[operand]));
-            let err = dest
-                .pull_collection(ID, &["origin"], collection)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(
-                    &err,
-                    Error::Unsupported(given)
-                        if *given == format!("a collection pull with the hold ref {HOLD}")
-                ),
-                "{err:?}"
-            );
         }
         assert_left_nothing(&dest).await;
     });

@@ -6785,6 +6785,7 @@ ostrya show|cat|ls|log|checkout|export|sign|diff ... 'REV#ENTRY[#ENTRY]...'
 mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
 ostrya pull [--repo=PATH] [--commit-metadata-only] REMOTE 'HEAD#ENTRY[#ENTRY]...'...
 ostrya pull-local [--repo=PATH] [--commit-metadata-only] SRC 'HEAD#ENTRY[#ENTRY]...'...
+ostrya pull [--repo=PATH] [--commit-metadata-only] --collection=ID 'HEAD#ENTRY[#ENTRY]...'...
 ```
 
 A revision chain is a revision, then one or more entries, with `#` before each
@@ -6849,11 +6850,10 @@ the tool.
   `rev-parse 'REMOTE:REF#ENTRY...'` prints the path after the pull. Operands
   with one HEAD text share the base commit.
 - The port refuses a revision chain operand of `pull` before the first request,
-  at exit 1: with a `--depth` other than 0, with `--subpath`, and with
-  `--collection` with `error: Invalid refspec OPERAND`. An empty entry, a
-  doubled `#`, and a `^` after an entry give `error: invalid revision chain:
-  OPERAND: REASON`. A HEAD that the pull grammar refuses gives `error: Invalid
-  refspec OPERAND`.
+  at exit 1: with a `--depth` other than 0, and with `--subpath`. An empty
+  entry, a doubled `#`, and a `^` after an entry give `error: invalid revision
+  chain: OPERAND: REASON`. A HEAD that the pull grammar refuses gives `error:
+  Invalid refspec OPERAND`.
 - `pull-local SRC 'HEAD#ENTRY...'`, and `pull` from a remote at a `file://`
   address, take a revision chain operand by the rules of `pull`. The HEAD of
   `pull-local` also takes `REMOTE:NAME@CHECKSUM`. The pull reads the commit
@@ -6868,6 +6868,19 @@ the tool.
   OPERAND takes the depth 0 alone, and the depth is 1` at exit 1, after the open
   of the source and before the read of a ref or an object of the source. The
   output of the pull is the statistics line of a local pull.
+- `pull --collection=ID 'HEAD#ENTRY...'` takes the HEAD forms of a collection
+  operand: `REF`, `@ID:REF`, `REF@CHECKSUM`, `@ID:REF@CHECKSUM`, and `CHECKSUM`.
+  The pull selects the candidate of HEAD as for an operand with no entry, and
+  takes the path, the final commit, and its attachments from that candidate
+  alone. A path commit that the candidate does not hold fails the pull at exit
+  1, and the pull asks no other candidate. The pull writes the collection ref of
+  HEAD at the base commit, and `rev-parse '@ID:REF#ENTRY...'` prints the final
+  commit after the pull. The output of the pull is the output of a collection
+  pull. A HEAD that fails the ref-name rule gives
+  `error: Invalid refspec OPERAND`. A HEAD that a ref listing request cannot
+  hold alone gives `error: invalid input: the ref name
+  'REF' is too long for a ref listing request of the collection 'ID'`, which
+  names the ref of HEAD.
 - For an error of a revision chain, the port prints the `Display` text of the
   library error after `error: `. Examples: `error: invalid revision chain:
   main#x^: the entry x^ has ^ after it, and an entry takes no ^`, and `error:

@@ -136,6 +136,76 @@ These rules apply to the pull:
 A candidate can also be a local repository with a `file://` address, or a bucket
 repository with an `s3://` address.
 
+## Pull a revision chain of a collection {#transfer-collections-chain}
+
+A revision chain operand is a ref, then one or more entries, each after a `#`.
+[Pull the commits of a revision chain](pull.md#transfer-pull-chain) explains the
+operand. With `--collection`, the pull selects the candidate for the ref of the
+operand, as for a ref with no entry. Then it takes each commit of the path, the
+last commit of the path, and the attachments of the last commit from that
+candidate alone, and from each `--localcache-repo`.
+
+1. In the repository `b`, commit the directory `manual` with no ref. Then commit
+   a third build of `exampleos/stable` with the manual as its attachment
+   `docs/manual`:
+
+   ```sh
+   mkdir -p manual && echo 'Read me first.' > manual/README
+   manual=$(ostrya commit --repo=b --orphan --subject='Manual 1' --timestamp=2026-12-03T10:00:00Z manual)
+   ostrya commit --repo=b --branch=exampleos/stable --subject='Build 3' --timestamp=2026-12-03T10:00:00Z --related=docs/manual=$manual rootfs
+   ```
+
+   ```text
+   12fd0b34780f2393d154803043dd694838f8a617313cb21b82d19d48b715b56d
+   ```
+
+2. Pull the commit objects of the revision chain:
+
+   ```sh
+   ostrya pull --repo=client --collection=com.example.Os --commit-metadata-only 'exampleos/stable#docs/manual'
+   ```
+
+   ```text
+   2 metadata, 0 content objects fetched; 450 B transferred in 0 seconds; 0 bytes content written
+   ```
+
+3. Print the path of the revision chain: the commit of the collection ref, and
+   the commit of the attachment:
+
+   ```sh
+   ostrya rev-parse --repo=client @com.example.Os:exampleos/stable '@com.example.Os:exampleos/stable#docs/manual'
+   ```
+
+   ```text
+   12fd0b34780f2393d154803043dd694838f8a617313cb21b82d19d48b715b56d
+   f5fe2be080bb5d7fb040ec2938d258130e0448ef423d019aec2b4c2f5607b602
+   ```
+
+4. Pull the tree of the manual:
+
+   ```sh
+   ostrya pull --repo=client --collection=com.example.Os 'exampleos/stable#docs/manual'
+   ```
+
+   ```text
+   1 metadata, 1 content objects fetched; 93 B transferred in 0 seconds; 15 bytes content written
+   ```
+
+These rules apply to the pull of a revision chain:
+
+- The pull selects the candidate by the commit of the ref alone. The commit of
+  the ref gets the checks of a collection ref. The other commits of the path get
+  no binding check.
+- If the selected candidate does not hold a commit of the path, the pull fails.
+  The pull asks no other candidate for that commit.
+- The pull from each candidate has its own transaction. If the pull from a later
+  candidate fails, the objects and the refs of the earlier candidates stay in
+  the repository.
+- To take the path from a candidate with an older commit of the ref, give that
+  commit by its checksum, for example
+  `@com.example.Os:exampleos/stable@CHECKSUM#docs/manual`. The pull selects the
+  first candidate that serves that commit.
+
 ## The refs under refs/mirrors {#transfer-collections-mirrors}
 
 A collection ref `@ID:NAME` is in `refs/mirrors/ID/NAME`. If the collection id
@@ -193,8 +263,10 @@ states.
 ## Result {#transfer-collections-result}
 
 The repository `client` holds the commit of `b` at the collection ref
-`@com.example.Os:exampleos/stable`. The repository `mirror` holds the refs of
-the collection `com.example.Os` below `refs/mirrors/`.
+`@com.example.Os:exampleos/stable`, and the manual of `b` complete at the end of
+the revision chain `@com.example.Os:exampleos/stable#docs/manual`. The
+repository `mirror` holds the refs of the collection `com.example.Os` below
+`refs/mirrors/`.
 
 ## Reference {#transfer-collections-reference}
 
@@ -202,6 +274,8 @@ the collection `com.example.Os` below `refs/mirrors/`.
   [`--mirror`](../man/ostrya-pull.1.md#ostrya-pull-1-opt-mirror) in
   `ostrya-pull(1)`: the candidates, the selection of a candidate, and the refs
   that a pull writes.
+- [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) in `ostrya-pull(1)`:
+  the revision chain operands and their refusals.
 - [`--collection-id`](../man/ostrya-remote.1.md#ostrya-remote-1-add-opt-collection-id)
   and
   [`--mirrored-collection-id`](../man/ostrya-remote.1.md#ostrya-remote-1-add-opt-mirrored-collection-id)

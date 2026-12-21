@@ -1448,6 +1448,7 @@ impl Repo {
                 }
                 opts.remote = opts.remote.or_else(|| Some(remote.to_owned()));
                 let src = ostrya_rt::unblock(move || open_local_blocking(path)).await?;
+                let mut on_step = opts.on_step.take();
                 // The state of `pull_local_from` is on the heap, which keeps
                 // the future of this entry small.
                 return Box::pin(self.pull_local_from(
@@ -1461,6 +1462,7 @@ impl Repo {
                         commit_collection: commit_collection.as_deref(),
                     },
                     edges,
+                    on_step.as_deref_mut(),
                     started,
                     record,
                 ))
@@ -2741,6 +2743,9 @@ impl Repo {
     /// chain operand, one time for each operand text, in the order of the
     /// operands. Each path holds the position of the base commit in the
     /// first value.
+    ///
+    /// For [`Wanted::Pinned`], the call reads nothing, and returns the
+    /// targets, the commits with no ref, and the paths of the [`Pinned`].
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn remote_targets(
         &self,
@@ -2755,7 +2760,7 @@ impl Repo {
         let mut by_checksum = ChecksumTargets::default();
         if let Wanted::Pinned(pinned) = wanted {
             by_checksum.bare.clone_from(&pinned.bare);
-            return Ok((pinned.targets.clone(), by_checksum, Vec::new()));
+            return Ok((pinned.targets.clone(), by_checksum, pinned.paths.clone()));
         }
         let indexed = summary;
         let summary = indexed.map(IndexedSummary::summary);
@@ -3838,8 +3843,10 @@ struct FetchedPull {
     kept: HashSet<Checksum>,
 }
 
-/// A revision chain operand of a pull from a remote, or of a pull from a
-/// local repository that reads the names of a remote.
+/// A revision chain operand of a pull from a remote, of a pull from a
+/// local repository that reads the names of a remote, or of the pull from
+/// one candidate of a collection pull.
+#[derive(Clone)]
 pub(super) struct OperandPath {
     /// The operand as [`PullOptions::refs`] holds it.
     pub(super) operand: String,
@@ -4475,7 +4482,8 @@ pub(super) enum Wanted<'a> {
         commit_collection: Option<&'a str>,
     },
     /// The refs of a collection pull, each at the commit that the pull
-    /// selected. The pull reads no ref of the remote, and does not read
+    /// selected, and the paths of the revision chain operands whose bases
+    /// are among them. The pull reads no ref of the remote, and does not read
     /// [`refs`](PullOptions::refs).
     Pinned(&'a Pinned<'a>),
 }

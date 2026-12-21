@@ -1264,31 +1264,40 @@ pub async fn write_graph(
     branch: &str,
     base_metadata: Option<ostrya::Value>,
 ) -> Graph {
+    write_graph_at(repo, base, branch, base_metadata, 1_700_000_000).await
+}
+
+/// Writes the graph of attachments of [`write_graph`] into `repo`, with the
+/// commit timestamp `timestamp` on each commit.
+pub async fn write_graph_at(
+    repo: &ostrya::Repo,
+    base: &Path,
+    branch: &str,
+    base_metadata: Option<ostrya::Value>,
+    timestamp: u64,
+) -> Graph {
     let prefix = branch.replace('/', "-");
     let label = |name: &str| format!("{prefix}-{name}");
-    let oci = write_labelled(repo, base, &label("oci"), &[], None).await;
-    let media = write_labelled(repo, base, &label("media"), &[(GRAPH_OCI, oci)], None).await;
-    let uki = write_labelled(repo, base, &label("uki"), &[], None).await;
-    let role_mp = write_labelled(
-        repo,
-        base,
-        &label("role_mp"),
-        &[(GRAPH_UKI, uki), (GRAPH_MEDIA, media)],
-        None,
+    let write = |label: String, attachments: Vec<(&'static str, ostrya::Checksum)>| async move {
+        write_labelled_with(repo, base, &label, &attachments, None, None, timestamp).await
+    };
+    let oci = write(label("oci"), vec![]).await;
+    let media = write(label("media"), vec![(GRAPH_OCI, oci)]).await;
+    let uki = write(label("uki"), vec![]).await;
+    let role_mp = write(
+        label("role_mp"),
+        vec![(GRAPH_UKI, uki), (GRAPH_MEDIA, media)],
     )
     .await;
-    let role_fe = write_labelled(repo, base, &label("role_fe"), &[], None).await;
-    let role_as = write_labelled(repo, base, &label("role_as"), &[], None).await;
-    let release = write_labelled(
-        repo,
-        base,
-        &label("release"),
-        &[
+    let role_fe = write(label("role_fe"), vec![]).await;
+    let role_as = write(label("role_as"), vec![]).await;
+    let release = write(
+        label("release"),
+        vec![
             (GRAPH_FE, role_fe),
             (GRAPH_MP, role_mp),
             (GRAPH_AS, role_as),
         ],
-        None,
     )
     .await;
     let product = write_labelled_with(
@@ -1298,6 +1307,7 @@ pub async fn write_graph(
         &[(GRAPH_RELEASE, release)],
         Some(branch),
         base_metadata,
+        timestamp,
     )
     .await;
     Graph {
@@ -1323,11 +1333,12 @@ async fn write_labelled(
     attachments: &[(&str, ostrya::Checksum)],
     branch: Option<&str>,
 ) -> ostrya::Checksum {
-    write_labelled_with(repo, base, label, attachments, branch, None).await
+    write_labelled_with(repo, base, label, attachments, branch, None, 1_700_000_000).await
 }
 
 /// Writes and commits the tree `base/<label>` as [`write_labelled`] does,
-/// with the commit metadata `metadata`.
+/// with the commit metadata `metadata` and the commit timestamp
+/// `timestamp`.
 async fn write_labelled_with(
     repo: &ostrya::Repo,
     base: &Path,
@@ -1335,6 +1346,7 @@ async fn write_labelled_with(
     attachments: &[(&str, ostrya::Checksum)],
     branch: Option<&str>,
     metadata: Option<ostrya::Value>,
+    timestamp: u64,
 ) -> ostrya::Checksum {
     use std::os::fd::AsFd;
     let dir = base.join(label);
@@ -1360,7 +1372,7 @@ async fn write_labelled_with(
         .write_commit(
             ostrya::CommitOptions {
                 subject: Some(label.to_owned()),
-                timestamp: Some(1_700_000_000),
+                timestamp: Some(timestamp),
                 metadata,
                 attachments: attachments
                     .iter()

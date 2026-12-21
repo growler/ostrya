@@ -36,8 +36,9 @@ pub(super) struct Paths {
 
 impl Paths {
     /// Returns the paths of `operands`, the revision chain operands of a pull
-    /// that reads the names of a remote. `targets` holds the targets of the
-    /// pull, and the position of each operand in it.
+    /// that reads the names of a remote, or of the pull from one candidate of
+    /// a collection pull. `targets` holds the targets of the pull, and the
+    /// position of each operand in it.
     ///
     /// A base commit is alone if no target outside the positions of the
     /// operands with [`alone`](OperandPath::alone) set names it.

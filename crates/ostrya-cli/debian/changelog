@@ -4,10 +4,11 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     for example 'main#role/mp'. diff with one operand compares the parent
     of the resolved commit with that commit. refs --create refuses a
     NEWREF with #.
-  * pull and pull-local take a revision chain operand, also from a
-    file:// remote. The pull fetches the commit objects of the path,
-    and the final commit complete with its attachments.
-    With --commit-metadata-only, it fetches the commit objects alone.
+  * pull, pull --collection, and pull-local take a revision chain
+    operand, also from a file:// remote. The pull fetches the commit
+    objects of the path, and the final commit complete with its
+    attachments. With --commit-metadata-only, it fetches the commit
+    objects alone.
     The final commit takes a static delta from the old final commit:
     the final commit of the same entries below the commit of the local
     ref before the pull. With --require-static-deltas, the pull fails

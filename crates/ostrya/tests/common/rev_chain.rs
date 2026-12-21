@@ -94,6 +94,27 @@ pub async fn summarize(repo: &Repo) {
     .unwrap();
 }
 
+/// Creates the destination archive repository at `dir/dest`, with no
+/// collection id and the remotes `remotes`, each a name and a URL. Each
+/// remote serves the collection [`ID`].
+pub async fn collection_dest(dir: &Path, remotes: &[(&str, &str)]) -> Repo {
+    let path = dir.join("dest");
+    drop(
+        Repo::create(&path, CreateOptions::new(RepoMode::Archive))
+            .await
+            .unwrap(),
+    );
+    let config = path.join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    for (name, url) in remotes {
+        text.push_str(&format!(
+            "\n[remote \"{name}\"]\nurl={url}\ngpg-verify=false\ncollection-id={ID}\n"
+        ));
+    }
+    std::fs::write(&config, text).unwrap();
+    Repo::open(&path).await.unwrap()
+}
+
 /// Returns the options of a discovery of the operands `refs`.
 pub fn discovery(refs: &[&str]) -> PullOptions {
     PullOptions {

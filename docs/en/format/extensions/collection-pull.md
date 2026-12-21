@@ -65,6 +65,12 @@ Before its first request, the pull refuses a `REF` in these cases:
 - its entry `ID/REF` has more than 256 parts;
 - its request target alone over HTTP (item 2 below) is longer than 16 KiB.
 
+An operand can also be a revision chain: one of the operands above, the head,
+then one or more entries, each after a `#` ([Revision
+syntax](../object-store-layout.md "Revision syntax")). The rules above apply to
+the head. The probe and the selection read the head alone, as an operand with no
+entry.
+
 ## Candidate config
 
 The pull resolves the address and the trust of each candidate. It builds the
@@ -318,6 +324,14 @@ each operand is a commit operand. It reads the `config` of the candidate, and no
 ref file. It reads the `config` of a bucket repository through the bucket
 client. The keys of that candidate verify its commits. If a selected candidate
 fails, the pull stops, and the refs of the earlier candidates stay written.
+
+The pull of a candidate also takes the path of each revision chain operand whose
+head is a ref or a commit of that candidate. It requests each commit of the path
+from that candidate, and completes the final commit from it, as a pull of a
+revision chain from that remote does. A commit or an object that a localcache
+repository holds comes from that repository, with no request. If that candidate
+does not serve a commit of the path, the pull fails. It asks no other candidate
+for that commit.
 
 The pull from a selected local candidate is a local pull of the commits that the
 probe read, as `Repo::pull_local` below states. It uses the keys of the

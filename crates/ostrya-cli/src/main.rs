@@ -4985,8 +4985,16 @@ struct PullArgs {
     /// REF beside REF#ENTRY fetches the commit of REF complete.
     /// REF@CHECKSUM#ENTRY... and CHECKSUM#ENTRY... take the path from that
     /// commit, with no read of the ref of the remote. The command refuses a
-    /// revision chain with a --depth other than 0, with --subpath, and with
-    /// --collection, before the first request.
+    /// revision chain with a --depth other than 0, and with --subpath, before
+    /// the first request.
+    ///
+    /// With --collection, the pull selects the candidate for the head of a
+    /// revision chain as for a ref, and takes each commit of the path, the
+    /// final commit, and its attachments from that candidate alone, and from
+    /// each --localcache-repo. If that candidate does not hold a commit of the
+    /// path, the pull fails, and asks no other candidate. @ID:REF@CHECKSUM#ENTRY... takes the path from the
+    /// first candidate that serves the commit. After the pull,
+    /// `rev-parse @ID:REF#ENTRY...` prints the final commit of the path.
     refs: Vec<String>,
 }
 

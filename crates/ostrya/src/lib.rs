@@ -269,9 +269,9 @@ pub use pattern::ReceiveSelector;
 pub use prune::{PruneOptions, PruneStats, WeakRefFilter, WeakRefFilterFn};
 #[doc(hidden)]
 pub use pull::{
-    CollectionPullEvent, CollectionPullOptions, CollectionPullRef, CollectionPullStats, PullFlags,
-    PullOptions, PullProgress, PullProgressSnapshot, PullReport, PullStats, PullStep, PullVerify,
-    RefChange, TimestampCheck, commit_operand,
+    CollectionPullChain, CollectionPullEvent, CollectionPullOptions, CollectionPullRef,
+    CollectionPullStats, PullFlags, PullOptions, PullProgress, PullProgressSnapshot, PullReport,
+    PullStats, PullStep, PullVerify, RefChange, TimestampCheck, commit_operand,
 };
 #[cfg(feature = "push")]
 pub use push_repo::{ExportStreamOptions, PushOntoOptions, RepoPushOptions, is_push_address};

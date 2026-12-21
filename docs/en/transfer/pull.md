@@ -229,7 +229,9 @@ the path, and no other attachment. A commit that the client holds complete
 before the pull stays complete. A commit that another operand of the pull
 fetches complete gets its tree. With `--commit-metadata-only`, the pull fetches
 the commit objects of the path alone. `ostrya pull-local`, and a pull from a
-remote with a `file://` address, take the same operand.
+remote with a `file://` address, take the same operand. `ostrya pull
+--collection` also takes it. See [Pull a revision chain of a
+collection](collections.md#transfer-collections-chain).
 
 1. In the source repository, commit the directory `docs` with no ref. Then
    commit the directory `rootfs` with the manual as its attachment

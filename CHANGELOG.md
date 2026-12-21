@@ -29,9 +29,9 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `MutableTree::from_commit`, and `PushOntoOptions::rev` take a revision chain
   too.
 - `Repo::pull`, `Repo::pull_with_report`, `Repo::pull_with_session`,
-  `Repo::pull_local`, and `Repo::pull_local_with_report` take a revision chain
-  operand, for example `exampleos/stable#role/mp`, also from a `file://`
-  remote. The pull
+  `Repo::pull_local`, `Repo::pull_local_with_report`, and
+  `Repo::pull_collection` take a revision chain operand, for example
+  `exampleos/stable#role/mp`, also from a `file://` remote. The pull
   fetches the commit objects of the path, checks the base commit as a tip, and
   writes the ref at the base commit. Then it fetches the final commit of the
   path complete, with its full set of attachments. The base and each commit
@@ -53,18 +53,22 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   objects. `PullReport::chains` gives the path of each revision chain
   operand. A local pull walks the path before its transaction opens, hashes
   each step that it reads from the source, and takes a source that holds the
-  commits before the final commit partial.
+  commits before the final commit partial. `Repo::pull_collection` takes the
+  path from the candidate of the head of the operand alone.
+- `CollectionPullStats::chains` gives the path of each revision chain operand
+  of `Repo::pull_collection` as a `CollectionPullChain`, with the name of the
+  remote that served it.
 - `PullOptions::on_step` is a callback that gets each step of the path of a
-  revision chain operand as a `PullStep`, and can refuse it. A refused step
+  revision chain operand as a `PullStep`, and can refuse it. Each pull function
+  that takes a revision chain operand calls it. A refused step
   gives `Error::RevChainStepRefused`.
 - `PullOptions::hold_ref` names a ref that `Repo::pull`,
-  `Repo::pull_with_report`, `Repo::pull_with_session`, `Repo::pull_local`, and
-  `Repo::pull_local_with_report` write at the base commit of their one operand,
-  in the transaction of the pull, also under `no_ref_writes`. The ref keeps the
-  path of a revision chain for a prune with `refs_only` until the caller
-  deletes it. A pull with a hold ref and a number of operands other than one
-  gives `Error::InvalidInput`. `Repo::pull_collection` refuses a hold ref with
-  `Error::Unsupported`.
+  `Repo::pull_with_report`, `Repo::pull_with_session`, `Repo::pull_local`,
+  `Repo::pull_local_with_report`, and `Repo::pull_collection` write at the base
+  commit of their one operand, in the transaction of the pull, also under
+  `no_ref_writes`. The ref keeps the path of a revision chain for a prune with
+  `refs_only` until the caller deletes it. A pull with a hold ref and a number
+  of operands other than one gives `Error::InvalidInput`.
 - Breaking: `PullOptions` is not `Clone`, because `PullOptions::on_step` holds
   a callback. Its `Debug` text shows a callback as `<callback>`.
 
@@ -94,6 +98,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 - `pull-local SRC 'REF#ENTRY...'`, and `pull` from a `file://` remote, take a
   revision chain operand by the same rules. The source can hold the commits
   before the final commit partial.
+- `pull --collection=ID 'REF#ENTRY...'` takes a revision chain operand. The
+  pull selects the candidate of REF as for a ref, and takes the path from that
+  candidate alone. `rev-parse '@ID:REF#ENTRY...'` prints the path after the
+  pull.
 
 ## [0.21.0] - 2026-12-17
 

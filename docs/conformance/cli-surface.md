@@ -1155,9 +1155,10 @@ The command exists and the matrix exercises an option it does not accept.
 `--gpg-sign=KEY-ID`, `--gpg-homedir=HOMEDIR`, `--sign=KEY_ID`,
 `--sign-from-file=PATH`, `--sign-type=NAME`, and the port extensions
 `--tag=NAME`, `--generate-composefs`, `--related=NAME=CHECKSUM`,
-`--x509-chain=FILE`, and `--x509-crl=FILE` ("X.509 chains" in "Port
-extensions"). Missing: `--selinux-policy=PATH`, `-P/--selinux-policy-from-base`,
-`--selinux-labeling-epoch`.
+`--inherit-relateds=REV`, `--replace-related=NAME=CHECKSUM`,
+`--drop-related=NAME`, `--x509-chain=FILE`, and `--x509-crl=FILE` ("X.509
+chains" in "Port extensions"). Missing: `--selinux-policy=PATH`,
+`-P/--selinux-policy-from-base`, `--selinux-labeling-epoch`.
 
 `--tag=NAME` of the port is one `--bind-ref=NAME` of the tool, and the creation
 of the local ref `NAME` at the new commit. `NAME` goes into `ostree.ref-binding`
@@ -1245,13 +1246,55 @@ these values at exit 1:
 - a `CHECKSUM` that is not 64 lowercase hex characters, with `error: Checksum
   '<checksum>' in '<value>' is not 64 lowercase hexadecimal characters`, before
   it takes the repository lock;
-- an empty `NAME`, and a `NAME` given two times, before it reads the tree;
+- a `NAME` given two times, with `error: the attachment '<name>' is given more
+  than once in --related, --replace-related, and --drop-related`, before it
+  takes the repository lock;
+- an empty `NAME`, before it reads the tree;
 - an attachment that the repository does not hold, or holds partial, before it
   reads the tree.
 
 The port accepts an attachment that has attachments of its own, and reads no
 attachment of an attachment. A refusal writes no object and no ref. `--related`
 conflicts with `--skip-if-unchanged`, and `clap` refuses the pair at exit 1.
+
+`--inherit-relateds=REV` of the port copies field 2 of the commit REV into the
+new commit. The port resolves REV as `rev-parse` does, so REV can be a revision
+chain, and REV can be partial. The port copies no signature, no supplement, no
+metadata, and no parent of REV. `--related` adds an attachment to the copy.
+`--replace-related=NAME=CHECKSUM` gives an inherited attachment a new checksum,
+and reads its value as `--related` does. `--drop-related=NAME` removes an
+inherited attachment, and its full value is the name. The two options can occur
+more than once and need `--inherit-relateds`, which can occur one time. The
+order of the options has no effect: the commit has the checksum of a commit with
+one `--related` for each entry of the result. A replacement with the equal
+checksum is accepted, and a REV or a result with no attachment is accepted. The
+tool has none of the three options. The port refuses these values at exit 1,
+before it takes the repository lock:
+
+- a REV that does not resolve, with the error of `rev-parse` for that REV. An
+  absent ref gives `error: Refspec '<rev>' not found`, and a revision chain
+  whose entry is absent gives `error: revision chain <rev>: commit <checksum>
+  has no attachment <entry>; its attachments are <names>`;
+- a REV whose commit is absent, with `error: object not found: Commit
+  <checksum>`;
+- a REV with a defective entry in field 2 or in `ostrya.related`;
+- a REV with two attachments of one name, also when an option names it, with
+  `error: --inherit-relateds: commit <checksum> has more than one attachment
+  '<name>'`;
+- a `--drop-related` or a `--replace-related` with a name that REV does not
+  have, with `error: <option>: commit <checksum> has no attachment '<name>'`;
+- a `--related` with a name that REV has, also with the equal checksum, with
+  `error: --related: commit <checksum> has the attachment '<name>';
+  --replace-related changes it`;
+- a REV with the attachment `composefs`, with `error: --inherit-relateds: commit
+  <checksum> has the attachment 'composefs', the image of its tree; give
+  --generate-composefs, --replace-related, or --drop-related`. Each of these
+  three options with that attachment lets the port write the commit.
+
+The check of the attachments covers the entries of the new commit alone, so an
+attachment that the options drop or replace can be partial or absent. Each of
+the three options conflicts with `--skip-if-unchanged`, and `clap` refuses the
+pair at exit 1.
 
 `--add-detached-metadata-string=ostrya.related=VALUE` gives the detached
 metadata key `ostrya.related` a string value. The key is a port extension that
@@ -6819,9 +6862,10 @@ the tool.
   with its record streams, `export`, `sign`, and `diff`, `prune
   --delete-commit`, the revisions of `static-delta generate`, `pull
   --timestamp-check-from-rev`, `composefs-image --add`, `commit --parent`,
-  `--base`, and `--tree=ref=`, the PREFIX of `refs --create` without `-A`,
-  `push --onto` REF, and the REV of `mount.ostrya`. A commit before the final
-  commit can be partial. Each command applies its own rules to the final commit.
+  `--inherit-relateds`, `--base`, and `--tree=ref=`, the PREFIX of
+  `refs --create` without `-A`, `push --onto` REF, and the REV of
+  `mount.ostrya`. A commit before the final commit can be partial. Each command
+  applies its own rules to the final commit.
 - `rev-parse` prints one commit for each operand, so `rev-parse A 'A#x'
   'A#x#y'` prints the path.
 - `diff REV` with one operand resolves REV to a commit C, and compares the
@@ -8394,11 +8438,13 @@ ostrya composefs-image [--repo=PATH] --add=REV
   `--generate-composefs-metadata`. Each transfer that carries attachments
   carries the image commit, and the tool reads it as a usual commit. The option
   works in each repository mode, `archive` included.
-- `commit --generate-composefs` refuses `--related=composefs=CHECKSUM` before it
-  takes the repository lock, with one `error:` line at exit 1, no object, and no
-  ref. It refuses an image commit that the repository holds partial at the check
-  of the attachment, with the reason `which is partial`, and writes no object
-  and no ref.
+- `commit --generate-composefs` refuses `--related=composefs=CHECKSUM`,
+  `--replace-related=composefs=CHECKSUM`, and `--drop-related=composefs` before
+  it takes the repository lock, with one `error:` line at exit 1, no object, and
+  no ref. The image commit replaces an attachment `composefs` that
+  `--inherit-relateds` copies. The command refuses an image commit that the
+  repository holds partial at the check of the attachment, with the reason
+  `which is partial`, and writes no object and no ref.
 - With `commit --generate-composefs`:
   - `--skip-if-unchanged` gives the parent when the tree does not change, and
     the parent can have no attachment;

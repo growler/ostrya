@@ -121,6 +121,24 @@ The commit also records the fs-verity digest of the image in its metadata key
 `ostree.composefs.digest.v0`. See
 [`--generate-composefs`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-generate-composefs).
 
+### Inherit the attachments of a commit with an image {#guide-composefs-inherit}
+
+The option
+[`--inherit-relateds=REV`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-inherit-relateds)
+of `ostrya commit` copies the attachments of the commit REV. The attachment
+`composefs` of REV is the image of the tree of REV, and a mount does not compare
+an attachment with the tree of the commit. If REV has this attachment, give one
+of these options:
+
+- `--generate-composefs`: the image commit of the new tree replaces the
+  inherited attachment.
+- `--drop-related=composefs`: the new commit has no attachment `composefs`.
+- `--replace-related=composefs=CHECKSUM`: the new commit names the image commit
+  CHECKSUM. The command does not compare the image with the new tree.
+
+Without one of these options, the command refuses the commit. See [Copy the
+attachments of a commit](../transfer/related.md#transfer-related-inherit).
+
 ## Check the fs-verity seals {#guide-composefs-verity}
 
 1. List the file objects. Each one has the mode 0400:

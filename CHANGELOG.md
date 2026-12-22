@@ -147,6 +147,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `--commit-metadata-only`. It still prints `N partial commits not verified`. It
   exits 1 when a skipped commit has the marker of an earlier `fsck`, and `error:
   N partial commits from fsck-detected corruption` counts these commits alone.
+- `commit --inherit-relateds=REV` copies the attachments of the commit REV,
+  which can be a revision chain. `--related` adds an attachment to the copy,
+  `--replace-related=NAME=CHECKSUM` gives an inherited attachment a new
+  checksum, and `--drop-related=NAME` removes one. The command refuses a REV
+  with the attachment `composefs`, unless `--generate-composefs`,
+  `--replace-related`, or `--drop-related` replaces or removes it.
+- `commit --related` with one name two times fails before the editor and the
+  repository lock, with a new error text.
 
 ## [0.21.0] - 2026-12-17
 

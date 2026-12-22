@@ -16496,6 +16496,29 @@ fn show_forms_match_the_tool() {
     }
 }
 
+/// Writes a copy of the commit `source` with the attachments `entries` into
+/// the object store of the repository at `repo`, in the given order and with
+/// no check, and returns its checksum.
+fn craft_related_commit(repo: &Path, source: &str, entries: &[(&str, &str)]) -> String {
+    block_on(async {
+        let opened = Repo::open(repo).await.unwrap();
+        let (mut commit, _) = opened.load_commit(&source.parse().unwrap()).await.unwrap();
+        commit.related = entries
+            .iter()
+            .map(|(name, hex)| {
+                let checksum: Checksum = hex.parse().unwrap();
+                ((*name).to_owned(), checksum.as_bytes().to_vec())
+            })
+            .collect();
+        let bytes = commit.serialize().unwrap();
+        let hex = Checksum::sha256(&bytes).to_hex();
+        let dir = repo.join("objects").join(&hex[..2]);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.commit", &hex[2..])), &bytes).unwrap();
+        hex
+    })
+}
+
 /// `show --print-related` over a commit with a related array that is not empty.
 /// No `commit` option of the `ostree` command writes such an array. The test
 /// builds the commit through the library and writes it into the object store.
@@ -16506,22 +16529,11 @@ fn show_print_related_lists_each_pair() {
     let tmp = TmpDir::new("show-related");
     let base = tmp.path();
     let repo_path = commit_fixture(base);
-    let source: ostrya::Checksum = COMMIT.parse().unwrap();
-    let crafted = block_on(async {
-        let repo = Repo::open(&repo_path).await.unwrap();
-        let (mut commit, _) = repo.load_commit(&source).await.unwrap();
-        commit.related = vec![
-            ("other/ref".to_owned(), source.as_bytes().to_vec()),
-            ("second/ref".to_owned(), source.as_bytes().to_vec()),
-        ];
-        let bytes = commit.serialize().unwrap();
-        let checksum = ostrya::Checksum::sha256(&bytes);
-        let hex = checksum.to_hex();
-        let dir = repo_path.join("objects").join(&hex[..2]);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{}.commit", &hex[2..])), &bytes).unwrap();
-        hex
-    });
+    let crafted = craft_related_commit(
+        &repo_path,
+        COMMIT,
+        &[("other/ref", COMMIT), ("second/ref", COMMIT)],
+    );
     let expected = format!("other/ref {COMMIT}\nsecond/ref {COMMIT}\n");
     let run = ostrya(
         &[
@@ -17619,6 +17631,528 @@ fn commit_related_refuses_a_malformed_or_absent_attachment() {
         before,
         "the store holds the same objects and refs"
     );
+}
+
+/// Checks that `run` exited 1 with the one line `error: MESSAGE` and no
+/// output.
+fn assert_refused(run: &Run, message: &str) {
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        format!("error: {message}\n")
+    );
+    assert_eq!(run.status.code(), Some(1), "{message}");
+    assert!(run.stdout.is_empty(), "{message}: no checksum is printed");
+}
+
+/// `commit --inherit-relateds` copies the attachments of a commit, and
+/// `--related`, `--replace-related`, and `--drop-related` edit the copy. The
+/// order of the options has no effect, and the commit is the commit that
+/// `--related` alone writes for the same list.
+#[test]
+fn commit_inherit_relateds_applies_each_edit() {
+    let tmp = TmpDir::new("commit-inherit");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] =
+        ["one", "two"].map(|name| ex_ostrya_commit(&repo, base, name, None).to_string());
+    let tree = ex_ostrya_tree(base, "head");
+    let source = commit_main_run(
+        &repo,
+        &tree,
+        &[
+            &format!("--related=container/fe={one}"),
+            &format!("--related=boot/uki={one}"),
+            &format!("--related=a=b={one}"),
+        ],
+    )
+    .ok()
+    .stdout_trimmed();
+    let commit = |extra: &[&str]| {
+        let mut args = vec!["--parent=none"];
+        args.extend_from_slice(extra);
+        commit_main_run(&repo, &tree, &args).ok().stdout_trimmed()
+    };
+    let full = |entries: &[(&str, &str)]| {
+        let options: Vec<String> = entries
+            .iter()
+            .map(|(name, checksum)| format!("--related={name}={checksum}"))
+            .collect();
+        commit(&options.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let inherit = format!("--inherit-relateds={source}");
+    let add = format!("--related=role/mp={two}");
+    let replace = format!("--replace-related=boot/uki={two}");
+    let replace_equals = format!("--replace-related=a=b={two}");
+    let replace_same = format!("--replace-related=boot/uki={one}");
+    // The options of a commit, and the attachments that it then has.
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 7] = [
+        (
+            &[&inherit],
+            &[("a=b", &one), ("boot/uki", &one), ("container/fe", &one)],
+        ),
+        (
+            &[&inherit, &add, &replace, "--drop-related=container/fe"],
+            &[("a=b", &one), ("boot/uki", &two), ("role/mp", &two)],
+        ),
+        (
+            &["--drop-related=container/fe", &replace, &add, &inherit],
+            &[("a=b", &one), ("boot/uki", &two), ("role/mp", &two)],
+        ),
+        (
+            &[&inherit, "--drop-related=a=b"],
+            &[("boot/uki", &one), ("container/fe", &one)],
+        ),
+        (
+            &[&inherit, &replace_equals],
+            &[("a=b", &two), ("boot/uki", &one), ("container/fe", &one)],
+        ),
+        (
+            &[&inherit, &replace_same],
+            &[("a=b", &one), ("boot/uki", &one), ("container/fe", &one)],
+        ),
+        (
+            &[
+                &inherit,
+                "--drop-related=a=b",
+                "--drop-related=boot/uki",
+                "--drop-related=container/fe",
+            ],
+            &[],
+        ),
+    ];
+    for (options, entries) in cases {
+        assert_eq!(commit(options), full(entries), "{options:?}");
+    }
+
+    // A commit with no attachment is a valid source.
+    let empty = format!("--inherit-relateds={one}");
+    assert_eq!(commit(&[&empty]), full(&[]));
+    assert_eq!(commit(&[&empty, &add]), full(&[("role/mp", &two)]));
+}
+
+/// `commit --inherit-relateds` copies the attachments alone. The new commit
+/// has no supplement, no detached metadata, and no metadata key of the source,
+/// and its parent is the tip of its own branch.
+#[test]
+fn commit_inherit_relateds_copies_the_attachments_alone() {
+    let tmp = TmpDir::new("commit-inherit-alone");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    ex_ostrya_commit(&repo, base, "first", Some("source"));
+    let source_tree = ex_ostrya_tree(base, "second");
+    ostrya_repo(
+        &repo,
+        &[
+            "commit",
+            "-b",
+            "source",
+            FIXED_TIMESTAMP,
+            &format!("--related=boot/uki={att}"),
+            "--generate-composefs-metadata",
+            "--add-metadata-string=version=1",
+            "--add-detached-metadata-string=note=text",
+            source_tree.to_str().unwrap(),
+        ],
+    )
+    .ok();
+    ostrya_repo(&repo, &["composefs-image", "--add", "source"]).ok();
+    let source = rev_checksum(&repo, "source");
+    assert_eq!(relations_of(&repo, &source).supplements.len(), 1);
+
+    let tip = ex_ostrya_commit(&repo, base, "tip", Some("main"));
+    let head = commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "head"),
+        &["--inherit-relateds=source"],
+    )
+    .ok()
+    .stdout_trimmed();
+    let head: Checksum = head.parse().unwrap();
+    let relations = relations_of(&repo, &head);
+    assert_eq!(relations.attachments, [("boot/uki".to_owned(), att)]);
+    assert!(relations.supplements.is_empty());
+    assert_eq!(rev_checksum(&repo, "main^"), tip);
+    let keys = ostrya_repo(&repo, &["show", "--list-metadata-keys", "main"])
+        .ok()
+        .stdout_trimmed();
+    assert_eq!(keys, "ostree.ref-binding");
+    let hex = head.to_hex();
+    assert!(
+        !repo
+            .join(format!("objects/{}/{}.commitmeta", &hex[..2], &hex[2..]))
+            .exists()
+    );
+}
+
+/// `commit` refuses a source of `--inherit-relateds` that does not exist, and
+/// each edit that does not agree with the inherited attachments. The refusal
+/// comes before the read of the tree, and writes no object and no ref.
+#[test]
+fn commit_inherit_relateds_refuses_a_bad_edit() {
+    let tmp = TmpDir::new("commit-inherit-refuse");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None).to_string();
+    let source = commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "source"),
+        &[&format!("--related=boot/uki={att}")],
+    )
+    .ok()
+    .stdout_trimmed();
+    let absent = "ab".repeat(32);
+    let more_than_once = "the attachment 'x' is given more than once in --related, \
+                          --replace-related, and --drop-related";
+    let related = format!("--related=x={att}");
+    let replace = format!("--replace-related=x={att}");
+    let missing = base.join("missing");
+    let before = commit_store_state(&repo);
+    let cases: [(&[&str], String); 11] = [
+        (
+            &["--inherit-relateds=nope"],
+            "Refspec 'nope' not found".to_owned(),
+        ),
+        (
+            &[&format!("--inherit-relateds={absent}")],
+            format!("object not found: Commit {absent}"),
+        ),
+        (
+            &["--inherit-relateds=main", "--drop-related=x"],
+            format!("--drop-related: commit {source} has no attachment 'x'"),
+        ),
+        (
+            &["--inherit-relateds=main", &replace],
+            format!("--replace-related: commit {source} has no attachment 'x'"),
+        ),
+        (
+            &["--inherit-relateds=main", "--replace-related=x"],
+            "Missing '=' in NAME=CHECKSUM argument 'x'".to_owned(),
+        ),
+        // The equal checksum is refused too.
+        (
+            &[
+                "--inherit-relateds=main",
+                &format!("--related=boot/uki={att}"),
+            ],
+            format!(
+                "--related: commit {source} has the attachment 'boot/uki'; --replace-related \
+                 changes it"
+            ),
+        ),
+        (&[&related, &related], more_than_once.to_owned()),
+        (
+            &["--inherit-relateds=main", &related, &replace],
+            more_than_once.to_owned(),
+        ),
+        (
+            &["--inherit-relateds=main", &related, "--drop-related=x"],
+            more_than_once.to_owned(),
+        ),
+        (
+            &["--inherit-relateds=main", &replace, "--drop-related=x"],
+            more_than_once.to_owned(),
+        ),
+        (
+            &[
+                "--inherit-relateds=main",
+                "--drop-related=x",
+                "--drop-related=x",
+            ],
+            more_than_once.to_owned(),
+        ),
+    ];
+    for (options, message) in cases {
+        assert_refused(&commit_main_run(&repo, &missing, options), &message);
+        assert_eq!(commit_store_state(&repo), before, "{options:?}");
+    }
+}
+
+/// `commit --inherit-relateds` refuses a source with two attachments of one
+/// name, also if an option drops, replaces, or generates the name.
+#[test]
+fn commit_inherit_relateds_refuses_a_duplicate_name() {
+    let tmp = TmpDir::new("commit-inherit-duplicate");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None).to_string();
+    let source = craft_related_commit(&repo, &att, &[("a/x", &att), ("a/x", &att)]);
+    let tree = ex_ostrya_tree(base, "head");
+    let before = commit_store_state(&repo);
+    let inherit = format!("--inherit-relateds={source}");
+    let replace = format!("--replace-related=a/x={att}");
+    let cases: [&[&str]; 3] = [
+        &[&inherit],
+        &[&inherit, "--drop-related=a/x"],
+        &[&inherit, &replace],
+    ];
+    for options in cases {
+        assert_refused(
+            &commit_main_run(&repo, &tree, options),
+            &format!("--inherit-relateds: commit {source} has more than one attachment 'a/x'"),
+        );
+        assert_eq!(commit_store_state(&repo), before, "{options:?}");
+    }
+
+    let source = craft_related_commit(&repo, &att, &[("composefs", &att), ("composefs", &att)]);
+    let inherit = format!("--inherit-relateds={source}");
+    assert_refused(
+        &commit_main_run(&repo, &tree, &[&inherit, "--generate-composefs"]),
+        &format!("--inherit-relateds: commit {source} has more than one attachment 'composefs'"),
+    );
+}
+
+/// `commit --inherit-relateds` refuses a source whose detached metadata has a
+/// defective `ostrya.related`.
+#[test]
+fn commit_inherit_relateds_refuses_a_defective_supplement() {
+    let tmp = TmpDir::new("commit-inherit-supplement");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let tree = ex_ostrya_tree(base, "head");
+    // The command refuses to write the key with a string value. So the test
+    // writes another key of the same length and renames it in the file.
+    let source = commit_main_run(
+        &repo,
+        &tree,
+        &["--add-detached-metadata-string=ostrya.relatex=v"],
+    )
+    .ok()
+    .stdout_trimmed();
+    let path = repo.join(format!(
+        "objects/{}/{}.commitmeta",
+        &source[..2],
+        &source[2..]
+    ));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let key = b"ostrya.relatex";
+    let at = bytes.windows(key.len()).position(|w| w == key).unwrap();
+    bytes[at + key.len() - 1] = b'd';
+    std::fs::write(&path, bytes).unwrap();
+
+    let before = commit_store_state(&repo);
+    assert_refused(
+        &commit_main_run(&repo, &tree, &["--inherit-relateds=main"]),
+        &format!("related commits in ostrya.related of commit {source}: type is `s`, not `a(say)`"),
+    );
+    assert_eq!(commit_store_state(&repo), before);
+}
+
+/// `commit` refuses the attachment options before the editor runs and before
+/// it takes the repository lock. The test holds the exclusive lock, and the
+/// command does not wait for a lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn commit_inherit_relateds_refuses_before_the_editor_and_the_lock() {
+    let tmp = TmpDir::new("commit-inherit-editor");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let source = ex_ostrya_commit(&repo, base, "source", Some("main"));
+    let tree = ex_ostrya_tree(base, "head");
+    set_core_key(&repo, "lock-timeout-secs=0");
+    let marker = base.join("edited");
+    let editor = write_script(
+        &base.join("mark.sh"),
+        "#!/bin/sh\ntouch \"$MARKER\"\nprintf 'S\\n' > \"$1\"\n",
+    );
+    let repo_arg = format!("--repo={}", repo.display());
+    let commit = |options: &[&str]| {
+        let mut args = vec!["commit", &repo_arg, "-b", "new", "-e", FIXED_TIMESTAMP];
+        args.extend_from_slice(options);
+        args.push(tree.to_str().unwrap());
+        let env = [
+            ("EDITOR", editor.to_str().unwrap()),
+            ("MARKER", marker.to_str().unwrap()),
+        ];
+        ostrya_no_editor(&args, &env)
+    };
+    let related = format!("--related=x={source}");
+    let cases: [(&[&str], String); 3] = [
+        (
+            &[&related, &related],
+            "the attachment 'x' is given more than once in --related, --replace-related, and \
+             --drop-related"
+                .to_owned(),
+        ),
+        (
+            &["--inherit-relateds=main", "--drop-related=x"],
+            format!("--drop-related: commit {source} has no attachment 'x'"),
+        ),
+        (
+            &["--inherit-relateds=nope"],
+            "Refspec 'nope' not found".to_owned(),
+        ),
+    ];
+    block_on(async {
+        let opened = Repo::open(&repo).await.unwrap();
+        let held = opened
+            .transaction_with_lock(LockKind::Exclusive)
+            .await
+            .unwrap();
+        for (options, message) in cases {
+            assert_refused(&commit(options), &message);
+            assert!(!marker.exists(), "{options:?}: the editor ran");
+        }
+        // A command with no refusal runs the editor and then fails on the lock.
+        assert_eq!(commit(&["--inherit-relateds=main"]).status.code(), Some(1));
+        assert!(marker.exists(), "the editor did not run");
+        held.abort().await.unwrap();
+    });
+    commit(&["--inherit-relateds=main"]).ok();
+}
+
+/// `commit --inherit-relateds` takes a partial source and a revision chain.
+/// It checks the attachments of the new commit alone: an inherited attachment
+/// that the repository holds partial is refused, and passes if an option drops
+/// or replaces it.
+#[test]
+fn commit_inherit_relateds_checks_the_final_attachments() {
+    let tmp = TmpDir::new("commit-inherit-final");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &repo);
+    let dest = partial_cli_chain(base, &repo, &chain);
+    let CliChain { c, d, .. } = &chain;
+    let tree = ex_ostrya_tree(base, "head");
+    let commit = |extra: &[&str]| {
+        let mut args = vec!["commit", "-b", "new", FIXED_TIMESTAMP];
+        args.extend_from_slice(extra);
+        args.push(tree.to_str().unwrap());
+        ostrya_repo(&dest, &args)
+    };
+    let before = commit_store_state(&dest);
+    let refused = commit(&["--inherit-relateds=main"]);
+    assert_refused(
+        &refused,
+        &format!(
+            "related commits in field 2: attachment container/fe names commit {c}, which is \
+             partial"
+        ),
+    );
+    assert_eq!(commit_store_state(&dest), before);
+
+    let replace = format!("--replace-related=container/fe={d}");
+    let cases: [(&[&str], String); 3] = [
+        (
+            &["--inherit-relateds=main", "--drop-related=container/fe"],
+            String::new(),
+        ),
+        (
+            &["--inherit-relateds=main", &replace],
+            format!("container/fe {d}"),
+        ),
+        (
+            &["--inherit-relateds=main#container/fe"],
+            format!("details/fe {d}"),
+        ),
+    ];
+    for (options, expected) in cases {
+        let made = commit(options).ok().stdout_trimmed();
+        let shown = ostrya_repo(&dest, &["show", "--print-related", &made])
+            .ok()
+            .stdout_trimmed();
+        assert_eq!(shown, expected, "{options:?}");
+    }
+}
+
+/// `commit --inherit-relateds` refuses a source that has the attachment
+/// `composefs`, unless an option drops or replaces it. With
+/// `--generate-composefs`, the image commit of the new tree replaces it, and
+/// the other attachments stay. No option can then name `composefs`.
+#[test]
+fn commit_inherit_relateds_with_the_composefs_attachment() {
+    let tmp = TmpDir::new("commit-inherit-composefs");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let att = ex_ostrya_commit(&repo, base, "att", None).to_string();
+    let related = format!("--related=boot/uki={att}");
+    let old_tree = ex_ostrya_tree(base, "old");
+    let source = commit_main_run(&repo, &old_tree, &["--generate-composefs", &related])
+        .ok()
+        .stdout_trimmed();
+    let old_image = rev_checksum(&repo, "main#composefs");
+    let inherit = format!("--inherit-relateds={source}");
+    let new_tree = ex_ostrya_tree(base, "new");
+    let missing = base.join("missing");
+    let before = commit_store_state(&repo);
+
+    let related_composefs = format!("--related=composefs={att}");
+    let cases: [&[&str]; 2] = [&[&inherit], &[&inherit, &related_composefs]];
+    for options in cases {
+        assert_refused(
+            &commit_main_run(&repo, &missing, options),
+            &format!(
+                "--inherit-relateds: commit {source} has the attachment 'composefs', the image \
+                 of its tree; give --generate-composefs, --replace-related, or --drop-related"
+            ),
+        );
+    }
+    for option in [
+        related_composefs,
+        format!("--replace-related=composefs={att}"),
+        "--drop-related=composefs".to_owned(),
+    ] {
+        let name = option.split('=').next().unwrap();
+        assert_refused(
+            &commit_main_run(
+                &repo,
+                &missing,
+                &[&inherit, "--generate-composefs", &option],
+            ),
+            &format!("--generate-composefs writes the attachment composefs; {name} cannot name it"),
+        );
+    }
+    assert_eq!(commit_store_state(&repo), before);
+
+    let attachments = |options: &[&str]| {
+        let mut args = vec![inherit.as_str(), "--parent=none"];
+        args.extend_from_slice(options);
+        let made = commit_main_run(&repo, &new_tree, &args)
+            .ok()
+            .stdout_trimmed();
+        let shown = ostrya_repo(&repo, &["show", "--print-related", &made])
+            .ok()
+            .stdout_trimmed();
+        (made, shown)
+    };
+    let (_, shown) = attachments(&["--drop-related=composefs"]);
+    assert_eq!(shown, format!("boot/uki {att}"));
+    let (_, shown) = attachments(&[&format!("--replace-related=composefs={old_image}")]);
+    assert_eq!(shown, format!("boot/uki {att}\ncomposefs {old_image}"));
+    let (made, _) = attachments(&["--generate-composefs"]);
+    assert_ne!(rev_checksum(&repo, "main#composefs"), old_image);
+    let full = commit_main_run(
+        &repo,
+        &new_tree,
+        &["--parent=none", "--generate-composefs", &related],
+    );
+    assert_eq!(made, full.ok().stdout_trimmed());
+}
+
+/// A `commit --inherit-relateds` whose signature fails writes no object and
+/// no ref.
+#[test]
+fn commit_inherit_relateds_with_a_failed_signature_writes_no_ref() {
+    let tmp = TmpDir::new("commit-inherit-sign");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "source"),
+        &[&format!("--related=boot/uki={att}")],
+    )
+    .ok();
+    let before = commit_store_state(&repo);
+    let run = commit_main_run(
+        &repo,
+        &ex_ostrya_tree(base, "head"),
+        &["--inherit-relateds=main", "--sign=zzz"],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(run.stdout.is_empty(), "no checksum is printed");
+    assert_eq!(commit_store_state(&repo), before);
 }
 
 /// `commit --related` checks each attachment one time: the run opens the

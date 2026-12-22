@@ -1632,9 +1632,11 @@ The commands:
   attachment `composefs` that names C. The key is the digest of the image in C.
   The attachment makes A a commit with C in its closure, so each transfer of A
   carries its image.
-- `commit --generate-composefs` refuses `--related=composefs=CHECKSUM` before it
-  takes the repository lock and before it reads the tree. The command writes the
-  attachment itself, and two entries of one name are refused.
+- `commit --generate-composefs` refuses `--related=composefs=CHECKSUM`,
+  `--replace-related=composefs=CHECKSUM`, and `--drop-related=composefs` before
+  it takes the repository lock and before it reads the tree. The command writes
+  the attachment itself, and two entries of one name are refused. The attachment
+  replaces an attachment `composefs` that `--inherit-relateds` copies.
 - `composefs-image --add REV` refuses a commit that has the attachment
   `composefs`. The attachment is part of the commit checksum, and a supplement
   under the same name is never read. It then refuses a commit with no key, with
@@ -4904,6 +4906,33 @@ and the rules.
   write with no check was rejected: each user of the library can then write a
   field 2 that is not sorted or not checked. A record of the checked lists in
   the transaction was rejected: it is state that the caller does not see.
+- `ostrya commit --inherit-relateds=REV` copies field 2 of the commit REV, and
+  `--related`, `--replace-related`, and `--drop-related` edit the copy. The
+  command applies the edits before it takes the repository lock, and gives the
+  result to `Transaction::check_attachments`. The library has no call for the
+  edits: a caller reads field 2 with `Repo::read_commit_relations` and edits the
+  list. The rules:
+  - Each name has at most one edit, so the order of the options has no effect.
+    An addition of a name that REV has is refused, also with the equal checksum.
+    A replacement and a removal need a name that REV has.
+  - A REV with two attachments of one name is refused, also when an option names
+    it. An edit that repairs such a commit was rejected: the operator can write
+    the full list with `--related`.
+  - The check covers the attachments of the new commit alone, so an operator can
+    drop an attachment that the repository does not hold. A check of each
+    attachment of REV was rejected, because it blocks this drop. REV can be
+    partial, because the command reads its commit object and its detached
+    metadata alone.
+  - The attachment `composefs` of REV is the image of the tree of REV. A mount
+    does not compare an attachment with the tree of the commit, so a copy next
+    to a different tree mounts the tree of REV with no error. The command
+    refuses such a REV unless `--generate-composefs`, `--replace-related`, or
+    `--drop-related` states what occurs with the attachment. Three alternatives
+    were rejected: a copy with a sentence in the help text, a removal with no
+    message, and a compare of the two trees, which refuses only after the
+    ingest.
+  - An absent REV is refused. An empty list in its place was rejected, because a
+    wrong name then drops each attachment with no message.
 - A local prune roots on the commits that field 2 and `ostrya.related` of each
   reached commit name. The walk treats each such commit as a root of its own, at
   the global bound of the run.

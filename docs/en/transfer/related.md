@@ -14,7 +14,10 @@ An attachment is a related commit in field 2 of the commit object. The checksum
 of the commit and each signature of the commit cover the attachments. Thus an
 attachment cannot change after the commit. The option
 [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
-of `ostrya commit` writes an attachment.
+of `ostrya commit` writes an attachment. The option
+[`--inherit-relateds=REV`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-inherit-relateds)
+copies the attachments of another commit. See [Copy the attachments of a
+commit](#transfer-related-inherit).
 
 An attachment can have attachments of its own. The full set of attachments of a
 commit holds its attachments and the attachments of each attachment, at each
@@ -111,6 +114,70 @@ output of this procedure.
    object fsck of 2 commits completed successfully - no errors found.
    ```
 
+## Copy the attachments of a commit {#transfer-related-inherit}
+
+A new build frequently keeps most of the attachments of the build before it. The
+option
+[`--inherit-relateds=REV`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-inherit-relateds)
+copies the names and the checksums of the attachments of REV into the new
+commit. REV is a revision or a revision chain, and is independent of the parent
+and of the tree. The command copies no signature, no supplement, and no
+metadata.
+
+Three options edit the copy:
+
+- [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
+  adds an attachment with a new name.
+- [`--replace-related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-replace-related)
+  gives an inherited attachment a new checksum.
+- [`--drop-related=NAME`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-drop-related)
+  removes an inherited attachment.
+
+The command refuses an addition of a name that REV has, and a replacement or a
+removal of a name that REV does not have. It also refuses two edits of one name.
+The repository must hold each attachment of the new commit complete.
+
+This procedure continues in the directory of the procedure before it:
+
+1. Commit a new manual and the release notes with no ref:
+
+   ```sh
+   mkdir -p notes && echo notes > notes/notes.txt && echo 'manual 2' > docs/manual.txt
+   manual2=$(ostrya commit --repo=repo --orphan --subject='Manual 2' docs)
+   notes=$(ostrya commit --repo=repo --orphan --subject='Notes 1' notes)
+   ```
+
+2. Commit the next build with the attachments of the build before it. The new
+   manual replaces the old one, and the notes are a new attachment:
+
+   ```sh
+   echo example2 > rootfs/etc/hostname
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 2' --inherit-relateds=exampleos/stable --replace-related=docs/manual=$manual2 --related=docs/notes=$notes rootfs
+   ostrya show --repo=repo --print-related exampleos/stable
+   ```
+
+   ```text
+   64b56455b62255d32dee267f5ac474306cb41a4472338c357f18d3f8529db1b4
+   docs/manual e9843e61a39a127cf5684e15c80845eecd5c0a94d233a30464889f3168efa05c
+   docs/notes 4862eb0aadf6837cac4401f88cc23c350c9d7c532be1b3dcd2e7f6644a16905b
+   ```
+
+3. Commit a build that drops the notes:
+
+   ```sh
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 3' --inherit-relateds=exampleos/stable --drop-related=docs/notes rootfs
+   ostrya show --repo=repo --print-related exampleos/stable
+   ```
+
+   ```text
+   742c097758f86997be451f04d8d14bbd7989961f7813422caa4f0b68b166c443
+   docs/manual e9843e61a39a127cf5684e15c80845eecd5c0a94d233a30464889f3168efa05c
+   ```
+
+An attachment `composefs` of REV is the image of the tree of REV. See [Inherit
+the attachments of a commit with an
+image](../guide/composefs.md#guide-composefs-inherit).
+
 ## How each operation treats them {#transfer-related-operations}
 
 - A pull from a remote and a pull from a local repository fetch the full set of
@@ -156,6 +223,11 @@ output of this procedure.
 
 - [`--related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related) in
   `ostrya-commit(1)`: the write of an attachment.
+- [`--inherit-relateds`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-inherit-relateds),
+  [`--replace-related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-replace-related),
+  and
+  [`--drop-related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-drop-related)
+  in `ostrya-commit(1)`: the copy of the attachments of a commit, and its edits.
 - [`--print-related`](../man/ostrya-show.1.md#ostrya-show-1-opt-print-related)
   in `ostrya-show(1)`: the list of the attachments of a commit.
 - [REV](../man/ostrya-rev-parse.1.md#ostrya-rev-parse-1-arg-rev) in

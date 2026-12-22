@@ -24,6 +24,14 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     has the empty marker of a pull. It exits 1 when a skipped commit has
     the marker of an earlier fsck, and its error line counts these
     commits alone.
+  * commit --inherit-relateds copies the attachments of a commit.
+    --related adds an attachment to the copy, --replace-related gives an
+    inherited attachment a new checksum, and --drop-related removes one.
+    The command refuses a source with the attachment composefs, unless
+    --generate-composefs, --replace-related, or --drop-related replaces
+    or removes it.
+  * commit --related with one name two times fails before the editor and
+    the repository lock, with a new error text.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

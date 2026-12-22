@@ -52,10 +52,12 @@ The writers:
   key is the fs-verity digest of `/root.cfs`. The option turns on
   `--generate-composefs-metadata`. The attachment makes A different from the
   commit that `--generate-composefs-metadata` alone writes for the same tree.
-  The command refuses `--related` with the name `composefs` before it takes the
-  repository lock. If the repository holds C and marks it partial, the command
-  refuses C with the reason `which is partial` of the attachment check. In that
-  case, it writes no object and no ref.
+  The command refuses `--related`, `--replace-related`, and `--drop-related`
+  with the name `composefs` before it takes the repository lock. C replaces an
+  attachment `composefs` that `--inherit-relateds` copies. If the repository
+  holds C and marks it partial, the command refuses C with the reason
+  `which is partial` of the attachment check. In that case, it writes no object
+  and no ref.
 - `ostrya composefs-image --add A` writes C and the supplement `composefs` of A,
   in one transaction:
   1. It refuses an A whose field 2 has the attachment `composefs`, with the text

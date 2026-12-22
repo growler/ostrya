@@ -54,7 +54,7 @@
 //! ostrya --repo=repo log main
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
@@ -1155,20 +1155,83 @@ struct CommitArgs {
     /// occur more than once. The commit holds the entries sorted by name in
     /// byte order.
     ///
-    /// The command refuses an argument with no `=` and a CHECKSUM of another
-    /// form before it takes the repository lock. It refuses an empty NAME, a
-    /// NAME that occurs two times, and an attachment that the repository does
-    /// not hold complete before it reads the tree. The command does not check
-    /// the attachments of an attachment. With --generate-composefs, the
-    /// command refuses the NAME `composefs` before it takes the repository
-    /// lock. A refusal gives no new object and no ref. The option conflicts
-    /// with --skip-if-unchanged. This option is an extension of ostrya.
+    /// The command refuses an argument with no `=`, a CHECKSUM of another
+    /// form, and a NAME that occurs two times in --related,
+    /// --replace-related, and --drop-related before it takes the repository
+    /// lock. With --inherit-relateds, it also refuses a NAME that the
+    /// inherited attachments hold. It refuses an empty NAME and an attachment
+    /// that the repository does not hold complete before it reads the tree.
+    /// The command does not check the attachments of an attachment. With
+    /// --generate-composefs, the command refuses the NAME `composefs` before
+    /// it takes the repository lock. A refusal gives no new object and no ref.
+    /// The option conflicts with --skip-if-unchanged. This option is an
+    /// extension of ostrya.
     #[arg(
         long = "related",
         value_name = "NAME=CHECKSUM",
         conflicts_with = "skip_if_unchanged"
     )]
     related: Vec<String>,
+    /// Copy the attachments of the commit REV into field 2 of the commit
+    /// object.
+    ///
+    /// REV is a revision of the repository, and can be a revision chain. The
+    /// command copies the name and the checksum of each attachment. It copies
+    /// no signature, no supplement, no metadata, and no parent of REV. REV is
+    /// independent of the parent and of the tree sources. --related adds an
+    /// attachment, --replace-related gives an inherited attachment a new
+    /// checksum, and --drop-related removes one. The order of the options does
+    /// not change the commit.
+    ///
+    /// REV can be partial. The repository must hold each attachment of the new
+    /// commit complete. The command does not check an attachment that it drops
+    /// or replaces.
+    ///
+    /// The attachment `composefs` of REV is the image of the tree of REV.
+    /// With --generate-composefs, the attachment that the command generates
+    /// replaces it. Without --generate-composefs, the command refuses a REV
+    /// that has this attachment, unless --replace-related or --drop-related
+    /// names it.
+    ///
+    /// The command refuses a REV that does not exist, and a REV that has two
+    /// attachments of one name, before it takes the repository lock. A refusal
+    /// gives no new object and no ref. The option conflicts with
+    /// --skip-if-unchanged. This option is an extension of ostrya.
+    #[arg(
+        long = "inherit-relateds",
+        value_name = "REV",
+        conflicts_with = "skip_if_unchanged"
+    )]
+    inherit_relateds: Option<String>,
+    /// Give the inherited attachment NAME the checksum CHECKSUM.
+    ///
+    /// The argument has the form of --related. The option can occur more than
+    /// once, and needs --inherit-relateds. The command refuses a NAME that the
+    /// commit of --inherit-relateds does not have. With --generate-composefs,
+    /// it refuses the NAME `composefs`. The option conflicts with
+    /// --skip-if-unchanged. This option is an extension of ostrya.
+    #[arg(
+        long = "replace-related",
+        value_name = "NAME=CHECKSUM",
+        requires = "inherit_relateds",
+        conflicts_with = "skip_if_unchanged"
+    )]
+    replace_related: Vec<String>,
+    /// Remove the inherited attachment NAME.
+    ///
+    /// NAME is the full argument, so it can hold `=`. The option can occur
+    /// more than once, and needs --inherit-relateds. The command refuses a
+    /// NAME that the commit of --inherit-relateds does not have. With
+    /// --generate-composefs, it refuses the NAME `composefs`. The option
+    /// conflicts with --skip-if-unchanged. This option is an extension of
+    /// ostrya.
+    #[arg(
+        long = "drop-related",
+        value_name = "NAME",
+        requires = "inherit_relateds",
+        conflicts_with = "skip_if_unchanged"
+    )]
+    drop_related: Vec<String>,
     /// Add a string-valued key to the commit metadata.
     ///
     /// The argument splits at its first `=`, so the value can hold `=`. The
@@ -1357,11 +1420,13 @@ struct CommitArgs {
     /// that --generate-composefs-metadata alone writes for the same tree.
     /// Each transfer that carries attachments carries the image commit.
     ///
-    /// The command refuses --related with the name `composefs` before it
-    /// takes the repository lock. It refuses an image commit that the
-    /// repository marks partial. The option works in each repository mode.
-    /// In `archive` mode, the image file is compressed, and a mount refuses
-    /// the repository. This option is an extension of ostrya.
+    /// The command refuses --related, --replace-related, and --drop-related
+    /// with the name `composefs` before it takes the repository lock. The
+    /// image commit replaces an attachment `composefs` of --inherit-relateds.
+    /// The command refuses an image commit that the repository marks partial.
+    /// The option works in each repository mode. In `archive` mode, the image
+    /// file is compressed, and a mount refuses the repository. This option is
+    /// an extension of ostrya.
     #[arg(long)]
     generate_composefs: bool,
     /// Add a tree source: a directory, a tar archive, or a committed tree.
@@ -10777,14 +10842,26 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     let added_strings = refuse_unlocked!(metadata_pairs(&args.add_metadata_string));
     let added_variants = refuse_unlocked!(parse_added_metadata(&args.add_metadata));
     let detached_pairs = refuse_unlocked!(metadata_pairs(&args.add_detached_metadata_string));
-    let related = refuse_unlocked!(related_pairs(&args.related));
-    // Under `--generate-composefs`, the command names the image commit as the
-    // attachment `composefs`, so a value of `--related` for that name is
-    // refused before the lock and the tree.
-    if args.generate_composefs && related.iter().any(|(name, _)| name == COMPOSEFS_RELATION) {
-        exit_error(&format!(
-            "--generate-composefs writes the attachment {COMPOSEFS_RELATION}; \
-             --related cannot name it"
+    let mut related = refuse_unlocked!(related_pairs(&args.related));
+    let replaced = refuse_unlocked!(related_pairs(&args.replace_related));
+    if let Some(message) = attachment_edit_refusal(
+        &related,
+        &replaced,
+        &args.drop_related,
+        args.generate_composefs,
+    ) {
+        exit_error(&message);
+    }
+    if let Some(rev) = args.inherit_relateds.as_deref() {
+        let source = resolve(&repo, rev).await?;
+        let inherited = repo.read_commit_relations(&source).await?.attachments;
+        related = refuse_unlocked!(edited_attachments(
+            &source,
+            inherited,
+            related,
+            replaced,
+            &args.drop_related,
+            args.generate_composefs,
         ));
     }
     let kept = match parent.as_ref() {
@@ -18912,11 +18989,11 @@ fn metadata_pair(argument: &str) -> std::result::Result<(&str, &str), String> {
         .ok_or_else(|| format!("Missing '=' in KEY=VALUE metadata '{argument}'"))
 }
 
-/// Splits each `--related` argument at its last `=` into a name and a
-/// checksum.
+/// Splits each `--related` or `--replace-related` argument at its last `=`
+/// into a name and a checksum.
 ///
 /// The checksum is 64 lowercase hexadecimal characters. An empty name and a
-/// name that occurs two times pass here, and the commit write refuses them.
+/// name that occurs two times pass here.
 fn related_pairs(arguments: &[String]) -> std::result::Result<Vec<(String, Checksum)>, String> {
     arguments
         .iter()
@@ -18932,6 +19009,95 @@ fn related_pairs(arguments: &[String]) -> std::result::Result<Vec<(String, Check
             Ok((name.to_owned(), checksum))
         })
         .collect()
+}
+
+/// Returns the message that refuses the attachment names of `--related`,
+/// `--replace-related`, and `--drop-related`, or `None`.
+///
+/// Each name occurs one time in the three options. Under
+/// `--generate-composefs`, the command names the image commit as the
+/// attachment `composefs`, so no option can give that name.
+fn attachment_edit_refusal(
+    added: &[(String, Checksum)],
+    replaced: &[(String, Checksum)],
+    dropped: &[String],
+    generate_composefs: bool,
+) -> Option<String> {
+    let named = added
+        .iter()
+        .map(|(name, _)| ("--related", name))
+        .chain(replaced.iter().map(|(name, _)| ("--replace-related", name)))
+        .chain(dropped.iter().map(|name| ("--drop-related", name)));
+    let mut seen = HashSet::new();
+    for (option, name) in named {
+        if generate_composefs && name == COMPOSEFS_RELATION {
+            return Some(format!(
+                "--generate-composefs writes the attachment {COMPOSEFS_RELATION}; \
+                 {option} cannot name it"
+            ));
+        }
+        if !seen.insert(name) {
+            return Some(format!(
+                "the attachment '{name}' is given more than once in --related, \
+                 --replace-related, and --drop-related"
+            ));
+        }
+    }
+    None
+}
+
+/// Applies `--drop-related`, `--replace-related`, and `--related` to the
+/// attachments `inherited` of the commit `source`.
+///
+/// [`attachment_edit_refusal`] passed the names of the three options, so each
+/// name has one edit, and the order of the edits has no effect. The inherited
+/// attachment `composefs` is the image of the tree of `source`. Under
+/// `--generate-composefs`, the result does not hold it. Without the option,
+/// `dropped` or `replaced` must name it.
+fn edited_attachments(
+    source: &Checksum,
+    inherited: Vec<(String, Checksum)>,
+    added: Vec<(String, Checksum)>,
+    replaced: Vec<(String, Checksum)>,
+    dropped: &[String],
+    generate_composefs: bool,
+) -> std::result::Result<Vec<(String, Checksum)>, String> {
+    let mut edited = BTreeMap::new();
+    for (name, checksum) in inherited {
+        if edited.contains_key(&name) {
+            return Err(format!(
+                "--inherit-relateds: commit {source} has more than one attachment '{name}'"
+            ));
+        }
+        edited.insert(name, checksum);
+    }
+    let named = dropped
+        .iter()
+        .map(|name| ("--drop-related", name))
+        .chain(replaced.iter().map(|(name, _)| ("--replace-related", name)));
+    for (option, name) in named {
+        if edited.remove(name).is_none() {
+            return Err(format!(
+                "{option}: commit {source} has no attachment '{name}'"
+            ));
+        }
+    }
+    if edited.remove(COMPOSEFS_RELATION).is_some() && !generate_composefs {
+        return Err(format!(
+            "--inherit-relateds: commit {source} has the attachment '{COMPOSEFS_RELATION}', \
+             the image of its tree; give --generate-composefs, --replace-related, or \
+             --drop-related"
+        ));
+    }
+    if let Some((name, _)) = added.iter().find(|(name, _)| edited.contains_key(name)) {
+        return Err(format!(
+            "--related: commit {source} has the attachment '{name}'; --replace-related \
+             changes it"
+        ));
+    }
+    edited.extend(added);
+    edited.extend(replaced);
+    Ok(edited.into_iter().collect())
 }
 
 /// Reads each `--add-metadata` argument into its key and the variant of its
@@ -20552,21 +20718,44 @@ mod tests {
         parse(&["--tag=u", "--bind-ref=t", "--orphan"]).unwrap();
     }
 
-    /// `--related` of `commit` conflicts with `--skip-if-unchanged`.
+    /// Each attachment option of `commit` conflicts with
+    /// `--skip-if-unchanged`, also with no `--inherit-relateds`.
+    /// `--replace-related` and `--drop-related` need `--inherit-relateds`,
+    /// which occurs one time.
     #[test]
     fn the_related_of_commit_conflicts_with_skip_if_unchanged() {
+        use clap::error::ErrorKind;
         let parse = |extra: &[&str]| {
             let mut all = vec!["ostrya", "commit", "-b", "main"];
             all.extend_from_slice(extra);
             parse_cli(all).map(|_| ())
         };
         let related = format!("--related=a/x={}", "ab".repeat(32));
-        assert_eq!(
-            parse(&[&related, "--skip-if-unchanged"])
-                .unwrap_err()
-                .kind(),
-            clap::error::ErrorKind::ArgumentConflict
-        );
+        let replace = format!("--replace-related=a/x={}", "ab".repeat(32));
+        let inherit = "--inherit-relateds=main";
+        let drop = "--drop-related=a/x";
+        let kind = |extra: &[&str]| parse(extra).unwrap_err().kind();
+        for option in [&related, inherit, &replace, drop] {
+            assert_eq!(
+                kind(&[option, "--skip-if-unchanged"]),
+                ErrorKind::ArgumentConflict,
+                "{option}"
+            );
+        }
+        for option in [&replace, drop] {
+            assert_eq!(
+                kind(&[inherit, option, "--skip-if-unchanged"]),
+                ErrorKind::ArgumentConflict,
+                "{option}"
+            );
+            assert_eq!(
+                kind(&[option]),
+                ErrorKind::MissingRequiredArgument,
+                "{option}"
+            );
+            parse(&[inherit, option, option]).unwrap();
+        }
+        assert_eq!(kind(&[inherit, inherit]), ErrorKind::ArgumentConflict);
         parse(&[&related, &related]).unwrap();
     }
 

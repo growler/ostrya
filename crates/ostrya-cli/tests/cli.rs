@@ -16871,16 +16871,20 @@ fn pull_commit_metadata_only_discovers_a_revision_chain() {
     )
     .ok();
 
-    let objects: Vec<String> = server
+    let mut objects: Vec<String> = server
         .seen()
         .into_iter()
         .filter(|path| path.starts_with("objects/"))
         .collect();
     let mut expected = Vec::new();
     for commit in [&chain.r, &chain.c, &chain.d] {
-        for ext in ["commitmeta", "commit"] {
+        for ext in ["commit", "commitmeta"] {
             expected.push(format!("objects/{}/{}.{ext}", &commit[..2], &commit[2..]));
         }
+    }
+    // The pull sends the two requests of a step together, in either order.
+    for step in objects.chunks_mut(2) {
+        step.sort();
     }
     assert_eq!(objects, expected);
     for commit in [&chain.r, &chain.c, &chain.d] {
@@ -16945,16 +16949,20 @@ fn pull_completes_a_revision_chain() {
 
     ostrya(&["pull", &repo_arg, "origin", operand], None, &[]).ok();
 
-    let objects: Vec<String> = server
+    let mut objects: Vec<String> = server
         .seen()
         .into_iter()
         .filter(|path| path.starts_with("objects/"))
         .collect();
     let mut expected = Vec::new();
     for commit in [&chain.r, &chain.c, &chain.d] {
-        for ext in ["commitmeta", "commit"] {
+        for ext in ["commit", "commitmeta"] {
             expected.push(format!("objects/{}/{}.{ext}", &commit[..2], &commit[2..]));
         }
+    }
+    // The pull sends the two requests of a step together, in either order.
+    for step in objects[..expected.len()].chunks_mut(2) {
+        step.sort();
     }
     assert_eq!(objects[..expected.len()], expected);
     let mut tree: Vec<&str> = objects[expected.len()..]

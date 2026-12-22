@@ -901,7 +901,7 @@ fn a_session_to_an_s3_endpoint_discovers_the_path_of_a_revision_chain() {
             .unwrap();
         assert_eq!(resolved.commit, graph.role_mp);
     });
-    let objects: Vec<String> = server
+    let mut objects: Vec<String> = server
         .state()
         .requests
         .iter()
@@ -911,13 +911,17 @@ fn a_session_to_an_s3_endpoint_discovers_the_path_of_a_revision_chain() {
     let mut expected = Vec::new();
     for commit in [graph.product, graph.release, graph.role_mp] {
         let hex = commit.to_hex();
-        for ext in ["commitmeta", "commit"] {
+        for ext in ["commit", "commitmeta"] {
             expected.push(format!(
                 "/bkt/repo/objects/{}/{}.{ext}",
                 &hex[..2],
                 &hex[2..]
             ));
         }
+    }
+    // The pull sends the two requests of a step together, in either order.
+    for step in objects.chunks_mut(2) {
+        step.sort();
     }
     assert_eq!(objects, expected);
 }

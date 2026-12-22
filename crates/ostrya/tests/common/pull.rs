@@ -195,7 +195,12 @@ pub struct Policy {
     /// The status of the answer to a hidden path and to a path that the
     /// directory does not hold. `None` gives 404.
     absent: Option<u16>,
+    /// The request paths whose answer waits for a request for another path.
+    held: HashMap<String, String>,
 }
+
+/// The longest time that an answer waits for the request of another path.
+const HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The server leaf certificate that a TLS [`RepoServer`] presents.
 #[derive(Clone, Copy)]
@@ -408,6 +413,16 @@ impl RepoServer {
         self.policy.lock().unwrap().absent = Some(status);
     }
 
+    /// Holds the answer to each request for `path` until the server gets a
+    /// request for `other`, or until [`HOLD_LIMIT`] passes.
+    pub fn hold_until(&self, path: &str, other: &str) {
+        self.policy
+            .lock()
+            .unwrap()
+            .held
+            .insert(path.to_owned(), other.to_owned());
+    }
+
     pub fn hide(&self, path: &str) {
         self.policy.lock().unwrap().hidden.insert(path.to_owned());
     }
@@ -496,6 +511,13 @@ where
             // A small delay makes the overlap of concurrent requests longer,
             // so the counter sees the peak that the pull reaches.
             ostrya_rt::Timer::after(std::time::Duration::from_millis(5)).await;
+            let other = policy.lock().unwrap().held.get(&path).cloned();
+            if let Some(other) = other {
+                let limit = std::time::Instant::now() + HOLD_LIMIT;
+                while !seen.lock().unwrap().contains(&other) && std::time::Instant::now() < limit {
+                    ostrya_rt::Timer::after(std::time::Duration::from_millis(5)).await;
+                }
+            }
             let response = answer(&root, &path, authorization.as_deref(), &policy);
             answered
                 .lock()

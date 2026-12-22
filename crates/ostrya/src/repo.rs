@@ -1297,6 +1297,21 @@ impl Repo {
         lock::acquire(lock, kind, lock_timeout(timeout_secs)).await
     }
 
+    /// Makes one attempt to take the repository lock exclusive, and does not
+    /// wait. The result is `None` if another holder has the lock, in this
+    /// process or in another process.
+    ///
+    /// If `[core] locking` is false, the guard holds no lock.
+    ///
+    /// The call can open the lock file, so the caller runs it on the blocking
+    /// pool.
+    pub(crate) fn try_lock_repo_exclusive_blocking(&self) -> Result<Option<LockGuard>> {
+        if !self.inner.config.get::<repo::Locking>()? {
+            return Ok(Some(LockGuard::disabled()));
+        }
+        lock::try_acquire(self.inner.repo_lock()?, LockKind::Exclusive)
+    }
+
     /// Takes the update lock and holds it until the guard drops.
     ///
     /// The lock is exclusive across processes and in the process. The waiters

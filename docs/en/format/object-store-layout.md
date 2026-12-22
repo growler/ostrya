@@ -697,7 +697,9 @@ byte-exact requirement, and the ref bytes are identical either way.
 The tool opens `<repo>/.lock` with `O_RDWR|O_CREAT` and mode `0660`. It takes an
 `fcntl` OFD lock on the file: shared (`F_RDLCK`) for the duration of a commit,
 and exclusive (`F_WRLCK`) for destructive maintenance. It releases the lock
-(`F_UNLCK`) at the end.
+(`F_UNLCK`) at the end. In Ostrya, a prune takes the lock exclusive, and a pull
+that failed takes it exclusive, with one attempt, for the removal of its markers
+([Commit-state markers](object-store-layout.md "Commit-state markers")).
 
 A transaction stages objects in `tmp/staging-<bootid>-XXXXXX` (mode `0775`).
 `<bootid>` is `/proc/sys/kernel/random/boot_id` verbatim, with its dashes.
@@ -818,6 +820,9 @@ marker. The marker is local state and does not enter any checksum.
   of each commit before the last commit of the path, because it fetched the
   commit object alone. A pull that takes such a commit complete removes the
   marker.
+- A pull writes no marker for a commit that the repository holds complete. A
+  pull from a remote reads the state of the commit again just before the write,
+  because another pull can complete the commit at the same time.
 - A pull does not write over a marker that is present. A pull over a commit that
   `fsck` marked keeps the one-byte state. A pull of Ostrya that completes the
   commit removes this marker too.
@@ -831,8 +836,20 @@ follows no symlink at the name and opens no entry.
 
 When a pull of Ostrya returns an error, it removes the marker of each commit
 that it marked and whose commit object the repository does not hold. This
-includes a marker that it found in place. A pull of the tool that fails part way
-leaves its zero-length marker.
+includes a marker that it found in place. Two pulls that mark one commit share
+its marker, and a pull in flight needs the marker of a commit that it did not
+publish yet. So the removal has these rules:
+
+- After its transaction ends, the pull makes one attempt to take the repository
+  lock exclusive, and does not wait. It holds the lock for the removal.
+- If another holder has the lock, for example the transaction of another pull,
+  or if the attempt fails, each marker stays. The marker of an absent commit has
+  no effect, and a later prune removes it ([Prune removal
+  order](object-store-layout.md "Prune removal order")).
+- If `[core] locking` is false, the pull removes the markers with no lock. It
+  can then remove the marker of a concurrent pull.
+
+A pull of the tool that fails part way leaves its zero-length marker.
 
 Ostrya writes and removes each marker relative to a handle of `state/`. The open
 of `state/` follows no symlink. A symlink or an entry that is not a directory at
@@ -1087,9 +1104,9 @@ inside its transaction, which holds the lock shared until the commit is
 published. The prune holds the lock exclusive. Thus no pull is between the write
 of a marker and the store of its commit while the sweep runs. `fsck` writes a
 marker with no lock, but only for a commit that it read from the store. If
-`[core] locking` is false, a prune can remove the marker of a concurrent pull.
-It can also remove the static delta of a commit that another writer stores after
-the prune lists the store.
+`[core] locking` is false, a prune can remove the marker of a concurrent pull,
+as a pull that failed can. It can also remove the static delta of a commit that
+another writer stores after the prune lists the store.
 
 The leftover sweep is a behavior of Ostrya. The behavior of the tool for a
 static delta whose target commit is absent, and for a marker whose commit is

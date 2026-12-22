@@ -33,11 +33,12 @@ use ostrya::endpoint::EndpointOverrides;
 use ostrya::fetch::{Fetcher, FetcherOptions, Proxy};
 use ostrya::remote::PullSession;
 use ostrya::rev_chain::{RevChain, RevChainBase};
+use ostrya::sign::verify_all;
 use ostrya::verify::PullTrust;
 use ostrya::{
-    Checksum, CommitState, CreateOptions, DeltaOptions, Ed25519Signer, Error, FsckBindingError,
-    FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType, PruneOptions, PullFlags,
-    PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions, TimestampCheck,
+    Checksum, CommitState, CreateOptions, DeltaOptions, Ed25519Signer, Ed25519Verifier, Error,
+    FsckBindingError, FsckBindingErrorKind, FsckFailure, FsckOptions, ObjectType, PruneOptions,
+    PullFlags, PullOptions, PullStep, Ref, Repo, RepoMode, Summary, SummaryOptions, TimestampCheck,
 };
 use ostrya_rt::block_on;
 use pull::{
@@ -58,6 +59,21 @@ fn commit_requests(commit: &Checksum) -> [String; 2] {
     [meta_path(commit, "commitmeta"), meta_path(commit, "commit")]
 }
 
+/// Returns the request log `seen` with the two requests of each of `steps` in
+/// the order of [`commit_requests`]. The pull sends the two requests of a step
+/// together, so the server can get them in either order.
+fn ordered_steps(mut seen: Vec<String>, steps: &[Checksum]) -> Vec<String> {
+    for commit in steps {
+        let [meta, object] = commit_requests(commit);
+        for pair in 1..seen.len() {
+            if seen[pair - 1] == object && seen[pair] == meta {
+                seen.swap(pair - 1, pair);
+            }
+        }
+    }
+    seen
+}
+
 /// Returns the number of requests of `server` for the commit object and the
 /// detached metadata of `commit`.
 fn requests_of(server: &RepoServer, commit: &Checksum) -> usize {
@@ -69,8 +85,10 @@ fn requests_of(server: &RepoServer, commit: &Checksum) -> usize {
 
 /// A discovery from an empty destination requests `summary.sig`, `summary`,
 /// `config`, and then the detached metadata and the commit object of product,
-/// release, and role_mp, in this order, and nothing else. It requests no
-/// sibling commit, no tree, and no content object. The ref moves to product,
+/// release, and role_mp, in this order, and nothing else. The two requests of
+/// release, and the two requests of role_mp, can come in either order. It
+/// requests no sibling commit, no tree, and no content object. The ref moves to
+/// product,
 /// each commit of the path keeps its marker, and the report holds the path. The
 /// resolver of the stored path gives the same steps. The case runs with the
 /// plain ref and with the collection ref of the head.
@@ -113,7 +131,11 @@ fn a_discovery_fetches_the_commit_objects_of_the_path_alone() {
             for commit in [graph.product, graph.release, graph.role_mp] {
                 expected.extend(commit_requests(&commit));
             }
-            assert_eq!(server.seen(), expected, "{tag}");
+            assert_eq!(
+                ordered_steps(server.seen(), &[graph.release, graph.role_mp]),
+                expected,
+                "{tag}"
+            );
             assert_path_held(
                 &dest,
                 &[graph.product, graph.release, graph.role_mp],
@@ -195,6 +217,114 @@ fn the_callback_gets_each_step_and_no_call_for_the_base() {
                 ),
             ]
         );
+    });
+}
+
+/// The pull sends the two requests of a step together. The server holds the
+/// detached metadata of each step until the request of its commit object
+/// arrives, so a pull that waits for the first answer has one request in
+/// flight at each time.
+///
+/// With a limit of one fetch in flight, the pull sends one request at a time,
+/// and the detached metadata of each commit comes before its commit object.
+/// The base commit comes one request at a time in both cases.
+#[test]
+fn the_two_requests_of_a_step_are_in_flight_together() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-together");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let mut expected = vec![
+            "summary.sig".to_owned(),
+            "summary".to_owned(),
+            "config".to_owned(),
+        ];
+        for commit in [graph.product, graph.release, graph.role_mp] {
+            expected.extend(commit_requests(&commit));
+        }
+        for limit in [None, Some(1)] {
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            if limit.is_none() {
+                for commit in [graph.release, graph.role_mp] {
+                    let [meta, object] = commit_requests(&commit);
+                    server.hold_until(&meta, &object);
+                }
+            }
+            let at = dir.path().join(format!("limit-{limit:?}"));
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+
+            dest.pull(
+                "origin",
+                PullOptions {
+                    max_outstanding_fetches: limit,
+                    ..discovery(&[CHAIN])
+                },
+            )
+            .await
+            .unwrap();
+
+            let seen = server.seen();
+            if limit.is_none() {
+                assert_eq!(server.peak_inflight(), 2, "{seen:?}");
+                assert_eq!(
+                    ordered_steps(seen, &[graph.release, graph.role_mp]),
+                    expected
+                );
+            } else {
+                assert_eq!(server.peak_inflight(), 1, "{seen:?}");
+                assert_eq!(seen, expected);
+            }
+        }
+    });
+}
+
+/// The callback gets the detached metadata of release at each call for it: in
+/// a pull of one operand, and at both calls of a pull of two operands that
+/// share the step. The stored copy is the copy of the remote.
+#[test]
+fn each_call_for_a_shared_step_gets_the_detached_metadata() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-shared-meta");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let signer = Ed25519Signer::from_base64(SECRET_B64).unwrap();
+        remote.sign_commit(&graph.release, &signer).await.unwrap();
+        let signed = remote
+            .read_commit_detached_metadata(&graph.release)
+            .await
+            .unwrap();
+        assert!(signed.is_some());
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        for (tag, refs) in [("one", vec![CHAIN]), ("two", vec![CHAIN, SHORT])] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            let got = Arc::new(Mutex::new(Vec::new()));
+            let (log, release) = (Arc::clone(&got), graph.release);
+            let opts = PullOptions {
+                on_step: Some(Box::new(move |step: &PullStep<'_>| {
+                    if step.commit == release {
+                        log.lock().unwrap().push(step.detached.cloned());
+                    }
+                    Ok(())
+                })),
+                ..discovery(&refs)
+            };
+
+            dest.pull("origin", opts).await.unwrap();
+
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![signed.clone(); refs.len()],
+                "{tag}"
+            );
+            assert_eq!(
+                dest.read_commit_detached_metadata(&graph.release)
+                    .await
+                    .unwrap(),
+                signed,
+                "{tag}"
+            );
+        }
     });
 }
 
@@ -438,6 +568,126 @@ fn the_base_alone_gets_the_signature_check() {
                     &graph.off_path(),
                 )
                 .await;
+            }
+        }
+    });
+}
+
+/// Returns the options of a completion of `CHAIN` whose callback checks the
+/// ed25519 signatures of each step with the key [`PUBLIC_B64`], and refuses a
+/// step that has no valid signature. The callback records the index and the
+/// commit of each step into `steps`.
+fn checking_signatures(steps: &Arc<Mutex<Vec<(usize, Checksum)>>>) -> PullOptions {
+    let public = ostrya::base64::decode(PUBLIC_B64).unwrap();
+    let verifier = Ed25519Verifier::new([public], Vec::<Vec<u8>>::new()).unwrap();
+    let steps = Arc::clone(steps);
+    PullOptions {
+        on_step: Some(Box::new(move |step: &PullStep<'_>| {
+            steps.lock().unwrap().push((step.step, step.commit));
+            let outcome = verify_all(&[&verifier], step.commit_bytes, step.detached, &[])?;
+            if !outcome.valid {
+                return Err("no valid signature".into());
+            }
+            Ok(())
+        })),
+        ..completion(&[CHAIN])
+    }
+}
+
+/// The signature policy of the remote checks product, and the callback checks
+/// the signatures of release and role_mp with `verify_all`. If each commit has
+/// a signature of the trusted key, the completion passes, and the callback
+/// gets release and role_mp. A release signed with another key, and a role_mp
+/// with no signature, fail the pull with `Error::RevChainStepRefused` at that
+/// step. The pull then requests no object below the refused step.
+///
+/// Each case runs with an empty destination, and with a destination that
+/// holds the path from an earlier discovery with no callback. A refused pull
+/// leaves nothing in the first destination, and changes no object, no ref, and
+/// no marker of the second.
+#[test]
+fn a_callback_checks_the_signatures_of_each_step() {
+    block_on(async {
+        let policy = format!("sign-verify=ed25519\nverification-ed25519-key={PUBLIC_B64}\n");
+        for (tag, release_secret, role_secret, refused) in [
+            ("signed", SECRET_B64, Some(SECRET_B64), None),
+            ("other-key", OTHER_SECRET_B64, Some(SECRET_B64), Some(0)),
+            ("unsigned", SECRET_B64, None, Some(1)),
+        ] {
+            let dir = TmpDir::new(&format!("pull-rev-chain-step-signature-{tag}"));
+            let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+            for (commit, secret) in [
+                (graph.product, Some(SECRET_B64)),
+                (graph.release, Some(release_secret)),
+                (graph.role_mp, role_secret),
+            ] {
+                if let Some(secret) = secret {
+                    let signer = Ed25519Signer::from_base64(secret).unwrap();
+                    remote.sign_commit(&commit, &signer).await.unwrap();
+                }
+            }
+            let server = RepoServer::start(&dir.path().join("remote"), false).await;
+            for held in [false, true] {
+                let case = format!("{tag}, held {held}");
+                let at = dir.path().join(format!("held-{held}"));
+                std::fs::create_dir(&at).unwrap();
+                let dest = build_dest(&at, RepoMode::Archive, &server.url(), &policy).await;
+                if held {
+                    dest.pull("origin", discovery(&[CHAIN])).await.unwrap();
+                }
+                let stored =
+                    || ["objects", "refs", "state"].map(|sub| file_inventory(dest.path(), sub));
+                let before = stored();
+                server.forget();
+                let steps = Arc::new(Mutex::new(Vec::new()));
+
+                let pulled = dest.pull("origin", checking_signatures(&steps)).await;
+
+                let mut expected = vec![(0, graph.release), (1, graph.role_mp)];
+                let Some(refused) = refused else {
+                    pulled.unwrap();
+                    assert_eq!(*steps.lock().unwrap(), expected, "{case}");
+                    let completed = [graph.role_mp, graph.uki, graph.media, graph.oci];
+                    assert_complete(&dest, &remote, &completed).await;
+                    continue;
+                };
+                expected.truncate(refused + 1);
+                assert_eq!(*steps.lock().unwrap(), expected, "{case}");
+                match pulled.unwrap_err() {
+                    Error::RevChainStepRefused {
+                        step,
+                        commit,
+                        cause,
+                        ..
+                    } => {
+                        assert_eq!((step, commit), expected[refused], "{case}");
+                        assert_eq!(cause.to_string(), "no valid signature", "{case}");
+                    }
+                    other => panic!("{case}: {other:?}"),
+                }
+                if refused == 0 {
+                    assert_eq!(requests_of(&server, &graph.role_mp), 0, "{case}");
+                }
+                assert_eq!(
+                    tree_requests_of(&server, &remote, &graph.role_mp).await,
+                    0,
+                    "{case}"
+                );
+                for commit in [graph.uki, graph.media, graph.oci] {
+                    assert_eq!(requests_of(&server, &commit), 0, "{case}");
+                }
+                if held {
+                    assert_eq!(stored(), before, "{case}");
+                    assert_eq!(
+                        dest.resolve_ref_tip(&Ref::remote("origin", BRANCH))
+                            .await
+                            .unwrap(),
+                        Some(graph.product),
+                        "{case}"
+                    );
+                } else {
+                    assert_left_nothing(&dest).await;
+                }
             }
         }
     });
@@ -1438,6 +1688,71 @@ fn a_pinned_form_completes_a_discovery() {
                 "{tag}"
             );
         }
+    });
+}
+
+/// After a discovery, a pull of the bare checksum of role_mp completes role_mp
+/// and its attachments. The pull requests no summary, no ref, and no object of
+/// role_fe and role_as. Product and release stay commit objects alone with the
+/// empty marker of a pull. The pull writes no ref: the ref of the discovery
+/// stays at product, and its revision chain resolves to role_mp.
+#[test]
+fn the_checksum_of_the_final_commit_completes_a_discovery() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-final-checksum");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let dest = build_dest(dir.path(), RepoMode::Archive, &server.url(), "").await;
+        dest.pull("origin", discovery(&[CHAIN])).await.unwrap();
+        server.forget();
+
+        let report = dest
+            .pull_with_report("origin", completion(&[&graph.role_mp.to_hex()]))
+            .await
+            .unwrap();
+
+        let seen = server.seen();
+        assert!(
+            !seen
+                .iter()
+                .any(|path| path.starts_with("summary") || path.starts_with("refs/")),
+            "{seen:?}"
+        );
+        for commit in [graph.role_fe, graph.role_as] {
+            assert_eq!(requests_of(&server, &commit), 0, "{commit}");
+            assert_eq!(
+                tree_requests_of(&server, &remote, &commit).await,
+                0,
+                "{commit}"
+            );
+            assert!(
+                !dest.has_object(ObjectType::Commit, &commit).await.unwrap(),
+                "{commit}"
+            );
+        }
+        assert_complete(
+            &dest,
+            &remote,
+            &[graph.role_mp, graph.uki, graph.media, graph.oci],
+        )
+        .await;
+        assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+        assert_eq!(
+            markers(&dest),
+            pull_markers(&[graph.product, graph.release])
+        );
+        assert!(report.changed_refs.is_empty());
+        assert_eq!(
+            dest.resolve_ref_tip(&Ref::remote("origin", BRANCH))
+                .await
+                .unwrap(),
+            Some(graph.product)
+        );
+        let stored = dest
+            .resolve_rev_chain(&format!("origin:{CHAIN}").parse::<RevChain>().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(stored.commit, graph.role_mp);
     });
 }
 
@@ -3868,6 +4183,260 @@ fn a_prune_in_a_second_handle_waits_for_the_pull() {
         )
         .await;
         assert_partial(&dest, &remote, &[graph.product, graph.release]).await;
+    });
+}
+
+/// Serves the repository at `root` from a thread of its own until the test
+/// process ends, and returns the URL. The server then answers while a callback
+/// blocks the task of a pull.
+fn serve_in_thread(root: &Path) -> String {
+    let root = root.to_owned();
+    let (url, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        block_on(async {
+            let server = RepoServer::start(&root, false).await;
+            url.send(server.url()).unwrap();
+            std::future::pending::<()>().await;
+        });
+    });
+    started.recv().unwrap()
+}
+
+/// Runs `pull` in a thread of its own, with a second handle to the repository
+/// at `path`, and returns its result. A callback of a pull calls it, so the
+/// second pull starts and ends while the first pull is in flight.
+fn pull_in_second_handle(
+    path: &Path,
+    pull: impl AsyncFnOnce(&Repo) -> ostrya::Result<ostrya::PullStats> + Send + 'static,
+) -> ostrya::Result<ostrya::PullStats> {
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        block_on(async move {
+            let second = Repo::open(&path).await.unwrap();
+            pull(&second).await
+        })
+    })
+    .join()
+    .unwrap()
+}
+
+/// Asserts that a pull of [`CHAIN`] into `dest` with `opts` keeps the marker
+/// of the base commit when a second pull of the same base fails while the
+/// first pull is in flight. `second` is the second pull. The callback of the
+/// final step of the first pull runs it, when the marker of the base is
+/// written and its commit object is not published.
+///
+/// The first pull ends with the base partial. The strict resolution of the
+/// path refuses the base, the fsck counts the partial commits and finds no
+/// error, and a later full pull of the base completes the graph.
+async fn assert_marker_outlives_a_failed_pull(
+    dest: &Repo,
+    remote: &Repo,
+    graph: &Graph,
+    opts: PullOptions,
+    second: impl AsyncFnOnce(&Repo) -> ostrya::Result<ostrya::PullStats> + Send + Sync + 'static,
+) {
+    let path = dest.path().to_owned();
+    let failed = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&failed);
+    let mut second = Some(second);
+    let opts = PullOptions {
+        on_step: Some(Box::new(move |step: &PullStep<'_>| {
+            if step.entry == GRAPH_MP {
+                let second = second.take().expect("one call for the final step");
+                *slot.lock().unwrap() = Some(pull_in_second_handle(&path, second));
+            }
+            Ok(())
+        })),
+        ..opts
+    };
+    dest.pull("origin", opts).await.unwrap();
+
+    let failed = failed.lock().unwrap().take().unwrap();
+    assert!(failed.is_err(), "the second pull did not fail");
+    assert_partial(dest, remote, &[graph.product, graph.release]).await;
+    let strict = dest
+        .resolve_rev_chain_strict(&format!("origin:{CHAIN}").parse::<RevChain>().unwrap())
+        .await;
+    assert!(
+        matches!(&strict, Err(Error::PartialCommit { commit, .. }) if *commit == graph.product),
+        "{strict:?}"
+    );
+    let report = dest.fsck(&FsckOptions::default()).await.unwrap();
+    assert!(report.is_ok(), "{report:?}");
+    assert!(report.commits_partial >= 2, "{report:?}");
+
+    dest.pull("origin", completion(&[BRANCH])).await.unwrap();
+    let mut all = vec![graph.product, graph.release, graph.role_mp];
+    all.extend(graph.off_path());
+    assert_complete(dest, remote, &all).await;
+    assert_eq!(markers(dest), Vec::new());
+}
+
+/// A pull that a missing entry fails keeps the marker of the base commit that
+/// a second pull in flight needs. The second pull is a completion and a
+/// discovery.
+#[test]
+fn a_failed_pull_keeps_the_marker_of_a_pull_in_flight() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-shared-marker");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let url = serve_in_thread(&dir.path().join("remote"));
+        for (tag, opts) in [
+            ("completion", completion(&[CHAIN])),
+            ("discovery", discovery(&[CHAIN])),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &url, "").await;
+            assert_marker_outlives_a_failed_pull(
+                &dest,
+                &remote,
+                &graph,
+                opts,
+                async |second: &Repo| {
+                    let result = second
+                        .pull("origin", completion(&[&format!("{BRANCH}#no/such")]))
+                        .await;
+                    assert!(
+                        matches!(result, Err(Error::RevChainEntryNotFound { .. })),
+                        "{result:?}"
+                    );
+                    result
+                },
+            )
+            .await;
+        }
+    });
+}
+
+/// A local pull that a missing content object of the source fails keeps the
+/// marker of the base commit that a pull from a remote in flight needs.
+#[test]
+fn a_failed_local_pull_keeps_the_marker_of_a_pull_in_flight() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-shared-marker-local");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let url = serve_in_thread(&dir.path().join("remote"));
+        let damaged_dir = dir.path().join("damaged");
+        std::fs::create_dir(&damaged_dir).unwrap();
+        let (damaged, copy) = graph_remote(&damaged_dir, bindings(BRANCH, ID)).await;
+        assert_eq!(copy.product, graph.product);
+        for content in content_checksums(&damaged, &graph.product).await {
+            std::fs::remove_file(damaged.path().join(filez_path(&content.to_hex()))).unwrap();
+        }
+        let dest = build_dest(dir.path(), RepoMode::Archive, &url, "").await;
+        assert_marker_outlives_a_failed_pull(
+            &dest,
+            &remote,
+            &graph,
+            completion(&[CHAIN]),
+            async move |second: &Repo| second.pull_local(&damaged, completion(&[BRANCH])).await,
+        )
+        .await;
+    });
+}
+
+/// A pull that fails while a transaction is open leaves the marker of the
+/// absent base commit, and does not wait for the lock. The next prune removes
+/// the marker. With `[core] locking=false`, the pull removes the marker
+/// itself. A pull that fails with no open transaction leaves no marker.
+#[test]
+fn a_failed_pull_leaves_its_markers_while_a_transaction_is_open() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-marker-stays");
+        let (_remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let server = RepoServer::start(&dir.path().join("remote"), false).await;
+        let missing = format!("{BRANCH}#no/such");
+        for (tag, locking, open, stays) in [
+            ("open", true, true, true),
+            ("alone", true, false, false),
+            ("unlocked", false, true, false),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let mut dest = build_dest(&at, RepoMode::Archive, &server.url(), "").await;
+            if !locking {
+                let config = dest.path().join("config");
+                let text = std::fs::read_to_string(&config).unwrap();
+                let text = text.replacen("[core]\n", "[core]\nlocking=false\n", 1);
+                std::fs::write(&config, text).unwrap();
+                dest = Repo::open(dest.path()).await.unwrap();
+            }
+            let txn = match open {
+                true => Some(dest.transaction().await.unwrap()),
+                false => None,
+            };
+
+            let err = dest
+                .pull("origin", completion(&[&missing]))
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(err, Error::RevChainEntryNotFound { .. }),
+                "{tag}: {err:?}"
+            );
+            let left = if stays {
+                pull_markers(&[graph.product])
+            } else {
+                Vec::new()
+            };
+            assert_eq!(markers(&dest), left, "{tag}");
+            drop(txn);
+            dest.prune(&refs_only()).await.unwrap();
+            assert_eq!(markers(&dest), Vec::new(), "{tag}");
+        }
+    });
+}
+
+/// A full pull completes each commit of the path while the callback of the
+/// first step of a second pull runs. The second pull found no commit of the
+/// path in the repository before. It writes no marker for a commit that is
+/// complete when it marks the commit, so each commit stays complete, the
+/// report gives each commit as complete, and the fsck finds no error.
+#[test]
+fn a_commit_that_another_pull_completes_stays_complete() {
+    block_on(async {
+        let dir = TmpDir::new("pull-rev-chain-completed-between");
+        let (remote, graph) = graph_remote(dir.path(), bindings(BRANCH, ID)).await;
+        let url = serve_in_thread(&dir.path().join("remote"));
+        for (tag, opts) in [
+            ("completion", completion(&[CHAIN])),
+            ("discovery", discovery(&[CHAIN])),
+        ] {
+            let at = dir.path().join(tag);
+            std::fs::create_dir(&at).unwrap();
+            let dest = build_dest(&at, RepoMode::Archive, &url, "").await;
+            let path = dest.path().to_owned();
+            let opts = PullOptions {
+                on_step: Some(Box::new(move |step: &PullStep<'_>| {
+                    if step.step == 0 {
+                        pull_in_second_handle(&path, async |second: &Repo| {
+                            second.pull("origin", completion(&[BRANCH])).await
+                        })
+                        .unwrap();
+                    }
+                    Ok(())
+                })),
+                ..opts
+            };
+
+            let report = dest.pull_with_report("origin", opts).await.unwrap();
+
+            let mut all = vec![graph.product, graph.release, graph.role_mp];
+            all.extend(graph.off_path());
+            assert_complete(&dest, &remote, &all).await;
+            assert_eq!(markers(&dest), Vec::new(), "{tag}");
+            assert_eq!(
+                path_states(&report.chains[0].1),
+                [CommitState::Normal; 3],
+                "{tag}"
+            );
+            let report = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(report.is_ok(), "{tag}: {report:?}");
+            assert_eq!(report.commits_partial, 0, "{tag}");
+        }
     });
 }
 

@@ -1169,6 +1169,42 @@ fn watching(
     }
 }
 
+/// The callback gets the detached metadata of release at each call for it: in
+/// a pull of one operand, and at both calls of a pull of two operands that
+/// share the step.
+#[test]
+fn each_call_for_a_shared_local_step_gets_the_detached_metadata() {
+    block_on(async {
+        let dir = TmpDir::new("pull-local-rev-chain-shared-meta");
+        let (source, graph) = graph_source(dir.path()).await;
+        let signer = Ed25519Signer::from_base64(SECRET_B64).unwrap();
+        source.sign_commit(&graph.release, &signer).await.unwrap();
+        let signed = source
+            .read_commit_detached_metadata(&graph.release)
+            .await
+            .unwrap();
+        assert!(signed.is_some());
+        let file = source.path().join(meta_path(&graph.release, "commitmeta"));
+        for (tag, refs) in [("one", vec![CHAIN]), ("two", vec![CHAIN, SHORT])] {
+            let dest = repo_at(dir.path(), tag).await;
+            let got = Arc::new(Mutex::new(Vec::new()));
+
+            dest.pull_local(
+                &source,
+                watching(&refs, graph.release, file.clone(), None, &got),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![signed.clone(); refs.len()],
+                "{tag}"
+            );
+        }
+    });
+}
+
 /// The callback writes another `.commitmeta` of release into the source at
 /// its call for release. The pull then fails with `Error::Pull`, which names
 /// release, and leaves nothing. This applies to a plain step, to a step that

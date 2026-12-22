@@ -118,7 +118,8 @@ pub(super) struct WalkedStep {
     /// `true` if the first source that holds the commit object marks the
     /// commit partial, or `None` if the walk did not read the marker.
     source_partial: Option<bool>,
-    /// The parsed detached metadata that the callback got, for each call.
+    /// The parsed detached metadata that the callback gets. With one path,
+    /// the walk drops it after the call.
     dict: Option<Value>,
 }
 
@@ -156,6 +157,13 @@ pub(super) struct Walk {
 /// copy of this repository. The callback gets the commit object and the
 /// parsed detached metadata of each step, also for a step that two operands
 /// share.
+///
+/// With one path, the walk drops the parsed detached metadata of a step after
+/// its call, so it holds the metadata of one step at a time. With two or more
+/// paths, it keeps the parsed metadata of each step until it ends, because a
+/// later path can reach the same commit. A `.commitmeta` has at most
+/// `MAX_METADATA_SIZE` bytes, and their sum has no limit. The walk keeps the
+/// commit object of each step, which the pull stages.
 ///
 /// The select of an entry, the read, and the checks of a step run in one
 /// call on the blocking pool, because a commit object can be as large as
@@ -215,7 +223,7 @@ pub(super) async fn walk(
             .await;
             walked = state;
             let slot = slot.map_err(|err| rev_chain::with_chain_text(err, &path.operand))?;
-            let step = &walked.steps[slot];
+            let step = &mut walked.steps[slot];
             call_step(
                 on_step.as_deref_mut(),
                 &path.operand,
@@ -225,6 +233,11 @@ pub(super) async fn walk(
                 &step.bytes,
                 step.dict.as_ref(),
             )?;
+            // A path names each commit one time, because field 2 cannot make
+            // a cycle. So with one path, no later call gets the metadata.
+            if paths.len() == 1 {
+                step.dict = None;
+            }
             out.push(RevChainStep {
                 entry: entry.clone(),
                 commit: step.commit,
@@ -554,5 +567,110 @@ fn source_partial_blocking(
     match first {
         Some(src) => Ok(src.commit_state_blocking(commit)? == CommitState::Partial),
         None => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::CreateOptions;
+    use crate::commit::CommitOptions;
+    use crate::mtree::MutableTree;
+    use ostrya_core::{DirMeta, RepoMode};
+
+    /// Writes a commit of an empty tree with `attachments` and with detached
+    /// metadata, and returns it.
+    async fn commit_with(repo: &Repo, attachments: Vec<(String, Checksum)>) -> Checksum {
+        let txn = repo.transaction().await.unwrap();
+        let dirmeta = DirMeta {
+            uid: 0,
+            gid: 0,
+            mode: 0o40755,
+            xattrs: Default::default(),
+        };
+        let dirmeta = txn
+            .write_metadata(ObjectType::DirMeta, None, &dirmeta.serialize().unwrap())
+            .await
+            .unwrap();
+        let mut mtree = MutableTree::new();
+        mtree.set_metadata_checksum(dirmeta);
+        let root = txn.write_mtree(&mut mtree).await.unwrap();
+        let options = CommitOptions {
+            parent: None,
+            subject: None,
+            body: None,
+            timestamp: Some(1_700_000_000),
+            metadata: None,
+            attachments,
+        };
+        let commit = txn.write_commit(options, &root).await.unwrap();
+        txn.commit().await.unwrap();
+        let entry = Value::Tuple(vec![
+            Value::Str("test.note".to_owned()),
+            Value::variant(ostrya_core::Type::Str, Value::Str("note".to_owned())),
+        ]);
+        repo.write_commit_detached_metadata(&commit, Some(&Value::Array(vec![entry])))
+            .await
+            .unwrap();
+        commit
+    }
+
+    /// The walk gives the callback the detached metadata at each call. With
+    /// one path, no step keeps it after the call. With two paths, each step
+    /// keeps it until the walk ends, so the second call for the shared step
+    /// `a` gets it too.
+    #[test]
+    fn a_walk_of_one_path_keeps_no_detached_metadata() {
+        ostrya_rt::block_on(async {
+            let dir =
+                std::env::temp_dir().join(format!("ostrya-local-chain-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let archive = || CreateOptions::new(RepoMode::Archive);
+            let src = Repo::create(&dir.join("src"), archive()).await.unwrap();
+            let dest = Repo::create(&dir.join("dest"), archive()).await.unwrap();
+            let last = commit_with(&src, Vec::new()).await;
+            let mid = commit_with(&src, vec![("b".to_owned(), last)]).await;
+            let base = commit_with(&src, vec![("a".to_owned(), mid)]).await;
+            let bases = HashMap::from([(base, Arc::new(vec![("a".to_owned(), mid)]))]);
+            let path = |entries: &[&str]| LocalPath {
+                operand: format!("main#{}", entries.join("#")),
+                target: "main".to_owned(),
+                base,
+                bare: false,
+                entries: entries.iter().map(|entry| (*entry).to_owned()).collect(),
+            };
+            for (paths, calls, kept) in [
+                (vec![path(&["a", "b"])], 2, false),
+                (vec![path(&["a", "b"]), path(&["a"])], 3, true),
+            ] {
+                let got = Arc::new(Mutex::new(Vec::new()));
+                let log = Arc::clone(&got);
+                let mut on_step: Box<StepFn> = Box::new(move |step| {
+                    log.lock().unwrap().push(step.detached.is_some());
+                    Ok(())
+                });
+
+                let walk = walk(
+                    &dest,
+                    &[&src],
+                    &paths,
+                    RefPlace::Heads,
+                    &bases,
+                    HashSet::new(),
+                    true,
+                    Some(&mut *on_step),
+                )
+                .await
+                .unwrap();
+
+                assert_eq!(*got.lock().unwrap(), vec![true; calls]);
+                assert_eq!(walk.steps.len(), 2);
+                assert!(walk.steps.iter().all(|step| step.dict.is_some() == kept));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }

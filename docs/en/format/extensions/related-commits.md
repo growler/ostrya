@@ -237,8 +237,9 @@ So the error does not change with the order in which the fetches end.
 The pull reads no `.commitpartial` marker of the remote, also from an `s3://`
 address. An attachment that the remote holds partial fails the pull with the
 error of the first object that the remote does not hold. A failure of the pull
-writes no object and no ref, and leaves no `.commitpartial` marker that the pull
-wrote.
+writes no object and no ref. The pull then removes the `.commitpartial` markers
+that it wrote for absent commits, unless another transaction is open
+([Commit-state markers](../object-store-layout.md "Commit-state markers")).
 
 The pull of the `ostree` command fetches no attachment.
 

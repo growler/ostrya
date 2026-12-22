@@ -103,6 +103,15 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   the marker. With `[core] fsync`, the run syncs the temp file of each marker. It
   syncs `state/` one time after the markers of the commits that miss an object,
   and one time after the markers of the commits with a broken attachment.
+- Fix: a pull that fails removes no `.commitpartial` marker that another pull
+  in flight needs. It removes its markers of absent commits only if it gets the
+  repository lock exclusive at the first attempt. Else the markers stay, and
+  `Repo::prune` removes them. A pull that fetched a commit object alone, for
+  example with `PullFlags::COMMIT_ONLY` or with subpaths, could publish the
+  commit with no marker, and the repository then reported it as complete.
+- Fix: a pull from a remote does not mark a commit partial that another pull
+  completed at the same time. The pull reads the state of the commit again just
+  before it writes the `.commitpartial` marker.
 
 ### CLI
 

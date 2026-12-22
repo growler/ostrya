@@ -42,7 +42,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// A writing transaction takes the lock [`Shared`](LockKind::Shared), so many
 /// commits run at the same time. The `ostree` command also holds a read lock
 /// during a commit. [`Repo::prune`](crate::Repo::prune) takes the lock
-/// [`Exclusive`](LockKind::Exclusive).
+/// [`Exclusive`](LockKind::Exclusive). A pull that failed also takes it
+/// `Exclusive` for the removal of its partial markers. It makes one attempt
+/// and does not wait. If another holder has the lock, the markers stay, as
+/// the module [`pull`](mod@crate::pull) states.
 ///
 /// If `[core] locking` is `false`, ostrya does not take the repository lock
 /// ([`repo::Locking`](crate::config::repo::Locking)). The default is `true`.
@@ -536,6 +539,20 @@ pub(crate) async fn acquire(
     }
 }
 
+/// Makes one attempt to take `kind` on `lock`, and does not wait. The result
+/// is `None` if another holder excludes `kind`.
+///
+/// The call makes one non-blocking lock request, as an attempt of [`acquire`]
+/// does.
+pub(crate) fn try_acquire(lock: Arc<RepoLock>, kind: LockKind) -> Result<Option<LockGuard>> {
+    Ok(match lock.try_acquire(kind)? {
+        TryOutcome::Acquired => Some(LockGuard {
+            hold: Some((lock, kind)),
+        }),
+        TryOutcome::WouldBlock => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,6 +605,27 @@ mod tests {
     fn counts(lock: &RepoLock) -> (usize, usize) {
         let st = lock.state.lock().unwrap();
         (st.shared, st.exclusive)
+    }
+
+    #[test]
+    fn one_attempt_takes_a_free_lock_and_leaves_a_held_one() {
+        let scratch = Scratch::new("one-attempt");
+        let lock = RepoLock::get_or_create(scratch.root()).unwrap();
+
+        let shared = try_acquire(Arc::clone(&lock), LockKind::Shared).unwrap();
+        assert!(shared.is_some());
+        let refused = try_acquire(Arc::clone(&lock), LockKind::Exclusive).unwrap();
+        assert!(refused.is_none());
+        drop(refused);
+        assert_eq!(counts(&lock), (1, 0));
+
+        drop(shared);
+        let exclusive = try_acquire(Arc::clone(&lock), LockKind::Exclusive).unwrap();
+        assert!(exclusive.is_some());
+        assert_eq!(os_lock(&lock), OsLock::Exclusive);
+        drop(exclusive);
+        assert_eq!(counts(&lock), (0, 0));
+        assert_eq!(os_lock(&lock), OsLock::Unlocked);
     }
 
     #[test]

@@ -1786,7 +1786,7 @@ impl Repo {
 ///
 /// The call reads the state of each such commit one time, in one job on the
 /// blocking pool.
-async fn refresh_states<'a>(
+pub(super) async fn refresh_states<'a>(
     repo: &Repo,
     paths: impl Iterator<Item = &'a mut ResolvedRevChain>,
 ) -> Result<()> {

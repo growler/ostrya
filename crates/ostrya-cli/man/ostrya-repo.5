@@ -159,6 +159,7 @@ Each open refuses a symbolic link at \fB\%objects\fR and at \fB\%config\fR.
 The repository lock.
 Each transaction takes a shared lock, so many commits and pulls can run at the same time.
 A prune takes an exclusive lock.
+A pull that failed makes one attempt to take an exclusive lock, and holds it while it removes its markers in \fB\%state/\fR.
 The keys \fB\%core.locking\fR and \fB\%core.lock\-timeout\-secs\fR control it.
 The first lock makes the file with the mode 0660 if it is absent.
 The open follows no symbolic link and needs write access to the file.
@@ -257,6 +258,9 @@ Remove such a ref by hand.
 \fB\%<repo>/state/<checksum>.commitpartial\fR
 A marker of a commit that the repository does not hold in full.
 A pull writes it before it fetches the objects of the commit, and removes it when the pull completes.
+A pull that fails removes the marker of each commit that it marked and that the repository does not hold, if it gets the lock \fB\%.lock\fR exclusive at the first attempt.
+Else the marker stays, and a later \fB\%ostrya prune\fR removes it.
+When \fB\%core.locking\fR is false, the pull that fails removes these markers with no lock, and can remove the marker of another pull.
 A pull with \fB\%\-\-subpath\fR or \fB\%\-\-commit\-metadata\-only\fR keeps it.
 A pull of a revision chain keeps the marker of the base commit and of each commit before the last commit of the path.
 A pull writes it empty.

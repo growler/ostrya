@@ -234,7 +234,10 @@ file into the tree. `StagedFileWriter::finish` of that writer adds the file.
 One process can run many transactions at the same time on one repository. Each
 transaction has its own staging directory. It holds the repository lock in
 shared mode, so the transactions run together. A prune takes the lock in
-exclusive mode, so it waits for the transactions.
+exclusive mode, so it waits for the transactions. A pull that failed takes the
+lock in exclusive mode for a short time to remove its commit-state markers. It
+does not wait: if another transaction is open, the markers stay for the next
+prune.
 
 `&Transaction` is `Send + Sync`, so the tasks of one transaction can stage
 objects through one shared reference.

@@ -219,7 +219,9 @@ Two locks control the writes:
 
 - The repository lock, the file `.lock`. Each transaction holds it shared, so
   transactions do not stop each other. A prune holds it exclusive, so no
-  transaction runs during a prune. The keys
+  transaction runs during a prune. A pull that failed also holds it exclusive
+  for a short time, if no transaction is open, to remove its commit-state
+  markers. The keys
   [`locking`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-locking) and
   [`lock-timeout-secs`](../man/ostrya-config.1.md#ostrya-config-1-core-keys-lock-timeout-secs)
   control it.

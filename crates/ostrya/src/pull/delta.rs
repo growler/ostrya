@@ -998,8 +998,8 @@ pub(crate) async fn discover(
 /// commit of a revision chain operand.
 ///
 /// The module `attachment` builds it from the paired entries of the
-/// attachment. The pull from a remote builds it for a final commit from its
-/// old final commit.
+/// attachment. A pull builds it for a final commit from its old final
+/// commit.
 pub(crate) struct AttachmentLookup {
     /// The attachment or the final commit.
     pub(crate) checksum: Checksum,
@@ -1308,8 +1308,8 @@ impl AttachmentDeltas {
 }
 
 /// Finds the delta of each attachment of `lookups`, keyed by the attachment.
-/// The pull from a remote also finds the delta of the final commit of a
-/// revision chain operand with this call.
+/// A pull also finds the delta of the final commit of a revision chain
+/// operand with this call.
 ///
 /// The search of each attachment is the search of [`discover_one`] for a
 /// target, with the `from` and the scratch rule of its lookup. With `edges`,

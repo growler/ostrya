@@ -56,12 +56,20 @@
 //! symlink or an entry that is not a directory at `state` fails the pull
 //! with [`Error::InvalidFormat`] before it stages an object of the commit.
 //!
-//! If a pull returns an error, it removes the markers that it wrote for
-//! commits that this repository does not hold. Its transaction published
-//! no object, so such a marker guards nothing. A commit that this
-//! repository holds keeps its marker, which the pull found in place over a
-//! partial commit. A later [`prune`](Repo::prune) also removes each marker
-//! whose commit is absent.
+//! If a pull returns an error, it removes the marker of each commit that it
+//! marked and that this repository does not hold. Two pulls that mark one
+//! commit share its marker, and a pull in flight needs the marker of a commit
+//! that it did not publish yet. So the pull first makes one attempt to take
+//! the repository lock [`Exclusive`](crate::LockKind::Exclusive), after its
+//! transaction released the lock, and holds it for the removal. If another
+//! holder has the lock, for example another transaction, or if the attempt
+//! fails, the markers stay. Such a marker of an absent commit has no effect,
+//! and a later [`prune`](Repo::prune) removes it. If `[core] locking` is
+//! `false`, the pull removes the markers with no lock, and can then remove a
+//! marker that another pull needs.
+//!
+//! A commit that this repository holds keeps its marker, which the pull found
+//! in place over a partial commit.
 //!
 //! # Marker durability
 //!
@@ -114,9 +122,12 @@
 //! scan. This drain order sets the order of the requests of a pull. The
 //! fetcher admits as many requests at once as the pull has steps.
 //!
-//! A step has one fetch outstanding at a time, so the admission gate never
-//! queues a request of one pull. If more callers share a [`Fetcher`] than
-//! it admits, the priority of a class sets the order.
+//! A step has one fetch outstanding at a time over HTTP, so the admission
+//! gate never queues a request of one pull. The walk of a revision chain is
+//! the exception. It gets one commit at a time, and sends the requests of the
+//! `.commitmeta` and of the commit object together. A fetcher that admits one
+//! request at a time then queues the second of the two. If more callers share
+//! a [`Fetcher`] than it admits, the priority of a class sets the order.
 //!
 //! With more than one step, the request order is not fixed: when a step
 //! finishes, the free step takes the next queued object. The set of
@@ -1596,8 +1607,9 @@ pub struct PullReport {
     /// one time. An operand with no entry is not in the list. Each path holds
     /// the base commit, each step, and the final commit. The state of each
     /// commit is its state after the pull: [`CommitState::Normal`] for a
-    /// commit that this repository held complete before the pull, and for a
-    /// commit that the pull completed, else [`CommitState::Partial`]. A pull
+    /// commit that this repository held complete before the pull, for a
+    /// commit that the pull completed, and for a commit that another pull
+    /// completed at the same time, else [`CommitState::Partial`]. A pull
     /// without [`COMMIT_ONLY`](PullFlags::COMMIT_ONLY) completes the final
     /// commit of each path.
     ///
@@ -3873,7 +3885,9 @@ impl Repo {
         let (stats, changed_refs) = match published {
             Ok(published) => published,
             Err(e) => {
-                self.clear_markers_for_absent_commits(&marked, marker_fsync)
+                // The transaction ended with the span above, so the pull holds
+                // no repository lock here.
+                self.clear_markers_for_absent_commits(marked, marker_fsync)
                     .await;
                 return Err(e);
             }
@@ -3921,6 +3935,8 @@ impl Repo {
             self.clear_markers(std::mem::take(&mut marked), marker_fsync)
                 .await?;
         }
+        // Another pull can complete a commit of a path while this pull runs.
+        collection::refresh_states(self, chains.iter_mut().map(|(_, path)| path)).await?;
 
         if let Some(bytes) = summary {
             self.write_mirror_summary(bytes, signature, &opts).await?;
@@ -4288,6 +4304,22 @@ impl Repo {
     /// The job continues if the handle drops. A pull from a remote gives the
     /// handle to its transaction, so that a failed run waits for the job
     /// before its cleanup.
+    ///
+    /// A pull from a remote checks that a commit is not complete here, and
+    /// starts this job after network requests and a callback of the caller.
+    /// Another pull can complete the commit between the two. So the job reads
+    /// the state of the commit again just before the create, and writes no
+    /// marker for a commit that this repository now holds complete. The pull
+    /// keeps such a commit in its list of marked commits: the removal of an
+    /// absent marker is a success, the cleanup of a failed pull skips a commit
+    /// that this repository holds, and the pull reads the state of each commit
+    /// of a path again for its report.
+    ///
+    /// A small window stays between that read and the create. If another pull
+    /// completes the commit in the window, the commit is complete and marked
+    /// partial. A later full pull of the commit removes the marker. The job
+    /// does not remove a marker after the create: the marker can be the one
+    /// that a partial pull of the same commit needs.
     fn partial_marker_job(
         &self,
         commit: &Checksum,
@@ -4301,6 +4333,11 @@ impl Repo {
         ostrya_rt::unblock_task(move || {
             #[cfg(test)]
             let _gate = crate::jobs::job_gate::pass(&gate, repo.repo_fd())?;
+            if repo.has_object_blocking(ObjectType::Commit, &commit)?
+                && repo.commit_state_blocking(&commit)? == crate::read::CommitState::Normal
+            {
+                return Ok(());
+            }
             let state = repo.root_dir().ensure_layout(RepoLayout::State, fsync)?;
             create_partial_marker(&state, &commit, fsync)
         })
@@ -4333,24 +4370,32 @@ impl Repo {
             return Ok(Vec::new());
         }
         let repo = self.clone();
-        ostrya_rt::unblock(move || {
-            let Some(state) = repo.root_dir().open_layout(RepoLayout::State).optional()? else {
-                return Ok(Vec::new());
-            };
-            let mut removed = false;
-            let mut failed = Vec::new();
-            for commit in commits {
-                match state.remove_file(&partial_name(&commit), false) {
-                    Ok(unlinked) => removed |= unlinked,
-                    Err(e) => failed.push((commit, Error::from(e))),
-                }
+        ostrya_rt::unblock(move || repo.remove_partial_markers_blocking(commits, fsync)).await
+    }
+
+    /// Removes the marker of each of `commits`, as
+    /// [`remove_partial_markers`](Repo::remove_partial_markers) states, on
+    /// the calling thread.
+    fn remove_partial_markers_blocking(
+        &self,
+        commits: Vec<Checksum>,
+        fsync: bool,
+    ) -> Result<Vec<(Checksum, Error)>> {
+        let Some(state) = self.root_dir().open_layout(RepoLayout::State).optional()? else {
+            return Ok(Vec::new());
+        };
+        let mut removed = false;
+        let mut failed = Vec::new();
+        for commit in commits {
+            match state.remove_file(&partial_name(&commit), false) {
+                Ok(unlinked) => removed |= unlinked,
+                Err(e) => failed.push((commit, Error::from(e))),
             }
-            if removed && fsync {
-                state.sync()?;
-            }
-            Ok(failed)
-        })
-        .await
+        }
+        if removed && fsync {
+            state.sync()?;
+        }
+        Ok(failed)
     }
 
     /// Removes the markers of `marked` after the transaction of a pull
@@ -4364,27 +4409,52 @@ impl Repo {
         }
     }
 
-    /// Removes the markers that a failed pull wrote for commits that this
-    /// repository does not hold.
+    /// Removes the markers that a failed pull left for commits that this
+    /// repository does not hold, if no other transaction is open.
     ///
-    /// `marked` is the list of markers that the pull wrote.
-    /// The module [`pull`](self) states why such a marker guards nothing. A
-    /// commit that this repository holds keeps its marker. The pull found that
-    /// commit partial and kept the marker, so the state byte that fsck writes
-    /// is in it.
+    /// `marked` is the list of commits that the pull marked. If it is empty,
+    /// the function does nothing and takes no lock. A commit that this
+    /// repository holds keeps its marker. The pull found that commit partial
+    /// and kept the marker, so the state byte that fsck writes is in it.
     ///
-    /// This function runs on the error path. It removes the markers in one
-    /// call of [`remove_partial_markers`](Repo::remove_partial_markers) with
+    /// Another pull can mark the same commit, and it needs the marker until it
+    /// publishes the commit. Each pull holds the repository lock shared from
+    /// before its first marker until its transaction ends. So the function
+    /// makes one attempt to take the lock exclusive, and holds it for the
+    /// check of the commits and the removal. If the attempt does not get the
+    /// lock, or gives an error, each marker stays. The caller must end its own
+    /// transaction before the call, because the shared hold of that
+    /// transaction excludes the attempt. Under `[core] locking=false`, the
+    /// function removes the markers with no lock.
+    ///
+    /// The attempt, the check, and the removal run in one job on the blocking
+    /// pool, which owns the lock. A caller that drops the future of the pull
+    /// thus cannot release the lock while the removal runs.
+    ///
+    /// This function runs on the error path. It removes the markers as
+    /// [`remove_partial_markers`](Repo::remove_partial_markers) does, with
     /// `fsync`. It leaves a marker that it cannot remove, so the pull reports
     /// the error that ended it.
-    async fn clear_markers_for_absent_commits(&self, marked: &[Checksum], fsync: bool) {
-        let mut absent = Vec::new();
-        for commit in marked {
-            if matches!(self.has_object(ObjectType::Commit, commit).await, Ok(false)) {
-                absent.push(*commit);
-            }
+    async fn clear_markers_for_absent_commits(&self, marked: Vec<Checksum>, fsync: bool) {
+        if !marked.is_empty() {
+            let repo = self.clone();
+            ostrya_rt::unblock(move || {
+                let Ok(Some(_lock)) = repo.try_lock_repo_exclusive_blocking() else {
+                    return;
+                };
+                let absent = marked
+                    .into_iter()
+                    .filter(|commit| {
+                        matches!(
+                            repo.has_object_blocking(ObjectType::Commit, commit),
+                            Ok(false)
+                        )
+                    })
+                    .collect();
+                let _ = repo.remove_partial_markers_blocking(absent, fsync);
+            })
+            .await;
         }
-        let _ = self.remove_partial_markers(absent, fsync).await;
         #[cfg(test)]
         crate::jobs::job_gate::release(self.repo_fd());
     }
@@ -4396,8 +4466,8 @@ impl Repo {
 /// A commit-only pull fetches no tree, and a pull with subpaths fetches part
 /// of each tree, so both keep their markers. Each other pull removes its
 /// markers after the commit of its transaction. A pull of a revision chain
-/// operand from a remote keeps the marker of each commit of a path that it
-/// did not complete.
+/// operand keeps the marker of each commit of a path that it did not
+/// complete.
 pub(crate) fn completes_marked(opts: &PullOptions) -> bool {
     !opts.flags.contains(PullFlags::COMMIT_ONLY) && opts.subpaths.is_empty()
 }

@@ -169,6 +169,7 @@ The other entries below appear when a command first needs them.
 :   The repository lock.
     Each transaction takes a shared lock, so many commits and pulls can run at the same time.
     A prune takes an exclusive lock.
+    A pull that failed makes one attempt to take an exclusive lock, and holds it while it removes its markers in `state/`.
     The keys `core.locking` and `core.lock-timeout-secs` control it.
     The first lock makes the file with the mode 0660 if it is absent.
     The open follows no symbolic link and needs write access to the file.
@@ -267,6 +268,9 @@ The other entries below appear when a command first needs them.
 [`<repo>/state/<checksum>.commitpartial`]{#ostrya-repo-5-layout-repo-state-checksum-commitpartial}
 :   A marker of a commit that the repository does not hold in full.
     A pull writes it before it fetches the objects of the commit, and removes it when the pull completes.
+    A pull that fails removes the marker of each commit that it marked and that the repository does not hold, if it gets the lock `.lock` exclusive at the first attempt.
+    Else the marker stays, and a later `ostrya prune` removes it.
+    When `core.locking` is false, the pull that fails removes these markers with no lock, and can remove the marker of another pull.
     A pull with `--subpath` or `--commit-metadata-only` keeps it.
     A pull of a revision chain keeps the marker of the base commit and of each commit before the last commit of the path.
     A pull writes it empty.

@@ -64,6 +64,7 @@ use crate::write::FileMeta;
 
 use super::attachment;
 use super::chain::Edges;
+use super::collection::refresh_states;
 use super::delta::{
     self, AttachmentDeltas, AttachmentLookup, CommitCheck, DeltaAdvert, DeltaJob, DeltaPlan,
     DeltaSource, PART_CAP,
@@ -343,21 +344,25 @@ impl Repo {
     ///   these checks. A step whose commit is also the base of another
     ///   operand, or the target of an operand with no entry, gets the checks
     ///   of a tip in the run of the targets.
-    /// - The pull requests the `.commitmeta` and then the commit object of a
-    ///   step that this repository does not hold, from a localcache
-    ///   repository first. It requests the `.commitmeta` alone of a step that
-    ///   this repository holds partial. It requests nothing for a step that
-    ///   this repository holds complete. A step that is also a requested tip,
-    ///   or that the pull staged before the step, costs no request of its
-    ///   own. A step that two operands share costs one read.
+    /// - The pull requests the `.commitmeta` and the commit object of a step
+    ///   that this repository does not hold, from a localcache repository
+    ///   first. It sends the two requests to the remote together, so the
+    ///   server can get them in either order. With a limit of one fetch in
+    ///   flight, the `.commitmeta` comes first over HTTP. The pull requests
+    ///   the `.commitmeta` alone of a step that this repository holds
+    ///   partial. It requests nothing for a step that this repository holds
+    ///   complete. A step that is also a requested tip, or that the pull
+    ///   staged before the step, costs no request of its own. A step that
+    ///   two operands share costs one read.
     /// - For the base commit and each commit between the base and the final
     ///   commit, the pull requests no tree, no content object, no static
     ///   delta, and no sibling commit. A commit that the pull takes complete
     ///   for another operand is the exception, as the list of a completion
     ///   below states.
     /// - The pull writes the `.commitpartial` marker of each commit of the
-    ///   path that this repository does not hold complete. It never writes a
-    ///   marker for a commit that this repository holds complete.
+    ///   path that this repository does not hold complete. It reads the state
+    ///   of the commit again just before the write, after the callback. So a
+    ///   commit that another pull completed in the meantime gets no marker.
     /// - A discovery keeps the marker of each commit of the path. A
     ///   completion removes the marker of the final commit, of its
     ///   attachments, and of each commit of the path that it takes complete
@@ -444,8 +449,10 @@ impl Repo {
     /// repository` states.
     ///
     /// The errors of a step, and of an object below the final commit, fail
-    /// the pull. The pull publishes no object, moves no ref, and removes each
-    /// marker that it wrote for a commit that this repository does not hold.
+    /// the pull. The pull publishes no object and moves no ref. If no other
+    /// transaction is open, it removes each marker that it wrote for a commit
+    /// that this repository does not hold. The module
+    /// [`pull`](mod@crate::pull) states when such a marker stays.
     /// The errors of an object below the final commit are the errors of an
     /// attachment of a full pull. The errors of a step are:
     ///
@@ -561,16 +568,18 @@ impl Repo {
     ///   percent-encoding.
     /// - The stream source never sends a request again. A failure ends its
     ///   session and the pull.
-    /// - The stream source keeps the requests of `summary.sig`, `summary`, and
-    ///   `config` in flight together, in the order of the HTTP source. It does
-    ///   the same for a `.commitmeta` and its commit, so a parent commit costs
-    ///   one round trip. It also does the same for the superblock of a step of
-    ///   a [`static_deltas`](PullOptions::static_deltas) chain and the
+    /// - The stream source keeps the requests of `summary.sig`, `summary`,
+    ///   and `config` in flight together, in the order of the HTTP source.
+    ///   It does the same for a `.commitmeta` and its commit, so a parent
+    ///   commit costs one round trip. The HTTP source does so for a step of
+    ///   a revision chain alone. The stream source also does the same for
+    ///   the superblock of a step of a
+    ///   [`static_deltas`](PullOptions::static_deltas) chain and the
     ///   `.commitmeta` of the commit of the step, the superblock first, as
-    ///   `# Static deltas` states. The HTTP source sends these requests one at
-    ///   a time, except `summary.sig` and `summary` of a bucket repository.
-    ///   The module [`pull`](mod@crate::pull) states that exception in
-    ///   "Bucket repository".
+    ///   `# Static deltas` states. The HTTP source sends the other requests
+    ///   one at a time, except `summary.sig` and `summary` of a bucket
+    ///   repository. The module [`pull`](mod@crate::pull) states that
+    ///   exception in "Bucket repository".
     /// - The stream source ends its session before the transaction commits.
     ///   It closes the input of the server and, over ssh, waits for the ssh
     ///   client.
@@ -723,7 +732,8 @@ impl Repo {
     /// # Detached metadata
     ///
     /// The pull requests the `.commitmeta` of a commit before the commit
-    /// object. It requests no `.commitmeta` of an attachment that this
+    /// object. For a step of a revision chain, it sends the two requests
+    /// together. It requests no `.commitmeta` of an attachment that this
     /// repository holds complete, as `# Attachments` states. It stages the
     /// `.commitmeta` in the transaction when the commit object arrives, so no
     /// `.commitmeta` stays for a parent that the remote does not serve. Over
@@ -1817,10 +1827,12 @@ impl Repo {
             }
             Err(e) => Err(e),
         };
-        let (stats, changed_refs, summary_bytes, signature, chains, kept) = match published {
+        let (stats, changed_refs, summary_bytes, signature, mut chains, kept) = match published {
             Ok(published) => published,
             Err(e) => {
-                self.clear_markers_for_absent_commits(&marked, marker_fsync)
+                // The transaction ended with the failed fetch or with the
+                // failed commit, so the pull holds no repository lock here.
+                self.clear_markers_for_absent_commits(marked, marker_fsync)
                     .await;
                 return Err(e);
             }
@@ -1838,6 +1850,8 @@ impl Repo {
             self.clear_markers(std::mem::take(&mut marked), marker_fsync)
                 .await?;
         }
+        // Another pull can complete a commit of a path while this pull runs.
+        refresh_states(self, chains.iter_mut().map(|(_, path)| path)).await?;
 
         // A mirror pull of every ref copies the summary of the remote.
         if mirror
@@ -2219,6 +2233,7 @@ impl Repo {
                 sources: &opts.localcache_repos,
                 related,
                 progress: counters,
+                keeps_detached: on_step.is_some() && paths.len() > 1,
                 on_step,
                 taken: roots.iter().chain(&done).copied().collect(),
                 walked: HashMap::new(),
@@ -3339,6 +3354,7 @@ impl Repo {
                 ctx.progress,
                 &checksum,
                 item.optional,
+                false,
             )
             .await?
             {
@@ -3880,10 +3896,12 @@ enum StepOrigin {
     Fetched,
 }
 
-/// A commit of a path that the walk read: the detached metadata that the
-/// callback gets. The walk reads the commit object again from its
-/// transaction or from this repository.
+/// A commit of a path that the walk read. The walk reads the commit object
+/// again from its transaction or from this repository.
 struct WalkedCommit {
+    /// The detached metadata that the callback gets at a later step of the
+    /// commit. `None` if the commit has none, or if
+    /// [`keeps_detached`](ChainWalk::keeps_detached) is `false`.
     detached: Option<Arc<Vec<u8>>>,
 }
 
@@ -3896,6 +3914,13 @@ struct WalkedCommit {
 /// object of each step and its `.commitmeta`, and no other object. It checks
 /// the hash, the parse, and field 2 of each commit, and no signature and no
 /// binding.
+///
+/// With one path, the walk drops the commit object and the detached metadata
+/// of a step before the next step, so it holds the bytes of one step at a
+/// time. With two or more paths and a callback, it keeps the raw detached
+/// metadata of each step until it ends, because a later path can reach the
+/// same commit. A `.commitmeta` has at most [`MAX_METADATA_SIZE`] bytes, and
+/// their sum has no limit.
 struct ChainWalk<'a> {
     repo: &'a Repo,
     txn: &'a Transaction,
@@ -3914,6 +3939,11 @@ struct ChainWalk<'a> {
     /// Each commit of a step that the walk read, so a step that two operands
     /// share costs one read.
     walked: HashMap<Checksum, WalkedCommit>,
+    /// `true` if the walk keeps the detached metadata of each step for a
+    /// later step of the same commit: the pull has a callback, and more than
+    /// one path. A path names each commit one time, because field 2 cannot
+    /// make a cycle.
+    keeps_detached: bool,
     /// The commits whose `.commitpartial` marker the pull wrote.
     marked: &'a mut Vec<Checksum>,
     marker_fsync: bool,
@@ -4037,8 +4067,9 @@ impl ChainWalk<'_> {
                 .await?;
         }
         // The walk keeps the copy that the callback gets for a later step of
-        // the same commit.
-        let kept = detached.clone().filter(|_| calls);
+        // the same commit. With no copy to keep, the stage below takes the
+        // bytes as they are.
+        let kept = detached.clone().filter(|_| self.keeps_detached);
         // The copy of the source replaces the copy of this repository, as
         // for a tip. The rule of `[ex-ostrya] keep-detached-related` runs on
         // the copy that the pull stages. If the check parsed the copy for the
@@ -4127,8 +4158,15 @@ impl ChainWalk<'_> {
                     let bytes = src.load_object_bytes(ObjectType::Commit, &commit).await?;
                     return Ok((bytes, detached, StepOrigin::Fetched));
                 }
-                match fetch_remote_commit(self.source, self.sources, self.progress, &commit, false)
-                    .await?
+                match fetch_remote_commit(
+                    self.source,
+                    self.sources,
+                    self.progress,
+                    &commit,
+                    false,
+                    true,
+                )
+                .await?
                 {
                     (detached, Some(bytes)) => {
                         self.progress.metadata_fetched();
@@ -5249,10 +5287,9 @@ async fn cached_detached_metadata(sources: &[Repo], commit: &Checksum) -> Result
 
 /// Fetches a commit that only the remote can give, with its detached
 /// metadata. The `.commitmeta` comes from the first localcache source in
-/// `sources` that holds it, else from `source`, the remote. The commit object
-/// comes after it. `None` in either place is a file that the remote does not
-/// serve. A `.commitmeta` that the remote serves adds one to the metadata
-/// count in `progress`.
+/// `sources` that holds it, else from `source`, the remote. `None` in either
+/// place is a file that the remote does not serve. A `.commitmeta` that the
+/// remote serves adds one to the metadata count in `progress`.
 ///
 /// The `.commitmeta` is an optional file: over HTTP, a 403, a 404, and a
 /// 410 mark it absent. If `optional` is `true`, the pull can do without
@@ -5261,15 +5298,22 @@ async fn cached_detached_metadata(sources: &[Repo], commit: &Checksum) -> Result
 /// [`Error::HttpStatus`].
 ///
 /// From the stream source, the two remote requests are in flight together,
-/// in the order of an HTTP pull, so the pair costs one round trip. From the
-/// HTTP source, the pull requests the commit after the `.commitmeta`
-/// arrives.
+/// the `.commitmeta` first, so the pair costs one round trip. From the HTTP
+/// source, `together` selects the order. If it is `true`, the function also
+/// sends the two requests together. The server can then get them in either
+/// order. A fetcher that admits one request at a time sends the request of
+/// the `.commitmeta` first, and the other request after its answer. If
+/// `together` is `false`, the function requests the commit after the
+/// `.commitmeta` arrives, as the `ostree` command does. The walk of a revision
+/// chain gives `true`, because its steps run one after the other. Each other
+/// step of a pull gives `false`.
 async fn fetch_remote_commit(
     source: &RemoteSource,
     sources: &[Repo],
     progress: &PullCounters,
     commit: &Checksum,
     optional: bool,
+    together: bool,
 ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>)> {
     let path = object_path(commit, ObjectType::Commit);
     let fetch = || async {
@@ -5285,7 +5329,7 @@ async fn fetch_remote_commit(
     };
     match cached_detached_metadata(sources, commit).await? {
         Some(detached) => Ok((Some(detached), fetch().await?)),
-        None if matches!(source.transfer(), Transfer::Stream(_)) => {
+        None if together || matches!(source.transfer(), Transfer::Stream(_)) => {
             let (detached, fetched) =
                 futures_lite::future::zip(fetch_remote_detached(source, progress, commit), fetch())
                     .await;

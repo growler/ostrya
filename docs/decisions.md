@@ -6137,14 +6137,44 @@ The rules:
 - A complete commit whose attachment has the marker of a pull keeps the
   `Partial` attachment finding of the fsck, because a complete commit has its
   full set of attachments.
+- Two pulls that mark one commit share its marker. So a pull that failed removes
+  the markers of absent commits only when it is alone: after its transaction
+  ends, it makes one attempt to take the repository lock exclusive, with no
+  wait, and holds the lock for the check of the commits and the removal. Each
+  pull holds the lock shared from before its first marker to its last ref write,
+  so no other pull is then between the write of a marker and the publish of its
+  commit. If the attempt does not get the lock, or gives an error, the markers
+  stay. The marker of an absent commit has no effect, and the next prune removes
+  it. Under `[core] locking=false`, the pull removes the markers with no
+  protection, as a prune does.
+- A pull from a remote reads the state of a commit again in the job that writes
+  its marker, just before the create, and writes no marker for a commit that the
+  repository holds complete. Between the first check of a commit and the write
+  of its marker, the pull waits for the network and runs `on_step`, and another
+  pull can complete the commit in that time. A small window stays between the
+  second read and the create. If another pull completes the commit in it, the
+  complete commit is marked partial, and a later full pull removes the marker.
 - The pull requests nothing for a step that the repository holds complete, and
-  never writes a marker for a complete commit. A step that the repository holds
-  partial gets a new request of its `.commitmeta`. A step that is also a
-  requested tip, or that the transaction of the pull staged before the step,
-  costs no request of its own: the pull reads its bytes from the staging
-  directory or from the repository, and does not mark or stage it again. A step
-  from a localcache repository costs no commit request. A step that the remote
-  does not hold gives `Error::ObjectNotFound`.
+  writes no marker for it. A step that the repository holds partial gets a new
+  request of its `.commitmeta`. A step that is also a requested tip, or that the
+  transaction of the pull staged before the step, costs no request of its own:
+  the pull reads its bytes from the staging directory or from the repository,
+  and does not mark or stage it again. A step from a localcache repository costs
+  no commit request. A step that the remote does not hold gives
+  `Error::ObjectNotFound`.
+- The walk sends the request of the `.commitmeta` and the request of the commit
+  object of a step together, also over HTTP and to a bucket. The steps of a path
+  run one after the other, because field 2 of a commit names the next one, so
+  each step costs one round trip in place of two. The server can get the two
+  requests in either order. A fetcher that admits one request at a time sends
+  the `.commitmeta` first. The base commit and each commit of a pull with no
+  revision chain keep the order of the `ostree` command over HTTP: the
+  `.commitmeta`, and the commit object after its answer.
+- The walk holds the detached metadata of one step at a time for `on_step` if
+  the pull has one path. With two or more paths, it keeps the detached metadata
+  of each step until it ends, because a later path can reach the same commit and
+  its call gets the same copy. The cap of one file is 128 MiB, and the sum has
+  no cap.
 - Operands whose heads are the same text are one base: the pull fetches the base
   one time, writes its ref one time, and walks the path of each operand, one
   after the other, in the order of the operands. The operands `<C>#...` and
@@ -6212,6 +6242,9 @@ The rules:
   and the list holds it one time. The base of a path in `PullReport::chains`
   stays the ref of the operand. The caller takes the path from the report, and a
   new handle reads the path from the hold ref with the resolver.
+- The pull reads the state of each partial commit of `PullReport::chains` again
+  after the removal of its markers, because another pull can complete a commit
+  of the path at the same time.
 - The hold ref is a ref of the repository, with three effects until the caller
   deletes it. `fsck --verify-bindings` fails for a local or a remote hold ref if
   the base commit has an `ostree.ref-binding` that does not hold the name. For a
@@ -6454,6 +6487,19 @@ These alternatives were rejected:
 - `MediaImportOptions::refs` as a `Vec<String>` that the import parses. The
   caller holds typed refs, and a text gives no way to name a ref whose name is a
   run of hex characters.
+- A removal of the markers of a failed pull with no lock. The removal then takes
+  the marker that another pull wrote for the same commit, and that pull
+  publishes a commit with no tree and no marker, which each reader takes as
+  complete.
+- A wait for the exclusive lock in the removal of the markers. The error of the
+  pull then comes after the end of each other transaction, and a caller that
+  holds a transaction open waits for its own hold.
+- No removal of the markers of a failed pull. A pull that fails alone, which is
+  the usual case, then leaves files in `state/` until the next prune.
+- A removal of a marker after its create, when the commit is then complete. The
+  marker can be the one that another partial pull needs.
+- A cap on the sum of the detached metadata that the walk keeps for `on_step`.
+  It adds a refusal that depends on the number of the operands.
 - A pull that replaces the marker of the fsck with an empty one. The record of
   the damage is then lost before a pull repairs it.
 - A third variant of `CommitState` for a commit that a pull keeps partial. The

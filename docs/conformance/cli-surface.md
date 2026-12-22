@@ -4784,14 +4784,15 @@ low-speed options"). Five differences stand:
 
 - an object that exhausts its retries. The port ends the pull at the first such
   object and drops the transfers still in flight. It writes no object and no
-  ref, and it removes the commit's `state/<commit>.commitpartial` marker. Its
-  staging directory goes with the transaction; where the removal races a write
-  still in flight, the directory stays for the next transaction to reap. The
-  tool lets the other transfers finish. It writes no object and no ref either,
-  and it keeps what it fetched in a staging directory under `tmp/`, with the
-  marker in place. A remote of one commit and six content objects, with a 503 on
-  one object and `--network-retries=0`, shows this: the tool's staging directory
-  holds the commit, its dirtrees and dirmeta, and every other content object;
+  ref, and it removes the commit's `state/<commit>.commitpartial` marker, if no
+  other holder has the repository lock. Its staging directory goes with the
+  transaction; where the removal races a write still in flight, the directory
+  stays for the next transaction to reap. The tool lets the other transfers
+  finish. It writes no object and no ref either, and it keeps what it fetched in
+  a staging directory under `tmp/`, with the marker in place. A remote of one
+  commit and six content objects, with a 503 on one object and
+  `--network-retries=0`, shows this: the tool's staging directory holds the
+  commit, its dirtrees and dirmeta, and every other content object;
 - the timing of a repeat. The port waits 250 milliseconds before the first
   repeat, and doubles the wait up to two seconds, where the tool repeats at
   once. A refetch starts again at the first mirror. These change how long a
@@ -4974,8 +4975,10 @@ and the pull writes no ref (`../en/format/extensions/related-commits.md`,
 A pull that returns an error removes the `state/<commit>.commitpartial` marker
 of each commit it marked whose commit object the destination does not hold, a
 marker it found in place included, and keeps the marker of a commit the
-destination holds. In the tool, a pull that fails part way leaves its
-zero-length marker in place.
+destination holds. It makes one attempt to take the repository lock exclusive
+for the removal. If another process or another transaction holds the lock, the
+markers stay, and a later `ostrya prune` removes them. In the tool, a pull that
+fails part way leaves its zero-length marker in place.
 
 The port requests the remote `config` in every pull, with or without a summary,
 and parses the whole file as a repository config. It refuses a `config` with no
@@ -6899,19 +6902,20 @@ the tool.
   `error: Invalid refspec main#x`. This is a recorded divergence.
 - `pull REMOTE 'HEAD#ENTRY...'` takes a revision chain operand. HEAD is REF,
   @ID:REF, CHECKSUM, REF@CHECKSUM, or @ID:REF@CHECKSUM. The pull fetches the
-  `.commitmeta` and the commit object of each commit of the path. The base
-  commit gets the checks of a ref, and the pull writes the ref of HEAD at the
-  base commit. Each commit of the path that the repository does not hold
-  complete gets a `.commitpartial` marker. With `--commit-metadata-only`, the
-  pull fetches no other object, and each marker stays. Without it, the pull then
-  fetches the tree of the final commit, and the full set of attachments of the
-  final commit by the rules of an attachment. The final commit takes the static
-  delta from the final commit of the same entries below the commit of the local
-  ref of HEAD before the pull, or from another commit that the repository holds
-  complete, and never the delta from scratch. Its attachments pair below that
-  old final commit. The base and each commit before the final commit take no
-  static delta. With `--require-static-deltas`, a final commit with no delta
-  fails the pull at exit 1 with
+  `.commitmeta` and the commit object of each commit of the path. It sends the
+  two requests of a commit after the base together, so the server can get them
+  in either order. The base commit gets the checks of a ref, and the pull writes
+  the ref of HEAD at the base commit. Each commit of the path that the
+  repository does not hold complete gets a `.commitpartial` marker. With
+  `--commit-metadata-only`, the pull fetches no other object, and each marker
+  stays. Without it, the pull then fetches the tree of the final commit, and the
+  full set of attachments of the final commit by the rules of an attachment. The
+  final commit takes the static delta from the final commit of the same entries
+  below the commit of the local ref of HEAD before the pull, or from another
+  commit that the repository holds complete, and never the delta from scratch.
+  Its attachments pair below that old final commit. The base and each commit
+  before the final commit take no static delta. With `--require-static-deltas`,
+  a final commit with no delta fails the pull at exit 1 with
   `error: pull: Static deltas required, but none found for
   OPERAND to CHECKSUM`, and the pull writes no ref. A delta from scratch to the
   final commit counts as a delta only if the repository holds the old final

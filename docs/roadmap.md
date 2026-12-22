@@ -111,8 +111,8 @@ bootloaders. It is out of scope unless the maintainer asks for it.
 - The partial marker of an attachment in an offline apply.
   `Repo::apply_static_delta_offline` and `Repo::apply_static_delta` refuse a
   target whose attachment has a `.commitpartial` marker, and do not remove the
-  marker when they apply the delta of the attachment. So offline media cannot
-  repair an attachment that the repository holds partial.
+  marker when they apply the delta of the attachment. So a static delta file
+  cannot repair an attachment that the repository holds partial.
 - The tombstone step of `fsck --add-tombstones` and attachments. The step
   deletes each commit whose parent commit is absent, also a commit that another
   commit names as an attachment. A pull takes an attachment at depth 0, with no

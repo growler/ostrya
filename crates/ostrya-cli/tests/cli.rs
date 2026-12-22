@@ -11961,14 +11961,12 @@ fn assert_runs_agree(port: &Run, tool: &Run, label: &str) {
 /// word the same. Both runs must exit 1, standard output must agree, and
 /// standard error must hold `message`, the `error: ` line after the usage
 /// block.
-#[cfg(target_os = "linux")]
 fn assert_agrees_on_error(port_repo: &Path, tool_repo: &Path, args: &[&str], message: &str) {
     let (port, tool) = run_both(port_repo, tool_repo, args);
     assert_runs_agree_on_error(&port, &tool, &args.join(" "), message);
 }
 
 /// Assert that two finished runs both failed and both carry `message`.
-#[cfg(target_os = "linux")]
 fn assert_runs_agree_on_error(port: &Run, tool: &Run, label: &str, message: &str) {
     for (who, run) in [("port", port), ("tool", tool)] {
         assert_eq!(

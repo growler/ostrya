@@ -326,6 +326,7 @@ fn the_fixture_commit_lands_in_each_mode() {
         let reopened = block_on(Repo::open(repo.path())).unwrap();
         let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
         assert!(fsck.is_ok(), "{mode:?}: {fsck:?}");
+        assert_eq!(fsck.commits_partial, 0, "{mode:?}");
         assert_eq!(fsck.commits_checked, 1);
         if tool && !matches!(mode, RepoMode::BareUserShared | RepoMode::BareUserPrivate) {
             tool_fsck(repo.path());

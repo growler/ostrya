@@ -395,6 +395,7 @@ fn a_push_of_the_tree_model_commits_and_sets_its_ref() {
             assert!(meta.exists(), "{what}: the detached metadata is stored");
             let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
             assert!(fsck.is_ok(), "{what}: {fsck:?}");
+            assert_eq!(fsck.commits_partial, 0, "{what}");
         }
     }
 }
@@ -878,6 +879,7 @@ fn a_tree_push_sends_the_tree_and_the_server_sets_its_refs() {
             assert!(!meta.exists(), "{what}: detached metadata is stored");
             let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
             assert!(fsck.is_ok(), "{what}: {fsck:?}");
+            assert_eq!(fsck.commits_partial, 0, "{what}");
         }
     }
 }

@@ -1306,8 +1306,8 @@ fn fsck_skips_a_commit_already_marked_partial() {
         assert_eq!(both.commits_partial, 0);
         assert!(both.is_ok());
 
-        // The test marks the tip partial by hand. An interrupted pull leaves
-        // the same marker.
+        // The test marks the tip partial by hand, with the marker that fsck
+        // writes.
         let marker = base.join(format!("repo/state/{}.commitpartial", c2.to_hex()));
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, [0x66]).unwrap();
@@ -1315,13 +1315,70 @@ fn fsck_skips_a_commit_already_marked_partial() {
         let skipped = repo.fsck(&FsckOptions::new()).await.unwrap();
         assert_eq!(skipped.commits_checked, 1, "the partial commit is skipped");
         assert_eq!(skipped.commits_partial, 1);
+        assert_eq!(skipped.commits_partial_fsck, 1);
         assert!(
             skipped.objects_checked < both.objects_checked,
             "the skipped commit's objects leave the denominator: {} against {}",
             skipped.objects_checked,
             both.objects_checked
         );
-        assert!(!skipped.is_ok(), "a skipped commit is not a clean run");
+        assert!(!skipped.is_ok(), "a damaged commit is not a clean run");
+    });
+}
+
+/// fsck reads the type and the size of the entry at the name of a marker. An
+/// empty regular file is the marker of a pull, and the run passes. Each other
+/// entry counts as the marker of fsck, and the run does not pass.
+#[test]
+fn fsck_reads_the_kind_of_each_marker() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = TmpDir::new("maint-fsck-marker-kinds");
+    block_on(async {
+        let base = tmp.path();
+        let (repo, _c1, c2) = build_two_commit_repo(base, RepoMode::Archive).await;
+        let marker = base.join(format!("repo/state/{c2}.commitpartial"));
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        let empty = base.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        for (kind, of_pull) in [
+            ("empty", true),
+            ("empty-mode-0", true),
+            ("state-byte", false),
+            ("other-byte", false),
+            ("large", false),
+            ("link-to-empty", false),
+            ("dangling", false),
+            ("fifo", false),
+            ("directory", false),
+        ] {
+            match kind {
+                "empty" => std::fs::write(&marker, b"").unwrap(),
+                "empty-mode-0" => {
+                    std::fs::write(&marker, b"").unwrap();
+                    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
+                }
+                "state-byte" => std::fs::write(&marker, b"f").unwrap(),
+                "other-byte" => std::fs::write(&marker, b"g").unwrap(),
+                "large" => std::fs::write(&marker, vec![0; 100_000]).unwrap(),
+                "link-to-empty" => symlink(&empty, &marker).unwrap(),
+                "dangling" => symlink("missing", &marker).unwrap(),
+                "fifo" => common::mkfifo(&marker),
+                _ => std::fs::create_dir(&marker).unwrap(),
+            }
+
+            let report = repo.fsck(&FsckOptions::new()).await.unwrap();
+            assert_eq!(report.commits_checked, 1, "{kind}");
+            assert_eq!(report.commits_partial, 1, "{kind}");
+            assert_eq!(report.commits_partial_fsck, usize::from(!of_pull), "{kind}");
+            assert_eq!(report.is_ok(), of_pull, "{kind}");
+
+            if kind == "directory" {
+                std::fs::remove_dir(&marker).unwrap();
+            } else {
+                std::fs::remove_file(&marker).unwrap();
+            }
+        }
     });
 }
 
@@ -2211,6 +2268,8 @@ fn fsck_reports_a_partial_attachment() {
             "{partial}"
         );
         assert_eq!(report.commits_partial, 1);
+        assert_eq!(report.commits_partial_fsck, 0);
+        assert!(!report.is_ok());
         assert_eq!(report.marked_partial, [tip]);
 
         // The same tree with its own marker removed and one file of its own

@@ -229,7 +229,10 @@ Two locks control the writes:
 
 A pull writes a commit-state marker before it fetches the objects of a commit,
 and removes the marker when the commit is complete. A commit with a marker is a
-partial commit: the repository does not hold all its objects. See
+partial commit: the repository does not hold all its objects. A pull that takes
+a part of a commit, for example of a revision chain or with
+`--commit-metadata-only`, keeps the marker, and `ostrya fsck` does not report
+such a commit as an error. See
 [`state/<checksum>.commitpartial`](../man/ostrya-repo.5.md#ostrya-repo-5-layout-repo-state-checksum-commitpartial)
 in `ostrya-repo(5)`.
 

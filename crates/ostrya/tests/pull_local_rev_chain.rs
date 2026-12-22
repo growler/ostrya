@@ -21,8 +21,8 @@ use common::{
 };
 use ostrya::rev_chain::{RevChain, RevChainBase};
 use ostrya::{
-    Checksum, CommitState, CreateOptions, Ed25519Signer, Error, ObjectType, PullFlags, PullOptions,
-    PullStep, Ref, Repo, RepoMode, Value,
+    Checksum, CommitState, CreateOptions, Ed25519Signer, Error, FsckOptions, ObjectType, PullFlags,
+    PullOptions, PullStep, Ref, Repo, RepoMode, Value,
 };
 use ostrya_rt::block_on;
 use pull::{build_dest, content_checksums, meta_path};
@@ -1385,5 +1385,70 @@ fn a_remote_ref_head_walks_the_old_path_from_the_ref_of_the_remote() {
                 .unwrap(),
             Some(next.product)
         );
+    });
+}
+
+/// A completion of [`CHAIN`] keeps product and release partial with the marker
+/// of a pull. fsck counts the two commits, and passes.
+#[test]
+fn fsck_passes_the_partial_commits_of_a_completion() {
+    block_on(async {
+        let dir = TmpDir::new("pull-local-rev-chain-fsck");
+        let (source, graph) = graph_source(dir.path()).await;
+        let dest = repo_at(dir.path(), "dest").await;
+        dest.pull_local(&source, completion(&[CHAIN]))
+            .await
+            .unwrap();
+        assert_completed(&dest, &source, &graph).await;
+
+        let report = dest.fsck(&FsckOptions::new()).await.unwrap();
+        assert_eq!(report.commits_partial, 2);
+        assert_eq!(report.commits_partial_fsck, 0);
+        assert_eq!(report.commits_checked, 4);
+        assert!(report.is_ok(), "{report:?}");
+    });
+}
+
+/// fsck marks product, whose tree misses its content. A completion of
+/// [`CHAIN`] over it keeps the byte of the marker, and fsck still fails. A
+/// pull of the ref with no entry completes product and removes the marker, and
+/// fsck passes.
+#[test]
+fn a_completion_keeps_the_fsck_marker_and_a_full_pull_removes_it() {
+    block_on(async {
+        let dir = TmpDir::new("pull-local-rev-chain-fsck-marker");
+        let (source, graph) = graph_source(dir.path()).await;
+        let dest = repo_at(dir.path(), "dest").await;
+        dest.pull_local(&source, completion(&[BRANCH]))
+            .await
+            .unwrap();
+        remove_content(&dest, &graph.product).await;
+        let marked = [(
+            format!("state/{}.commitpartial", graph.product),
+            b"f".to_vec(),
+        )];
+
+        let report = dest.fsck(&FsckOptions::new()).await.unwrap();
+        assert!(!report.is_ok());
+        assert_eq!(report.commits_partial, 0);
+        assert_eq!(report.commits_partial_fsck, 0);
+        assert_eq!(markers(&dest), marked);
+
+        dest.pull_local(&source, completion(&[CHAIN]))
+            .await
+            .unwrap();
+        assert_eq!(markers(&dest), marked);
+        let report = dest.fsck(&FsckOptions::new()).await.unwrap();
+        assert_eq!(report.commits_partial, 1);
+        assert_eq!(report.commits_partial_fsck, 1);
+        assert!(!report.is_ok());
+
+        dest.pull_local(&source, completion(&[BRANCH]))
+            .await
+            .unwrap();
+        assert_eq!(markers(&dest), []);
+        let report = dest.fsck(&FsckOptions::new()).await.unwrap();
+        assert_eq!(report.commits_partial, 0);
+        assert!(report.is_ok(), "{report:?}");
     });
 }

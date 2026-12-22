@@ -328,7 +328,6 @@
 //! [`Fetcher`]: crate::fetch::Fetcher
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -3647,7 +3646,7 @@ impl Repo {
             // `marked` takes each commit before the write of its marker, so
             // the cleanup also sees a marker that a failed write created.
             marked.extend_from_slice(&level_marks);
-            self.create_partial_markers(level_marks, &[], marker_fsync)
+            self.create_partial_markers(level_marks, marker_fsync)
                 .await?;
             // The other commits follow, with one batched check.
             let walked: Vec<Checksum> = commits
@@ -3667,8 +3666,7 @@ impl Repo {
                 }
             }
             marked.extend_from_slice(&to_mark);
-            self.create_partial_markers(to_mark, &[], marker_fsync)
-                .await?;
+            self.create_partial_markers(to_mark, marker_fsync).await?;
 
             let checks = ModeChecks::new(flags, self.mode());
             let delta_source = delta::DeltaSource::Local(src);
@@ -4247,18 +4245,14 @@ impl Repo {
         Ok(())
     }
 
-    /// Creates the `state/<commit>.commitpartial` marker of each of
-    /// `commits` in one trip to the blocking pool, and writes `content` into
-    /// each marker that the call creates.
-    ///
-    /// A pull writes zero-length markers, which it keeps while the objects of
-    /// the commits are in flight. fsck writes the one state byte of the
-    /// `ostree` command.
+    /// Creates the zero-length `state/<commit>.commitpartial` marker of each
+    /// of `commits` in one trip to the blocking pool. A pull keeps the markers
+    /// while the objects of the commits are in flight.
     ///
     /// An empty list does nothing. The call opens `state/` one time, and makes
     /// it if it is absent. It creates each marker with `O_EXCL`. With
-    /// `fsync`, it syncs `state/` after the create of each marker. It does not
-    /// sync the content of a marker.
+    /// `fsync`, it syncs `state/` after the create of each marker. A marker
+    /// has no content to sync.
     ///
     /// The call does not write over an entry that is present at the name of
     /// a marker, of any type, so the one-byte state that fsck writes stays.
@@ -4270,7 +4264,6 @@ impl Repo {
     pub(crate) async fn create_partial_markers(
         &self,
         commits: Vec<Checksum>,
-        content: &'static [u8],
         fsync: bool,
     ) -> Result<()> {
         if commits.is_empty() {
@@ -4280,7 +4273,7 @@ impl Repo {
         ostrya_rt::unblock(move || {
             let state = repo.root_dir().ensure_layout(RepoLayout::State, fsync)?;
             for commit in &commits {
-                create_partial_marker(&state, commit, content, fsync)?;
+                create_partial_marker(&state, commit, fsync)?;
             }
             Ok(())
         })
@@ -4309,7 +4302,7 @@ impl Repo {
             #[cfg(test)]
             let _gate = crate::jobs::job_gate::pass(&gate, repo.repo_fd())?;
             let state = repo.root_dir().ensure_layout(RepoLayout::State, fsync)?;
-            create_partial_marker(&state, &commit, &[], fsync)
+            create_partial_marker(&state, &commit, fsync)
         })
     }
 
@@ -4420,19 +4413,12 @@ pub(crate) fn partial_name(commit: &Checksum) -> String {
     format!("{}.commitpartial", commit.to_hex())
 }
 
-/// Creates the marker of `commit` in `state` with `O_EXCL`, and writes
-/// `content` into the new file. An entry that is present at the name of the
-/// marker stays as it is, and the call gives `Ok`. With `fsync`, the create
-/// syncs `state/`.
-fn create_partial_marker(
-    state: &RepoDir,
-    commit: &Checksum,
-    content: &[u8],
-    fsync: bool,
-) -> Result<()> {
+/// Creates the zero-length marker of `commit` in `state` with `O_EXCL`. An
+/// entry that is present at the name of the marker stays as it is, and the
+/// call gives `Ok`. With `fsync`, the create syncs `state/`.
+fn create_partial_marker(state: &RepoDir, commit: &Checksum, fsync: bool) -> Result<()> {
     match state.create_exclusive(&partial_name(commit), fsync) {
-        Ok(mut file) => file.write_all(content).map_err(Error::Io),
-        Err(FsError::Exists) => Ok(()),
+        Ok(_) | Err(FsError::Exists) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }

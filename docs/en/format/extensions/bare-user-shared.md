@@ -63,9 +63,9 @@ file-creation mask of the process has no effect:
   creates below gets the group. The sticky bit stays off, because the reaper of
   old staging directories removes staging trees that other members own.
 
-- A ref file, an alias symlink, a `.commitmeta`, and a `.tombstone-commit` start
-  as a temp entry in `tmp/` or in a staging directory. So each one gets the
-  group of that directory.
+- A ref file, an alias symlink, a `.commitmeta`, a `.tombstone-commit`, and a
+  `.commitpartial` marker of `fsck` start as a temp entry in `tmp/` or in a
+  staging directory. So each one gets the group of that directory.
 
 - `.lock`, `.update.lock`, and the lock file next to each staging directory
   get 0660. So each group member can open them `O_RDWR`, take the repository
@@ -87,8 +87,10 @@ time. If another process removes the file between the two opens, Ostrya runs the
 exclusive create one more time, and forces the mode on the new file ([Repository
 lock and staging](../object-store-layout.md "Repository lock and staging")).
 
-Ostrya creates a `.commitpartial` marker with one exclusive create. If an entry
-exists at its name, the entry stays as it is and keeps its mode.
+A pull creates a `.commitpartial` marker with one exclusive create. `fsck`
+writes the marker to a temp file in `tmp/`, and moves the file to the name of
+the marker. If an entry exists at the name, the entry stays as it is and keeps
+its mode.
 
 02770 gives no permission to others. The objects are 0644, which each user can
 read. So the directory permissions keep other users out of the repository.

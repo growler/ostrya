@@ -494,6 +494,7 @@ fn the_same_objects_on_two_streams_both_succeed() {
     let reopened = block_on(Repo::open(repo.path())).unwrap();
     let fsck = block_on(reopened.fsck(&ostrya::FsckOptions::default())).unwrap();
     assert!(fsck.is_ok(), "{fsck:?}");
+    assert_eq!(fsck.commits_partial, 0);
 }
 
 // ---------------------------------------------------------------------------

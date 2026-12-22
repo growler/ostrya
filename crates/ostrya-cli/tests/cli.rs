@@ -1694,7 +1694,8 @@ fn is_read_open(line: &str) -> bool {
 ///
 /// The tracer can split a call across an `<unfinished ...>` line and a
 /// `resumed` line. The function reads such a call from the entry line, which
-/// carries the descriptor, so it reads each call once.
+/// carries the descriptor, so it reads each call once. The trace file also
+/// holds the `unlinkat` calls, for a caller that checks their order.
 #[cfg(target_os = "linux")]
 fn sync_calls(
     binary: &str,
@@ -1703,7 +1704,13 @@ fn sync_calls(
     args: &[&str],
 ) -> (Run, Vec<(&'static str, String)>) {
     let out = std::process::Command::new("strace")
-        .args(["-y", "-f", "-e", "trace=fsync,fdatasync,syncfs", "-o"])
+        .args([
+            "-y",
+            "-f",
+            "-e",
+            "trace=fsync,fdatasync,syncfs,unlinkat",
+            "-o",
+        ])
         .arg(trace)
         .arg(binary)
         .args(args)
@@ -4304,11 +4311,12 @@ fn prune_syncs_the_fanouts_and_state_with_fsync() {
     }
 }
 
-/// `fsck --delete` of a repository with one corrupt content object writes the
-/// `.commitpartial` marker of the commit, and then unlinks the object. With
-/// fsync on, it syncs `state/` after the create of the marker, and then the
-/// `objects/<xx>` directory of the object after its unlink. Each call is an
-/// `fsync`. With `[core] fsync=false`, it makes no sync call.
+/// `fsck --delete` of a repository with one corrupt content object in two
+/// commits writes the `.commitpartial` marker of each commit, and then unlinks
+/// the object. With fsync on, it syncs the temp file of each marker, then
+/// `state/` one time before the unlink, and then the `objects/<xx>` directory
+/// of the object after the unlink. Each call is an `fsync`. With
+/// `[core] fsync=false`, it makes no sync call.
 #[cfg(target_os = "linux")]
 #[test]
 fn fsck_delete_syncs_state_and_the_fanout_with_fsync() {
@@ -4321,6 +4329,13 @@ fn fsck_delete_syncs_state_and_the_fanout_with_fsync() {
         let dir = base.join(format!("fsync-{fsync}"));
         std::fs::create_dir(&dir).unwrap();
         let repo = commit_fixture(&dir);
+        let second = commit_no_parent(
+            &repo,
+            &["-b", "second", "--canonical-permissions"],
+            &dir.join("src"),
+        )
+        .ok()
+        .stdout_trimmed();
         if !fsync {
             set_core_key(&repo, "fsync=false");
         }
@@ -4347,11 +4362,32 @@ fn fsck_delete_syncs_state_and_the_fanout_with_fsync() {
             "{}",
             String::from_utf8_lossy(&run.stderr)
         );
-        let marker = repo.join(format!("state/{COMMIT}.commitpartial"));
-        assert_eq!(std::fs::read(&marker).unwrap(), b"f");
+        for commit in [COMMIT, &second] {
+            let marker = repo.join(format!("state/{commit}.commitpartial"));
+            assert_eq!(std::fs::read(&marker).unwrap(), b"f");
+        }
         if !fsync {
             assert!(calls.is_empty(), "fsync=false synced: {calls:?}");
             continue;
+        }
+        let trace = std::fs::read_to_string(dir.join("trace")).unwrap();
+        let line_of = |call: &str, text: &str| {
+            let found = trace
+                .lines()
+                .position(|line| line.contains(call) && line.contains(text));
+            found.unwrap_or_else(|| panic!("no {call} of {text}: {trace}"))
+        };
+        let state = format!("<{repo_s}/state>");
+        let object = files[0].file_name().unwrap().to_str().unwrap();
+        assert!(
+            line_of("fsync(", &state) < line_of("unlinkat(", object),
+            "{trace}"
+        );
+        assert!(calls.len() >= 2, "{calls:?}");
+        let (temps, calls) = calls.split_at(2);
+        for (call, temp) in temps {
+            assert_eq!(*call, "fsync");
+            assert!(temp.starts_with("tmp/.ostrya-tmp-"), "{temp}");
         }
         assert_eq!(
             calls,
@@ -36703,9 +36739,9 @@ fn fsck_missing_object_matches_the_tool() {
     }
 }
 
-/// `fsck` skips, counts, and reports a commit that already has a
-/// `.commitpartial` marker. `--add-tombstones` removes the count line from
-/// standard output.
+/// `fsck` skips, counts, and reports a commit that already has the
+/// `.commitpartial` marker of fsck, a file with the byte `f`.
+/// `--add-tombstones` removes the count line from standard output.
 /// The test carries `fsck/partial-commit-skipped` and
 /// `fsck/partial-line-suppressed-by-tombstones`.
 #[cfg(target_os = "linux")]
@@ -36737,6 +36773,287 @@ fn fsck_partial_commit_matches_the_tool() {
         !tombstones.contains("partial commits not verified"),
         "`--add-tombstones` drops the count line: {tombstones:?}"
     );
+}
+
+/// `fsck` skips and counts a commit with the empty `.commitpartial` marker of
+/// a pull, and exits 0 with the success line. `--add-tombstones` removes the
+/// count line.
+/// The test carries `fsck/pull-marker-passes`.
+#[cfg(target_os = "linux")]
+#[test]
+fn fsck_passes_a_commit_with_the_marker_of_a_pull() {
+    if !ostree_available() {
+        return;
+    }
+    let tmp = TmpDir::new("fsck-pull-marker");
+    let base = tmp.path();
+    let repo = build_fsck_repo(base, "repo", RepoMode::BareUser, 2);
+    let tip = resolve(&repo, "test").unwrap();
+    std::fs::create_dir_all(repo.join("state")).unwrap();
+    std::fs::write(repo.join(format!("state/{tip}.commitpartial")), b"").unwrap();
+
+    let count = "1 partial commits not verified\n";
+    let success = "object fsck of 1 commits completed successfully - no errors found.\n";
+    for (tag, args) in [
+        ("plain", vec![]),
+        ("quiet", vec!["-q"]),
+        ("all", vec!["-a"]),
+    ] {
+        let stdout = assert_fsck_agrees(base, &repo, tag, &args);
+        assert!(
+            stdout.ends_with(&format!("{count}{success}")),
+            "{tag}: {stdout:?}"
+        );
+    }
+    let stdout = assert_fsck_agrees(base, &repo, "tombstones", &["--add-tombstones"]);
+    assert!(stdout.ends_with(success), "{stdout:?}");
+    assert!(!stdout.contains(count), "{stdout:?}");
+
+    let port_arg = format!("--repo={}", repo.display());
+    let port = ostrya(&["fsck", &port_arg], None, &FSCK_ENV);
+    assert_eq!(port.status.code(), Some(0));
+    assert!(port.stderr.is_empty(), "{:?}", port.stderr);
+}
+
+/// The two commands differ on two points of a partial commit. The error line
+/// of ostrya counts the commits with the marker of fsck, and the error line of
+/// the `ostree` command counts each skipped commit. Each marker that is not an
+/// empty regular file fails ostrya, and the `ostree` command reads the first
+/// byte of the marker. The runs of both change nothing in the repository.
+/// The test carries `fsck/partial-marker-kinds`.
+#[cfg(target_os = "linux")]
+#[test]
+fn fsck_partial_markers_part_from_the_tool() {
+    if !ostree_available() {
+        return;
+    }
+    let tmp = TmpDir::new("fsck-marker-kinds");
+    let base = tmp.path();
+    let repo = build_fsck_repo(base, "repo", RepoMode::BareUser, 2);
+    let tip = resolve(&repo, "test").unwrap();
+    let parent = resolve(&repo, "test^").unwrap();
+    let marker = |commit: &str| repo.join(format!("state/{commit}.commitpartial"));
+    std::fs::create_dir_all(repo.join("state")).unwrap();
+    let repo_arg = format!("--repo={}", repo.display());
+    let run = |tool: bool| {
+        let args = ["fsck", "-q", repo_arg.as_str()];
+        let run = if tool {
+            ostree_env(&args, &FSCK_ENV)
+        } else {
+            ostrya(&args, None, &FSCK_ENV)
+        };
+        (
+            run.status.code(),
+            fsck_normalize_stdout(&String::from_utf8_lossy(&run.stdout)),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        )
+    };
+    let failed = |skipped: usize, counted: usize| {
+        (
+            Some(1),
+            format!("{skipped} partial commits not verified\n"),
+            format!("error: {counted} partial commits from fsck-detected corruption\n"),
+        )
+    };
+    let inventory = fsck_inventory(&repo);
+
+    std::fs::write(marker(&parent), b"").unwrap();
+    std::fs::write(marker(&tip), b"f").unwrap();
+    assert_eq!(run(false), failed(2, 1));
+    assert_eq!(run(true), failed(2, 2));
+    std::fs::remove_file(marker(&parent)).unwrap();
+    std::fs::remove_file(marker(&tip)).unwrap();
+
+    let empty = base.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    let passed = (
+        Some(0),
+        "1 partial commits not verified\n\
+         object fsck of 1 commits completed successfully - no errors found.\n"
+            .to_owned(),
+        String::new(),
+    );
+    for kind in ["other-byte", "link-to-empty", "directory"] {
+        let at = marker(&tip);
+        match kind {
+            "other-byte" => std::fs::write(&at, b"g").unwrap(),
+            "link-to-empty" => std::os::unix::fs::symlink(&empty, &at).unwrap(),
+            _ => std::fs::create_dir(&at).unwrap(),
+        }
+        assert_eq!(run(false), failed(1, 1), "{kind}");
+        assert_eq!(run(true), passed, "{kind}");
+        if kind == "directory" {
+            std::fs::remove_dir(&at).unwrap();
+        } else {
+            std::fs::remove_file(&at).unwrap();
+        }
+    }
+    // The `ostree` command blocks in the open of a FIFO, so ostrya runs alone.
+    mkfifo_at(&marker(&tip));
+    assert_eq!(run(false), failed(1, 1));
+    std::fs::remove_file(marker(&tip)).unwrap();
+    assert_eq!(fsck_inventory(&repo), inventory);
+}
+
+/// `fsck` passes a repository after a pull of a revision chain, and counts
+/// the commits that the pull keeps partial.
+#[test]
+fn fsck_after_a_pull_of_a_revision_chain_exits_0() {
+    let tmp = TmpDir::new("fsck-rev-chain");
+    let base = tmp.path();
+    let source = create_repo(base, RepoMode::Archive);
+    let chain = commit_cli_chain(base, &source);
+    std::fs::create_dir(base.join("dest")).unwrap();
+    let dest = create_repo(&base.join("dest"), RepoMode::Archive);
+    let repo_arg = format!("--repo={}", dest.display());
+    ostrya(
+        &[
+            "pull-local",
+            &repo_arg,
+            source.to_str().unwrap(),
+            "main#container/fe#details/fe",
+        ],
+        None,
+        &[],
+    )
+    .ok();
+    assert_cli_chain_markers(&dest, &chain, false);
+
+    let run = ostrya(&["fsck", "-q", &repo_arg], None, &[]);
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        "2 partial commits not verified\n\
+         object fsck of 1 commits completed successfully - no errors found.\n"
+    );
+    assert!(run.stderr.is_empty(), "{:?}", run.stderr);
+}
+
+/// A run that cannot write the byte of a marker leaves no marker, so the next
+/// run finds the missing object again and exits 1. The file size limit of the
+/// first run is 0, so the write of the byte fails with `EFBIG`.
+#[test]
+fn fsck_leaves_no_marker_when_the_marker_write_fails() {
+    let tmp = TmpDir::new("fsck-marker-write");
+    let base = tmp.path();
+    let repo = build_fsck_repo(base, "repo", RepoMode::Archive, 1);
+    let tip = resolve(&repo, "test").unwrap();
+    let missing = fsck_reachable_object(&repo, "test", ObjectType::File);
+    std::fs::remove_file(fsck_object_path(
+        &repo,
+        &missing,
+        ObjectType::File,
+        RepoMode::Archive,
+    ))
+    .unwrap();
+    let marker = repo.join(format!("state/{tip}.commitpartial"));
+    let repo_arg = format!("--repo={}", repo.display());
+
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\"",
+            env!("CARGO_BIN_EXE_ostrya"),
+            "fsck",
+            &repo_arg,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ostrya under a file size limit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("(os error 27)"), "no EFBIG: {stderr}");
+    assert!(
+        marker.symlink_metadata().is_err(),
+        "the failed write left a marker"
+    );
+
+    for expected in [
+        "error: Repository corruption encountered\n",
+        "error: 1 partial commits from fsck-detected corruption\n",
+    ] {
+        let run = ostrya(&["fsck", &repo_arg], None, &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{stderr}");
+        assert!(stderr.ends_with(expected), "{stderr}");
+        assert_eq!(std::fs::read(&marker).unwrap(), b"f");
+    }
+}
+
+/// `fsck` writes the marker and prints its findings on a host with no
+/// `/proc`. The run is in a mount namespace with an empty `tmpfs` at `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn fsck_marks_and_reports_with_no_proc() {
+    let tmp = TmpDir::new("fsck-no-proc");
+    let base = tmp.path();
+    let repo = build_fsck_repo(base, "repo", RepoMode::Archive, 1);
+    let tip = resolve(&repo, "test").unwrap();
+    let missing = fsck_reachable_object(&repo, "test", ObjectType::File);
+    std::fs::remove_file(fsck_object_path(
+        &repo,
+        &missing,
+        ObjectType::File,
+        RepoMode::Archive,
+    ))
+    .unwrap();
+
+    let script = "mount -t tmpfs tmpfs /proc && test ! -e /proc/self || exit 97; exec \"$@\"";
+    let out = Command::new("unshare")
+        .args(["-Ur", "-m", "sh", "-c", script, "sh"])
+        .arg(env!("CARGO_BIN_EXE_ostrya"))
+        .arg("fsck")
+        .arg(format!("--repo={}", repo.display()))
+        .stdin(Stdio::null())
+        .output();
+    let out = match out {
+        Ok(out)
+            if out.status.code() != Some(97)
+                && !String::from_utf8_lossy(&out.stderr).starts_with("unshare:") =>
+        {
+            out
+        }
+        other => {
+            assert!(
+                std::env::var_os(REQUIRE_USERNS).is_none(),
+                "{REQUIRE_USERNS} is set and the host cannot make a user namespace with a \
+                 tmpfs on /proc: {other:?}"
+            );
+            eprintln!("skipped: the test needs unshare, a user namespace, and a tmpfs mount");
+            return;
+        }
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&missing), "no finding: {stderr}");
+    assert!(
+        stderr.ends_with("error: Repository corruption encountered\n"),
+        "{stderr}"
+    );
+    let marker = repo.join(format!("state/{tip}.commitpartial"));
+    assert_eq!(std::fs::read(marker).unwrap(), b"f");
+}
+
+/// The marker of `fsck` gets the mode 0644 under each process file-creation
+/// mask, also in a repository that is not shared.
+#[test]
+fn fsck_marker_mode_does_not_follow_the_umask() {
+    let tmp = TmpDir::new("fsck-umask-marker");
+    let base = tmp.path();
+    for (name, mode) in [
+        ("archive", RepoMode::Archive),
+        ("bare-user", RepoMode::BareUser),
+    ] {
+        let repo = build_fsck_repo(base, name, mode, 1);
+        let missing = fsck_reachable_object(&repo, "test", ObjectType::File);
+        std::fs::remove_file(fsck_object_path(&repo, &missing, ObjectType::File, mode)).unwrap();
+        let run = ostrya_with_umask("077", &["fsck", "--repo", repo.to_str().unwrap()]);
+        assert_eq!(run.status.code(), Some(1));
+
+        let marker = partial_marker(&repo);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"f");
+        let mode = std::fs::metadata(&marker).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o644, "the {name} marker");
+    }
 }
 
 /// `--add-tombstones` deletes the commit whose parent commit object is absent,
@@ -56246,7 +56563,9 @@ fn pull_local_takes_a_collection_ref_operand() {
         Some(&tips[2])
     );
     assert!(!dst.join("refs/mirrors/org.example.X").exists());
-    ostrya_at(&dst, &["fsck"]).ok();
+    let fsck = ostrya_at(&dst, &["fsck"]);
+    let text = String::from_utf8_lossy(&fsck.ok().stdout);
+    assert!(!text.contains("partial commits not verified"), "{text}");
 }
 
 /// `prune --only-branch=@X:a` prunes the collection ref `@X:a` to `--depth`,
@@ -60663,9 +60982,8 @@ fn config_set_checks_the_x509_keys_of_a_trust_group() {
 }
 
 /// The variable that turns the skip of a test that needs a user namespace,
-/// a mount namespace, and an overlay mount into a failure.
+/// a mount namespace, and a mount in them into a failure.
 #[cfg(target_os = "linux")]
-#[cfg(feature = "spki")]
 const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
 
 /// Runs the `ostrya` binary with `args` in a user namespace and a mount

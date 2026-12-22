@@ -13,7 +13,8 @@
   tmp/                            staging (staging-<bootid>-XXXXXX + -lock), cache/
   tmp/.ostrya-tmp-<pid>-XXXXXX    Ostrya temp entry of a ref, an alias, a .commitmeta, a .tombstone-commit,
                                   config, summary, summary.sig, a keyring, a file of the summary of an item,
-                                  a file of a static delta, or a delta index file
+                                  a file of a static delta, a delta index file, or a commit-state marker
+                                  of fsck
   tmp/cache/summaries/            summary cache
   extensions/                     reserved, created empty
   deltas/                         static deltas (lazy)
@@ -799,20 +800,34 @@ opens this file, so the lock excludes Ostrya processes alone.
 
 ## Commit-state markers
 
-A commit-state marker is the file `state/<checksum>.commitpartial`. The reader
-only tests that the marker is present. A present marker makes the commit
-`Partial`. The marker is local state and does not enter any checksum.
+A commit-state marker is the file `state/<checksum>.commitpartial`. A present
+marker makes the commit `Partial`, and a reader of the commit state tests only
+that the marker is present. `fsck` also reads the type and the size of the
+marker. The marker is local state and does not enter any checksum.
 
 - `fsck` writes the marker as a single byte `0x66` when it finds a commit that
-  misses a referenced object.
+  misses a referenced object. `ostrya fsck` also writes it for a commit with an
+  absent or a partial attachment.
 - A pull writes the marker zero-length, and removes it when the objects of the
   commit are published. `pull-local --commit-metadata-only` keeps the
   zero-length marker, and a later full pull removes it.
 - A pull with `--subpath` keeps the zero-length marker of each commit that it
   reaches, because it fetched part of the tree. A later pull of the commit
   without `--subpath` removes the marker.
+- A pull of a revision chain keeps the zero-length marker of the base commit and
+  of each commit before the last commit of the path, because it fetched the
+  commit object alone. A pull that takes such a commit complete removes the
+  marker.
 - A pull does not write over a marker that is present. A pull over a commit that
-  `fsck` marked keeps the one-byte state.
+  `fsck` marked keeps the one-byte state. A pull of Ostrya that completes the
+  commit removes this marker too.
+
+`fsck` skips each commit that has a marker, and counts it. An empty regular file
+is the marker of a pull, also of a pull that was interrupted, and `ostrya fsck`
+then exits 0 if it finds no error. Each other entry at the name of a marker
+counts as the marker of `fsck`: a file with one byte or more, a symlink, a FIFO,
+or a directory. `ostrya fsck` then exits 1. The read is one `lstat`, which
+follows no symlink at the name and opens no entry.
 
 When a pull of Ostrya returns an error, it removes the marker of each commit
 that it marked and whose commit object the repository does not hold. This
@@ -831,16 +846,23 @@ of `state/` follows no symlink. A symlink or an entry that is not a directory at
   `--no-prune` run fails in the same way.
 - The removal of the markers after a receive gives one warning.
 
-A writer that finds no `state/` makes it. Each writer of Ostrya creates a marker
-with `O_CREAT|O_EXCL|O_NOFOLLOW` and the mode 0644, which the umask reduces. In
-a `bare-user-shared` repository, Ostrya forces the mode 0644 on a marker that it
+A writer that finds no `state/` makes it. A pull of Ostrya creates a marker with
+`O_CREAT|O_EXCL|O_NOFOLLOW` and the mode 0644, which the umask reduces. In a
+`bare-user-shared` repository, Ostrya forces the mode 0644 on a marker that it
 creates.
+
+`fsck` of Ostrya writes the byte `0x66` into the temporary file
+`tmp/.ostrya-tmp-<pid>-XXXXXX` and sets the mode 0644 with `fchmod`, so the
+umask does not reduce the mode. It then moves the file to the name of the marker
+with a rename that replaces no entry. So the marker of `fsck` is in place with
+its byte or is absent, and a write that fails leaves no empty marker. The write
+needs no `/proc`. A `tmp/` that is a symlink or not a directory fails it with an
+`InvalidFormat` error, and `fsck` makes a `tmp/` that is absent.
 
 An entry of any type at the name of a marker stays as it is. A symlink at the
 name is such an entry, so no writer writes through it, and no writer opens a
 FIFO at the name. A pull then keeps the entry and reads the commit as partial.
-`fsck` writes the byte `0x66` into a marker that it creates, and writes nothing
-into an entry that is present.
+`fsck` writes nothing into an entry that is present.
 
 Each removal of a marker is one `unlinkat` in `state/`. It unlinks a symlink and
 keeps its target. A directory at the name of a marker gives `EISDIR`:
@@ -850,11 +872,13 @@ keeps its target. A directory at the name of a marker gives `EISDIR`:
 - the leftover sweep of a prune keeps the directory.
 
 Ostrya syncs the markers under `[core] fsync`, or under the `fsync` switch of
-the transaction of a pull. With `fsync`, each writer syncs `state/` after the
-create of each marker, and syncs no marker content. A pull and a receive sync
-`state/` one time after the removal of their markers, if they removed an entry.
-The leftover sweep of a prune does the same. With no `fsync`, no writer syncs a
-marker or `state/`.
+the transaction of a pull. With `fsync`, a pull syncs `state/` after the create
+of each marker. `fsck` syncs the temporary file of each marker before the move.
+It syncs `state/` one time after the markers of the commits that miss an object,
+and one time after the markers of the commits with an absent or a partial
+attachment. A pull and a receive sync `state/` one time after the removal of
+their markers, if they removed an entry. The leftover sweep of a prune does the
+same. With no `fsync`, no writer syncs a marker or `state/`.
 
 A local pull creates every marker before its first stage. A pull from a remote
 creates the marker of a commit in the step that fetches that commit. Each marker
@@ -864,8 +888,9 @@ no `fsync`. The removal is the last operation of the pull. With no `fsync`, no
 barrier follows it, so a crash immediately after a successful pull can restore
 the marker of a complete commit.
 
-`fsck --delete` writes its markers before it unlinks the objects. With `fsync`,
-each marker is durable before the first unlink.
+`fsck --delete` writes the markers of the commits that reach an absent or a
+faulty object before it unlinks the faulty objects. With `fsync`, each of these
+markers is durable before the first unlink.
 
 The tool writes a marker with no `O_NOFOLLOW`. As observed, `fsck` of the tool
 writes the marker with `openat(repo, "state/<checksum>.commitpartial",

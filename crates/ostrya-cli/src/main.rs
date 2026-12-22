@@ -397,14 +397,18 @@ enum Command {
     ///
     /// The command loads the commit of each ref, lists each commit in the
     /// store, and reads each object that these commits reach. Each object must
-    /// be present, and its checksum must equal its name. The command skips
-    /// each commit that has a `state/<commit>.commitpartial` marker, and
-    /// prints the number of these commits.
+    /// be present, and its checksum must equal its name.
+    ///
+    /// The command skips each commit that has a `state/<commit>.commitpartial`
+    /// marker, and prints the number of these commits. An empty marker comes
+    /// from a pull that did not take the full commit, and is not an error. Each
+    /// other marker counts as a mark of fsck for a damaged commit, and the
+    /// command exits 1.
     ///
     /// The walk runs to its end and writes each finding on standard error. A
     /// ref to a missing commit, a missing dirtree, or a failed binding check
-    /// ends the run early. If the command finds an error or skips a partial
-    /// commit, it exits 1.
+    /// ends the run early. If the command finds an error, or skips a commit
+    /// with the marker of fsck, it exits 1.
     ///
     /// A permission error on the read of an object ends the run with one
     /// `error:` line that names the path of the object, and exit status 1.
@@ -17312,10 +17316,10 @@ async fn fsck(repo: Repo, args: FsckArgs) -> Result<()> {
         eprintln!("error: Repository corruption encountered");
         exit_process(1);
     }
-    if report.commits_partial > 0 {
+    if report.commits_partial_fsck > 0 {
         eprintln!(
             "error: {} partial commits from fsck-detected corruption",
-            report.commits_partial
+            report.commits_partial_fsck
         );
         exit_process(1);
     }

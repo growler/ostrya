@@ -341,6 +341,7 @@ fn a_stream_commits_the_fixture_commit() {
         assert!(dict.dict_get(ED25519_KEY).is_none(), "no server signature");
         let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
         assert!(fsck.is_ok(), "{fsck:?}");
+        assert_eq!(fsck.commits_partial, 0);
         assert_eq!(fsck.commits_checked, 1);
         if tool {
             tool_fsck(repo.path());
@@ -2320,6 +2321,7 @@ mod export {
         );
         let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
         assert!(fsck.is_ok(), "{fsck:?}");
+        assert_eq!(fsck.commits_partial, 0);
         assert_eq!(fsck.commits_checked, 1);
         if tool {
             tool_fsck(target.path());

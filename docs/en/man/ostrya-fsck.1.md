@@ -14,9 +14,11 @@ ostrya fsck [OPTIONS]
 
 Verify object integrity and completeness across every commit.
 
-The command loads the commit of each ref, lists each commit in the store, and reads each object that these commits reach. Each object must be present, and its checksum must equal its name. The command skips each commit that has a `state/<commit>.commitpartial` marker, and prints the number of these commits.
+The command loads the commit of each ref, lists each commit in the store, and reads each object that these commits reach. Each object must be present, and its checksum must equal its name.
 
-The walk runs to its end and writes each finding on standard error. A ref to a missing commit, a missing dirtree, or a failed binding check ends the run early. If the command finds an error or skips a partial commit, it exits 1.
+The command skips each commit that has a `state/<commit>.commitpartial` marker, and prints the number of these commits. An empty marker comes from a pull that did not take the full commit, and is not an error. Each other marker counts as a mark of fsck for a damaged commit, and the command exits 1.
+
+The walk runs to its end and writes each finding on standard error. A ref to a missing commit, a missing dirtree, or a failed binding check ends the run early. If the command finds an error, or skips a commit with the marker of fsck, it exits 1.
 
 A permission error on the read of an object ends the run with one `error:` line that names the path of the object, and exit status 1. Each read error on the commit of a ref or on a dirtree ends the run in the same way. The command then deletes no object, marks no commit, and adds no tombstone. Another read error is a finding of a corrupt object.
 

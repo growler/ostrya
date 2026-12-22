@@ -307,7 +307,9 @@ fn the_newest_commit_wins_from_a_listing_or_a_summary() {
         assert_eq!(mirror(&dest, REF).await, Some(newer));
         assert!(dest.list_refs(None).await.unwrap().is_empty());
         assert!(dest.list_remote_refs().await.unwrap().is_empty());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert_eq!(pulled.stats.content_fetched, 4);
         assert_eq!(pulled.local, PullStats::default());
 
@@ -772,10 +774,9 @@ fn allow_unbound_pulls_a_tip_with_no_collection_binding() {
             assert_eq!(pulled.refs.len(), 1, "{tag}");
             assert_eq!(pulled.refs[0].commit, tip, "{tag}");
             assert_eq!(mirror(&dest, REF).await, Some(tip), "{tag}");
-            assert!(
-                dest.fsck(&FsckOptions::default()).await.unwrap().is_ok(),
-                "{tag}"
-            );
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok(), "{tag}");
+            assert_eq!(fsck.commits_partial, 0, "{tag}");
         }
     });
 }
@@ -1420,7 +1421,9 @@ fn a_file_remote_pulls_from_a_local_repository() {
         assert_eq!(mirror(&dest, "os/next").await, Some(next));
         assert!(dest.list_refs(None).await.unwrap().is_empty());
         assert!(dest.list_remote_refs().await.unwrap().is_empty());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         let detached = dest.read_commit_detached_metadata(&stable).await.unwrap();
         assert!(detached.is_some());
         assert_eq!(
@@ -1509,7 +1512,9 @@ fn an_http_remote_and_a_file_remote_each_give_the_newer_commit() {
             pulled.stats,
             pulled.local
         );
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -2435,10 +2440,9 @@ fn a_file_remote_with_require_static_deltas_applies_the_delta() {
                 dest.has_object(ObjectType::Commit, &tip).await.unwrap(),
                 "{case}"
             );
-            assert!(
-                dest.fsck(&FsckOptions::default()).await.unwrap().is_ok(),
-                "{case}"
-            );
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok(), "{case}");
+            assert_eq!(fsck.commits_partial, 0, "{case}");
         }
     });
 }
@@ -3065,7 +3069,9 @@ fn the_first_remote_that_serves_the_commit_wins() {
             .collect();
         assert_eq!(got, [(REF, "a", tip, FIXED_TS)]);
         assert_eq!(mirror(&dest, REF).await, Some(tip));
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert!(objects_requested(&server_a));
         assert!(server_b.seen().is_empty(), "{:?}", server_b.seen());
     });
@@ -3297,7 +3303,9 @@ fn commit_operands_alone_read_no_summary_of_a_remote() {
         assert_eq!(pulled.refs.len(), 1);
         assert_eq!(mirror(&dest, REF).await, Some(old));
         assert!(dest.has_object(ObjectType::Commit, &tip).await.unwrap());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert!(!refs_requested(&server_a), "{:?}", server_a.seen());
     });
 }
@@ -3416,7 +3424,9 @@ fn a_checksum_operand_must_be_bound_to_the_collection() {
                 );
                 assert!(dest.list_refs(None).await.unwrap().is_empty(), "{tag}");
                 assert!(dest.list_mirror_refs().await.unwrap().is_empty(), "{tag}");
-                assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+                let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+                assert!(fsck.is_ok());
+                assert_eq!(fsck.commits_partial, 0);
                 continue;
             };
             let err = pulled.unwrap_err();
@@ -3525,7 +3535,9 @@ fn a_ref_at_checksum_operand_writes_the_collection_ref() {
         assert_eq!(mirror(&plain, REF).await, Some(old));
         assert!(plain.list_refs(None).await.unwrap().is_empty());
         assert!(plain.list_remote_refs().await.unwrap().is_empty());
-        assert!(plain.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = plain.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         drop(plain);
 
         std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
@@ -3591,7 +3603,9 @@ fn a_file_remote_serves_commit_operands() {
         assert_eq!(dest.list_mirror_refs().await.unwrap().len(), 1);
         assert!(dest.list_refs(None).await.unwrap().is_empty());
         assert!(dest.has_object(ObjectType::Commit, &tip).await.unwrap());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert!(pulled.local.content_imported > 0, "{:?}", pulled.local);
     });
 }
@@ -3618,7 +3632,9 @@ fn a_file_remote_takes_a_required_delta_of_a_commit_operand_by_name() {
         assert!(events.lock().unwrap().is_empty());
         assert!(pulled.stats.delta_parts > 0, "{:?}", pulled.stats);
         assert_eq!(mirror(&dest, REF).await, Some(tip));
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -3772,7 +3788,9 @@ fn a_listed_ref_named_as_its_commit_is_written_beside_the_checksum_operand() {
             assert_eq!(got, [(hex.as_str(), "a", tip, FIXED_TS)], "{remotes:?}");
             assert_eq!(mirror(&dest, &hex).await, Some(tip), "{remotes:?}");
             assert_eq!(dest.list_mirror_refs().await.unwrap().len(), 1);
-            assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok());
+            assert_eq!(fsck.commits_partial, 0);
             drop(dest);
             std::fs::remove_dir_all(dir.path().join("dest")).unwrap();
         }
@@ -3804,7 +3822,9 @@ fn a_remote_with_a_damaged_commit_object_is_skipped_with_an_event() {
         let pulled = dest.pull_collection(ID, &["a", "b"], opts).await.unwrap();
         assert_eq!(pulled.refs[0].remote, "b");
         assert_eq!(mirror(&dest, REF).await, Some(tip));
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert_eq!(server_a.seen(), [meta_path(&tip, "commit")]);
         let events = events.lock().unwrap();
         assert!(
@@ -3850,7 +3870,9 @@ fn a_failed_commit_request_skips_the_listed_refs_of_the_remote() {
         assert_eq!(got, [(REF, "b", tip)]);
         assert_eq!(mirror(&dest, REF).await, Some(tip));
         assert!(dest.has_object(ObjectType::Commit, &old).await.unwrap());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         // The pull read the refs of the skipped remote, and then asked it
         // for nothing more.
         assert!(refs_requested(&server_a));
@@ -3928,7 +3950,9 @@ fn a_checksum_operand_beside_its_ref_form_gives_one_entry() {
         assert_eq!(got, [(hex.as_str(), "a", tip, FIXED_TS)]);
         assert_eq!(mirror(&dest, &hex).await, Some(tip));
         assert_eq!(dest.list_mirror_refs().await.unwrap().len(), 1);
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -3984,7 +4008,9 @@ fn each_commit_comes_from_the_first_remote_that_serves_it() {
         );
         assert_eq!(mirror(&dest, REF).await, Some(first));
         assert_eq!(mirror(&dest, next).await, Some(second));
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert_eq!(server_a.requests_for(&meta_path(&second, "commit")), 1);
         assert_eq!(server_b.requests_for(&meta_path(&first, "commit")), 0);
         assert!(server_c.seen().is_empty(), "{:?}", server_c.seen());
@@ -4996,7 +5022,9 @@ mod s3_remote {
             assert_eq!(pulled.refs[0].timestamp, FIXED_TS);
             assert_eq!(mirror(&dest, REF).await, Some(tip));
             assert!(dest.list_refs(None).await.unwrap().is_empty());
-            assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok());
+            assert_eq!(fsck.commits_partial, 0);
             let requests = server.state().requests.clone();
             assert_eq!(
                 requests[..2],
@@ -5390,7 +5418,9 @@ mod s3_remote {
             assert!(events.lock().unwrap().is_empty());
             assert_eq!(pulled.refs[0].commit, tip);
             assert_eq!(mirror(&dest, REF).await, Some(tip));
-            assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok());
+            assert_eq!(fsck.commits_partial, 0);
         }
     }
 

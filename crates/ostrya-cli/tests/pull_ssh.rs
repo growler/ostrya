@@ -276,7 +276,8 @@ impl Setup {
     /// Checks that the pull of `main` succeeded. The statistics line counts
     /// each content object of the source. The client resolves `origin:main`
     /// to the commit and holds the objects of the source. `ostrya fsck`
-    /// passes on the client, and the checks of `tool_checks` pass.
+    /// passes on the client and skips no partial commit, and the checks of
+    /// `tool_checks` pass.
     fn assert_pulled(&self, out: &Output) {
         assert!(out.status.success(), "{}", stderr(out));
         let objects = object_names(&self.src);
@@ -297,6 +298,8 @@ impl Setup {
         assert_eq!(object_names(&self.client), objects);
         let out = self.client(&["fsck"], &[]);
         assert!(out.status.success(), "{}", stderr(&out));
+        let text = stdout(&out);
+        assert!(!text.contains("partial commits not verified"), "{text}");
         tool_checks(&self.client, &self.commit);
     }
 }

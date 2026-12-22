@@ -308,6 +308,7 @@ fn the_fixture_commit_lands_through_a_session() {
             let reopened = block_on(Repo::open(repo.path())).unwrap();
             let fsck = block_on(reopened.fsck(&FsckOptions::default())).unwrap();
             assert!(fsck.is_ok(), "{what}: {fsck:?}");
+            assert_eq!(fsck.commits_partial, 0, "{what}");
 
             // A second push finds every object present and sends none.
             let (report, client) = push(

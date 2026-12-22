@@ -3246,7 +3246,7 @@ one alike. `--delete` takes no such gate of its own: the objects it unlinks and
 the commits it marks are the same set with `-a` and without it in both
 implementations.
 
-Eleven divergences stand at `fsck`:
+Twelve divergences stand at `fsck`:
 
 - the progress line. The tool writes `fsck objects (n/total) pct%` to standard
   output: the first update, the last one, and about one more a second between
@@ -3345,6 +3345,24 @@ Eleven divergences stand at `fsck`:
   with the path of the object. Another read error on a dirmeta, on a content
   object, or on a commit that no ref names is a corrupt object in the port too,
   and `--delete` deletes it.
+- a skipped partial commit. The tool reads the first byte of the marker
+  `state/<commit>.commitpartial`: `f` fails the run, and each other content, a
+  symlink to an empty file, and a directory pass (`cli-behavior.md`, "CLI output
+  formats", `fsck`, "The summary lines"). The port reads the type and the size
+  of the entry with one `lstat`. Only an empty regular file is the marker of a
+  pull and passes, and each other entry fails the run. The port therefore exits
+  1 for a file that starts with another byte, for a symlink, and for a
+  directory, and exits 0 for an empty marker of mode 0000, which ends a run of
+  the tool with `Permission denied`. The port skips a commit whose marker is a
+  dangling symlink, which the tool verifies, and exits 1 for a FIFO, at which
+  the tool does not end. The number in `error: <N> partial commits from
+  fsck-detected corruption` counts the commits with the marker of `fsck` in the
+  port, and each skipped commit in the tool. The number in `<N> partial commits
+  not verified` counts each skipped commit in both. The two agree on the markers
+  that they write: an empty file of a pull, and a file with the byte `f` of
+  `fsck` (`fsck_passes_a_commit_with_the_marker_of_a_pull` and
+  `fsck_partial_markers_part_from_the_tool` in
+  `crates/ostrya-cli/tests/cli.rs`).
 
 `fsck --add-tombstones` deletes a commit object and leaves a branch ref standing
 over it, so repeated runs walk a broken branch backwards one commit per run
@@ -9034,11 +9052,13 @@ Observed by running the tool (2026.1).
   key or `--keys-file`, a `--mirror` pull of each ref, `config set`, `remote
   add`, `remote delete`, and `remote gpg-import`. The error is the error of the
   writes above. Each such write makes `tmp` and `tmp/cache` if they are absent.
-  With libostree 2026.4 on 2026-11-13, against a repository with an absolute
-  symlink at `tmp`, `summary -u` and `config set` exit 0. The port removes a
-  staging directory and an aged directory of `tmp` with no entry into a mount. A
-  mount point in such a tree stops the removal of that tree, and the mount point
-  and its content stay. The reap of `tmp/` below states the divergence.
+  The write of a marker by `fsck` also makes its temp file in `tmp/`, so it
+  fails and makes the directories in the same way. With libostree 2026.4 on
+  2026-11-13, against a repository with an absolute symlink at `tmp`,
+  `summary -u` and `config set` exit 0. The port removes a staging directory and
+  an aged directory of `tmp` with no entry into a mount. A mount point in such a
+  tree stops the removal of that tree, and the mount point and its content stay.
+  The reap of `tmp/` below states the divergence.
 
 - A symlink at `refs` or at `refs/heads` fails the port, in each open mode. A
   read of a ref below it fails with `invalid format: <path> passes through a
@@ -9481,8 +9501,15 @@ Observed by running the tool (2026.1).
   (`../en/format/object-store-layout.md`, "Commit-state markers" and "Prune
   removal order").
 
-  - `pull`, `pull-local`, and `fsck` run `fsync` on `state/` after the create of
-    each marker. They sync no marker content.
+  - `pull` and `pull-local` run `fsync` on `state/` after the create of each
+    marker. The marker of a pull is empty, and the port syncs no content of it.
+  - `fsck` writes the byte `f` of each marker to a named temp file in `tmp/`,
+    runs `fsync` on the file, and moves it to the name of the marker, so a write
+    that fails leaves no empty marker. It runs `fsync` on `state/` one time
+    after the markers of the commits that miss an object, and one time after the
+    markers of the commits with a broken attachment
+    (`fsck_delete_syncs_state_and_the_fanout_with_fsync` in
+    `crates/ostrya-cli/tests/cli.rs`).
   - `pull`, `pull-local`, and a receive run `fsync` on `state/` one time after
     the removal of their markers. Over corpus `C0`, a pull of one commit
     therefore makes two more sync calls in the port

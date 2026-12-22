@@ -7,11 +7,13 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use futures_lite::AsyncReadExt;
 use ostrya_core::{
     Checksum, Commit, ContentHasher, DirMetaRef, DirTree, DirTreeRef, ObjectName, ObjectType,
 };
+use rustix::fs::FileType;
 
 use crate::config::repo;
 use crate::durability;
@@ -19,13 +21,22 @@ use crate::error::{Error, Result, io_error};
 use crate::refs::CollectionRefEntry;
 use crate::related::{self, RelatedEntry, RelationField, RelationWarning};
 use crate::repo::Repo;
-use crate::repo_fs::FsResultExt;
+use crate::repo_fs::{FsResultExt, Publish, Published, RepoLayout};
 use crate::tombstone::{write_tombstone, write_tombstone_in_batch};
 use crate::write::COPY_CHUNK;
 
 /// The one byte that the `ostree` command writes into a `.commitpartial`
 /// marker when its fsck finds a commit incomplete (observed).
 const PARTIAL_STATE_BYTE: u8 = 0x66;
+
+/// The writer of a `.commitpartial` marker, as fsck reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartialMarker {
+    /// An empty regular file, which a pull writes.
+    Pull,
+    /// Each other entry, for example the file that fsck writes.
+    Fsck,
+}
 
 /// The options of a [`Repo::fsck`] run.
 #[derive(Debug, Clone)]
@@ -38,12 +49,17 @@ pub struct FsckOptions {
     /// is an ostrya extension, which the `ostrya fsck` command spells
     /// `--no-mark-partial`.
     ///
-    /// The run creates the marker with `O_EXCL` and writes the one byte `f`
-    /// into it. An entry that is present at the name of the marker, of any
-    /// type, stays as it is, and the run writes nothing into it. The run
-    /// makes `state/` if it is absent. If `[core] fsync` is `true`, the run
-    /// syncs `state/` after the create of each marker. It does not sync the
-    /// content of a marker.
+    /// The run writes the one byte `f` into a temp file in `tmp/`, and then
+    /// puts the file in place at the name of the marker, so a write that
+    /// fails leaves no empty marker. The marker has the mode 0644, which the
+    /// umask does not reduce. An entry that is present at the name of the
+    /// marker, of any type, stays as it is, and the run writes nothing into
+    /// it. The run makes `state/` and `tmp/` if they are absent.
+    ///
+    /// If `[core] fsync` is `true`, the run syncs each temp file before it
+    /// puts the file in place. It then syncs `state/` one time after the
+    /// markers of the commits that reach an absent or a deleted object, and
+    /// one time after the markers of the commits with a broken attachment.
     ///
     /// If [`mark_attachments`](FsckOptions::mark_attachments) is also
     /// `true`, the switch marks each commit that has an
@@ -488,6 +504,7 @@ pub enum FsckFailure {
 /// run in [`failure`](FsckReport::failure). A caller, for example the
 /// `ostrya fsck` command, turns a report with findings into a failure.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FsckReport {
     /// The last phase that the run entered.
     pub reached: FsckPhase,
@@ -497,7 +514,18 @@ pub struct FsckReport {
     /// marker at the start of the run.
     pub commits_checked: usize,
     /// The number of commit objects that the run skipped as already partial.
+    ///
+    /// These are the commits in the object store that had a `.commitpartial`
+    /// marker at the start of the run, of a pull or of fsck.
     pub commits_partial: usize,
+    /// The number of the commits of
+    /// [`commits_partial`](FsckReport::commits_partial) that have the marker
+    /// of fsck.
+    ///
+    /// The marker of a pull is an empty regular file. Each other entry at the
+    /// name of the marker counts as the marker of fsck, which marks a commit
+    /// that misses an object or an attachment.
+    pub commits_partial_fsck: usize,
     /// The number of distinct objects that the verified commits reference.
     ///
     /// The count includes the present objects and the absent objects. It does
@@ -544,14 +572,17 @@ impl FsckReport {
     /// Returns `true` if the repository passed with no finding.
     ///
     /// A pass has no faulty object, no faulty attachment, no condition that
-    /// ended the run, and no commit that the run skipped as already partial.
-    /// A ref of [`own_mirror_refs`](FsckReport::own_mirror_refs) does not stop
-    /// a pass.
+    /// ended the run, and no skipped commit with the marker of fsck. A skipped
+    /// commit with the marker of a pull does not stop a pass, so a pass does
+    /// not state that each commit is complete:
+    /// [`commits_partial`](FsckReport::commits_partial) counts the skipped
+    /// commits. A ref of [`own_mirror_refs`](FsckReport::own_mirror_refs) does
+    /// not stop a pass.
     pub fn is_ok(&self) -> bool {
         self.errors.is_empty()
             && self.attachment_errors.is_empty()
             && self.failure.is_none()
-            && self.commits_partial == 0
+            && self.commits_partial_fsck == 0
     }
 }
 
@@ -577,6 +608,8 @@ struct Ctx {
     verified: Vec<Checksum>,
     /// The number of commit objects skipped as already partial.
     commits_partial: usize,
+    /// The number of commit objects skipped with the marker of fsck.
+    commits_partial_fsck: usize,
     /// The commits that reach an absent or a deleted object, also when the
     /// run marks no commit.
     incomplete: HashSet<Checksum>,
@@ -622,6 +655,7 @@ impl Ctx {
             reached,
             commits_checked: self.verified.len(),
             commits_partial: self.commits_partial,
+            commits_partial_fsck: self.commits_partial_fsck,
             objects_checked,
             errors: self.errors,
             marked_partial,
@@ -658,7 +692,11 @@ impl Repo {
     ///    `[core] collection-id` of the repository.
     /// 3. Enumerate commits ([`FsckPhase::EnumerateCommits`]). The run lists
     ///    each commit object in the object store. It skips each commit that
-    ///    has a `state/<commit>.commitpartial` marker at the start of the run.
+    ///    has a `state/<commit>.commitpartial` marker at the start of the run,
+    ///    and counts the skipped commits. An empty regular file is the marker
+    ///    of a pull that did not take the full commit, and does not stop a
+    ///    pass. Each other entry counts as the marker of fsck, and
+    ///    [`FsckReport::is_ok`] is then `false`.
     ///    If [`verify_back_refs`](FsckOptions::verify_back_refs) is set, each
     ///    name in the `ostree.ref-binding` of a commit must name a ref that
     ///    resolves to that commit. A ref under `refs/mirrors/ID/` of the
@@ -711,9 +749,9 @@ impl Repo {
     ///   it.
     /// - [`Partial`](FsckAttachmentErrorKind::Partial) if the commit has a
     ///   `.commitpartial` marker at the start of the run, or if it reaches an
-    ///   absent or a deleted object. The run does not read field 2 of a
-    ///   commit with a marker, and this rule gives the finding of each entry
-    ///   that names it.
+    ///   absent or a deleted object. The marker of a pull gives this finding
+    ///   too. The run does not read field 2 of a commit with a marker, and
+    ///   this rule gives the finding of each entry that names it.
     /// - [`Partial`](FsckAttachmentErrorKind::Partial) if the commit has an
     ///   `Absent` or a `Partial` finding on an entry of its own field 2. The
     ///   run applies this rule again until no finding changes, so the rule
@@ -807,7 +845,8 @@ impl Repo {
     ///   not a directory at `objects/<xx>`, and so does the unlink of an
     ///   object.
     /// - [`Error::InvalidFormat`] if `state` is a symlink or is not a
-    ///   directory.
+    ///   directory. A run that writes a marker also gives this error for such
+    ///   an entry at `tmp`, which holds the temp file of the marker.
     pub async fn fsck(&self, opts: &FsckOptions) -> Result<FsckReport> {
         let mut ctx = Ctx::default();
         // Every phase that reads a ref reads this one listing.
@@ -838,7 +877,7 @@ impl Repo {
         ctx.ref_findings = ctx.errors.len();
 
         // Phase 3: the commit objects.
-        let commits = self.list_commits().await?;
+        let commits = Arc::new(self.list_commits().await?);
         if let Some(failure) = self
             .fsck_enumerate_commits(&commits, &ref_targets, &collection_refs, opts, &mut ctx)
             .await?
@@ -1038,17 +1077,29 @@ impl Repo {
     /// checks each commit in the store against the refs that its bindings name.
     async fn fsck_enumerate_commits(
         &self,
-        commits: &[Checksum],
+        commits: &Arc<Vec<Checksum>>,
         targets: &[(String, Checksum)],
         collection_refs: &[CollectionRefEntry],
         opts: &FsckOptions,
         ctx: &mut Ctx,
     ) -> Result<Option<FsckBindingError>> {
-        for commit in commits {
-            if self.commit_state(commit).await? == crate::read::CommitState::Partial {
-                ctx.commits_partial += 1;
-            } else {
-                ctx.verified.push(*commit);
+        let (repo, listed) = (self.clone(), Arc::clone(commits));
+        let markers = ostrya_rt::unblock(move || {
+            listed
+                .iter()
+                .map(|commit| partial_marker(&repo, commit))
+                .collect::<Result<Vec<_>>>()
+        })
+        .await?;
+        for (commit, marker) in commits.iter().zip(markers) {
+            match marker {
+                None => ctx.verified.push(*commit),
+                Some(marker) => {
+                    ctx.commits_partial += 1;
+                    if marker == PartialMarker::Fsck {
+                        ctx.commits_partial_fsck += 1;
+                    }
+                }
             }
         }
 
@@ -1074,7 +1125,7 @@ impl Repo {
                     )
                 }),
         );
-        for commit in commits {
+        for commit in commits.iter() {
             let Ok(bytes) = self.load_object_bytes(ObjectType::Commit, commit).await else {
                 continue;
             };
@@ -1325,8 +1376,8 @@ impl Repo {
     /// Acts on the findings. If `delete` is set, the function unlinks each
     /// faulty object. It marks each commit that reaches a deleted or an
     /// absent object as partial. The markers go first, and the unlinks
-    /// follow. If `[core] fsync` is on, the sync of `state/` after each
-    /// marker comes before the first unlink.
+    /// follow. If `[core] fsync` is on, the sync of `state/` after the
+    /// markers comes before the first unlink.
     ///
     /// A checksum mismatch alone marks no commit, as with the `ostree`
     /// command. The commits of an object that is present and wrong stay
@@ -1489,20 +1540,60 @@ impl Repo {
     /// `commits`, which holds the one state byte of the `ostree` command, in
     /// one trip to the blocking pool.
     ///
-    /// The call opens `state/` one time, and makes it if it is absent. It
-    /// creates each marker with `O_EXCL` and writes the byte into the new
-    /// file. An entry that is present at the name of a marker, of any type,
-    /// stays as it is, and the call writes nothing into it. A symlink at the
-    /// name is such an entry, so the call does not write through it. With
-    /// `fsync`, the call syncs `state/` after the create of each marker. It
-    /// does not sync the content of a marker.
+    /// An empty list does nothing. The call opens `state/` one time, and makes
+    /// it if it is absent. It writes the byte into a named temp file in
+    /// `tmp/`, and moves the file to the name of the marker. So a write that
+    /// fails leaves no empty marker, which a later run would read as the
+    /// marker of a pull. An entry that is present at the name of a marker, of
+    /// any type, stays as it is, and the call writes nothing into it. A
+    /// symlink at the name is such an entry, so the call does not write
+    /// through it.
     ///
-    /// A symlink or an entry that is not a directory at `state` gives
-    /// [`Error::InvalidFormat`].
+    /// With `fsync`, the call syncs each temp file before the move, and syncs
+    /// `state/` one time after the last marker, if it put a marker in place.
+    ///
+    /// A symlink or an entry that is not a directory at `state` or at `tmp`
+    /// gives [`Error::InvalidFormat`]. The call stops at the first error. The
+    /// markers that are in place then stay, and the call does not sync
+    /// `state/` for them.
     async fn mark_commits_partial(&self, commits: Vec<Checksum>, fsync: bool) -> Result<()> {
-        self.create_partial_markers(commits, &[PARTIAL_STATE_BYTE], fsync)
-            .await
+        if commits.is_empty() {
+            return Ok(());
+        }
+        let repo = self.clone();
+        ostrya_rt::unblock(move || {
+            let state = repo.root_dir().ensure_layout(RepoLayout::State, fsync)?;
+            let mut created = false;
+            for commit in &commits {
+                let name = crate::pull::partial_name(commit);
+                let temp = state.stage_atomic(&[PARTIAL_STATE_BYTE], fsync)?;
+                let published = temp.publish(&state, &name, Publish::KeepExisting, false)?;
+                created |= published == Published::Created;
+            }
+            if created && fsync {
+                state.sync()?;
+            }
+            Ok(())
+        })
+        .await
     }
+}
+
+/// Reads the kind of the `state/<commit>.commitpartial` marker of `commit` in
+/// `repo` on the blocking pool, or `None` if the commit has no marker.
+///
+/// The call is one [`lstat`](crate::repo_fs::RepoDir::lstat). It follows no
+/// symlink at the name of the marker, and opens no FIFO there.
+fn partial_marker(repo: &Repo, commit: &Checksum) -> Result<Option<PartialMarker>> {
+    let path = crate::pull::partial_path(commit);
+    let stat = repo.root_dir().lstat(&path).optional()?;
+    Ok(stat.map(|stat| {
+        if stat.file_type == FileType::RegularFile && stat.size == 0 {
+            PartialMarker::Pull
+        } else {
+            PartialMarker::Fsck
+        }
+    }))
 }
 
 /// Unlinks one loose object of `repo` on the blocking pool, by the rules of
@@ -1774,7 +1865,7 @@ fn walk_subtree<'a, S: WalkSink + Send>(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, symlink};
     use std::path::{Path, PathBuf};
 
     use ostrya_core::RepoMode;
@@ -1822,7 +1913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_holds_the_state_byte_with_the_mode_of_a_new_file() {
+    fn a_marker_holds_the_state_byte_with_the_mode_0644() {
         let scratch = Scratch::new("marker-new");
         let repo = repo_in(&scratch.path);
         let commit = Checksum::sha256(b"commit");
@@ -1831,15 +1922,7 @@ mod tests {
         ostrya_rt::block_on(repo.mark_commits_partial(vec![commit], true)).unwrap();
         let marker = marker_of(&scratch.path, &commit);
         assert_eq!(std::fs::read(&marker).unwrap(), b"f");
-        let reference = scratch.path.join("repo/state/reference");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&reference)
-            .unwrap();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o7777;
-        assert_eq!(mode(&marker), mode(&reference));
+        assert_eq!(std::fs::metadata(&marker).unwrap().mode() & 0o7777, 0o644);
     }
 
     /// An entry at the name of the marker stays as it is, and the marking

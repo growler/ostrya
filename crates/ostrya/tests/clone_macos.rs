@@ -267,6 +267,7 @@ async fn checkout_copy(
 async fn assert_fsck(repo: &Repo) {
     let report = repo.fsck(&FsckOptions::new()).await.unwrap();
     assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+    assert_eq!(report.commits_partial, 0);
 }
 
 /// A copy checkout of a `bare-user` repository gives each file the content,

@@ -519,7 +519,9 @@ fn pulls_over_tls_with_http2() {
             dest.resolve_rev("origin:test/main", true).await.unwrap(),
             Some(commit)
         );
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -563,6 +565,7 @@ fn pulls_an_archive_remote_into_every_destination_mode() {
             );
             let report = dest.fsck(&FsckOptions::default()).await.unwrap();
             assert!(report.is_ok(), "{mode:?}: {:?}", report.errors);
+            assert_eq!(report.commits_partial, 0, "{mode:?}");
 
             // The symlink object and the two regular files with different modes
             // all arrive, so the whole tree reads back.
@@ -681,7 +684,9 @@ fn pulls_a_multi_read_payload_from_a_tool_built_remote() {
             dest.resolve_rev("origin:test/main", true).await.unwrap(),
             Some(Checksum::from_hex(&commit).unwrap())
         );
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
 
         let dest_arg = format!("--repo={}", dir.path().join("dest").display());
         ostree(&[&dest_arg, "fsck"]);
@@ -825,7 +830,9 @@ fn an_archive_pull_reproduces_filez_bytes_from_a_tool_built_remote() {
             );
         }
 
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         let dest_arg = format!("--repo={}", dest_path.display());
         ostree(&[&dest_arg, "fsck"]);
         let read_back = ostree(&[&dest_arg, "cat", &commit, "/big.bin"]);
@@ -1340,7 +1347,9 @@ fn a_mirror_pull_writes_local_refs_and_copies_the_summary() {
             dest.resolve_rev("origin:test/main", true).await.unwrap(),
             None
         );
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
 
         let published = std::fs::read(dir.path().join("remote/summary")).unwrap();
         let copied = std::fs::read(dir.path().join("dest/summary")).unwrap();
@@ -2517,7 +2526,9 @@ fn a_localcache_repository_supplies_an_object_the_remote_lost() {
         )
         .await
         .unwrap();
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         assert!(!server.seen().contains(&filez_path(&contents[0].to_hex())));
     });
 }
@@ -2598,7 +2609,9 @@ fn one_slot_pulls_every_object_over_one_connection() {
         let contents = content_checksums(&remote, &commit).await;
         assert!(contents.len() > 1);
         assert_eq!(server.connections(), 1, "requests: {:?}", server.seen());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -2709,7 +2722,9 @@ fn the_default_limit_fetches_concurrently() {
             assert!(seen.contains(&filez_path(&content.to_hex())));
         }
         assert!(seen.contains(&meta_path(&commit, "commit")));
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -2793,7 +2808,9 @@ fn a_body_cut_once_is_fetched_again_and_the_pull_completes() {
                     .await
                     .unwrap()
             );
-            assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+            let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+            assert!(fsck.is_ok());
+            assert_eq!(fsck.commits_partial, 0);
             let staging = std::fs::read_dir(dir.path().join("dest/tmp"))
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -3321,7 +3338,9 @@ fn symlink_and_xattr_bearing_objects_cross() {
         )
         .await
         .unwrap();
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
 
         let (tree, _) = dest.read_commit(&commit.to_hex()).await.unwrap();
         let mut marked = None;
@@ -3461,7 +3480,9 @@ fn bareuseronly_files_rejects_a_mode_outside_0775() {
         )
         .await
         .unwrap();
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -9050,7 +9071,9 @@ fn a_session_pull_checks_the_commits_against_the_keys_of_its_trust() {
             dest.resolve_rev("test/main", true).await.unwrap(),
             Some(commit)
         );
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -11331,7 +11354,9 @@ fn a_pull_from_a_remote_takes_plain_and_collection_refs() {
             ]
         );
         assert!(dest.list_refs(None).await.unwrap().is_empty());
-        assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
         let seen = server.seen();
         assert!(
             !seen.iter().any(|path| path.starts_with("refs/")),
@@ -14187,7 +14212,9 @@ fn a_server_that_answers_403_or_410_for_each_absent_file_serves_a_pull() {
                     "{status} {summary}"
                 );
                 assert_eq!(server.statuses_for("summary.sig"), [status]);
-                assert!(dest.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+                let fsck = dest.fsck(&FsckOptions::default()).await.unwrap();
+                assert!(fsck.is_ok());
+                assert_eq!(fsck.commits_partial, 0);
             }
         }
     });

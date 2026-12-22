@@ -605,8 +605,9 @@ in the stored order, and the first rule that applies gives the kind:
 - `Absent`: the repository does not hold the commit object at the start of the
   run, or the run deletes it.
 - `Partial`: the commit has a partial-commit marker at the start of the run, or
-  its tree reaches an object that is absent or that the run deletes. The run
-  does not read field 2 of a commit with a marker.
+  its tree reaches an object that is absent or that the run deletes. The marker
+  of a pull gives this finding too, because a complete commit has its full set
+  of attachments. The run does not read field 2 of a commit with a marker.
 - `Partial`: the commit has an `Absent` or a `Partial` finding on an entry of
   its own field 2. The run applies this rule again until no finding changes, so
   it reaches each commit above a broken attachment, at each depth. In R -> C ->

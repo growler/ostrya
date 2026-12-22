@@ -79,6 +79,13 @@ fn ok(repo: &Path, args: &[&str]) -> String {
     stdout(&out)
 }
 
+/// Checks that `ostrya fsck` passes on `repo` and skips no partial commit, so
+/// the pull removed each marker that it wrote.
+fn assert_fsck_complete(repo: &Path) {
+    let text = ok(repo, &["fsck"]);
+    assert!(!text.contains("partial commits not verified"), "{text}");
+}
+
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
@@ -259,7 +266,7 @@ fn the_newest_commit_comes_over_http_or_ssh() {
         );
         assert!(!client.join("refs/remotes/a").exists());
         assert!(!client.join("refs/remotes/b").exists());
-        ok(&client, &["fsck"]);
+        assert_fsck_complete(&client);
     }
     assert_ne!(a_stable, b_next);
 }
@@ -416,7 +423,7 @@ fn a_server_of_another_collection_lists_the_refs_in_its_map() {
             Some(mirrored.clone())
         );
         assert!(!client.join("refs/heads").join(REF).exists());
-        ok(&client, &["fsck"]);
+        assert_fsck_complete(&client);
     }
 }
 
@@ -641,7 +648,7 @@ fn collection_commit_operands_name_the_commit() {
     assert_pulled(&out, 0);
     assert_eq!(ref_file(&own, &format!("refs/heads/{REF}")), Some(a1));
     assert!(!own.join(&mirrors).exists());
-    ok(&own, &["fsck"]);
+    assert_fsck_complete(&own);
 }
 
 /// REF and @ID:REF name one ref of the collection, and count as one operand.
@@ -742,7 +749,7 @@ fn a_mirrored_collection_remote_is_a_candidate() {
         ref_file(&client, &format!("refs/mirrors/{ID}/{REF}")),
         Some(mirrored)
     );
-    ok(&client, &["fsck"]);
+    assert_fsck_complete(&client);
 }
 
 /// A pull that names the remote does not read `mirrored-collection-ids`, so
@@ -852,7 +859,7 @@ fn a_file_candidate_is_a_local_repository() {
         ref_file(&client, &format!("refs/mirrors/{ID}/{REF}")),
         Some(stable.clone())
     );
-    ok(&client, &["fsck"]);
+    assert_fsck_complete(&client);
 
     let out = ostrya(&client, &["pull", "a", REF]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -1040,7 +1047,7 @@ fn an_http_and_a_file_candidate_print_both_statistics_lines() {
         ref_file(&client, &format!("{mirrors}/os/next")),
         Some(b_next)
     );
-    ok(&client, &["fsck"]);
+    assert_fsck_complete(&client);
 
     let text = ok(&client, &["pull", "--collection", ID, REF, "os/next"]);
     assert_eq!(text.lines().count(), 1, "{text}");

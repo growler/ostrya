@@ -955,6 +955,7 @@ fn force_copy_clones_the_object_instead_of_linking() {
         // keeps its logical metadata in an xattr, so the clone must carry it.
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -990,6 +991,7 @@ fn a_bare_commit_pulls_through_bare_user_and_archive_into_bare() {
             assert_eq!(repo.traverse_commit(&c2, 0).await.unwrap(), want, "{name}");
             let report = repo.fsck(&FsckOptions::new()).await.unwrap();
             assert!(report.is_ok(), "{name}: fsck reported {:?}", report.errors);
+            assert_eq!(report.commits_partial, 0, "{name}");
         }
     });
 }
@@ -1046,6 +1048,7 @@ fn a_bare_user_private_source_links_into_the_same_mode() {
                 "{dst_name}: fsck reported {:?}",
                 report.errors
             );
+            assert_eq!(report.commits_partial, 0, "{dst_name}");
         }
     });
 }
@@ -1108,6 +1111,7 @@ fn a_refused_link_imports_a_content_object_through_its_header() {
 
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1156,6 +1160,7 @@ fn a_refused_archive_link_stores_the_filez_of_the_source() {
         }
         let report = dst.fsck(&FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1276,6 +1281,7 @@ fn a_cloned_metadata_object_takes_the_destination_policy() {
 
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1353,6 +1359,7 @@ fn differing_ownership_refuses_the_link_and_writes_the_destinations_own() {
                 "{mode:?}: fsck reported {:?}",
                 report.errors
             );
+            assert_eq!(report.commits_partial, 0, "{mode:?}");
         }
     });
 }
@@ -1421,6 +1428,7 @@ fn a_bare_content_object_links_whatever_the_repositories_ownership() {
         // inodes that a write here produces.
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
         if ostree_available() {
             ostree(&[&format!("--repo={}", dst_dir.display()), "fsck"]);
         }
@@ -1453,6 +1461,7 @@ fn crossing_repository_modes_reingests_the_content() {
         }
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1519,6 +1528,7 @@ fn a_bare_family_cross_mode_pull_clones_the_content() {
         }
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1602,6 +1612,7 @@ fn a_symlink_object_is_shared_between_bare_user_and_bare_user_shared() {
 
         let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
         assert!(report.is_ok(), "fsck reported {:?}", report.errors);
+        assert_eq!(report.commits_partial, 0);
     });
 }
 
@@ -1723,6 +1734,7 @@ fn a_cross_mode_pull_applies_the_destination_mode_in_each_direction() {
 
             let report = dst.fsck(&FsckOptions::new()).await.unwrap();
             assert!(report.is_ok(), "{what}: fsck reported {:?}", report.errors);
+            assert_eq!(report.commits_partial, 0, "{what}");
         }
     });
 }
@@ -1840,6 +1852,7 @@ fn a_verity_destination_seals_every_imported_object() {
             }
             let report = dst.fsck(&ostrya::FsckOptions::new()).await.unwrap();
             assert!(report.is_ok(), "{what}: fsck reported {:?}", report.errors);
+            assert_eq!(report.commits_partial, 0, "{what}");
         }
     });
 }

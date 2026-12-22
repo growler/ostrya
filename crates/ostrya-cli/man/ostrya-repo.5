@@ -258,10 +258,18 @@ Remove such a ref by hand.
 A marker of a commit that the repository does not hold in full.
 A pull writes it before it fetches the objects of the commit, and removes it when the pull completes.
 A pull with \fB\%\-\-subpath\fR or \fB\%\-\-commit\-metadata\-only\fR keeps it.
+A pull of a revision chain keeps the marker of the base commit and of each commit before the last commit of the path.
 A pull writes it empty.
-\fB\%ostrya fsck\fR writes it with the one byte \fBf\fR when it finds a commit that misses an object.
-Each writer makes \fB\%state/\fR if it is absent, creates the marker with \fB\%O_EXCL\fR and the mode 0644, and keeps an entry of any type that is at the name.
-With \fB\%[core] fsync\fR, each writer syncs \fB\%state/\fR after the create, and each removal of markers by a pull, a receive, or \fB\%ostrya prune\fR syncs it one time.
+\fB\%ostrya fsck\fR writes it with the one byte \fBf\fR when it finds a commit that misses an object, or that has an absent or a partial attachment.
+\fB\%ostrya fsck\fR skips each commit that has a marker.
+An empty marker is not an error.
+Each other entry at the name counts as the marker of a fsck, and \fB\%ostrya fsck\fR then exits 1.
+Each writer makes \fB\%state/\fR if it is absent, and keeps an entry of any type that is at the name.
+A pull creates the marker with \fB\%O_EXCL\fR and the mode 0644 less the umask.
+\fB\%ostrya fsck\fR writes the marker to a temporary file \fB\%tmp/.ostrya\-tmp\-<pid>\-<6 characters>\fR with the mode 0644, which the umask does not reduce, and moves the file to the name of the marker.
+With \fB\%[core] fsync\fR, a pull syncs \fB\%state/\fR after the create of each marker.
+\fB\%ostrya fsck\fR syncs each temporary file before the move, and syncs \fB\%state/\fR one time after the markers of the commits that miss an object, and one time after the markers of the commits with a broken attachment.
+Each removal of markers by a pull, a receive, or \fB\%ostrya prune\fR syncs \fB\%state/\fR one time.
 \fB\%ostrya prune\fR removes each marker whose commit is absent, also a symbolic link or a FIFO at the name, and keeps a directory.
 Each read, write, and removal of a marker refuses a symbolic link at \fB\%state\fR and an entry there that is not a directory.
 .TP
@@ -278,6 +286,7 @@ The open makes \fB\%tmp/\fR and \fB\%tmp/cache/\fR if they are absent, and refus
 Each write of a \fB\%.commitmeta\fR outside a transaction and of a \fB\%.tombstone\-commit\fR, and the fs\-verity probe of \fB\%[ex\-integrity] fsverity=maybe\fR, make their temporary file in that \fB\%tmp/\fR.
 Each write of \fB\%config\fR, \fB\%summary\fR, \fB\%summary.sig\fR, a keyring of a remote, a file under \fB\%extensions/ostrya/summary/\fR or \fB\%extensions/ostrya/x509\-crl/\fR, and a file in \fB\%deltas/\fR or \fB\%delta\-indexes/\fR also makes its temporary file there.
 Each ref write, also a ref write at the commit of a transaction, makes its temporary file there too, and each alias write makes its temporary symbolic link there.
+\fB\%ostrya fsck\fR makes the temporary file of a \fB\%.commitpartial\fR marker there.
 If another process removes \fB\%tmp/\fR, these writes of the handle fail, and the caller opens the repository again.
 Each transaction makes \fB\%tmp/\fR and \fB\%tmp/cache/\fR if they are absent, and refuses a symbolic link and an entry that is not a directory at each of them.
 The lock file of a staging directory opens by the rules of \fB\%.lock\fR.

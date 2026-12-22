@@ -247,7 +247,9 @@ fn a_file_remote_writes_the_refs_of_an_http_pull() {
         assert!(report.stats.metadata_imported > 0);
         assert_eq!(report.stats.metadata_fetched, 0);
         assert!(d.resolve_rev(MAIN, true).await.unwrap().is_none());
-        assert!(d.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = d.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
 
         let opts = PullOptions {
             remote: Some("x".to_owned()),
@@ -747,10 +749,9 @@ fn a_file_remote_in_each_source_mode() {
                 let d = dest_named(dir.path(), "dest", target, None, "").await;
                 d.pull("loc", refs(&[MAIN])).await.unwrap();
                 assert_eq!(remote_ref(&d, MAIN).await, Some(main));
-                assert!(
-                    d.fsck(&FsckOptions::default()).await.unwrap().is_ok(),
-                    "{source:?} -> {target:?}"
-                );
+                let fsck = d.fsck(&FsckOptions::default()).await.unwrap();
+                assert!(fsck.is_ok(), "{source:?} -> {target:?}");
+                assert_eq!(fsck.commits_partial, 0, "{source:?} -> {target:?}");
                 if source != RepoMode::Archive {
                     let opts = PullOptions {
                         require_static_deltas: true,
@@ -1124,7 +1125,9 @@ fn a_file_remote_takes_static_deltas_as_pull_local() {
         let stats = d.pull("loc", opts()).await.unwrap();
         assert!(stats.delta_parts > 0, "{stats:?}");
         assert_eq!(remote_ref(&d, MAIN).await, Some(main));
-        assert!(d.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = d.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 
@@ -1612,7 +1615,9 @@ fn a_subpath_pull_from_a_file_remote_imports_no_attachment() {
 
         d.pull("loc", refs(&[MAIN])).await.unwrap();
         assert!(d.has_object(ObjectType::Commit, &att).await.unwrap());
-        assert!(d.fsck(&FsckOptions::default()).await.unwrap().is_ok());
+        let fsck = d.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 

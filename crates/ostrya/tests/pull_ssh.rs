@@ -159,14 +159,9 @@ async fn pull_both(
     // A commit-only pull and a subpath pull leave the commit partial.
     let opts = opts();
     if opts.subpaths.is_empty() && !opts.flags.contains(PullFlags::COMMIT_ONLY) {
-        assert!(
-            ssh_dest
-                .fsck(&FsckOptions::default())
-                .await
-                .unwrap()
-                .is_ok(),
-            "{tag}"
-        );
+        let fsck = ssh_dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok(), "{tag}");
+        assert_eq!(fsck.commits_partial, 0, "{tag}");
     }
     ssh
 }
@@ -1530,13 +1525,9 @@ fn an_unverified_stream_pull_pulls_what_a_pull_under_the_remote_pulls() {
         assert_eq!(snapshot(&session_path), snapshot(&stream_path));
         assert_eq!(fetch_counts(&stats), fetch_counts(&expected));
         assert_eq!(progress.snapshot(), stream_progress.snapshot());
-        assert!(
-            session_dest
-                .fsck(&FsckOptions::default())
-                .await
-                .unwrap()
-                .is_ok()
-        );
+        let fsck = session_dest.fsck(&FsckOptions::default()).await.unwrap();
+        assert!(fsck.is_ok());
+        assert_eq!(fsck.commits_partial, 0);
     });
 }
 

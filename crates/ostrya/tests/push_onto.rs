@@ -337,6 +337,7 @@ fn a_server_commit_takes_the_fields_of_the_local_commit() {
     }
     let fsck = block_on(pair.server.fsck(&ostrya::FsckOptions::default())).unwrap();
     assert!(fsck.is_ok(), "{fsck:?}");
+    assert_eq!(fsck.commits_partial, 0);
 }
 
 /// A detached metadata dict with one property.

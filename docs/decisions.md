@@ -6043,6 +6043,33 @@ The rules:
   repository after a completion is no full source for its partial commits: a
   push, a media export, and a full pull from it fail for such a commit, as for
   each partial commit.
+- The fsck passes a commit that a pull keeps partial, and fails a commit that a
+  fsck marked. The marker tells the two apart: a pull writes an empty file, and
+  the fsck writes the byte `f`. Only an empty regular file is the marker of a
+  pull. Each other entry at the name counts as the marker of the fsck, so an
+  entry that no writer makes does not hide damage. A pull that was interrupted
+  leaves the same empty marker, so the fsck passes it too, as the `ostree`
+  command does. `FsckReport::commits_partial` counts each skipped commit, and
+  `FsckReport::commits_partial_fsck` counts those with the marker of the fsck.
+  The error of `ostrya fsck` names the second count, which is the number of
+  commits that need a repair.
+- The first writer of a marker wins. A pull over a commit that the fsck marked
+  keeps the byte, and a pull that completes the commit removes the marker. The
+  fsck skips a commit with a marker, so it writes no byte for a commit with the
+  marker of a pull.
+- The fsck puts its marker in place in one step, from a temp file that holds the
+  byte. A create at the name with a write after it leaves an empty marker when
+  the write fails, for example on a full disk, and the next fsck reads an empty
+  marker as the marker of a pull. The temp file has a name in `tmp/`. An
+  anonymous file needs a link through `/proc/self/fd`, and in a rescue chroot
+  with no `/proc` the fsck then ends with the error of the link and gives no
+  finding. The fsck syncs `state/` one time after the markers of the commits
+  that miss an object, before the first unlink of an object, and one time after
+  the markers of the commits with a broken attachment. So N markers cost at most
+  N+2 syncs.
+- A complete commit whose attachment has the marker of a pull keeps the
+  `Partial` attachment finding of the fsck, because a complete commit has its
+  full set of attachments.
 - The pull requests nothing for a step that the repository holds complete, and
   never writes a marker for a complete commit. A step that the repository holds
   partial gets a new request of its `.commitmeta`. A step that is also a
@@ -6360,6 +6387,14 @@ These alternatives were rejected:
 - `MediaImportOptions::refs` as a `Vec<String>` that the import parses. The
   caller holds typed refs, and a text gives no way to name a ref whose name is a
   run of hex characters.
+- A pull that replaces the marker of the fsck with an empty one. The record of
+  the damage is then lost before a pull repairs it.
+- A third variant of `CommitState` for a commit that a pull keeps partial. The
+  objects of both kinds can be missing, so each reader of the state treats them
+  alike, and only the fsck needs the difference.
+- The rule of the `ostree` command for the marker, which reads the first byte. A
+  marker with another byte, a directory, and a symlink to an empty file then
+  pass, and no writer makes such an entry.
 - A media import that pulls each ref whatever the repository holds. The import
   then reads the trust and copies the commit for each ref on each run.
 - One pull for each operand. Two revision chains of one ref then write the ref

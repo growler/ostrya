@@ -5992,20 +5992,38 @@ The loose objects on disk do not set the count.
 #### The summary lines
 
 ```
-object fsck of <N> commits completed successfully - no errors found.
 <N> partial commits not verified
+object fsck of <N> commits completed successfully - no errors found.
 ```
 
-The first line ends a run that found no fault and skipped no commit. It goes to
-standard output, and the run exits 0.
+The first line states the number of commits that phase 3 skipped, if it skipped
+one or more. It goes to standard output. `--add-tombstones` suppresses it.
 
-The second line states the number of commits that phase 3 skipped. It goes to
-standard output. If the run reported no finding, standard error then holds
-`error: <N> partial commits from fsck-detected corruption`, and the run exits
+The second line ends a run that found no fault and skipped no commit whose
+marker starts with the byte `f`. It goes to standard output after the first
+line, and the run exits 0. Its number does not include the skipped commits.
 
-1. A run with a finding ends with `error: Repository corruption encountered` in
-   place of that error line. `--add-tombstones` suppresses the second line and
-   keeps the error line.
+If the run reported no finding and the marker of one skipped commit starts with
+the byte `f`, standard error holds `error: <N> partial commits from
+fsck-detected corruption` in place of the second line, and the exit status is 1.
+This number includes each skipped commit, also each commit with an empty marker.
+`--add-tombstones` keeps this line. A run with a finding ends with `error:
+Repository corruption encountered` in place of that error line.
+
+Observed with libostree 2026.1 on 2026-12-22, for the entry at
+`state/<commit>.commitpartial` of a commit whose tree is absent:
+
+- An empty file, which a pull writes: the run skips the commit and exits 0.
+- A file with the content `f` or `fx`: the run skips the commit and exits 1.
+- A file with the content `g` or `gf`: the run skips the commit and exits 0.
+- A symlink to an empty file, or a directory: the run skips the commit and
+  exits 0.
+- A dangling symlink: the run verifies the commit, and ends at the absent
+  dirtree with exit status 1.
+- A FIFO: the run does not end. The observation stopped after 10 seconds.
+- A file of mode 0000 under its owner, empty or with the content `f`: the run
+  ends with `error: openat(state/<commit>.commitpartial): Permission denied` and
+  exit status 1.
 
 #### The findings
 
@@ -6205,10 +6223,10 @@ the array names is not a fault.
 
 #### Exit status
 
-- 0 -- the repository is sound, or the only condition found is an absent parent
-  commit.
-- 1 -- a faulty object, a commit skipped as already partial, a ref over an
-  absent commit, an absent dirtree, and a binding failure.
+- 0 -- the repository is sound, or the only conditions found are an absent
+  parent commit and a skipped commit whose marker is empty.
+- 1 -- a faulty object, a skipped commit whose marker starts with the byte `f`,
+  a ref over an absent commit, an absent dirtree, and a binding failure.
 
 `-q` changes no exit status. `-a` changes no exit status. `fsck`, "Where a run
 ends", states the conditions that end a run.

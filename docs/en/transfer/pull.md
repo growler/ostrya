@@ -322,6 +322,9 @@ the commit objects and the tree of the manual in one pull. See
 [`REFS`](../man/ostrya-pull.1.md#ostrya-pull-1-arg-refs) for the refusals of a
 revision chain operand.
 
+`ostrya fsck` skips the partial commit of the ref, prints the line `1 partial
+commits not verified`, and exits 0.
+
 A repository that holds a partial commit is not a full source for that commit.
 `ostrya push`, `ostrya media export`, and a full pull from the repository
 `selective` fail for the commit of `exampleos/release`. A pull of a revision

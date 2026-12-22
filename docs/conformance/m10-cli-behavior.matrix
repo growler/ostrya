@@ -11115,11 +11115,11 @@ outcome: full
 severity: interop
 evidence: ostrya_cli::cli::fsck_partial_commit_matches_the_tool
 spec: cli-behavior.md#fsck
-note: a commit carrying a `state/<commit>.commitpartial` marker is outside the
- commit count, its objects are outside the object set, and the run
- writes `<N> partial commits not verified` on standard output and
- `error: <N> partial commits from fsck-detected corruption` on standard error
- at exit 1. `-q` and `-a` leave both lines in place.
+note: a commit carrying a `state/<commit>.commitpartial` marker with the byte
+ `f`, which `fsck` writes, is outside the commit count, its objects are outside
+ the object set, and the run writes `<N> partial commits not verified` on
+ standard output and `error: <N> partial commits from fsck-detected corruption`
+ on standard error at exit 1. `-q` and `-a` leave both lines in place.
 
 family: M10
 subcommand: fsck
@@ -11130,8 +11130,40 @@ severity: interop
 evidence: ostrya_cli::cli::fsck_partial_commit_matches_the_tool
 spec: cli-behavior.md#fsck
 note: `--add-tombstones` drops the standard-output count line and keeps the
- error line, so the exit status stands and the text parts from
- `fsck/partial-commit-skipped` above.
+ error line over a marker with the byte `f`, so the exit status stands and the
+ text parts from `fsck/partial-commit-skipped` above.
+
+family: M10
+subcommand: fsck
+cell: fsck/pull-marker-passes
+setup: repo-with-commit
+outcome: full
+severity: interop
+evidence: ostrya_cli::cli::fsck_passes_a_commit_with_the_marker_of_a_pull
+spec: cli-behavior.md#fsck
+note: a commit carrying an empty `state/<commit>.commitpartial` marker, which a
+ pull writes, is outside the commit count, and the run writes `<N> partial
+ commits not verified` and then the success line on standard output at exit 0.
+ `-q` and `-a` leave both lines in place, and `--add-tombstones` drops the count
+ line.
+
+family: M10
+subcommand: fsck
+cell: fsck/partial-marker-kinds
+setup: repo-with-commit
+outcome: lossy
+severity: interop
+loss: the kind of a `state/<commit>.commitpartial` entry and the number in the
+ error line. The tool fails a marker whose first byte is `f` and passes each
+ other content, a symlink to an empty file, and a directory; the port passes an
+ empty regular file alone. The error line of the tool counts each skipped
+ commit, and the error line of the port counts the commits with the marker of
+ `fsck` (`cli-surface.md`, "fsck").
+evidence: ostrya_cli::cli::fsck_partial_markers_part_from_the_tool
+spec: cli-surface.md#p2----options-missing-from-commands-that-exist
+note: neither writes an entry of another kind at the name, so such an entry
+ reaches a repository by an out-of-band write alone, which the cited test
+ performs. The two leave the same repository.
 
 family: M10
 subcommand: fsck

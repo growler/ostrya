@@ -1790,6 +1790,7 @@ fn an_attachment_at_two_levels_is_one_attachment() {
     assert!(!marked_partial(&repo, &outer.checksum));
     let fsck = block_on(repo.fsck(&ostrya::FsckOptions::default())).unwrap();
     assert!(fsck.is_ok(), "{fsck:?}");
+    assert_eq!(fsck.commits_partial, 0);
     assert!(staging_entries(repo.path()).is_empty());
 }
 

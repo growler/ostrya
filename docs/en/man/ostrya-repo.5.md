@@ -268,10 +268,18 @@ The other entries below appear when a command first needs them.
 :   A marker of a commit that the repository does not hold in full.
     A pull writes it before it fetches the objects of the commit, and removes it when the pull completes.
     A pull with `--subpath` or `--commit-metadata-only` keeps it.
+    A pull of a revision chain keeps the marker of the base commit and of each commit before the last commit of the path.
     A pull writes it empty.
-    `ostrya fsck` writes it with the one byte `f` when it finds a commit that misses an object.
-    Each writer makes `state/` if it is absent, creates the marker with `O_EXCL` and the mode 0644, and keeps an entry of any type that is at the name.
-    With `[core] fsync`, each writer syncs `state/` after the create, and each removal of markers by a pull, a receive, or `ostrya prune` syncs it one time.
+    `ostrya fsck` writes it with the one byte `f` when it finds a commit that misses an object, or that has an absent or a partial attachment.
+    `ostrya fsck` skips each commit that has a marker.
+    An empty marker is not an error.
+    Each other entry at the name counts as the marker of a fsck, and `ostrya fsck` then exits 1.
+    Each writer makes `state/` if it is absent, and keeps an entry of any type that is at the name.
+    A pull creates the marker with `O_EXCL` and the mode 0644 less the umask.
+    `ostrya fsck` writes the marker to a temporary file `tmp/.ostrya-tmp-<pid>-<6 characters>` with the mode 0644, which the umask does not reduce, and moves the file to the name of the marker.
+    With `[core] fsync`, a pull syncs `state/` after the create of each marker.
+    `ostrya fsck` syncs each temporary file before the move, and syncs `state/` one time after the markers of the commits that miss an object, and one time after the markers of the commits with a broken attachment.
+    Each removal of markers by a pull, a receive, or `ostrya prune` syncs `state/` one time.
     `ostrya prune` removes each marker whose commit is absent, also a symbolic link or a FIFO at the name, and keeps a directory.
     Each read, write, and removal of a marker refuses a symbolic link at `state` and an entry there that is not a directory.
 
@@ -288,6 +296,7 @@ The other entries below appear when a command first needs them.
     Each write of a `.commitmeta` outside a transaction and of a `.tombstone-commit`, and the fs-verity probe of `[ex-integrity] fsverity=maybe`, make their temporary file in that `tmp/`.
     Each write of `config`, `summary`, `summary.sig`, a keyring of a remote, a file under `extensions/ostrya/summary/` or `extensions/ostrya/x509-crl/`, and a file in `deltas/` or `delta-indexes/` also makes its temporary file there.
     Each ref write, also a ref write at the commit of a transaction, makes its temporary file there too, and each alias write makes its temporary symbolic link there.
+    `ostrya fsck` makes the temporary file of a `.commitpartial` marker there.
     If another process removes `tmp/`, these writes of the handle fail, and the caller opens the repository again.
     Each transaction makes `tmp/` and `tmp/cache/` if they are absent, and refuses a symbolic link and an entry that is not a directory at each of them.
     The lock file of a staging directory opens by the rules of `.lock`.

@@ -58,9 +58,10 @@ that each object is present and that its checksum is its name.
    object fsck of 3 commits completed successfully - no errors found.
    ```
 
-If the command finds an error, it exits 1. See
-[ostrya-fsck(1)](../man/ostrya-fsck.1.md) for the options that delete a corrupt
-object and mark a commit as partial.
+If the command finds an error, or skips a commit that an earlier `fsck` marked
+as damaged, it exits 1. If it skips only commits that a pull keeps partial, it
+prints their number and exits 0. See [ostrya-fsck(1)](../man/ostrya-fsck.1.md)
+for the options that delete a corrupt object and mark a commit as partial.
 
 ## Generate static deltas {#guide-maintain-deltas}
 

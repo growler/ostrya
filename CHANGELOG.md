@@ -91,6 +91,18 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   chain with entries. So an import of a ref with no entry completes a commit
   that the repository holds partial, and reports the ref in
   `MediaImportReport::written`.
+- Breaking: `FsckReport` is `#[non_exhaustive]` and has the field
+  `commits_partial_fsck`, the number of the skipped commits whose
+  `.commitpartial` marker is not the empty file that a pull writes.
+  `FsckReport::is_ok` is `true` when the run has no finding and each skipped
+  commit has the marker of a pull. To find that no commit is partial, compare
+  `FsckReport::commits_partial` with 0.
+- Fix: `Repo::fsck` writes a `.commitpartial` marker to a temp file in `tmp/`,
+  and then puts it in place with its byte. A write that fails, for example on a
+  full disk, leaves no empty marker. The umask does not reduce the mode 0644 of
+  the marker. With `[core] fsync`, the run syncs the temp file of each marker. It
+  syncs `state/` one time after the markers of the commits that miss an object,
+  and one time after the markers of the commits with a broken attachment.
 
 ### CLI
 
@@ -130,6 +142,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   repository holds the commit of the ref, or the final commit of the path,
   with no `.commitpartial` marker. A later import of REF with no entry
   completes each commit of REF.
+- `fsck` exits 0 when it finds no error and each commit that it skips has the
+  empty marker of a pull, for example of a revision chain or with
+  `--commit-metadata-only`. It still prints `N partial commits not verified`. It
+  exits 1 when a skipped commit has the marker of an earlier `fsck`, and `error:
+  N partial commits from fsck-detected corruption` counts these commits alone.
 
 ## [0.21.0] - 2026-12-17
 

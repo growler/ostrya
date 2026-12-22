@@ -20,6 +20,10 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     the media. It does not pull a ref whose current ref holds the
     commit of the media, if the repository holds the commit of the
     ref, or the final commit of the path, with no partial marker.
+  * fsck exits 0 when it finds no error and each commit that it skips
+    has the empty marker of a pull. It exits 1 when a skipped commit has
+    the marker of an earlier fsck, and its error line counts these
+    commits alone.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

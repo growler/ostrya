@@ -245,15 +245,16 @@ fn main() -> ostrya::Result<()> {
 
 A repository after a completion holds the base commit and the commits between
 the base and the final commit partial, unless it held them complete before the
-pull, or another operand took them complete. A push, a media export, and a full
-pull from this repository fail for such a partial commit. Under
-`PullOptions::require_static_deltas`, a completion fails if the final commit or
-one of its attachments has no static delta. The final commit takes no delta from
-scratch. Such a delta counts as found only if the repository holds the old final
-commit complete, and the final commit then comes as loose objects. A completion
-after a discovery has no old final commit, because the discovery moved the ref,
-so its final commit takes a delta only from another commit that the repository
-holds complete. See [Pull through a static
+pull, or another operand took them complete. `Repo::fsck` counts such commits in
+`FsckReport::commits_partial`, and `FsckReport::is_ok` stays `true`. A push, a
+media export, and a full pull from this repository fail for such a partial
+commit. Under `PullOptions::require_static_deltas`, a completion fails if the
+final commit or one of its attachments has no static delta. The final commit
+takes no delta from scratch. Such a delta counts as found only if the repository
+holds the old final commit complete, and the final commit then comes as loose
+objects. A completion after a discovery has no old final commit, because the
+discovery moved the ref, so its final commit takes a delta only from another
+commit that the repository holds complete. See [Pull through a static
 delta](../transfer/pull.md#transfer-pull-deltas).
 
 ## Hold the path of a revision chain {#library-transfer-chain-hold}

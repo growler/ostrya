@@ -103,10 +103,11 @@ impl RepoDir {
     /// The function syncs no directory.
     ///
     /// The caller publishes the file with [`TempFile::publish`] and
-    /// [`Publish::Replace`], which costs one `renameat`. The bytes are in
-    /// place after the publish, with no sync of a directory. A caller that
-    /// publishes many files can publish each with no `fsync`, and then sync
-    /// the directory one time. The drop of the file before the publish
+    /// [`Publish::Replace`], which costs one `renameat`, or with
+    /// [`Publish::KeepExisting`], which keeps an existing entry. The bytes
+    /// are in place after the publish, with no sync of a directory. A caller
+    /// that publishes many files can publish each with no `fsync`, and then
+    /// sync the directory one time. The drop of the file before the publish
     /// removes it.
     ///
     /// The caller holds all of `bytes` in memory, so the function is for

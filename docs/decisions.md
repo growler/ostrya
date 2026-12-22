@@ -34,9 +34,9 @@ steps state their rules.
 
 ## Foundation crates
 
-The workspace crates take these external crates directly. `CLAUDE.md` has an
-"Authorized" section for each crate it marks so, with the terms of its feature
-set and its graph.
+The workspace crates take these external crates directly. `CLAUDE.md`,
+"Authorized crates", lists the terms of each crate that has a written
+authorization, and `dependencies.md` holds the record of each one.
 
 - `rustix` -- the syscalls that a portable async file API cannot express:
   fd-relative open, stat, link, rename, readlink and mkdir, xattrs, statx,

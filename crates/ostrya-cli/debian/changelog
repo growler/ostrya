@@ -1,4 +1,4 @@
-ostrya (0.22.0) UNRELEASED; urgency=medium
+ostrya (0.22.0) unstable; urgency=medium
 
   * Each operand of ostrya that takes a revision takes a revision chain,
     for example 'main#role/mp'. diff with one operand compares the parent
@@ -40,7 +40,7 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     writes a commit. The option can occur with --related,
     --inherit-relateds, --replace-related, and --drop-related.
 
- -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 16:11:10 +0100
 
 ostrya (0.21.0) unstable; urgency=medium
 

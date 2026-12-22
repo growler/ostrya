@@ -1,9 +1,9 @@
-ostrya-mountd (0.22.0) UNRELEASED; urgency=medium
+ostrya-mountd (0.22.0) unstable; urgency=medium
 
   * mount.ostrya takes a revision chain in the REV of its spec, for
     example '/srv/repo:os/stable#role/mp'.
 
- -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 16:11:10 +0100
 
 ostrya-mountd (0.21.0) unstable; urgency=medium
 

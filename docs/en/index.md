@@ -17,7 +17,7 @@ these parts:
 The library and the command write the same bytes on disk that the `ostree`
 command writes.
 
-This site describes Ostrya version 0.21.0.
+This site describes Ostrya version 0.22.0.
 
 The user guide is for the operator. It describes the repository, the relation of
 Ostrya to ostree, the installation, and a first procedure. See [User

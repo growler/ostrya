@@ -61,7 +61,7 @@ Then check the checksum and install the package with apt:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./ostrya_0.21.0~ubuntu24.04_amd64.deb
+sudo apt install ./ostrya_0.22.0~ubuntu24.04_amd64.deb
 ```
 
 ## Build with Cargo {#intro-install-cargo}
@@ -83,7 +83,7 @@ sudo apt install ./ostrya_0.21.0~ubuntu24.04_amd64.deb
    ```
 
    ```text
-   ostrya 0.21.0
+   ostrya 0.22.0
    ```
 
 ## Features of the command {#intro-install-features}

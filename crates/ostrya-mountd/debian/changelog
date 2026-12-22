@@ -1,3 +1,9 @@
+ostrya-mountd (0.23.0) UNRELEASED; urgency=medium
+
+  * New upstream release.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 21:43:06 +0100
+
 ostrya-mountd (0.22.0) unstable; urgency=medium
 
   * mount.ostrya takes a revision chain in the REV of its spec, for

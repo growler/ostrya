@@ -59,7 +59,8 @@ checksum, each with one signing key, leave two elements in the array of the
 engine. A run with a detached-metadata key and a signing key writes the caller
 key over the stored dict. Then it appends the signature to the new dict. A
 signature of an earlier run is lost. A run that skips its write (an unchanged
-tree under `--skip-if-unchanged`) signs nothing and leaves the dict as it is.
+tree with unchanged attachments under `--skip-if-unchanged`) signs nothing and
+leaves the dict as it is.
 
 ## ed25519
 

@@ -155,6 +155,13 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `--replace-related`, or `--drop-related` replaces or removes it.
 - `commit --related` with one name two times fails before the editor and the
   repository lock, with a new error text.
+- Breaking: `commit --skip-if-unchanged` also compares the attachments with the
+  parent, with the image commit of `--generate-composefs` as one of them. A run
+  with no attachment option over a parent that has attachments writes a commit
+  with none. A run with `--generate-composefs` over a parent with no attachment
+  `composefs` writes a commit.
+- `commit --skip-if-unchanged` can occur with `--related`,
+  `--inherit-relateds`, `--replace-related`, and `--drop-related`.
 
 ## [0.21.0] - 2026-12-17
 

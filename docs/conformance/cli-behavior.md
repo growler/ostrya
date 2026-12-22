@@ -3548,7 +3548,8 @@ the commit that `--parent` names, else the implicit parent that `-b` gives
 (`commit`, "The parent"). The root contents checksum and the root metadata
 checksum both take part. The metadata of the commit does not take part. So the
 command also skips a commit with a different `-s` or an added
-`--add-metadata-string` over an unchanged tree.
+`--add-metadata-string` over an unchanged tree. The related array of the parent
+does not take part (libostree 2026.1).
 
 If the two match, the command prints the checksum of the parent and a newline on
 standard output. Standard error stays empty, and the exit status is 0. The

@@ -1164,13 +1164,8 @@ struct CommitArgs {
     /// The command does not check the attachments of an attachment. With
     /// --generate-composefs, the command refuses the NAME `composefs` before
     /// it takes the repository lock. A refusal gives no new object and no ref.
-    /// The option conflicts with --skip-if-unchanged. This option is an
-    /// extension of ostrya.
-    #[arg(
-        long = "related",
-        value_name = "NAME=CHECKSUM",
-        conflicts_with = "skip_if_unchanged"
-    )]
+    /// This option is an extension of ostrya.
+    #[arg(long = "related", value_name = "NAME=CHECKSUM")]
     related: Vec<String>,
     /// Copy the attachments of the commit REV into field 2 of the commit
     /// object.
@@ -1195,26 +1190,19 @@ struct CommitArgs {
     ///
     /// The command refuses a REV that does not exist, and a REV that has two
     /// attachments of one name, before it takes the repository lock. A refusal
-    /// gives no new object and no ref. The option conflicts with
-    /// --skip-if-unchanged. This option is an extension of ostrya.
-    #[arg(
-        long = "inherit-relateds",
-        value_name = "REV",
-        conflicts_with = "skip_if_unchanged"
-    )]
+    /// gives no new object and no ref. This option is an extension of ostrya.
+    #[arg(long = "inherit-relateds", value_name = "REV")]
     inherit_relateds: Option<String>,
     /// Give the inherited attachment NAME the checksum CHECKSUM.
     ///
     /// The argument has the form of --related. The option can occur more than
     /// once, and needs --inherit-relateds. The command refuses a NAME that the
     /// commit of --inherit-relateds does not have. With --generate-composefs,
-    /// it refuses the NAME `composefs`. The option conflicts with
-    /// --skip-if-unchanged. This option is an extension of ostrya.
+    /// it refuses the NAME `composefs`. This option is an extension of ostrya.
     #[arg(
         long = "replace-related",
         value_name = "NAME=CHECKSUM",
-        requires = "inherit_relateds",
-        conflicts_with = "skip_if_unchanged"
+        requires = "inherit_relateds"
     )]
     replace_related: Vec<String>,
     /// Remove the inherited attachment NAME.
@@ -1222,14 +1210,12 @@ struct CommitArgs {
     /// NAME is the full argument, so it can hold `=`. The option can occur
     /// more than once, and needs --inherit-relateds. The command refuses a
     /// NAME that the commit of --inherit-relateds does not have. With
-    /// --generate-composefs, it refuses the NAME `composefs`. The option
-    /// conflicts with --skip-if-unchanged. This option is an extension of
-    /// ostrya.
+    /// --generate-composefs, it refuses the NAME `composefs`. This option is
+    /// an extension of ostrya.
     #[arg(
         long = "drop-related",
         value_name = "NAME",
-        requires = "inherit_relateds",
-        conflicts_with = "skip_if_unchanged"
+        requires = "inherit_relateds"
     )]
     drop_related: Vec<String>,
     /// Add a string-valued key to the commit metadata.
@@ -1323,14 +1309,28 @@ struct CommitArgs {
     /// sets the final mode of its path.
     #[arg(long)]
     mode_ro_executables: bool,
-    /// Skip the commit and print the parent checksum if the tree is unchanged.
+    /// Skip the commit if the tree and the attachments are equal to the
+    /// parent.
     ///
-    /// The command compares the root contents and the root metadata of the
-    /// tree with the parent commit. It does not compare the commit metadata,
-    /// so a new subject alone does not give a new commit. If the tree
-    /// matches, the command writes no commit and moves no ref. With no
-    /// parent, the command writes the commit. With --table-output, the block
-    /// shows the parent checksum and a zero for each count.
+    /// The parent is the commit of --parent, else the tip of --branch. With
+    /// --orphan and no --parent, there is no parent. The command compares the
+    /// root contents, the root metadata, and the attachments. The attachments
+    /// are the entries that --related, --inherit-relateds, --replace-related,
+    /// --drop-related, and --generate-composefs give. Their order has no
+    /// effect. A new commit with no attachment is different from a parent that
+    /// has one. With --generate-composefs and an equal tree, the command
+    /// builds the image before it compares the attachments.
+    ///
+    /// The command does not compare the subject, the body, the commit
+    /// metadata, the detached metadata, and the signatures. So a new subject
+    /// alone gives no new commit. Do not use the option to guarantee a new
+    /// commit or a new signature.
+    ///
+    /// On a skip, the command prints the parent checksum. It writes no commit,
+    /// moves no ref, makes no signature, and keeps each source of --consume.
+    /// With no parent, the command writes the commit. With --table-output, the
+    /// block shows the parent checksum and a zero for each count. The option
+    /// conflicts with --tag.
     #[arg(long)]
     skip_if_unchanged: bool,
     /// Find a source file by its inode among the stored content objects.
@@ -1424,9 +1424,10 @@ struct CommitArgs {
     /// with the name `composefs` before it takes the repository lock. The
     /// image commit replaces an attachment `composefs` of --inherit-relateds.
     /// The command refuses an image commit that the repository marks partial.
-    /// The option works in each repository mode. In `archive` mode, the image
-    /// file is compressed, and a mount refuses the repository. This option is
-    /// an extension of ostrya.
+    /// A run that --skip-if-unchanged skips does not refuse it. The option
+    /// works in each repository mode. In `archive` mode, the image file is
+    /// compressed, and a mount refuses the repository. This option is an
+    /// extension of ostrya.
     #[arg(long)]
     generate_composefs: bool,
     /// Add a tree source: a directory, a tar archive, or a committed tree.
@@ -11041,11 +11042,12 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     ));
     let detached = detached_metadata_dict(&detached_pairs);
 
-    // `--skip-if-unchanged` compares the walked tree with the resolved
-    // parent, both the root contents and the root metadata. The metadata of
-    // the commit is not compared, so a new subject or a new metadata key over
-    // an unchanged tree is still skipped. With no parent, there is nothing to
+    // `--skip-if-unchanged` compares the walked tree and the attachments with
+    // the resolved parent: the root contents, the root metadata, and field 2.
+    // The metadata of the commit is not compared, so a new subject or a new
+    // metadata key alone is still skipped. With no parent, there is nothing to
     // compare, and the commit is written.
+    let mut image = None;
     if args.skip_if_unchanged
         && let Some(parent) = parent
     {
@@ -11053,14 +11055,24 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
         if previous.root_dirtree == *root.dirtree_checksum()
             && previous.root_dirmeta == *root.dirmeta_checksum()
         {
-            // No commit is written, so `--consume` removes no source.
-            txn.abort().await?;
-            if args.table_output {
-                print_skipped_commit_table(&parent);
-            } else {
-                println!("{}", parent.to_hex());
+            // The image commit is an attachment of the new commit, so its
+            // checksum takes part in the compare. A skip aborts the
+            // transaction, which drops the staged image.
+            if args.generate_composefs {
+                let built = txn.write_composefs_commit(&root, None).await?;
+                related.push((COMPOSEFS_RELATION.to_owned(), built.0));
+                image = Some(built);
             }
-            return Ok(());
+            if same_attachments(&previous.related, &related) {
+                // No commit is written, so `--consume` removes no source.
+                txn.abort().await?;
+                if args.table_output {
+                    print_skipped_commit_table(&parent);
+                } else {
+                    println!("{}", parent.to_hex());
+                }
+                return Ok(());
+            }
         }
     }
 
@@ -11089,11 +11101,15 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     // repeated key becomes that one entry.
     //
     // Under `--generate-composefs`, the one build of the image gives the
-    // digest. The image commit is staged in this transaction, and the commit
-    // names it as the attachment `composefs`. The check of the new attachment
-    // refuses an image commit that the repository marks partial.
+    // digest. If the compare of `--skip-if-unchanged` built the image, that
+    // build is used. The image commit is staged in this transaction, and the
+    // commit names it as the attachment `composefs`. The check of the new
+    // attachment refuses an image commit that the repository marks partial.
     let digest = if args.generate_composefs {
-        let (image_commit, digest) = txn.write_composefs_commit(&root, None).await?;
+        let (image_commit, digest) = match image {
+            Some(built) => built,
+            None => txn.write_composefs_commit(&root, None).await?,
+        };
         checked.add(COMPOSEFS_RELATION, &image_commit).await?;
         Some(digest)
     } else if args.generate_composefs_metadata {
@@ -19100,6 +19116,25 @@ fn edited_attachments(
     Ok(edited.into_iter().collect())
 }
 
+/// Returns true if field 2 `stored` of a commit holds the entries
+/// `attachments` and no other entry. The order has no effect.
+///
+/// `attachments` has no name two times. So a stored field with a name two
+/// times, or with a checksum that is not 32 bytes, is never equal.
+fn same_attachments(stored: &[(String, Vec<u8>)], attachments: &[(String, Checksum)]) -> bool {
+    let mut stored: Vec<(&str, &[u8])> = stored
+        .iter()
+        .map(|(name, checksum)| (name.as_str(), checksum.as_slice()))
+        .collect();
+    let mut attachments: Vec<(&str, &[u8])> = attachments
+        .iter()
+        .map(|(name, checksum)| (name.as_str(), &checksum.as_bytes()[..]))
+        .collect();
+    stored.sort_unstable();
+    attachments.sort_unstable();
+    stored == attachments
+}
+
 /// Reads each `--add-metadata` argument into its key and the variant of its
 /// value.
 ///
@@ -20718,12 +20753,11 @@ mod tests {
         parse(&["--tag=u", "--bind-ref=t", "--orphan"]).unwrap();
     }
 
-    /// Each attachment option of `commit` conflicts with
-    /// `--skip-if-unchanged`, also with no `--inherit-relateds`.
-    /// `--replace-related` and `--drop-related` need `--inherit-relateds`,
-    /// which occurs one time.
+    /// The attachment options of `commit` can occur together and with
+    /// `--skip-if-unchanged`. `--replace-related` and `--drop-related` need
+    /// `--inherit-relateds`, which occurs one time.
     #[test]
-    fn the_related_of_commit_conflicts_with_skip_if_unchanged() {
+    fn the_related_options_of_commit_parse_together() {
         use clap::error::ErrorKind;
         let parse = |extra: &[&str]| {
             let mut all = vec!["ostrya", "commit", "-b", "main"];
@@ -20735,19 +20769,15 @@ mod tests {
         let inherit = "--inherit-relateds=main";
         let drop = "--drop-related=a/x";
         let kind = |extra: &[&str]| parse(extra).unwrap_err().kind();
-        for option in [&related, inherit, &replace, drop] {
-            assert_eq!(
-                kind(&[option, "--skip-if-unchanged"]),
-                ErrorKind::ArgumentConflict,
-                "{option}"
-            );
+        for options in [
+            &[related.as_str()][..],
+            &[inherit],
+            &[&related, inherit, &replace, drop],
+        ] {
+            parse(options).unwrap();
+            parse(&[options, &["--skip-if-unchanged"]].concat()).unwrap();
         }
         for option in [&replace, drop] {
-            assert_eq!(
-                kind(&[inherit, option, "--skip-if-unchanged"]),
-                ErrorKind::ArgumentConflict,
-                "{option}"
-            );
             assert_eq!(
                 kind(&[option]),
                 ErrorKind::MissingRequiredArgument,
@@ -20757,6 +20787,44 @@ mod tests {
         }
         assert_eq!(kind(&[inherit, inherit]), ErrorKind::ArgumentConflict);
         parse(&[&related, &related]).unwrap();
+    }
+
+    /// `same_attachments` compares the full set of names and checksums. The
+    /// order has no effect. A stored name that occurs two times and a stored
+    /// checksum that is not 32 bytes are never equal.
+    #[test]
+    fn same_attachments_compares_the_full_set() {
+        let one = Checksum::from_bytes([1; 32]);
+        let two = Checksum::from_bytes([2; 32]);
+        let stored = |entries: &[(&str, &[u8])]| -> Vec<(String, Vec<u8>)> {
+            entries
+                .iter()
+                .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+                .collect()
+        };
+        let given = [("b".to_owned(), two), ("a".to_owned(), one)];
+        let (one, two): (&[u8], &[u8]) = (&[1; 32], &[2; 32]);
+        for equal in [[("a", one), ("b", two)], [("b", two), ("a", one)]] {
+            assert!(same_attachments(&stored(&equal), &given), "{equal:?}");
+        }
+        assert!(same_attachments(&[], &[]));
+        let different: [&[(&str, &[u8])]; 8] = [
+            &[],
+            &[("a", one)],
+            &[("a", one), ("b", one)],
+            &[("a", one), ("c", two)],
+            &[("a", one), ("b", two), ("c", one)],
+            &[("a", one), ("a", one), ("b", two)],
+            &[("a", one), ("b", &two[..31])],
+            &[("a", one), ("b", &[])],
+        ];
+        for different in different {
+            assert!(
+                !same_attachments(&stored(different), &given),
+                "{different:?}"
+            );
+        }
+        assert!(!same_attachments(&stored(&[("a", one)]), &[]));
     }
 
     /// `tag_name_refusal` refuses a remote ref, a name that the ref-name

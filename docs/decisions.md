@@ -1679,7 +1679,8 @@ A partial C:
   from an interrupted pull becomes complete.
 - `commit --generate-composefs` refuses a C that the repository holds partial.
   The check of the attachment refuses it, as it refuses each partial attachment,
-  and the command writes no object and no ref.
+  and the command writes no object and no ref. A run that `--skip-if-unchanged`
+  skips does not refuse it.
 
 The mount daemon:
 
@@ -1722,8 +1723,21 @@ Accepted consequences:
   supplement, and does not copy C. The lookup then fails with an absent C until
   `composefs-image --add` writes C. `keep-detached-related=false` drops the
   supplement.
-- `commit --skip-if-unchanged --generate-composefs` gives the parent when the
-  tree does not change. The parent can have no attachment.
+- `commit --skip-if-unchanged --generate-composefs` builds the image when the
+  tree is equal to the tree of the parent, and compares the attachment
+  `composefs` with the parent. A parent with no such attachment gives a new
+  commit. The run skips also when the repository holds C partial or does not
+  hold C, and it does not repair C. The cost of the build in a run that skips:
+  - The build reads the content of each file in an `archive` repository, and of
+    each file with no fs-verity seal in the other modes. This read is in
+    addition to the read of the ingest. With `--link-checkout-speedup`, it can
+    be the only read of the content.
+  - The build writes the image to the staging directory two times: to a temp
+    file, and then to the object of `/root.cfs`. The abort of the transaction
+    removes the staged object.
+  - If the repository does not hold the objects of C, the staged objects need
+    space in the free-space budget. So the run can fail with `insufficient free
+    space`.
 - `commit --table-output --generate-composefs` counts the objects of C with the
   objects of A.
 - `commit --generate-composefs` with a sign option signs A alone. C has no
@@ -4933,6 +4947,30 @@ and the rules.
     ingest.
   - An absent REV is refused. An empty list in its place was rejected, because a
     wrong name then drops each attachment with no message.
+- `ostrya commit --skip-if-unchanged` compares the tree and field 2 with the
+  parent of the new commit. The commit of `--inherit-relateds` takes no part in
+  the compare. The rules:
+  - The compare always covers field 2. A run with no attachment option over a
+    parent that has attachments writes a commit with none. A compare only when
+    an attachment option is present was rejected, because it hides the removal
+    of the attachments.
+  - The compare is a compare of sets, so a field 2 of another writer that is not
+    sorted can be equal. A field 2 with a duplicate name or a checksum that is
+    not 32 bytes is never equal, and the run writes a commit. An error in this
+    case was rejected, because a new commit repairs the branch.
+  - The command reads field 2 from the commit object of the parent alone. A
+    supplement of the parent is not an attachment, and a defective
+    `ostrya.related` of the parent does not fail the run.
+  - `Transaction::check_attachments` runs before the compare, so a given or an
+    inherited attachment that is absent or partial is refused also when nothing
+    changed. A check after the compare was rejected, because a bad attachment
+    then fails only after the ingest.
+  - With `--generate-composefs`, the command builds the image for the compare
+    only when the trees are equal, and the write takes the same image. A build
+    before each compare was rejected, because `--bootable` then refuses a tree
+    with no kernel only after the build.
+  - The compare is in `ostrya-cli`. The library has no call for it: a caller
+    reads `Commit::related`.
 - A local prune roots on the commits that field 2 and `ostrya.related` of each
   reached commit name. The walk treats each such commit as a root of its own, at
   the global bound of the run.

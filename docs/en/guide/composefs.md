@@ -121,6 +121,15 @@ The commit also records the fs-verity digest of the image in its metadata key
 `ostree.composefs.digest.v0`. See
 [`--generate-composefs`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-generate-composefs).
 
+With
+[`--skip-if-unchanged`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-if-unchanged),
+if the tree is equal to the tree of the parent, the command builds the image and
+compares the image commit with the attachment `composefs` of the parent. The
+build reads the content of each file that has no fs-verity seal, and in an
+`archive` repository the content of each file. A parent with no such attachment
+gives a new commit. See [Skip an unchanged
+build](../transfer/related.md#transfer-related-skip).
+
 ### Inherit the attachments of a commit with an image {#guide-composefs-inherit}
 
 The option

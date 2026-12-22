@@ -32,6 +32,13 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     or removes it.
   * commit --related with one name two times fails before the editor and
     the repository lock, with a new error text.
+  * commit --skip-if-unchanged also compares the attachments with the
+    parent, with the image commit of --generate-composefs as one of
+    them. A run with no attachment option over a parent that has
+    attachments writes a commit with none. A run with
+    --generate-composefs over a parent with no attachment composefs
+    writes a commit. The option can occur with --related,
+    --inherit-relateds, --replace-related, and --drop-related.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

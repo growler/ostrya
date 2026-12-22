@@ -1254,8 +1254,7 @@ these values at exit 1:
   reads the tree.
 
 The port accepts an attachment that has attachments of its own, and reads no
-attachment of an attachment. A refusal writes no object and no ref. `--related`
-conflicts with `--skip-if-unchanged`, and `clap` refuses the pair at exit 1.
+attachment of an attachment. A refusal writes no object and no ref.
 
 `--inherit-relateds=REV` of the port copies field 2 of the commit REV into the
 new commit. The port resolves REV as `rev-parse` does, so REV can be a revision
@@ -1292,9 +1291,20 @@ before it takes the repository lock:
   three options with that attachment lets the port write the commit.
 
 The check of the attachments covers the entries of the new commit alone, so an
-attachment that the options drop or replace can be partial or absent. Each of
-the three options conflicts with `--skip-if-unchanged`, and `clap` refuses the
-pair at exit 1.
+attachment that the options drop or replace can be partial or absent.
+
+`--skip-if-unchanged` of the port compares the root contents, the root metadata,
+and the attachments of the new commit with the parent. The two lists of
+attachments are equal when they hold the same names with the same checksums, in
+any order. A parent whose field 2 has a duplicate name or a checksum that is not
+32 bytes is never equal. The tool does not compare field 2: over an equal tree,
+it skips a commit also when the parent has an attachment. The port then writes a
+commit with the attachments of its command line, which can be none
+(`commit_skip_if_unchanged_over_attachments_parts_from_the_tool`). For a parent
+with no attachment and a command line with no attachment, the two agree. The
+port refuses an absent or a partial attachment of the command line before the
+compare, so it refuses it also when the tree and the attachments are equal to
+the parent.
 
 `--add-detached-metadata-string=ostrya.related=VALUE` gives the detached
 metadata key `ostrya.related` a string value. The key is a port extension that
@@ -1902,20 +1912,21 @@ before the timestamp is read.
 The six Phase 17f options that shape the filesystem walk -- `--statoverride`,
 `--skip-list`, `--mode-ro-executables`, `--skip-if-unchanged`,
 `--link-checkout-speedup`, and `-I/--devino-canonical` -- agree with the tool
-over every form the cells and the tests hold, less the spend rule below. The
-file formats, the mode arithmetic, the ordering against the other mode
-modifiers, the unmatched-entry checks, and the skip path's output and exit
-status are recorded in `cli-behavior.md`, "CLI output formats", `commit`; the
-devino rules are in `../en/format/commit-modifier.md`, "Commit modifier:
-canonical permissions, consume, and devino". The declared ids and the fsync
-policy are read and the repository opened first. Both control files are read
-next, ahead of everything else `commit` does, the statoverride file first, and
-each reports a path it cannot open as `error: openat(<path>): <reason>`, a
-directory as `error: Is a directory`, and a byte that is not UTF-8 or is NUL as
+over every form the cells and the tests hold, less the spend rule and the
+compare of the attachments below. The file formats, the mode arithmetic, the
+ordering against the other mode modifiers, the unmatched-entry checks, and the
+skip path's output and exit status are recorded in `cli-behavior.md`, "CLI
+output formats", `commit`; the devino rules are in
+`../en/format/commit-modifier.md`, "Commit modifier: canonical permissions,
+consume, and devino". The declared ids and the fsync policy are read and the
+repository opened first. Both control files are read next, ahead of everything
+else `commit` does, the statoverride file first, and each reports a path it
+cannot open as `error: openat(<path>): <reason>`, a directory as
+`error: Is a directory`, and a byte that is not UTF-8 or is NUL as
 `error: Invalid UTF-8`. Every form both implementations accept was checked
 against the tool by commit checksum, over `archive`, `bare-user`, and `bare` for
 the two devino options; the two mode-field classes below are the forms one
-accepts and the other does not. Nine divergences stand:
+accepts and the other does not. Ten divergences stand:
 
 - The order of the `Unmatched statoverride path:` and `Unmatched skip-list
   path:` lines. The tool emits them in a hash order: a file holding `/z1 /a2 /m3
@@ -2019,6 +2030,10 @@ accepts and the other does not. Nine divergences stand:
   exit 1 where the tool commits at exit 0.
 - `--table-output` beside `--skip-if-unchanged`, recorded with the `--fsync`
   divergences above.
+- The compare of the attachments under `--skip-if-unchanged`, recorded with the
+  attachment options above. Over an equal tree, the tool skips the commit. The
+  port writes a commit if its attachments are different from the attachments of
+  the parent.
 
 `--statoverride=` and `--skip-list=` with an empty value belong to the parser
 class the `--fsync` note above records: `clap` reports `error: a value is
@@ -8446,8 +8461,12 @@ ostrya composefs-image [--repo=PATH] --add=REV
   repository holds partial at the check of the attachment, with the reason
   `which is partial`, and writes no object and no ref.
 - With `commit --generate-composefs`:
-  - `--skip-if-unchanged` gives the parent when the tree does not change, and
-    the parent can have no attachment;
+  - `--skip-if-unchanged` gives the parent when the tree is equal and the
+    attachments of the parent are equal, the image commit included. If the tree
+    is equal, the command builds the image before the compare. A parent with no
+    attachment `composefs`, or with this name as a supplement alone, gives a new
+    commit. A skip writes no object, also when the repository holds the image
+    commit partial or does not hold it;
   - the counts of `--table-output` include the objects of the image commit;
   - a sign option signs the commit alone, and the image commit has no signature.
 - `commit --generate-composefs-metadata --related=composefs=CHECKSUM` writes the

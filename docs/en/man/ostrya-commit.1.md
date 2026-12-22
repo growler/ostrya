@@ -88,7 +88,7 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 
     The argument splits at its last `=`, so NAME can hold `=`. CHECKSUM is 64 lowercase hexadecimal characters. By convention, NAME has the form `<class>/<name>`, for example `container/fe`. The option can occur more than once. The commit holds the entries sorted by name in byte order.
 
-    The command refuses an argument with no `=`, a CHECKSUM of another form, and a NAME that occurs two times in --related, --replace-related, and --drop-related before it takes the repository lock. With --inherit-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With --generate-composefs, the command refuses the NAME `composefs` before it takes the repository lock. A refusal gives no new object and no ref. The option conflicts with --skip-if-unchanged. This option is an extension of ostrya.
+    The command refuses an argument with no `=`, a CHECKSUM of another form, and a NAME that occurs two times in --related, --replace-related, and --drop-related before it takes the repository lock. With --inherit-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With --generate-composefs, the command refuses the NAME `composefs` before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 
 [`--inherit-relateds REV`]{#ostrya-commit-1-opt-inherit-relateds}
 :   Copy the attachments of the commit REV into field 2 of the commit object.
@@ -99,17 +99,17 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 
     The attachment `composefs` of REV is the image of the tree of REV. With --generate-composefs, the attachment that the command generates replaces it. Without --generate-composefs, the command refuses a REV that has this attachment, unless --replace-related or --drop-related names it.
 
-    The command refuses a REV that does not exist, and a REV that has two attachments of one name, before it takes the repository lock. A refusal gives no new object and no ref. The option conflicts with --skip-if-unchanged. This option is an extension of ostrya.
+    The command refuses a REV that does not exist, and a REV that has two attachments of one name, before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 
 [`--replace-related NAME=CHECKSUM`]{#ostrya-commit-1-opt-replace-related}
 :   Give the inherited attachment NAME the checksum CHECKSUM.
 
-    The argument has the form of --related. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. The option conflicts with --skip-if-unchanged. This option is an extension of ostrya.
+    The argument has the form of --related. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. This option is an extension of ostrya.
 
 [`--drop-related NAME`]{#ostrya-commit-1-opt-drop-related}
 :   Remove the inherited attachment NAME.
 
-    NAME is the full argument, so it can hold `=`. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. The option conflicts with --skip-if-unchanged. This option is an extension of ostrya.
+    NAME is the full argument, so it can hold `=`. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. This option is an extension of ostrya.
 
 [`--add-metadata-string KEY=VALUE`]{#ostrya-commit-1-opt-add-metadata-string}
 :   Add a string-valued key to the commit metadata.
@@ -167,9 +167,13 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
     The switch applies before --statoverride, so a --statoverride entry sets the final mode of its path.
 
 [`--skip-if-unchanged`]{#ostrya-commit-1-opt-skip-if-unchanged}
-:   Skip the commit and print the parent checksum if the tree is unchanged.
+:   Skip the commit if the tree and the attachments are equal to the parent.
 
-    The command compares the root contents and the root metadata of the tree with the parent commit. It does not compare the commit metadata, so a new subject alone does not give a new commit. If the tree matches, the command writes no commit and moves no ref. With no parent, the command writes the commit. With --table-output, the block shows the parent checksum and a zero for each count.
+    The parent is the commit of --parent, else the tip of --branch. With --orphan and no --parent, there is no parent. The command compares the root contents, the root metadata, and the attachments. The attachments are the entries that --related, --inherit-relateds, --replace-related, --drop-related, and --generate-composefs give. Their order has no effect. A new commit with no attachment is different from a parent that has one. With --generate-composefs and an equal tree, the command builds the image before it compares the attachments.
+
+    The command does not compare the subject, the body, the commit metadata, the detached metadata, and the signatures. So a new subject alone gives no new commit. Do not use the option to guarantee a new commit or a new signature.
+
+    On a skip, the command prints the parent checksum. It writes no commit, moves no ref, makes no signature, and keeps each source of --consume. With no parent, the command writes the commit. With --table-output, the block shows the parent checksum and a zero for each count. The option conflicts with --tag.
 
 [`--link-checkout-speedup`]{#ostrya-commit-1-opt-link-checkout-speedup}
 :   Find a source file by its inode among the stored content objects.
@@ -216,7 +220,7 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 
     The option turns on --generate-composefs-metadata. The command builds the image of the tree one time. In the same transaction, it writes the image commit, whose tree holds the image as the file `/root.cfs`. The commit carries `ostree.composefs.digest.v0` with the fs-verity digest of the image, and names the image commit as the attachment `composefs` in field 2. The attachment makes the commit different from the commit that --generate-composefs-metadata alone writes for the same tree. Each transfer that carries attachments carries the image commit.
 
-    The command refuses --related, --replace-related, and --drop-related with the name `composefs` before it takes the repository lock. The image commit replaces an attachment `composefs` of --inherit-relateds. The command refuses an image commit that the repository marks partial. The option works in each repository mode. In `archive` mode, the image file is compressed, and a mount refuses the repository. This option is an extension of ostrya.
+    The command refuses --related, --replace-related, and --drop-related with the name `composefs` before it takes the repository lock. The image commit replaces an attachment `composefs` of --inherit-relateds. The command refuses an image commit that the repository marks partial. A run that --skip-if-unchanged skips does not refuse it. The option works in each repository mode. In `archive` mode, the image file is compressed, and a mount refuses the repository. This option is an extension of ostrya.
 
 [`--tree dir=PATH or tar=TARFILE or ref=COMMIT`]{#ostrya-commit-1-opt-tree}
 :   Add a tree source: a directory, a tar archive, or a committed tree.

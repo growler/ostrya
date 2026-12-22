@@ -178,6 +178,53 @@ An attachment `composefs` of REV is the image of the tree of REV. See [Inherit
 the attachments of a commit with an
 image](../guide/composefs.md#guide-composefs-inherit).
 
+## Skip an unchanged build {#transfer-related-skip}
+
+With the option
+[`--skip-if-unchanged`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-if-unchanged),
+the command compares the new commit with its parent. The parent is the commit of
+[`--parent`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-parent), or else the
+tip of the branch. With
+[`--orphan`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-orphan) and no
+`--parent`, there is no parent, and the command writes the commit. If the tree
+and the attachments are equal, the command writes no commit, moves no ref, makes
+no signature, and prints the checksum of the parent. A changed, an added, or a
+removed attachment gives a new commit, also when the tree is equal. If you give
+no attachment option and the parent has attachments, the command writes a commit
+with no attachment.
+
+The command does not compare the subject, the body, and the metadata. If only
+these change, the command skips the commit. Do not use the option when you must
+have a new commit or a new signature.
+
+This procedure continues in the directory of the procedure before it:
+
+1. Commit the same tree again with the attachments of the build before it. The
+   command skips the commit and prints the checksum of build 3:
+
+   ```sh
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 4' --inherit-relateds=exampleos/stable --skip-if-unchanged rootfs
+   ```
+
+   ```text
+   742c097758f86997be451f04d8d14bbd7989961f7813422caa4f0b68b166c443
+   ```
+
+2. Commit a new manual, and give it to the same command. The tree is equal, and
+   the attachment `docs/manual` is different, so the command writes a commit:
+
+   ```sh
+   echo 'manual 3' > docs/manual.txt
+   manual3=$(ostrya commit --repo=repo --orphan --subject='Manual 3' docs)
+   ostrya commit --repo=repo --branch=exampleos/stable --subject='Build 4' --inherit-relateds=exampleos/stable --replace-related=docs/manual=$manual3 --skip-if-unchanged rootfs
+   ostrya show --repo=repo --print-related exampleos/stable
+   ```
+
+   ```text
+   b040dea7e31ae2d2d847613fbee0d17db8e7cb97a43adc385b304e0a9df24bff
+   docs/manual 3b5e1526825ba4030f27edb4faf0fcea9caa8b528471c34f149ceee664cb5ff2
+   ```
+
 ## How each operation treats them {#transfer-related-operations}
 
 - A pull from a remote and a pull from a local repository fetch the full set of
@@ -228,6 +275,8 @@ image](../guide/composefs.md#guide-composefs-inherit).
   and
   [`--drop-related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-drop-related)
   in `ostrya-commit(1)`: the copy of the attachments of a commit, and its edits.
+- [`--skip-if-unchanged`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-if-unchanged)
+  in `ostrya-commit(1)`: the compare of a new commit with its parent.
 - [`--print-related`](../man/ostrya-show.1.md#ostrya-show-1-opt-print-related)
   in `ostrya-show(1)`: the list of the attachments of a commit.
 - [REV](../man/ostrya-rev-parse.1.md#ostrya-rev-parse-1-arg-rev) in

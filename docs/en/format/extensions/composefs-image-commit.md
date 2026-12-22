@@ -57,7 +57,11 @@ The writers:
   attachment `composefs` that `--inherit-relateds` copies. If the repository
   holds C and marks it partial, the command refuses C with the reason
   `which is partial` of the attachment check. In that case, it writes no object
-  and no ref.
+  and no ref. With `--skip-if-unchanged` and a tree that is equal to the tree of
+  the parent, the command builds the image and compares C and the other
+  attachments with the attachments of the parent. If they are equal, the command
+  skips the commit and writes nothing, also when the repository holds C partial
+  or does not hold C.
 - `ostrya composefs-image --add A` writes C and the supplement `composefs` of A,
   in one transaction:
   1. It refuses an A whose field 2 has the attachment `composefs`, with the text

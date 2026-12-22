@@ -16498,7 +16498,8 @@ fn show_forms_match_the_tool() {
 
 /// Writes a copy of the commit `source` with the attachments `entries` into
 /// the object store of the repository at `repo`, in the given order and with
-/// no check, and returns its checksum.
+/// no check, and returns its checksum. The checksum of an entry is a
+/// hexadecimal string of any number of bytes.
 fn craft_related_commit(repo: &Path, source: &str, entries: &[(&str, &str)]) -> String {
     block_on(async {
         let opened = Repo::open(repo).await.unwrap();
@@ -16506,8 +16507,11 @@ fn craft_related_commit(repo: &Path, source: &str, entries: &[(&str, &str)]) -> 
         commit.related = entries
             .iter()
             .map(|(name, hex)| {
-                let checksum: Checksum = hex.parse().unwrap();
-                ((*name).to_owned(), checksum.as_bytes().to_vec())
+                let checksum = (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                    .collect();
+                ((*name).to_owned(), checksum)
             })
             .collect();
         let bytes = commit.serialize().unwrap();
@@ -17531,8 +17535,7 @@ fn a_ref_name_with_a_hash_is_refused() {
 /// `commit --related` refuses an argument with no `=` and a checksum that is
 /// not 64 lowercase hexadecimal characters. It also refuses an empty name and
 /// an attachment that the repository does not hold, before it reads the tree.
-/// The option conflicts with `--skip-if-unchanged`. Each refusal exits 1 and
-/// writes no object and no ref.
+/// Each refusal exits 1 and writes no object and no ref.
 #[test]
 fn commit_related_refuses_a_malformed_or_absent_attachment() {
     let tmp = TmpDir::new("commit-related-refuse");
@@ -17617,15 +17620,6 @@ fn commit_related_refuses_a_malformed_or_absent_attachment() {
         ),
         "missing tree: the error line"
     );
-
-    let option = format!("--related=a/x={att}");
-    let run = commit_main_run(&repo, &tree, &[&option, "--skip-if-unchanged"]);
-    assert_eq!(
-        run.status.code(),
-        Some(1),
-        "--skip-if-unchanged: the command exits 1"
-    );
-    assert!(run.stdout.is_empty(), "--skip-if-unchanged: no checksum");
     assert_eq!(
         commit_store_state(&repo),
         before,
@@ -28953,6 +28947,573 @@ fn commit_skip_if_unchanged_matches_the_tool() {
     for (who, run) in [("port", &port), ("tool", &tool)] {
         assert_ne!(run.status.code(), Some(0), "the {who} created the ref `t3`",);
     }
+}
+
+/// The state of the repository at `repo` that a skipped commit does not
+/// change: the objects and the refs, each file of the repository, and the
+/// entries of `tmp/`.
+type SkipState = (
+    (Vec<(String, Vec<u8>)>, Vec<String>),
+    Vec<PathBuf>,
+    Vec<std::ffi::OsString>,
+);
+
+fn skip_state(repo: &Path) -> SkipState {
+    let mut tmp: Vec<_> = std::fs::read_dir(repo.join("tmp"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    tmp.sort();
+    (commit_store_state(repo), files_under(repo), tmp)
+}
+
+/// Runs [`commit_main_run`] with `--skip-if-unchanged` and `options`, and
+/// asserts that the run skips: it prints the checksum `parent`, and the
+/// repository keeps its state.
+fn assert_commit_skips(repo: &Path, tree: &Path, options: &[&str], parent: &Checksum) {
+    let before = skip_state(repo);
+    let run = commit_main_run(repo, tree, &[&["--skip-if-unchanged"], options].concat());
+    run.ok();
+    assert!(run.stderr.is_empty(), "{options:?}: an empty stderr");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{parent}\n"),
+        "{options:?}: the checksum of the parent"
+    );
+    assert!(
+        skip_state(repo) == before,
+        "{options:?}: the repository changed"
+    );
+}
+
+/// Runs [`commit_main_run`] with `--skip-if-unchanged` and `options`, asserts
+/// that the run writes a commit on `main` with the attachments `entries`, and
+/// returns its checksum.
+///
+/// The same command without `--skip-if-unchanged`, in a copy of the
+/// repository, prints the same checksum and the same counts.
+fn assert_commit_writes(
+    repo: &Path,
+    tree: &Path,
+    options: &[&str],
+    entries: &[(&str, &Checksum)],
+) -> Checksum {
+    let options = [&["--table-output"], options].concat();
+    let copy = clone_repo(repo.parent().unwrap(), repo, "without-the-skip-option");
+    let plain = commit_main_run(&copy, tree, &options);
+    std::fs::remove_dir_all(&copy).unwrap();
+    let before = skip_state(repo);
+    let run = commit_main_run(
+        repo,
+        tree,
+        &[&["--skip-if-unchanged"], options.as_slice()].concat(),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.ok().stdout),
+        String::from_utf8_lossy(&plain.ok().stdout),
+        "{options:?}: the output with and without --skip-if-unchanged"
+    );
+    let made = rev_checksum(repo, "main");
+    assert!(
+        run.stdout
+            .starts_with(format!("Commit: {made}\n").as_bytes()),
+        "{options:?}: the ref names the printed commit"
+    );
+    let object = format!(
+        "objects/{}/{}.commit",
+        &made.to_hex()[..2],
+        &made.to_hex()[2..]
+    );
+    assert!(
+        !before.1.contains(&PathBuf::from(object)),
+        "{options:?}: the commit is new"
+    );
+    assert_eq!(skip_state(repo).2, before.2, "{options:?}: tmp/");
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(name, checksum)| ((*name).to_owned(), **checksum))
+        .collect();
+    assert_eq!(
+        relations_of(repo, &made).attachments,
+        entries,
+        "{options:?}: the attachments"
+    );
+    made
+}
+
+/// `commit --skip-if-unchanged` compares the attachments with the tree. A
+/// changed, an added, and a dropped attachment each give a new commit over an
+/// equal tree, and a repeat of the run skips. The order of the options and the
+/// metadata of the commit have no effect.
+#[test]
+fn commit_skip_if_unchanged_compares_the_attachments() {
+    let tmp = TmpDir::new("commit-skip-attachments");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] = ["one", "two"].map(|name| ex_ostrya_commit(&repo, base, name, None));
+    let tree = ex_ostrya_tree(base, "head");
+    let [a1, a2, b1, c1] = [("a/x", one), ("a/x", two), ("b/x", one), ("c/x", one)]
+        .map(|(name, checksum)| format!("--related={name}={checksum}"));
+
+    // The branch has no commit, so there is no parent.
+    let first = assert_commit_writes(&repo, &tree, &[&a1, &b1], &[("a/x", &one), ("b/x", &one)]);
+    assert_commit_skips(&repo, &tree, &[&a1, &b1], &first);
+    assert_commit_skips(&repo, &tree, &[&b1, &a1], &first);
+    assert_commit_skips(&repo, &tree, &["--inherit-relateds=main"], &first);
+    assert_commit_skips(
+        &repo,
+        &tree,
+        &[&a1, &b1, "--body=text", "--add-metadata-string=k=v"],
+        &first,
+    );
+    let run = commit_main_run(
+        &repo,
+        &tree,
+        &["--skip-if-unchanged", "--table-output", &a1, &b1],
+    );
+    let block = String::from_utf8(run.ok().stdout.clone()).unwrap();
+    let mut lines = block.lines();
+    assert_eq!(lines.next(), Some(format!("Commit: {first}").as_str()));
+    let counts: Vec<&str> = lines.collect();
+    assert_eq!(counts.len(), 6, "{block}");
+    assert!(counts.iter().all(|line| line.ends_with(": 0")), "{block}");
+
+    let changed = assert_commit_writes(&repo, &tree, &[&b1, &a2], &[("a/x", &two), ("b/x", &one)]);
+    assert_eq!(rev_checksum(&repo, "main^"), first);
+    assert_commit_skips(&repo, &tree, &[&a2, &b1], &changed);
+
+    let replace = format!("--replace-related=b/x={two}");
+    let edits = ["--inherit-relateds=main", &replace, &c1];
+    let added = assert_commit_writes(
+        &repo,
+        &tree,
+        &edits,
+        &[("a/x", &two), ("b/x", &two), ("c/x", &one)],
+    );
+    assert_eq!(rev_checksum(&repo, "main^"), changed);
+    assert_commit_skips(&repo, &tree, &["--inherit-relateds=main", &replace], &added);
+
+    let dropped = assert_commit_writes(
+        &repo,
+        &tree,
+        &["--inherit-relateds=main", "--drop-related=c/x"],
+        &[("a/x", &two), ("b/x", &two)],
+    );
+    assert_eq!(rev_checksum(&repo, "main^"), added);
+    assert_commit_skips(&repo, &tree, &["--inherit-relateds=main"], &dropped);
+
+    // A run with no attachment option gives a commit with no attachment.
+    let none = assert_commit_writes(&repo, &tree, &[], &[]);
+    assert_eq!(rev_checksum(&repo, "main^"), dropped);
+    assert_commit_skips(&repo, &tree, &[], &none);
+
+    // Equal attachments over another tree give a new commit.
+    let other = ex_ostrya_tree(base, "other");
+    assert_commit_writes(&repo, &other, &[], &[]);
+    assert_eq!(rev_checksum(&repo, "main^"), none);
+}
+
+/// `commit --skip-if-unchanged` compares with the parent of the new commit.
+/// The commit of `--inherit-relateds` gives the attachments and takes no part
+/// in the compare. With `--parent`, a skip prints that commit and creates no
+/// ref. With no parent, the command writes the commit.
+#[test]
+fn commit_skip_if_unchanged_compares_with_the_parent_of_the_commit() {
+    let tmp = TmpDir::new("commit-skip-parent");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] = ["one", "two"].map(|name| ex_ostrya_commit(&repo, base, name, None));
+    let [a1, a2] = [one, two].map(|checksum| format!("--related=a/x={checksum}"));
+    let tree = ex_ostrya_tree(base, "head");
+    let source = |branch: &str, tree: &Path, related: &str| {
+        ostrya_repo(
+            &repo,
+            &[
+                "commit",
+                "-b",
+                branch,
+                FIXED_TIMESTAMP,
+                related,
+                tree.to_str().unwrap(),
+            ],
+        )
+        .ok();
+        rev_checksum(&repo, branch)
+    };
+    let same_tree = source("same-tree", &tree, &a2);
+    source("other-tree", &ex_ostrya_tree(base, "other"), &a1);
+    let tip = assert_commit_writes(&repo, &tree, &[&a1], &[("a/x", &one)]);
+
+    // The source has the attachments of the parent and another tree.
+    assert_commit_skips(&repo, &tree, &["--inherit-relateds=other-tree"], &tip);
+    // The parent is not the branch, and the branch keeps its commit.
+    let parent = format!("--parent={same_tree}");
+    assert_commit_skips(&repo, &tree, &[&parent, &a2], &same_tree);
+    let before = skip_state(&repo);
+    let run = ostrya_repo(
+        &repo,
+        &[
+            "commit",
+            "-b",
+            "absent",
+            &parent,
+            &a2,
+            "--skip-if-unchanged",
+            tree.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.ok().stdout_trimmed(), same_tree.to_hex());
+    assert!(
+        skip_state(&repo) == before,
+        "the run changed the repository"
+    );
+
+    // The source has the tree of the parent and other attachments.
+    let next = assert_commit_writes(
+        &repo,
+        &tree,
+        &["--inherit-relateds=same-tree"],
+        &[("a/x", &two)],
+    );
+    assert_eq!(rev_checksum(&repo, "main^"), tip);
+    let root = assert_commit_writes(&repo, &tree, &["--parent=none", &a2], &[("a/x", &two)]);
+    assert_ne!(root, next);
+    let run = ostrya_repo(&repo, &["rev-parse", "main^"]);
+    assert_eq!(run.status.code(), Some(1), "the commit has no parent");
+}
+
+/// `commit --skip-if-unchanged` refuses an attachment that the repository
+/// holds partial or does not hold, also when the tree and the attachments are
+/// equal to the parent.
+#[test]
+fn commit_skip_if_unchanged_checks_the_given_attachments() {
+    let tmp = TmpDir::new("commit-skip-incomplete");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    let related = format!("--related=a/x={att}");
+    let tree = ex_ostrya_tree(base, "head");
+    let tip = assert_commit_writes(&repo, &tree, &[&related], &[("a/x", &att)]);
+    assert_commit_skips(&repo, &tree, &[&related], &tip);
+
+    let marker = repo.join(format!("state/{att}.commitpartial"));
+    let hex = att.to_hex();
+    let object = repo.join(format!("objects/{}/{}.commit", &hex[..2], &hex[2..]));
+    let refused = |reason: &str| {
+        let before = skip_state(&repo);
+        for option in [related.as_str(), "--inherit-relateds=main"] {
+            assert_refused(
+                &commit_main_run(&repo, &tree, &["--skip-if-unchanged", option]),
+                &format!(
+                    "related commits in field 2: attachment a/x names commit {att}, which is \
+                     {reason}"
+                ),
+            );
+        }
+        assert!(
+            skip_state(&repo) == before,
+            "the run changed the repository"
+        );
+    };
+    std::fs::write(&marker, b"").unwrap();
+    refused("partial");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::remove_file(&object).unwrap();
+    refused("in neither the repository nor the transaction");
+}
+
+/// `commit --skip-if-unchanged --generate-composefs` compares the image commit
+/// of the tree with the attachment `composefs` of the parent. A skip drops the
+/// image that the run builds. A parent with no such attachment, or with
+/// another image commit, gives a new commit.
+#[test]
+fn commit_skip_if_unchanged_builds_the_composefs_attachment() {
+    let tmp = TmpDir::new("commit-skip-composefs");
+    for mode in [RepoMode::BareUser, RepoMode::Archive] {
+        let base = tmp.path().join(mode.as_mode_str());
+        std::fs::create_dir_all(&base).unwrap();
+        let repo = create_repo(&base, mode);
+        let att = ex_ostrya_commit(&repo, &base, "att", None);
+        let related = format!("--related=boot/uki={att}");
+        let tree = ex_ostrya_tree(&base, "head");
+
+        // The parent has no attachment.
+        let plain = assert_commit_writes(&repo, &tree, &["--generate-composefs-metadata"], &[]);
+        let orphan = ["commit", "--orphan", "--generate-composefs"];
+        let made = ostrya_repo(&repo, &[&orphan[..], &[tree.to_str().unwrap()]].concat());
+        let image = rev_checksum(&repo, &format!("{}#composefs", made.ok().stdout_trimmed()));
+        let tip = assert_commit_writes(
+            &repo,
+            &tree,
+            &["--generate-composefs"],
+            &[("composefs", &image)],
+        );
+        assert_eq!(rev_checksum(&repo, "main^"), plain);
+        assert_commit_skips(&repo, &tree, &["--generate-composefs"], &tip);
+        assert_commit_skips(
+            &repo,
+            &tree,
+            &["--generate-composefs", "--inherit-relateds=main"],
+            &tip,
+        );
+
+        // Another attachment next to an equal image, in each order.
+        let both = [("boot/uki", &att), ("composefs", &image)];
+        let tip = assert_commit_writes(&repo, &tree, &["--generate-composefs", &related], &both);
+        assert_commit_skips(&repo, &tree, &[&related, "--generate-composefs"], &tip);
+
+        // The attachment `composefs` of the parent is not the image of the
+        // tree.
+        let replace = format!("--replace-related=composefs={att}");
+        assert_commit_writes(
+            &repo,
+            &tree,
+            &["--inherit-relateds=main", &replace],
+            &[("boot/uki", &att), ("composefs", &att)],
+        );
+        let options = ["--inherit-relateds=main", "--generate-composefs"];
+        let tip = assert_commit_writes(&repo, &tree, &options, &both);
+        assert_commit_skips(&repo, &tree, &options, &tip);
+
+        // Another tree has another image.
+        let other = ex_ostrya_tree(&base, "other");
+        commit_main_run(
+            &repo,
+            &other,
+            &["--skip-if-unchanged", "--generate-composefs"],
+        )
+        .ok();
+        assert_eq!(rev_checksum(&repo, "main^"), tip);
+        assert_ne!(rev_checksum(&repo, "main#composefs"), image);
+    }
+}
+
+/// `commit --skip-if-unchanged --generate-composefs` skips when the parent
+/// names the image commit of the tree and the repository holds that commit
+/// partial or does not hold it. The skip does not write the image commit. If
+/// another attachment is different, the run does not skip, and it refuses the
+/// partial image commit and writes nothing.
+#[test]
+fn commit_skip_if_unchanged_ignores_the_state_of_the_image_commit() {
+    let tmp = TmpDir::new("commit-skip-composefs-state");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    let tree = ex_ostrya_tree(base, "head");
+    commit_main_run(&repo, &tree, &["--generate-composefs"]).ok();
+    let tip = rev_checksum(&repo, "main");
+    let image = rev_checksum(&repo, "main#composefs").to_hex();
+
+    let marker = repo.join(format!("state/{image}.commitpartial"));
+    std::fs::write(&marker, b"").unwrap();
+    assert_commit_skips(&repo, &tree, &["--generate-composefs"], &tip);
+    let before = skip_state(&repo);
+    let related = format!("--related=a/x={att}");
+    assert_refused(
+        &commit_main_run(
+            &repo,
+            &tree,
+            &["--skip-if-unchanged", "--generate-composefs", &related],
+        ),
+        &format!(
+            "related commits in field 2: attachment composefs names commit {image}, which is \
+             partial"
+        ),
+    );
+    assert!(
+        skip_state(&repo) == before,
+        "the refused run changed the repository"
+    );
+    std::fs::remove_file(&marker).unwrap();
+
+    let object = repo.join(format!("objects/{}/{}.commit", &image[..2], &image[2..]));
+    std::fs::remove_file(&object).unwrap();
+    assert_commit_skips(&repo, &tree, &["--generate-composefs"], &tip);
+    assert!(!object.exists());
+}
+
+/// `commit --skip-if-unchanged --generate-composefs` reads the attachments of
+/// the parent alone. The supplement `composefs` of the parent names the image
+/// commit in the detached metadata, and the command writes a new commit.
+#[test]
+fn commit_skip_if_unchanged_does_not_compare_a_supplement() {
+    let tmp = TmpDir::new("commit-skip-supplement");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let tree = ex_ostrya_tree(base, "head");
+    let tip = assert_commit_writes(&repo, &tree, &["--generate-composefs-metadata"], &[]);
+    ostrya_repo(&repo, &["composefs-image", "--add", "main"]).ok();
+    let (name, image) = relations_of(&repo, &tip).supplements.remove(0);
+    assert_eq!(name, ostrya::COMPOSEFS_RELATION);
+
+    assert_commit_skips(&repo, &tree, &["--generate-composefs-metadata"], &tip);
+    assert_commit_writes(
+        &repo,
+        &tree,
+        &["--generate-composefs"],
+        &[("composefs", &image)],
+    );
+    assert_eq!(rev_checksum(&repo, "main^"), tip);
+}
+
+/// `commit --skip-if-unchanged` does not read the supplements of the parent, so
+/// a parent whose detached metadata has a defective `ostrya.related` fails no
+/// run. A run with no attachment option skips, and a run with
+/// `--generate-composefs` writes a commit.
+#[test]
+fn commit_skip_if_unchanged_accepts_a_defective_supplement_of_the_parent() {
+    let tmp = TmpDir::new("commit-skip-defective-supplement");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let tree = ex_ostrya_tree(base, "head");
+    // The command refuses to write the key with a string value. So the test
+    // writes another key of the same length and renames it in the file.
+    let detached = "--add-detached-metadata-string=ostrya.relatex=v";
+    commit_main_run(&repo, &tree, &["--generate-composefs-metadata", detached]).ok();
+    let tip = rev_checksum(&repo, "main");
+    let hex = tip.to_hex();
+    let path = repo.join(format!("objects/{}/{}.commitmeta", &hex[..2], &hex[2..]));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let key = b"ostrya.relatex";
+    let at = bytes.windows(key.len()).position(|w| w == key).unwrap();
+    bytes[at + key.len() - 1] = b'd';
+    std::fs::write(&path, bytes).unwrap();
+    // `--inherit-relateds` reads the supplements, so it finds the defect.
+    assert_refused(
+        &commit_main_run(&repo, &tree, &["--inherit-relateds=main"]),
+        &format!("related commits in ostrya.related of commit {tip}: type is `s`, not `a(say)`"),
+    );
+
+    assert_commit_skips(&repo, &tree, &[], &tip);
+    let orphan = ["commit", "--orphan", "--generate-composefs"];
+    let made = ostrya_repo(&repo, &[&orphan[..], &[tree.to_str().unwrap()]].concat());
+    let image = rev_checksum(&repo, &format!("{}#composefs", made.ok().stdout_trimmed()));
+    assert_commit_writes(
+        &repo,
+        &tree,
+        &["--generate-composefs"],
+        &[("composefs", &image)],
+    );
+    assert_eq!(rev_checksum(&repo, "main^"), tip);
+}
+
+/// A skipped `commit` with attachments makes no signature, writes no detached
+/// metadata, and keeps the source of `--consume`. The same options with a
+/// changed attachment do each of these steps.
+#[test]
+fn commit_skip_if_unchanged_with_attachments_signs_and_consumes_nothing() {
+    let tmp = TmpDir::new("commit-skip-effects");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] = ["one", "two"].map(|name| ex_ostrya_commit(&repo, base, name, None));
+    let source = base.join("source");
+    consume_source(&source);
+    let source_arg = format!("--tree=dir={}", source.display());
+    let commit = |checksum: &Checksum, extra: &[&str]| {
+        let related = format!("--related=a/x={checksum}");
+        let mut args = vec!["commit", "-b", "main", FIXED_TIMESTAMP, &related];
+        args.extend_from_slice(extra);
+        args.push(&source_arg);
+        ostrya_repo(&repo, &args).ok().stdout_trimmed()
+    };
+    let commitmeta = |checksum: &Checksum| {
+        let hex = checksum.to_hex();
+        repo.join(format!("objects/{}/{}.commitmeta", &hex[..2], &hex[2..]))
+    };
+    commit(&one, &[]);
+    let tip = rev_checksum(&repo, "main");
+    let options = [
+        "--skip-if-unchanged",
+        "--sign",
+        ED25519_SECRET_B64,
+        "--add-detached-metadata-string=note=text",
+        "--consume",
+    ];
+    let before = (skip_state(&repo), describe_tree(&source));
+    assert_eq!(commit(&one, &options), tip.to_hex());
+    assert!(
+        (skip_state(&repo), describe_tree(&source)) == before,
+        "the skipped run changed the repository or the source"
+    );
+    assert!(!commitmeta(&tip).exists());
+
+    let made = commit(&two, &options);
+    let new_tip = rev_checksum(&repo, "main");
+    assert_ne!(new_tip, tip);
+    assert_eq!(made, new_tip.to_hex());
+    assert!(commitmeta(&new_tip).exists());
+    assert!(!source.exists(), "the run consumes the source");
+}
+
+/// `commit --skip-if-unchanged` compares a set of attachments, so a parent of
+/// another writer with entries that are not sorted is equal. A parent with one
+/// entry two times is not equal to a commit with that entry, and gives a new
+/// commit. A parent with a checksum that is not 32 bytes also gives a new
+/// commit.
+#[test]
+fn commit_skip_if_unchanged_reads_a_parent_of_another_writer() {
+    let tmp = TmpDir::new("commit-skip-crafted");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] = ["one", "two"].map(|name| ex_ostrya_commit(&repo, base, name, None));
+    let [one_hex, two_hex] = [one, two].map(|checksum| checksum.to_hex());
+    let tree = ex_ostrya_tree(base, "head");
+    let plain = commit_main_run(&repo, &tree, &[]).ok().stdout_trimmed();
+    let a1 = format!("--related=a/x={one}");
+    let b2 = format!("--related=b/x={two}");
+
+    let unsorted = craft_related_commit(&repo, &plain, &[("b/x", &two_hex), ("a/x", &one_hex)]);
+    let parent = format!("--parent={unsorted}");
+    assert_commit_skips(
+        &repo,
+        &tree,
+        &[&parent, &a1, &b2],
+        &unsorted.parse().unwrap(),
+    );
+
+    let duplicate = craft_related_commit(&repo, &plain, &[("a/x", &one_hex), ("a/x", &one_hex)]);
+    let parent = format!("--parent={duplicate}");
+    assert_commit_writes(&repo, &tree, &[&parent, &a1], &[("a/x", &one)]);
+    assert_eq!(rev_checksum(&repo, "main^").to_hex(), duplicate);
+
+    let short = craft_related_commit(&repo, &plain, &[("a/x", &one_hex[..62])]);
+    let parent = format!("--parent={short}");
+    assert_commit_writes(&repo, &tree, &[&parent, &a1], &[("a/x", &one)]);
+    assert_eq!(rev_checksum(&repo, "main^").to_hex(), short);
+}
+
+/// The `ostree` command does not compare the attachments of the parent: it
+/// skips over an equal tree. ostrya writes a commit with no attachment.
+#[test]
+fn commit_skip_if_unchanged_over_attachments_parts_from_the_tool() {
+    if !ostree_available() {
+        return;
+    }
+    let tmp = TmpDir::new("commit-skip-attachments-tool");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    let tree = ex_ostrya_tree(base, "head");
+    let related = format!("--related=a/x={att}");
+    let tip = assert_commit_writes(&repo, &tree, &[&related], &[("a/x", &att)]);
+
+    let tool = clone_repo(base, &repo, "tool");
+    let before = commit_store_state(&tool);
+    let args = [
+        "commit",
+        "-b",
+        "main",
+        FIXED_TIMESTAMP,
+        "--skip-if-unchanged",
+        tree.to_str().unwrap(),
+    ];
+    assert_eq!(ostree_ok(&tool, &args), tip.to_hex());
+    assert!(
+        commit_store_state(&tool) == before,
+        "the tool wrote a commit"
+    );
+    assert_commit_writes(&repo, &tree, &[], &[]);
+    assert_eq!(rev_checksum(&repo, "main^"), tip);
 }
 
 /// Returns the reason that a run gives on standard error, with one token for

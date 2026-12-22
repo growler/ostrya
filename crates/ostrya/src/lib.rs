@@ -236,7 +236,8 @@ pub use ingest::remove_source_tree;
 pub use lock::LockKind;
 #[doc(hidden)]
 pub use media::{
-    MediaExportOptions, MediaExportReport, MediaImportOptions, MediaImportReport, MediaSkip,
+    MediaExportOptions, MediaExportReport, MediaImportChain, MediaImportOptions, MediaImportReport,
+    MediaSkip,
 };
 #[doc(hidden)]
 pub use modifier::{

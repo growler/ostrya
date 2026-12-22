@@ -2075,7 +2075,7 @@ fn split_ancestry(rev: &str) -> (&str, usize) {
 /// run of 1 to 63 lowercase hex characters. A 64-character run is the
 /// checksum itself. One uppercase character makes the name a refspec, the
 /// case rule of a full checksum.
-fn is_abbreviated_checksum(rev: &str) -> bool {
+pub(crate) fn is_abbreviated_checksum(rev: &str) -> bool {
     !rev.is_empty()
         && rev.len() < 64
         && rev

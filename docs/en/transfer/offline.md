@@ -162,6 +162,23 @@ media repository. It skips a mount whose directory each user can write, such as
 `/tmp`. On macOS the import reads no mount table, so give `--mount`. Without
 `--mount`, the import on macOS fails with `error: no media repository found`.
 
+An operand of `ostrya media import` can be a revision chain: a ref, then one or
+more entries, each after a `#`. [Pull the commits of a revision
+chain](pull.md#transfer-pull-chain) explains the operand. The import pulls the
+commit objects of the path from the media, and writes the ref at the first
+commit of the path. Then it pulls the tree of the last commit of the path, and
+each of its attachments, with their attachments. The first commit stays partial,
+so the host repository is then not a full source for the commit of the ref. The
+import does not pull the ref again while the ref names the commit of the media
+and the host repository holds the last commit of the path complete. An import of
+the ref with no entry pulls the commit of the ref complete. For a commit of
+`exampleos/stable` that has an attachment `docs/manual`, this command imports
+the manual:
+
+```sh
+ostrya media import --repo=host --mount=usb '@com.example.Os:exampleos/stable#docs/manual'
+```
+
 The `ostree` command also reads the media that `ostrya media export` writes. See
 [Removable media](../format/extensions/removable-media.md).
 

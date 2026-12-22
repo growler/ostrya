@@ -5725,9 +5725,10 @@ No matrix cell needs these. The shell suite invokes them.
 
   `media import` differs from the tool in these points:
 
-  - The operands are `NAME`, `@ID:NAME`, and the prefix `@ID:`, and `-c ID` puts
-    each plain `NAME` in the collection `ID`. With no operand, the port imports
-    each ref on the media whose collection has a matched remote. The tool takes
+  - The operands are `NAME`, `@ID:NAME`, the revision chains `NAME#ENTRY...` and
+    `@ID:NAME#ENTRY...`, and the prefix `@ID:`, and `-c ID` puts each plain
+    `NAME` in the collection `ID`. With no operand, the port imports each ref on
+    the media whose collection has a matched remote. The tool takes
     `COLLECTION-ID REF` pairs.
   - The port reads the mount table of the process. It takes each mount except
     the root mount, the pseudo file systems, the network file systems, and a
@@ -6786,6 +6787,7 @@ mount.ostrya 'REPO:REV#ENTRY[#ENTRY]...' DIR
 ostrya pull [--repo=PATH] [--commit-metadata-only] REMOTE 'HEAD#ENTRY[#ENTRY]...'...
 ostrya pull-local [--repo=PATH] [--commit-metadata-only] SRC 'HEAD#ENTRY[#ENTRY]...'...
 ostrya pull [--repo=PATH] [--commit-metadata-only] --collection=ID 'HEAD#ENTRY[#ENTRY]...'...
+ostrya media import [--repo=PATH] [--mount=PATH] [-c ID] 'REF#ENTRY[#ENTRY]...'...
 ```
 
 A revision chain is a revision, then one or more entries, with `#` before each
@@ -6881,6 +6883,11 @@ the tool.
   hold alone gives `error: invalid input: the ref name
   'REF' is too long for a ref listing request of the collection 'ID'`, which
   names the ref of HEAD.
+- `media import 'REF#ENTRY...'` takes a revision chain operand whose REF is
+  `NAME` or `@ID:NAME`. The command pulls the path, the final commit, and its
+  attachments from the media repository, by the rules of `pull-local`, and
+  writes the collection ref of REF at the base commit. "`media import`" below
+  states the rules.
 - For an error of a revision chain, the port prints the `Display` text of the
   library error after `error: `. Examples: `error: invalid revision chain:
   main#x^: the entry x^ has ^ after it, and an entry takes no ^`, and `error:
@@ -8432,6 +8439,7 @@ ostrya media export [--repo=PATH] [--commit=CHECKSUM] MOUNT [-c|--collection ID]
 
 ```text
 ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
+ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] 'REF#ENTRY[#ENTRY]...'...
 ```
 
 - The command takes no feature. It pulls collection refs from a media repository
@@ -8461,16 +8469,27 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
     media.
   - With no REF and no `-c`, the command imports each ref on the media whose
     collection has a matched remote.
-  - The command refuses `REMOTE:NAME`, and `NAME` with `@OWN:NAME` in one run.
-    An operand that occurs two times is imported one time. One run takes the
-    refs of more than one collection.
+  - `NAME#ENTRY...` and `@ID:NAME#ENTRY...` are revision chains ("Revision
+    chains" above). The command splits the operand at its first `#`, and reads
+    the text before it as `NAME` or `@ID:NAME` by the rules above, `-c ID`
+    included. So a `NAME` of hex characters, such as `a`, is a ref name, and
+    `rev-parse` reads the same text as an abbreviated checksum. The command
+    refuses a `^` before the first `#`, `REMOTE:NAME#ENTRY`, and `@ID:#ENTRY`
+    with `error: Invalid refspec OPERAND`. An empty entry, a doubled `#`, and a
+    `^` after an entry give `error: invalid revision chain: OPERAND: REASON`.
+  - The command refuses `REMOTE:NAME`, and `NAME` with `@OWN:NAME` in one run,
+    also when the two operands have entries. An operand that occurs two times is
+    imported one time. One run takes the refs of more than one collection.
+  - The revision chains of one ref are one ref of the import, with one pull and
+    one output line. `NAME` beside `NAME#ENTRY`, and `@ID:` beside
+    `@ID:NAME#ENTRY`, import the commit of the ref complete.
 - The matched remote of the collection `ID` is the first remote, in the byte
   order of the names, whose `collection-id` is `ID`. If no remote has that
   `collection-id`, it is the first remote whose `mirrored-collection-ids` holds
   `ID`. The trust of the matched remote checks each commit of `ID`. If that
   trust checks no commit signature, the command checks the GPG signature of each
   commit with the keyring of the remote. A build without the feature `gpg`
-  refuses each such ref whose current ref does not hold the commit of the media.
+  refuses each such ref that the command pulls.
 - The command writes `refs/mirrors/ID/NAME`, or `refs/heads/NAME` when `ID` is
   the `[core] collection-id` of the repository. The current ref is the ref at
   that place. A directory at that place, or a path to that place through a file,
@@ -8485,17 +8504,41 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
   lists for the ref. If the command pulls a ref whose current ref is the ref at
   the place that the command writes, and the repository does not store the
   commit of the current ref, the command refuses the ref.
+- For a revision chain operand, the base commit is the commit of the ref on the
+  media, and it gets each check of a ref. The pull copies the commit object and
+  the `.commitmeta` of each commit of the path, and then the final commit
+  complete with its full set of attachments. The media repository must hold the
+  final commit complete, unless the repository holds it complete. The base
+  commit and each commit before the final commit keep their
+  `state/COMMIT.commitpartial` markers, unless the repository holds them
+  complete or another operand of the run imports the ref complete. The command
+  checks no signature of a commit after the base. The pull writes the ref at the
+  base commit, and `rev-parse '@ID:NAME#ENTRY...'` prints the final commit after
+  the pull. A later import of `NAME` or `@ID:NAME` completes the commit of the
+  ref and removes the markers. A media repository that does not hold a commit of
+  the path, and an entry that names no attachment, refuse the ref.
+- A ref is unchanged, and the command does not pull it, when the current ref
+  holds the commit of the media and the repository holds each of these commits
+  with no `state/COMMIT.commitpartial` marker: the commit of the media for a ref
+  that the command imports complete, and the final commit of the path for each
+  revision chain operand of the ref. For a revision chain operand, the command
+  reads the path in the repository from the commit of the media. If one operand
+  of a ref is not satisfied, the one pull of the ref runs with each operand of
+  the ref. The command writes no ref for an unchanged ref. When the current ref
+  of an unchanged ref is `refs/remotes/R/NAME`, the repository has no ref
+  `@ID:NAME`, and `rev-parse 'R:NAME#ENTRY...'` prints the final commit.
 - Before the first pull, the command checks each REF, finds the media
   repository, finds each REF on the media, and finds the matched remote of each
   collection. A failure writes one `error:` line to standard error and changes
   no ref, and the command exits 1. When the command finds no media repository,
   one line `PATH: REASON` follows the `error:` line for each candidate that it
   skipped.
-- Standard output carries one line `@ID:NAME CHECKSUM` for each written ref, in
-  the order of the import. A ref whose current ref holds the commit of the media
-  is not written and prints no line. A refused ref does not stop the import.
-  After the last pull, the command writes one line `error: @ID:NAME: TEXT` to
-  standard error for each refused ref, then exits
+- Standard output carries one line `@ID:NAME CHECKSUM` for each pulled ref, in
+  the order of the import. CHECKSUM is the commit of the ref, also for a
+  revision chain operand. An unchanged ref is not written and prints no line. A
+  refused ref does not stop the import. After the last pull, the command writes
+  one line `error: @ID:NAME: TEXT` to standard error for each refused ref, then
+  exits
   1. A run that writes no ref and refuses no ref exits 0 with no output.
 - After the last pull, if the command wrote a ref, it reads `[core]
   auto-update-summary`, as `ostrya commit` does ("P2", `commit`). If the key is
@@ -8514,8 +8557,9 @@ ostrya media import [--repo=PATH] [--mount=PATH] [-c|--collection ID] [REF...]
   fail after its transaction wrote the ref, for example when the removal of a
   `state/COMMIT.commitpartial` marker fails. If the run writes no other ref, the
   command writes no summary.
-- `crates/ostrya/tests/media_import.rs` and `crates/ostrya-cli/tests/cli.rs`
-  hold the tests.
+- `crates/ostrya/tests/media_import.rs`,
+  `crates/ostrya/tests/media_import_rev_chain.rs`, and
+  `crates/ostrya-cli/tests/cli.rs` hold the tests.
 
 ### ssh access with `authorized_keys`
 

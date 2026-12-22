@@ -639,6 +639,72 @@ The import checks the commits of a collection with the keys of the remote of the
 collection. The page [Transfer with no network](../transfer/offline.md)
 describes the config of the client.
 
+The field `refs` of `MediaImportOptions` is a `Vec<RevChain>`. The base of each
+revision chain is a ref, and `RevChain::from_ref` makes the revision chain of a
+ref. A revision chain with no entry imports the commit of the ref complete. A
+revision chain with entries imports the path, as a completion does: the commit
+objects of the path, and then the tree of the final commit and its attachments.
+See [Complete a revision chain](#library-transfer-chain-complete). The import
+checks the signatures and the bindings of the base commit alone, and writes the
+ref at the base commit. The callback `MediaImportOptions::on_step` gets each
+step after the base, as `PullOptions::on_step` does in a pull from a local
+repository. An `Err` refuses the step. The import then puts the ref in
+`MediaImportReport::refused` with `Error::RevChainStepRefused`, and continues
+with the next ref. `MediaImportReport::chains` gives the path of each revision
+chain with an entry, as a `MediaImportChain`. The import does not pull a ref
+when the ref names the commit of the media and the repository holds each commit
+that the import takes complete with no `.commitpartial` marker. That commit is
+the commit of the ref for a revision chain with no entry, and the final commit
+of the path for a revision chain with entries. Such a ref is in
+`MediaImportReport::unchanged`, its paths are in `MediaImportReport::chains`,
+and the callback gets no call for it.
+
+This program imports the attachment `docs/manual` of the commit of the ref
+`@com.example.Os:exampleos/stable`, and checks the signature of the attachment
+in the callback.
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::media::MediaImportOptions;
+use ostrya::rev_chain::RevChain;
+use ostrya::sign::verify_all;
+use ostrya::{Ed25519Verifier, PullStep, Ref, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let host = Repo::open(Path::new("host")).await?;
+        let public = smol::fs::read_to_string("ed25519.pub").await?;
+        let public = ostrya::base64::decode(public.trim())?;
+        let no_revoked: [&[u8]; 0] = [];
+        let verifier = Ed25519Verifier::new([public], no_revoked)?;
+
+        let base = Ref::collection("com.example.Os", "exampleos/stable");
+        let opts = MediaImportOptions {
+            mount: Some("/run/media/usb".into()),
+            refs: vec![RevChain::from_ref(base)?.with_entry("docs/manual")?],
+            on_step: Some(Box::new(move |step: &PullStep<'_>| {
+                let outcome = verify_all(&[&verifier], step.commit_bytes, step.detached, &[])?;
+                if !outcome.valid {
+                    return Err(format!("{}: no valid signature", step.entry).into());
+                }
+                Ok(())
+            })),
+            ..MediaImportOptions::default()
+        };
+        let report = host.import_media(opts).await?;
+        for chain in &report.chains {
+            let path = &chain.path;
+            println!("{}: {} -> {}", chain.chain, path.base_commit, path.commit);
+        }
+        for (name, error) in &report.refused {
+            eprintln!("{name} refused: {error}");
+        }
+        Ok(())
+    })
+}
+```
+
 ## Result {#library-transfer-result}
 
 The programs copy commits and refs between repositories, serve a repository,

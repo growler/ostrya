@@ -132,6 +132,11 @@ output of this procedure.
   [`--onto`](../man/ostrya-push.1.md#ostrya-push-1-opt-onto) gives the new
   commit the attachments of the local commit.
 - `ostrya media export` copies the full set of attachments of each ref.
+- `ostrya media import` pulls the full set of attachments of each ref. With a
+  revision chain operand, it pulls the commit objects of the path of the
+  revision chain, and the final commit of the path with its full set of
+  attachments, and no other attachment. See [Copy commits to removable
+  media](offline.md#transfer-offline-media).
 - No transfer copies a supplement. A pull copies the detached metadata of a
   commit, with the key `ostrya.related`. It copies no commit that the key names.
   If

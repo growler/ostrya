@@ -55,6 +55,8 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   each step that it reads from the source, and takes a source that holds the
   commits before the final commit partial. `Repo::pull_collection` takes the
   path from the candidate of the head of the operand alone.
+  `Repo::import_media` takes the path of a revision chain from the media
+  repository by the rules of a local pull.
 - `CollectionPullStats::chains` gives the path of each revision chain operand
   of `Repo::pull_collection` as a `CollectionPullChain`, with the name of the
   remote that served it.
@@ -71,6 +73,24 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   of operands other than one gives `Error::InvalidInput`.
 - Breaking: `PullOptions` is not `Clone`, because `PullOptions::on_step` holds
   a callback. Its `Debug` text shows a callback as `<callback>`.
+- Breaking: `MediaImportOptions::refs` is a `Vec<RevChain>`. The base of each
+  revision chain is a ref, and `RevChain::from_ref` makes the revision chain of
+  a `Ref`. For a revision chain with entries, `Repo::import_media` pulls the
+  commit objects of the path and the final commit complete, with its full set
+  of attachments, and writes the ref at the base commit. The import refuses a
+  base that is a commit checksum, an abbreviated checksum, a base with `^`, and
+  a remote ref with `Error::InvalidRefspec`. `MediaImportOptions::on_step` is a
+  callback that gets each step of a path as a `PullStep`, and can refuse it.
+  `MediaImportOptions` is not `Clone`, and its `Debug` text shows the callback
+  as `<callback>`. `MediaImportReport::chains` gives the path of each revision
+  chain with entries as a `MediaImportChain`. `MediaImportReport` is
+  `#[non_exhaustive]`. The import does not pull a ref whose current ref names
+  the commit of the media, if the repository holds each commit that the import
+  takes complete with no `.commitpartial` marker: the commit of the ref for a
+  revision chain with no entry, and the final commit of the path for a revision
+  chain with entries. So an import of a ref with no entry completes a commit
+  that the repository holds partial, and reports the ref in
+  `MediaImportReport::written`.
 
 ### CLI
 
@@ -102,6 +122,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   pull selects the candidate of REF as for a ref, and takes the path from that
   candidate alone. `rev-parse '@ID:REF#ENTRY...'` prints the path after the
   pull.
+- `media import 'REF#ENTRY...'` takes a revision chain operand, where REF is
+  `NAME` or `@ID:NAME`. The command pulls the commit objects of the path and
+  the final commit complete, with its attachments, and writes the ref at the
+  base commit. It prints the line of the ref with the base commit. The command
+  does not pull a ref whose current ref holds the commit of the media, if the
+  repository holds the commit of the ref, or the final commit of the path,
+  with no `.commitpartial` marker. A later import of REF with no entry
+  completes each commit of REF.
 
 ## [0.21.0] - 2026-12-17
 

@@ -258,7 +258,9 @@ level has no new attachment.
 
 The rules below apply to a pull of refs and to a pull of commit operands. They
 also apply to a pull of collection refs from a local candidate, and to the media
-import and the media export:
+import and the media export. For a revision chain of a media import, they apply
+to the final commit of the path, and the import takes no other attachment of the
+commits before it:
 
 - The pull imports each attachment at depth 0, at each level, so an attachment
   entry adds no parent to the pull. The pull imports an attachment one time,

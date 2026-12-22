@@ -249,6 +249,12 @@ pub enum Error {
     ///
     /// The pull publishes no object and moves no ref. The error of the
     /// callback is the source of this error.
+    ///
+    /// [`Repo::import_media`](crate::Repo::import_media) puts this error in
+    /// [`MediaImportReport::refused`](crate::media::MediaImportReport::refused)
+    /// for a step that the callback of
+    /// [`MediaImportOptions::on_step`](crate::media::MediaImportOptions::on_step)
+    /// refused.
     #[error("revision chain {chain}: step {entry} to commit {commit} was refused: {cause}")]
     RevChainStepRefused {
         /// The revision chain operand as the pull holds it.

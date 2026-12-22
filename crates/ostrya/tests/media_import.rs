@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use common::{TmpDir, file_inventory};
+use ostrya::rev_chain::RevChain;
 use ostrya::{
     Checksum, CommitModifier, CommitModifierFlags, CommitOptions, CreateOptions, Ed25519Signer,
     Error, FsckOptions, MediaExportOptions, MediaImportOptions, MediaImportReport, MutableTree,
@@ -197,11 +198,16 @@ async fn import(
     refs: &[Ref],
     collections: &[&str],
 ) -> ostrya::Result<MediaImportReport> {
+    let refs = refs
+        .iter()
+        .map(|r| RevChain::from_ref(r.clone()))
+        .collect::<ostrya::Result<Vec<_>>>()?;
     client
         .import_media(MediaImportOptions {
             mount: Some(mount.to_owned()),
-            refs: refs.to_vec(),
+            refs,
             collections: collections.iter().map(|id| (*id).to_owned()).collect(),
+            on_step: None,
         })
         .await
 }

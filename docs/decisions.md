@@ -6201,6 +6201,52 @@ The rules:
     then the attachments of the final commits. The attachments that a final
     commit names pair below the old final commit. A deeper attachment of a final
     commit pairs with no commit, as each deeper attachment of a local pull.
+- `Repo::import_media` takes its refs as `MediaImportOptions::refs`, a
+  `Vec<RevChain>`. The base of each revision chain is a ref: a `Ref` base, or a
+  parsed name with no `^`. The import refuses a base that is a commit checksum,
+  a parsed base of 1 to 63 lowercase hex characters, a base with `^`, and a
+  remote ref, with `Error::InvalidRefspec` and the text of the revision chain. A
+  parsed base of hex characters is an abbreviated checksum for
+  `Repo::resolve_rev`, so the import does not read it as a ref name. A caller
+  names such a ref with `RevChain::from_ref`. The import checks the operands in
+  one pass, in order, before the media finder runs: the base, the collection id
+  of the repository for a name with no id, and the two forms of one ref.
+  `NAME#x` and `@OWN:NAME#y` are two forms of one ref, and the import refuses
+  them as it refuses `NAME` and `@OWN:NAME`.
+- The import makes one pull for each ref. The revision chains of one ref share
+  the pull, and the pull walks each path. The pull takes the commit of the ref
+  complete if an operand with no entry names the ref, if a prefix selects it, or
+  if the import has no operand. Else it takes the paths alone.
+- A ref is unchanged when its current ref names the commit of the media, and the
+  repository holds each commit that the import takes complete. For a ref that
+  the import takes complete, that commit is the commit of the media, and the
+  import reads its `.commitpartial` marker alone. For each revision chain with
+  entries, it is the final commit: the import resolves the path in the
+  repository from the commit of the media, and the final commit must have the
+  state `Normal`. A resolution that fails runs the pull, and the pull reports
+  the error. If one operand of a ref is not satisfied, the one pull of the ref
+  runs with each operand of the ref. The import reads no trust for an unchanged
+  ref, and `MediaImportOptions::on_step` gets no call for it.
+- A ref whose pull runs is in `MediaImportReport::written`, also when the ref
+  already names the commit of the media. A failed pull puts the ref in
+  `MediaImportReport::refused`, and the import continues with the next ref, as
+  for a ref with no entry.
+- `MediaImportReport::chains` holds one `MediaImportChain` for each revision
+  chain with entries of a written ref and of an unchanged ref: the `RevChain` of
+  the caller and its `ResolvedRevChain`. The base of the path is the collection
+  ref `@ID:NAME`, also for the collection id of the repository. For an unchanged
+  ref, the path comes from the resolution in the repository. The base is
+  `@ID:NAME` also for an unchanged ref whose current ref is
+  `refs/remotes/R/NAME`. The repository then has no ref `@ID:NAME`, and the
+  revision chain `R:NAME#ENTRY...` names the path. `MediaImportReport` and
+  `MediaImportChain` are `#[non_exhaustive]`.
+- The import has no hold ref and no mode for the commit objects alone. The pull
+  of a ref writes the collection ref at the base commit, and that ref keeps the
+  path. For an unchanged ref, the current ref keeps the path.
+- `ostrya media import` splits an operand at its first `#`, and parses the text
+  before it as a ref. So a name of hex characters, such as `a`, is a ref name
+  with and with no entry. The command prints the line of the ref with the base
+  commit, as for an operand with no entry.
 
 These alternatives were rejected:
 
@@ -6308,6 +6354,26 @@ These alternatives were rejected:
 - One transaction for all candidates of a collection pull with a revision chain
   operand. A collection pull with no revision chain keeps a transaction for each
   candidate, and one rule applies to both.
+- A second field of `MediaImportOptions` for the revision chains, beside a
+  `refs` field of `Ref` values. One ref then has two places, and the order of
+  the operands is lost.
+- `MediaImportOptions::refs` as a `Vec<String>` that the import parses. The
+  caller holds typed refs, and a text gives no way to name a ref whose name is a
+  run of hex characters.
+- A media import that pulls each ref whatever the repository holds. The import
+  then reads the trust and copies the commit for each ref on each run.
+- One pull for each operand. Two revision chains of one ref then write the ref
+  two times, and the second pull reads the markers that the first pull wrote.
+- A call of `on_step` for the steps of an unchanged ref. The import pulls no
+  commit of such a ref, and a refusal then has no pull to fail.
+- A text of the operand as the key of a path in the report, as
+  `PullReport::chains` has. The caller gives `RevChain` values, so the report
+  gives the same values back.
+- Lists of written and unchanged revision chains in place of the refs. The unit
+  of the import is the ref, and one ref can have several revision chains.
+- An `Err` return of `import_media` for a revision chain whose pull fails. A
+  failed ref with no entry does not stop the import, and one rule applies to
+  both.
 
 ## The own collection id
 

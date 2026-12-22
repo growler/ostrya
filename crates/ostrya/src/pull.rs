@@ -1310,7 +1310,10 @@ pub struct PullOptions {
     /// [`Repo::pull_local_with_report`], and [`Repo::pull_collection`] call
     /// the callback. A collection pull calls it from the pull of each
     /// selected remote, in the order of the remotes. A remote at a `file://`
-    /// address has the order of a local pull.
+    /// address has the order of a local pull. [`Repo::import_media`] takes
+    /// its own callback in
+    /// [`MediaImportOptions::on_step`](crate::media::MediaImportOptions::on_step),
+    /// and has the order of a local pull.
     #[allow(clippy::type_complexity)]
     pub on_step: Option<
         Box<
@@ -1412,11 +1415,16 @@ impl PullOptions {
 /// [`PullOptions::on_step`] gets.
 ///
 /// The fields borrow from the pull for the time of the call. A later
-/// release can add a field, so a caller reads the fields by name.
+/// release can add a field, so a caller reads the fields by name. The
+/// callback of
+/// [`MediaImportOptions::on_step`](crate::media::MediaImportOptions::on_step)
+/// gets the same type.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PullStep<'a> {
-    /// The revision chain operand as [`PullOptions::refs`] holds it.
+    /// The revision chain operand as [`PullOptions::refs`] holds it. In a
+    /// media import, it is the text of the revision chain of
+    /// [`MediaImportOptions::refs`](crate::media::MediaImportOptions::refs).
     pub chain: &'a str,
     /// The index of the entry in the entries of the operand. The first
     /// entry after the base has the index 0.
@@ -5886,6 +5894,28 @@ struct Pinned<'a> {
     paths: Vec<http::OperandPath>,
 }
 
+/// One ref of [`Repo::pull_local_pinned`], at its commit.
+pub(crate) struct PinnedTarget {
+    /// The name of the ref.
+    pub(crate) name: String,
+    /// The commit of the ref.
+    pub(crate) commit: Checksum,
+    /// The timestamp that the source lists for the ref. `None` for no check.
+    pub(crate) timestamp: Option<u64>,
+    /// `true` if the pull takes the commit complete.
+    pub(crate) whole: bool,
+    /// Each revision chain whose base is the ref.
+    pub(crate) chains: Vec<PinnedChain>,
+}
+
+/// One revision chain of a [`PinnedTarget`].
+pub(crate) struct PinnedChain {
+    /// The revision chain as text.
+    pub(crate) operand: String,
+    /// The entries of the revision chain, in the order of the path.
+    pub(crate) entries: Vec<String>,
+}
+
 /// The refs of a local pull.
 enum LocalWanted<'a> {
     /// The names of [`refs`](PullOptions::refs) as [`local_operands`] read
@@ -5932,28 +5962,49 @@ impl Repo {
     /// timestamp check `timestamp_check`.
     ///
     /// The pull is the pull of a local candidate of [`Repo::pull_collection`]
-    /// at depth 0, with no static delta. It takes the `.commitmeta` and the
-    /// attachments of field 2 of each commit. It writes each ref at
+    /// at depth 0, with no static delta. For a target with
+    /// [`whole`](PinnedTarget::whole) set, it takes the `.commitmeta` and the
+    /// attachments of field 2 of the commit. For each revision chain of a
+    /// target, it takes the path as the pull of a revision chain operand
+    /// does, and `on_step` gets each step. It writes each ref at
     /// [`RefPlace::of_collection`]. The `ostree.collection-binding` of each
-    /// tip must state `collection`, and the ref-binding check applies. If
-    /// `listed` holds a timestamp for a ref, the timestamp of its tip must
-    /// equal it. If `trust` checks signatures, the pull adds
+    /// tip must state `collection`, and the ref-binding check applies. If a
+    /// target holds a timestamp, the timestamp of its tip must equal it. If
+    /// `trust` checks signatures, the pull adds
     /// [`UNTRUSTED`](PullFlags::UNTRUSTED) to its flags.
+    ///
+    /// The report holds no changed ref. Its paths are in the order of the
+    /// targets, and then of the revision chains of each target.
     pub(crate) async fn pull_local_pinned(
         &self,
         src: &Repo,
         collection: &str,
-        targets: Vec<(String, Checksum)>,
-        listed: HashMap<String, u64>,
+        targets: Vec<PinnedTarget>,
         trust: crate::verify::PullTrust,
         timestamp_check: TimestampCheck,
-    ) -> Result<PullStats> {
-        let listed = targets
-            .iter()
-            .filter_map(|(name, commit)| Some((name.clone(), (*commit, *listed.get(name)?))))
-            .collect();
+        on_step: Option<&mut StepFn>,
+    ) -> Result<PullReport> {
+        let mut names = Vec::with_capacity(targets.len());
+        let mut listed = HashMap::new();
+        let mut paths = Vec::new();
+        for (tip, target) in targets.into_iter().enumerate() {
+            if let Some(timestamp) = target.timestamp {
+                listed.insert(target.name.clone(), (target.commit, timestamp));
+            }
+            for chain in target.chains {
+                paths.push(http::OperandPath {
+                    operand: chain.operand,
+                    target: target.name.clone(),
+                    tip,
+                    bare: false,
+                    alone: !target.whole,
+                    entries: chain.entries,
+                });
+            }
+            names.push((target.name, target.commit));
+        }
         let pinned = Pinned {
-            targets,
+            targets: names,
             listed,
             bare: HashSet::new(),
             commits_alone: false,
@@ -5962,7 +6013,7 @@ impl Repo {
             place: RefPlace::of_collection(self, collection),
             summary: Mutex::new(None),
             summary_dict: None,
-            paths: Vec::new(),
+            paths,
         };
         let flags = if trust.checks_signatures() {
             PullFlags::UNTRUSTED
@@ -5983,12 +6034,11 @@ impl Repo {
             None,
             LocalWanted::Pinned(&pinned),
             None,
-            None,
+            on_step,
             Instant::now(),
             false,
         )
         .await
-        .map(|report| report.stats)
     }
 }
 

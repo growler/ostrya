@@ -15,6 +15,11 @@ ostrya (0.22.0) UNRELEASED; urgency=medium
     if the final commit or one of its attachments has no static delta.
     For the final commit, a static delta from scratch counts only if
     the repository holds the old final commit complete.
+    media import takes a revision chain operand 'NAME#ENTRY...' or
+    '@ID:NAME#ENTRY...', and pulls the path and the final commit from
+    the media. It does not pull a ref whose current ref holds the
+    commit of the media, if the repository holds the commit of the
+    ref, or the final commit of the path, with no partial marker.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Fri, 18 Dec 2026 09:30:40 +0100
 

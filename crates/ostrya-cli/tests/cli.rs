@@ -58490,6 +58490,159 @@ fn media_import_takes_each_operand_form() {
     }
 }
 
+/// Creates an archive source repository at `base/src-repo` with the
+/// collection id [`OWN_ID`], and commits a revision chain into it: R on the
+/// ref `a` names C as `container/fe`, and C names D as `details/fe`. R has
+/// an ed25519 signature, and C and D have none. Returns the repository and
+/// the three commits.
+fn media_chain_source(base: &Path) -> (PathBuf, CliChain) {
+    let repo = init_archive(&base.join("src-repo"), Some(OWN_ID));
+    let d = commit_no_parent(&repo, &["-b", "d"], &ex_ostrya_tree(base, "details"))
+        .ok()
+        .stdout_trimmed();
+    let c = commit_no_parent(
+        &repo,
+        &["-b", "c", &format!("--related=details/fe={d}")],
+        &ex_ostrya_tree(base, "container"),
+    )
+    .ok()
+    .stdout_trimmed();
+    let sign = format!("--sign={ED25519_SECRET_B64}");
+    let r = commit_no_parent(
+        &repo,
+        &[
+            "-b",
+            "a",
+            "--sign-type=ed25519",
+            &sign,
+            &format!("--related=container/fe={c}"),
+        ],
+        &ex_ostrya_tree(base, "rootfs"),
+    )
+    .ok()
+    .stdout_trimmed();
+    (repo, CliChain { r, c, d })
+}
+
+/// `media import` of a revision chain `NAME#ENTRY#ENTRY` prints the line of
+/// the ref with the base commit R, and writes the ref at R. R and C keep
+/// the marker of the pull, and D is complete, so `rev-parse` of the revision
+/// chain prints D and `checkout` gives the tree of D. The same import a
+/// second time prints no line. A later import of NAME prints the line again
+/// and removes the markers. A `^` before the first `#` and an empty entry
+/// are refused at exit 1, with one `error:` line and no ref.
+#[test]
+fn media_import_takes_a_revision_chain() {
+    let tmp = TmpDir::new("media-import-rev-chain");
+    let base = tmp.path();
+    let (src, chain) = media_chain_source(base);
+    let mount = base.join("mnt");
+    std::fs::create_dir(&mount).unwrap();
+    let mount_arg = format!("--mount={}", mount.display());
+    ostrya_at(&src, &["media", "export", mount.to_str().unwrap(), "a"]).ok();
+    let client = media_client(&base.join("client"), Some(OWN_ID), &[OWN_ID]);
+    let operand = "a#container/fe#details/fe";
+    let line = format!("@{OWN_ID}:a {}\n", chain.r);
+
+    let run = ostrya_at(&client, &["media", "import", &mount_arg, operand]);
+    assert_eq!(String::from_utf8(run.ok().stdout.clone()).unwrap(), line);
+    assert_cli_chain_markers(&client, &chain, false);
+    assert_eq!(
+        std::fs::read_to_string(client.join("refs/heads/a")).unwrap(),
+        format!("{}\n", chain.r)
+    );
+    // The name `a` alone reads as an abbreviated checksum in a revision, so
+    // the revision names the ref with its collection id.
+    let rev = format!("@{OWN_ID}:{operand}");
+    let run = ostrya_at(&client, &["rev-parse", &rev]);
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", chain.d)
+    );
+    let out = base.join("out");
+    ostrya_at(&client, &["checkout", "-U", &rev, out.to_str().unwrap()]).ok();
+    assert_eq!(
+        std::fs::read(out.join("payload.txt")).unwrap(),
+        b"details\n"
+    );
+
+    let run = ostrya_at(&client, &["media", "import", &mount_arg, operand]);
+    assert!(run.ok().stdout.is_empty());
+    assert_cli_chain_markers(&client, &chain, false);
+
+    let run = ostrya_at(&client, &["media", "import", &mount_arg, "a"]);
+    assert_eq!(String::from_utf8(run.ok().stdout.clone()).unwrap(), line);
+    for commit in [&chain.r, &chain.c, &chain.d] {
+        assert!(
+            !client
+                .join(format!("state/{commit}.commitpartial"))
+                .exists(),
+            "the marker of {commit}"
+        );
+    }
+
+    for (index, refused) in ["a^#x", "a#"].into_iter().enumerate() {
+        let client = media_client(
+            &base.join(format!("refused-{index}")),
+            Some(OWN_ID),
+            &[OWN_ID],
+        );
+        let run = ostrya_at(&client, &["media", "import", &mount_arg, refused]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{refused}: {stderr}");
+        assert!(run.stdout.is_empty(), "{refused}");
+        assert_eq!(
+            stderr.lines().filter(|l| l.starts_with("error:")).count(),
+            1,
+            "{refused}: {stderr}"
+        );
+        assert!(
+            describe_refs(&client)
+                .iter()
+                .all(|line| line.ends_with('/')),
+            "{refused}"
+        );
+    }
+}
+
+/// `media import -c ID` puts the ref of a revision chain `NAME#ENTRY#ENTRY`
+/// in the collection ID, in a client with no collection id. The name `a` is
+/// a run of hex characters, and the command reads it as a ref name. The
+/// command prints the line of `@ID:a` with the base commit R, and writes the
+/// mirror ref at R. R and C keep the marker of the pull, and D is complete,
+/// so `rev-parse` of the revision chain from `@ID:a` prints D.
+#[test]
+fn media_import_puts_a_revision_chain_in_a_collection() {
+    let tmp = TmpDir::new("media-import-rev-chain-collection");
+    let base = tmp.path();
+    let (src, chain) = media_chain_source(base);
+    let mount = base.join("mnt");
+    std::fs::create_dir(&mount).unwrap();
+    let mount_arg = format!("--mount={}", mount.display());
+    ostrya_at(&src, &["media", "export", mount.to_str().unwrap(), "a"]).ok();
+    let client = media_client(&base.join("client"), None, &[OWN_ID]);
+    let operand = "a#container/fe#details/fe";
+
+    let run = ostrya_at(
+        &client,
+        &["media", "import", &mount_arg, "-c", OWN_ID, operand],
+    );
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("@{OWN_ID}:a {}\n", chain.r)
+    );
+    assert_cli_chain_markers(&client, &chain, false);
+    assert_eq!(
+        std::fs::read_to_string(client.join(format!("refs/mirrors/{OWN_ID}/a"))).unwrap(),
+        format!("{}\n", chain.r)
+    );
+    let run = ostrya_at(&client, &["rev-parse", &format!("@{OWN_ID}:{operand}")]);
+    assert_eq!(
+        String::from_utf8(run.ok().stdout.clone()).unwrap(),
+        format!("{}\n", chain.d)
+    );
+}
+
 /// Two media volumes give exit 1 with the path of each media repository,
 /// and write no ref. `--mount` selects one volume. The test mounts two tmpfs
 /// volumes in a new mount namespace, in a user namespace when it does not

@@ -228,15 +228,40 @@ The operands of the import:
 - `@ID:NAME` is the ref `(ID, NAME)`.
 - The prefix `@ID:` is each ref of `ID` on the media, in the byte order of the
   names.
-- The import refuses `REMOTE:NAME`.
+- `NAME#ENTRY...` and `@ID:NAME#ENTRY...` are revision chains: the ref `NAME` or
+  `@ID:NAME`, then one or more entries, each after a `#` ([Revision
+  syntax](../object-store-layout.md "Revision syntax")). The ref is the base of
+  the revision chain, and the commit of the ref on the media is the base commit.
+- The import refuses `REMOTE:NAME`, also with entries.
+
+In the library, each operand `NAME` and `@ID:NAME` is a `RevChain` of
+`MediaImportOptions::refs`, and an operand with no entry is a revision chain
+with no entry. The import refuses a revision chain whose base is not a ref name:
+
+- a base that is a commit checksum;
+- a parsed base of 1 to 63 lowercase hex characters, which is an abbreviated
+  checksum;
+- a base with `^`;
+- a base that is a remote ref.
+
+The error is `Error::InvalidRefspec` with the text of the revision chain.
+`RevChain::from_ref` makes the revision chain of a ref whose name is a run of
+hex characters. `ostrya media import` reads the text before the first `#` of an
+operand as a ref, so each `NAME` is a ref name.
 
 The import takes the refs of the operands `NAME` and `@ID:NAME` first, in order,
 and then the refs of each prefix. The import takes each ref one time: an operand
 that occurs two times, and a ref that a prefix and an operand both name. `NAME`
-and `@OWN:NAME` in one run name one ref, and the import refuses them. With no
-operand, the import takes each ref on the media whose collection has a matched
-remote, in the byte order of the collection ids and then of the names. It
-ignores each other collection.
+and `@OWN:NAME` in one run name one ref, and the import refuses them, also when
+the two operands have entries. With no operand, the import takes each ref on the
+media whose collection has a matched remote, in the byte order of the collection
+ids and then of the names. It ignores each other collection.
+
+The revision chains of one ref are one ref of the import, with one pull. Two
+revision chains of one ref with the same entries count one time. The import
+takes the commit of a ref complete when an operand with no entry names the ref,
+when a prefix `@ID:` selects it, and when the import has no operand. A ref that
+only revision chains with entries name is taken by its paths alone.
 
 The matched remote of a collection `ID` is the first remote, in the byte order
 of the names, whose `collection-id` is `ID`. If no remote has that
@@ -247,7 +272,12 @@ summary: the import reads no summary of a remote.
 
 The import makes these checks before its first pull, so a refusal writes no ref:
 
-- Each operand is valid.
+- Each operand is valid. The import checks the operands in order. For each
+  operand, it checks the base of the revision chain, then the collection id of
+  the client for an operand `NAME`, and then that no other form of an earlier
+  operand names the same ref. A `RevChain` holds a valid ref name, so the import
+  gives no error for the name of a ref. The import makes these checks before it
+  reads the media.
 - Each collection of an operand has a matched remote. The import makes this
   check before it reads the media.
 - The finder finds exactly one media repository.
@@ -258,8 +288,8 @@ The import makes these checks before its first pull, so a refusal writes no ref:
   `@ID:` names at least one ref on the media. The error of a missing ref is
   `Error::RefNotFound` with the text `@ID:NAME` or `@ID:`.
 - The trust of the matched remote of each ref that the import pulls resolves.
-  The import reads no trust for a ref whose current ref holds the commit of the
-  media, or whose current ref it cannot read.
+  The import reads no trust for an unchanged ref, or for a ref whose current ref
+  it cannot read.
 
 The import checks the commits of a collection with the trust of its matched
 remote: `gpg-verify`, `sign-verify`, the keyrings, and the trust group of
@@ -292,14 +322,29 @@ matches through `mirrored-collection-ids` alone gives no current ref. A remote
 ref whose commit the client does not store gives no current ref. Under the
 `[core] collection-id`, the import reads no ref under `refs/remotes/`.
 
-A ref whose current ref holds the commit of the media is unchanged. The import
-does not pull it, and writes no ref for it.
+A ref is unchanged when its current ref holds the commit of the media, and the
+client holds each of these commits with no `.commitpartial` marker:
+
+- For a ref that the import takes complete, the commit of the media. The import
+  checks the marker alone, and does not read the commit object. So a current ref
+  whose commit the client does not store is unchanged.
+- For each revision chain with entries, the final commit of its path. The import
+  resolves the path in the client from the commit of the media: it reads the
+  commit object of each commit of the path, and field 2 of each commit before
+  the final commit.
+
+The import does not pull an unchanged ref, and writes no ref for it. When the
+current ref of an unchanged ref is `refs/remotes/R/NAME`, the client has no ref
+`@ID:NAME`, and the revision chain `R:NAME#ENTRY...` names each path of the ref.
+If one of these commits has a marker, or if the resolution of a path fails, the
+import pulls the ref, and the pull reports each error. An example is a path
+whose commit the client does not hold.
 
 For each other ref, the import makes one local pull from the media repository,
-with its own transaction. The pull is at depth 0, and reads no static delta. It
-copies the `.commitmeta` of the commit, and the full set of attachments of the
-commit as loose objects ([Attachments in a local
-pull](related-commits.md "Attachments in a local pull")). The
+with its own transaction. The pull is at depth 0, and reads no static delta. For
+a ref that the import takes complete, it copies the `.commitmeta` of the commit,
+and the full set of attachments of the commit as loose objects ([Attachments in
+a local pull](related-commits.md "Attachments in a local pull")). The
 `ostree.collection-binding` of the commit must state `ID`, and the ref-binding
 check applies. The pull refuses a commit whose timestamp is older than the
 timestamp of the commit of the current ref. In this case, the `ostree` command
@@ -310,11 +355,38 @@ client does not store its commit, the pull refuses the ref. The pull also
 refuses a commit whose timestamp is not the timestamp that the summary lists for
 the ref.
 
+For each revision chain with entries, the pull takes the path as a local pull of
+a revision chain operand does. The base commit gets each check above: the
+signatures, the bindings, and the timestamps. The pull reads the commit object
+of each commit after the base from the client, or else from the media
+repository. It hashes each commit object that it reads from the media
+repository. It checks no signature and no binding of these commits. The callback
+`MediaImportOptions::on_step` gets each step after the base, before the
+transaction of the pull opens, and can refuse the step. The pull copies the
+commit object and the `.commitmeta` of each commit of the path. Then it copies
+the final commit complete, with its full set of attachments. The media
+repository must hold the final commit complete, unless the client holds it
+complete. If the import does not take the ref complete, the base commit and each
+commit between the base commit and the final commit keep their `.commitpartial`
+markers, with no tree, and the pull copies no other attachment of them. A commit
+that the client holds complete before the pull stays complete. The pull writes
+the ref at the base commit, so the ref keeps the path, and
+`Repo::resolve_rev_chain` reads the path from the ref. The import has no hold
+ref.
+
 If the read of the current ref fails, the import refuses its ref. If the pull
-fails, the import also refuses the ref. The import then continues with the next
-ref. The result of the import holds the written refs, the unchanged refs, and
-each refused ref with its error. The import also reads a media repository on a
-read-only mount. The import writes no summary of the client. `ostrya media
+fails, the import also refuses the ref. Examples are a media repository that
+does not hold a commit of a path, and a step that the callback refuses. The
+import then continues with the next ref. The result of the import holds the
+written refs, the unchanged refs, and each refused ref with its error. A ref
+that the import pulls is a written ref, also when the pull writes the ref again
+with the commit that the ref held. The result also holds the path of each
+revision chain with entries of a written ref and of an unchanged ref: the base
+commit, each step, and the final commit, with the state of each commit. The base
+of each path is the collection ref `@ID:NAME`, also for the `[core]
+collection-id` of the client, and also for an unchanged ref whose current ref is
+`refs/remotes/R/NAME`. The import also reads a media repository on a read-only
+mount. The import writes no summary of the client. `ostrya media
 import` writes the summaries of the client under `[core] auto-update-summary`
 after the last pull ([How the command writes the
 summaries](auth-summaries.md "How the command writes the summaries")).

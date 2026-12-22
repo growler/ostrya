@@ -6123,12 +6123,34 @@ enum MediaCommand {
     /// this repository does not store is no current ref. Under the
     /// `collection-id` of this repository, the command reads no ref under
     /// `refs/remotes/`. The command does not pull a ref whose current ref
-    /// holds the commit of the media. It refuses a commit that is older than
-    /// the commit of the current ref, a commit whose timestamp is not the
-    /// timestamp that the summary lists for the ref, and a ref whose current
-    /// ref it cannot read. If the command pulls a ref whose current ref is
-    /// the ref at the place that the command writes, and this repository does
-    /// not store the commit of the current ref, the command refuses the ref.
+    /// holds the commit of the media, if this repository holds that commit
+    /// with no `state/<commit>.commitpartial` marker. It refuses a commit
+    /// that is older than the commit of the current ref, a commit whose
+    /// timestamp is not the timestamp that the summary lists for the ref, and
+    /// a ref whose current ref it cannot read. If the command pulls a ref
+    /// whose current ref is the ref at the place that the command writes, and
+    /// this repository does not store the commit of the current ref, the
+    /// command refuses the ref.
+    ///
+    /// For a revision chain REF#ENTRY..., the commit of REF on the media is
+    /// the base commit. It gets each check of a ref, and the pull writes
+    /// the ref at the base commit. The command pulls the commit object and
+    /// the detached metadata of each commit of the path. Then it pulls the
+    /// tree of the final commit, and each of its attachments, with their
+    /// attachments. The media repository must hold the final commit
+    /// complete, unless this repository holds it complete. The base commit
+    /// and the commits between stay partial with no tree, and the command
+    /// pulls no other attachment. A commit that this repository holds
+    /// complete before the pull stays complete. The command does not pull
+    /// the ref of a revision chain if the current ref holds the commit of
+    /// the media, and this repository holds the final commit of the path
+    /// with no `state/<commit>.commitpartial` marker. After a pull of the
+    /// ref, `rev-parse '@ID:NAME#ENTRY...'` prints the final commit of the
+    /// path. For a ref that it does not pull, the command writes no ref. If
+    /// the current ref of such a ref is `refs/remotes/R/NAME`, this
+    /// repository has no ref @ID:NAME, and `rev-parse 'R:NAME#ENTRY...'`
+    /// prints the final commit. A later import of REF with no entry pulls
+    /// each commit of REF complete.
     ///
     /// Before the first pull, the command checks each REF, finds the media
     /// repository, and finds each REF and the matched remote of each
@@ -6137,9 +6159,10 @@ enum MediaCommand {
     /// no media repository, one line `PATH: REASON` follows for each
     /// repository that it skipped.
     ///
-    /// Standard output has one line `@ID:NAME CHECKSUM` for each written ref,
-    /// in the order of the import. A ref whose current ref holds the commit of
-    /// the media prints no line. A refused ref does not stop the import.
+    /// Standard output has one line `@ID:NAME CHECKSUM` for each pulled ref,
+    /// in the order of the import. CHECKSUM is the commit of the ref, also
+    /// for a revision chain. A ref that the command does not pull prints no
+    /// line. A refused ref does not stop the import.
     /// After the last pull, the command writes one line
     /// `error: @ID:NAME: TEXT` to standard error for each refused ref, then
     /// exits 1.
@@ -6212,6 +6235,19 @@ struct MediaImportArgs {
     /// collection ID on the media. The command refuses REMOTE:NAME, and NAME
     /// with @OWN:NAME in one run. A REF that occurs two times is imported one
     /// time.
+    ///
+    /// A REF can also be a revision chain: NAME or @ID:NAME, then one or
+    /// more entries, each after a `#`. The forms are NAME#ENTRY... and
+    /// @ID:NAME#ENTRY..., and an example is `NAME#release/appliance#role/mp`.
+    /// Each entry is the name of an attachment in field 2 of the commit
+    /// before it. The text before the first `#` is a ref, also when it is a
+    /// run of hex characters. The command refuses a `^`, REMOTE:NAME#ENTRY,
+    /// @ID:#ENTRY, and an entry that is empty or is not a valid ref name,
+    /// before it reads the media. It also refuses NAME#ENTRY with
+    /// @OWN:NAME#ENTRY in one run. Revision chains of one ref count as one
+    /// ref with one pull. NAME beside NAME#ENTRY, and @ID: beside
+    /// @ID:NAME#ENTRY, import the commit of NAME complete. A shell can read
+    /// `#` as the start of a comment, so put a revision chain in quotes.
     #[arg(value_name = "REF")]
     refs: Vec<String>,
 }
@@ -8862,8 +8898,8 @@ async fn media_export(repo: Repo, args: MediaExportArgs) -> Result<()> {
     Ok(())
 }
 
-/// Reads each REF operand of `media export` or `media import` as a ref, and
-/// puts each local ref in the collection `collection`.
+/// Reads each REF operand of `media export` as a ref, and puts each local
+/// ref in the collection `collection`.
 ///
 /// # Errors
 ///
@@ -8901,6 +8937,7 @@ async fn media_import(repo: Repo, args: MediaImportArgs) -> Result<()> {
         mount: args.mount,
         refs,
         collections,
+        on_step: None,
     };
     let report = match repo.import_media(options).await {
         Ok(report) => report,
@@ -8958,21 +8995,24 @@ fn media_skip_text(skip: &ostrya::MediaSkip) -> String {
     }
 }
 
-/// Reads the REF operands of `media import` as refs and collections.
+/// Reads the REF operands of `media import` as revision chains and
+/// collections.
 ///
-/// An operand `@ID:` names the collection `ID`. Each other operand is a ref,
-/// which [`media_refs`] reads with `collection`. With no operand,
-/// `collection` names the one collection.
+/// An operand `@ID:` names the collection `ID`. Each other operand is a
+/// revision chain, which [`media_import_chain`] reads with `collection`.
+/// With no operand, `collection` names the one collection.
 ///
 /// # Errors
 ///
-/// - [`Error::InvalidRefspec`] if an operand is not a ref.
+/// - [`Error::InvalidRefspec`] if the text of an operand before the first
+///   `#` is not a ref.
+/// - [`Error::InvalidRevChain`] if an entry of an operand is not valid.
 /// - [`Error::InvalidInput`] if an operand names a collection other than
 ///   `collection`.
 fn media_import_operands(
     texts: &[String],
     collection: Option<&str>,
-) -> Result<(Vec<Ref>, Vec<String>)> {
+) -> Result<(Vec<ostrya::RevChain>, Vec<String>)> {
     let mut collections = Vec::new();
     let mut rest = Vec::new();
     for text in texts {
@@ -8987,13 +9027,58 @@ fn media_import_operands(
                 }
                 collections.push(id.to_owned());
             }
-            _ => rest.push(text.clone()),
+            _ => rest.push(text),
         }
     }
     if texts.is_empty() {
         collections.extend(collection.map(str::to_owned));
     }
-    Ok((media_refs(&rest, collection)?, collections))
+    let chains = rest
+        .into_iter()
+        .map(|text| media_import_chain(text, collection))
+        .collect::<Result<_>>()?;
+    Ok((chains, collections))
+}
+
+/// Reads the REF operand `text` of `media import` as a revision chain
+/// `REF#ENTRY...`, and puts a local REF in the collection `collection`.
+///
+/// The text splits at the first `#`. The part before it is a ref, also when
+/// it is a run of hex characters. So the base of the revision chain is the
+/// ref, and never a checksum.
+///
+/// # Errors
+///
+/// - [`Error::InvalidRefspec`] with `text` if the part before the first `#`
+///   is not a ref.
+/// - [`Error::InvalidInput`] if the ref names a collection other than
+///   `collection`.
+/// - [`Error::InvalidRevChain`] with `text` if an entry is not valid.
+fn media_import_chain(text: &str, collection: Option<&str>) -> Result<ostrya::RevChain> {
+    let (head, entries) = match text.split_once('#') {
+        Some((head, entries)) => (head, Some(entries)),
+        None => (text, None),
+    };
+    let r = head
+        .parse::<Ref>()
+        .map_err(|_| Error::InvalidRefspec(text.to_owned()))?;
+    let r = match collection {
+        Some(id) => r.in_collection(id).map_err(|r| {
+            Error::InvalidInput(format!("the ref {r} names a collection other than {id}"))
+        })?,
+        None => r,
+    };
+    let mut chain = ostrya::RevChain::from_ref(r)?;
+    for entry in entries.into_iter().flat_map(|entries| entries.split('#')) {
+        chain = chain.with_entry(entry).map_err(|err| match err {
+            Error::InvalidRevChain { reason, .. } => Error::InvalidRevChain {
+                chain: text.to_owned(),
+                reason,
+            },
+            other => other,
+        })?;
+    }
+    Ok(chain)
 }
 
 /// Imports refs and their objects from another local repository.
@@ -19417,26 +19502,82 @@ mod tests {
 
     /// A media import operand `@ID:` names the collection ID, and -c ID with
     /// no operand names ID. -c ID refuses `@C:` and `@C:NAME` with C other
-    /// than ID. The command parses with no REF.
+    /// than ID. Each other operand is a revision chain whose base is the
+    /// ref before the first `#`, also for a hex-shaped name. The command
+    /// parses with no REF.
     #[test]
     fn a_media_import_prefix_selects_a_collection() {
         let texts = |refs: &[&str]| refs.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
         let (x, y) = ("org.example.X", "org.example.Y");
+        let chain = |r: Ref, entries: &[&str]| {
+            let mut chain = ostrya::RevChain::from_ref(r).unwrap();
+            for entry in entries {
+                chain = chain.with_entry(*entry).unwrap();
+            }
+            chain
+        };
         assert_eq!(
             media_import_operands(&texts(&["@org.example.X:", "a", "@org.example.Y:b"]), None)
                 .unwrap(),
             (
-                vec![Ref::local("a"), Ref::collection(y, "b")],
+                vec![
+                    chain(Ref::local("a"), &[]),
+                    chain(Ref::collection(y, "b"), &[])
+                ],
                 vec![x.to_owned()]
             )
         );
         assert_eq!(
             media_import_operands(&texts(&["a", "@org.example.X:"]), Some(x)).unwrap(),
-            (vec![Ref::collection(x, "a")], vec![x.to_owned()])
+            (
+                vec![chain(Ref::collection(x, "a"), &[])],
+                vec![x.to_owned()]
+            )
         );
         assert_eq!(
             media_import_operands(&[], Some(x)).unwrap(),
             (vec![], vec![x.to_owned()])
+        );
+        assert_eq!(
+            media_import_operands(
+                &texts(&["a#x#y", "@org.example.Y:b#x", "0123abc#x", "origin:a#x"]),
+                None
+            )
+            .unwrap(),
+            (
+                vec![
+                    chain(Ref::local("a"), &["x", "y"]),
+                    chain(Ref::collection(y, "b"), &["x"]),
+                    chain(Ref::local("0123abc"), &["x"]),
+                    // The library refuses the remote ref.
+                    chain(Ref::remote("origin", "a"), &["x"]),
+                ],
+                vec![]
+            )
+        );
+        assert_eq!(
+            media_import_operands(&texts(&["a#x"]), Some(x)).unwrap(),
+            (vec![chain(Ref::collection(x, "a"), &["x"])], vec![])
+        );
+        for refused in ["main^#x", "@org.example.X:#x", "a b#x"] {
+            let err = media_import_operands(&texts(&[refused]), None).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRefspec(text) if text == refused),
+                "{refused}: {err:?}"
+            );
+        }
+        for refused in ["a#", "a##x", "a#x^", "@org.example.X:a#x#"] {
+            let err = media_import_operands(&texts(&[refused]), Some(x)).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRevChain { chain, .. } if chain == refused),
+                "{refused}: {err:?}"
+            );
+        }
+        let err = media_import_operands(&texts(&["@org.example.Y:b#x"]), Some(x)).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidInput(text)
+                if *text == format!("the ref @{y}:b names a collection other than {x}")),
+            "{err:?}"
         );
         for refused in ["@org.example.Y:", "@org.example.Y:b"] {
             let err = media_import_operands(&texts(&[refused]), Some(x)).unwrap_err();

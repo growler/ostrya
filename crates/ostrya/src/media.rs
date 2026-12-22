@@ -15,7 +15,7 @@
 //! [`MediaExportReport`] gives the repository and the commit of each ref.
 //! [`MediaImportOptions`] holds the options of the import, and
 //! [`MediaImportReport`] gives the written, the unchanged, and the refused
-//! refs.
+//! refs, and the path of each revision chain as a [`MediaImportChain`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,12 +27,15 @@ use rustix::io::Errno;
 use crate::config::{RemoteSectionExt as _, RepoConfig, remote, repo, valid_remote_name};
 use crate::error::{Error, Result};
 use crate::pull::{
-    PullVerify, TimestampCheck, check_collection_binding, check_ref_binding, collection_refs,
+    PinnedChain, PinnedTarget, PullStep, PullVerify, TimestampCheck, check_collection_binding,
+    check_ref_binding, collection_refs,
 };
-use crate::refs::ref_relpath;
+use crate::read::CommitState;
+use crate::refs::{is_abbreviated_checksum, ref_relpath};
 use crate::related::RelatedRule;
 use crate::repo::{CreateOptions, Repo};
 use crate::repo_fs;
+use crate::rev_chain::{ResolvedRevChain, RevChain, RevChainBase};
 use crate::summary::{OSTREE_METADATA_REF, SummaryOptions};
 use crate::verify::PullTrust;
 
@@ -76,7 +79,11 @@ pub struct MediaExportReport {
 /// With no ref in [`refs`](MediaImportOptions::refs) and no collection in
 /// [`collections`](MediaImportOptions::collections), the import takes each
 /// ref on the media whose collection has a matched remote.
-#[derive(Debug, Clone, Default)]
+///
+/// The options are not [`Clone`], because
+/// [`on_step`](MediaImportOptions::on_step) holds a callback. The [`Debug`]
+/// text shows a callback that is set as `<callback>`.
+#[derive(Default)]
 pub struct MediaImportOptions {
     /// The directory that the media finder probes in place of the mount
     /// table.
@@ -85,30 +92,84 @@ pub struct MediaImportOptions {
     /// finder reads the mount table of the process. On macOS the finder reads
     /// no mount table, so a media import on macOS needs this directory.
     pub mount: Option<PathBuf>,
-    /// The refs to import.
+    /// The refs to import, each as a revision chain.
     ///
-    /// `NAME` ([`Ref::Local`]) is the ref `@OWN:NAME`, where `OWN` is the
-    /// `[core] collection-id` of the client repository. `@ID:NAME`
-    /// ([`Ref::Collection`]) is the ref `NAME` of the collection `ID`.
-    pub refs: Vec<Ref>,
+    /// The base of each revision chain names a ref. `NAME` ([`Ref::Local`])
+    /// is the ref `@OWN:NAME`, where `OWN` is the `[core] collection-id` of
+    /// the client repository. `@ID:NAME` ([`Ref::Collection`]) is the ref
+    /// `NAME` of the collection `ID`. [`RevChain::from_ref`] makes the
+    /// revision chain of a ref.
+    ///
+    /// A revision chain with no entry imports the commit of the ref
+    /// complete. A revision chain with entries imports the path from the
+    /// commit of the ref, and the final commit of the path complete.
+    /// [`Repo::import_media`] states the rules in "Refs" and in "Pull".
+    pub refs: Vec<RevChain>,
     /// The collections to import each ref of, as the prefix `@ID:` does.
     pub collections: Vec<String>,
+    /// The callback that gets each step of the path of each revision chain
+    /// of [`refs`](MediaImportOptions::refs).
+    ///
+    /// The pull of a ref calls the callback one time for each entry of each
+    /// revision chain of the ref, with the rules that
+    /// [`PullOptions::on_step`](crate::PullOptions::on_step) states for a
+    /// local pull. [`PullStep::chain`] holds the text of the revision chain.
+    /// The base commit gets the checks of the import and no call. The import
+    /// makes no call for a ref that it does not pull.
+    ///
+    /// An `Err` refuses the step. The pull of the ref then fails with
+    /// [`Error::RevChainStepRefused`], which
+    /// [`MediaImportReport::refused`] holds, and it publishes no object and
+    /// moves no ref. The import continues with the next ref.
+    #[allow(clippy::type_complexity)]
+    pub on_step: Option<
+        Box<
+            dyn FnMut(
+                    &PullStep<'_>,
+                )
+                    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>
+                + Send
+                + Sync,
+        >,
+    >,
+}
+
+/// The debug text shows a callback that is set as `<callback>`.
+impl std::fmt::Debug for MediaImportOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaImportOptions")
+            .field("mount", &self.mount)
+            .field("refs", &self.refs)
+            .field("collections", &self.collections)
+            .field("on_step", &self.on_step.as_ref().map(|_| "<callback>"))
+            .finish()
+    }
 }
 
 /// The result of [`Repo::import_media`].
 ///
 /// Each list holds refs as collection refs `@ID:NAME`, also for the
 /// `[core] collection-id` of the client repository, in the order of the
-/// import.
+/// import. A later release can add a field, so a caller reads the fields by
+/// name.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct MediaImportReport {
     /// The path of the media repository.
     pub repo: PathBuf,
-    /// Each ref that the import wrote, with its new commit.
+    /// Each ref that the import pulled, with the commit of the media.
+    ///
+    /// The list also holds a ref whose current ref held the commit of the
+    /// media before the import, if the import pulled it to complete a
+    /// commit. The pull then writes the ref again with the same commit.
     pub written: Vec<(Ref, Checksum)>,
-    /// Each ref whose current ref held the commit of the media before the
-    /// import, with that commit. The import did not pull it, and did not
-    /// write a ref for it. [`Repo::import_media`] states the current ref.
+    /// Each ref that the import did not pull, with the commit of the media.
+    ///
+    /// The current ref held the commit of the media before the import, and
+    /// this repository held each commit that the import takes complete for
+    /// the ref with no `.commitpartial` marker. The import wrote no ref for
+    /// it. [`Repo::import_media`] states the current ref and the rule in
+    /// "Pull".
     pub unchanged: Vec<(Ref, Checksum)>,
     /// Each ref that the import refused, with the reason. A refusal before
     /// the pull of the ref changes no ref. A pull that fails can have
@@ -116,6 +177,44 @@ pub struct MediaImportReport {
     /// wrote the ref when the removal of a `state/COMMIT.commitpartial`
     /// marker fails.
     pub refused: Vec<(Ref, Error)>,
+    /// The path of each revision chain of
+    /// [`refs`](MediaImportOptions::refs) that has an entry, for each
+    /// written ref and each unchanged ref.
+    ///
+    /// The list is in the order of the import, and for one ref in the order
+    /// of its revision chains. Two revision chains of one ref with equal
+    /// entries give one path, with the first of them. A revision chain with
+    /// no entry and a refused ref give no path.
+    pub chains: Vec<MediaImportChain>,
+}
+
+/// The path of one revision chain of a media import.
+///
+/// [`MediaImportReport::chains`] holds one for each revision chain with an
+/// entry. A later release can add a field, so a caller reads the fields by
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaImportChain {
+    /// The revision chain as [`MediaImportOptions::refs`] holds it.
+    pub chain: RevChain,
+    /// The path of the revision chain: the base commit, each step, and the
+    /// final commit.
+    ///
+    /// The base is the ref of the revision chain as a
+    /// [`RevChainBase::Ref`] with the collection ref `@ID:NAME`, also for
+    /// the `[core] collection-id` of the client repository. For a written
+    /// ref, the state of each commit is its state after the pull. For an
+    /// unchanged ref, it is the state that the import read.
+    ///
+    /// The pull of a written ref writes the ref `@ID:NAME` at the base
+    /// commit, so the revision chain `@ID:NAME#ENTRY...` names the path in
+    /// the client repository after the pull. The import writes no ref for
+    /// an unchanged ref. If the current ref of an unchanged ref is
+    /// `refs/remotes/R/NAME`, the client repository holds no ref
+    /// `@ID:NAME`, and the revision chain `R:NAME#ENTRY...` names the path.
+    /// The base is `@ID:NAME` in each case.
+    pub path: ResolvedRevChain,
 }
 
 /// The reason why the media finder skipped a candidate repository that
@@ -278,7 +377,7 @@ impl Repo {
         };
 
         // One pull for each collection, in the order of its first ref.
-        let mut collections: Vec<(&str, Vec<(String, Checksum)>)> = Vec::new();
+        let mut collections: Vec<(&str, Vec<PinnedTarget>)> = Vec::new();
         for (&(id, name), tip) in wanted.iter().zip(&tips) {
             let slot = match collections.iter().position(|(other, _)| *other == id) {
                 Some(slot) => slot,
@@ -287,7 +386,13 @@ impl Repo {
                     collections.len() - 1
                 }
             };
-            collections[slot].1.push((name.to_owned(), *tip));
+            collections[slot].1.push(PinnedTarget {
+                name: name.to_owned(),
+                commit: *tip,
+                timestamp: None,
+                whole: true,
+                chains: Vec::new(),
+            });
         }
         for (id, targets) in collections {
             media
@@ -295,9 +400,9 @@ impl Repo {
                     self,
                     id,
                     targets,
-                    HashMap::new(),
                     PullTrust::unverified(),
                     TimestampCheck::Off,
+                    None,
                 )
                 .await?;
         }
@@ -364,6 +469,25 @@ impl Repo {
     /// lists, and its timestamp is the `ostree.commit.timestamp` that the
     /// summary lists. The import reads no `summary.sig`.
     ///
+    /// Each entry of [`refs`](MediaImportOptions::refs) is a revision chain,
+    /// and its base names the ref to import:
+    ///
+    /// - A [`RevChainBase::Ref`] base is the ref. [`RevChain::from_ref`]
+    ///   makes it.
+    /// - A [`RevChainBase::Revision`] base with no `^` is the ref that its
+    ///   text names. The parse of the text `NAME` or `@ID:NAME` makes it. The
+    ///   import refuses a text of 1 to 63 lowercase hex characters, because
+    ///   that text is an abbreviated checksum. [`RevChain::from_ref`] names a
+    ///   ref with such a name.
+    /// - The import refuses a [`RevChainBase::Checksum`] base, a base with
+    ///   `^`, and a base that is a remote ref `REMOTE:NAME`.
+    ///
+    /// A revision chain with no entry takes the commit of the ref complete.
+    /// A revision chain with entries takes the path from the commit of the
+    /// ref, as "Pull" states. The revision chains of one ref are one ref of
+    /// the import, with one pull. Two of them with equal entries count one
+    /// time.
+    ///
     /// The import takes these refs, in this order:
     ///
     /// 1. Each ref of [`refs`](MediaImportOptions::refs), in order.
@@ -375,7 +499,11 @@ impl Repo {
     /// A ref that the options name two times is imported one time. With no
     /// ref and no collection, the import takes each ref on the media whose
     /// collection has a matched remote, in the byte order of the collection
-    /// ids and then of the names. It ignores each other collection.
+    /// ids and then of the names. It ignores each other collection. The
+    /// import takes the commit of a ref complete if a collection of
+    /// [`collections`](MediaImportOptions::collections) selects the ref, or
+    /// if the options hold no ref and no collection, also when a revision
+    /// chain with entries names the ref.
     ///
     /// # Matched remote
     ///
@@ -395,8 +523,8 @@ impl Repo {
     /// the remote with `gpg-verify=true`: the keyring of the remote, or the
     /// global trusted keyrings when the remote has no keyring of its own,
     /// and each keyring that `gpgkeypath` names. A build without the
-    /// `verify-gpg` feature refuses each ref of such a remote whose current
-    /// ref does not hold the commit of the media.
+    /// `verify-gpg` feature refuses each ref of such a remote that the
+    /// import pulls.
     ///
     /// # Pull
     ///
@@ -414,11 +542,32 @@ impl Repo {
     /// `refs/remotes/`.
     ///
     /// The import does not pull a ref whose current ref holds the commit of
-    /// the media. It makes one local pull from the media repository for each
+    /// the media, if this repository holds each of these commits with no
+    /// `.commitpartial` marker:
+    ///
+    /// - For a ref that the import takes complete, the commit of the media.
+    ///   The import checks the marker alone, and does not read the commit
+    ///   object.
+    /// - For each revision chain with entries, the final commit of its path.
+    ///   The import resolves the path in this repository from the commit of
+    ///   the media, as [`Repo::resolve_rev_chain`] does.
+    ///
+    /// [`MediaImportReport::unchanged`] holds such a ref, and
+    /// [`MediaImportReport::chains`] holds the resolved paths. The import
+    /// writes no ref for such a ref. If its current ref is
+    /// `refs/remotes/R/NAME`, this repository holds no ref `@ID:NAME`, and
+    /// the revision chain `R:NAME#ENTRY...` names each path of the ref. If
+    /// one of these commits has a marker, or the resolution of a path fails,
+    /// the import pulls the ref, and the pull reports each error.
+    ///
+    /// The import makes one local pull from the media repository for each
     /// other ref, with its own transaction, as the pull of a local candidate
-    /// of [`Repo::pull_collection`] does. The pull is at depth 0, and reads
-    /// no static delta. It takes the `.commitmeta` and the full set of
-    /// attachments of the commit: the attachments that field 2 names, and
+    /// of [`Repo::pull_collection`] does. [`MediaImportReport::written`]
+    /// holds the ref, also when the pull writes the ref again with the
+    /// commit that the ref held. The pull is at depth 0, and reads no static
+    /// delta. For a ref that the import takes complete, it takes the
+    /// `.commitmeta` and the full set of attachments of the commit: the
+    /// attachments that field 2 names, and
     /// the attachments of each attachment, level by level. For an
     /// attachment that this repository holds complete, it copies nothing,
     /// and reads field 2 from the commit object of this repository to take
@@ -430,28 +579,56 @@ impl Repo {
     /// [`Error::ObjectNotFound`]. It also refuses a commit whose timestamp
     /// is not the timestamp that the summary lists for the ref.
     ///
+    /// For each revision chain with entries, the pull takes the path as
+    /// [`Repo::pull_local`] states in "Revision chains". The commit of the
+    /// media is the base commit, and it gets each check of this section. The
+    /// pull takes the commit object and the `.commitmeta` of each commit of
+    /// the path, and then the final commit complete, with the full set of
+    /// its attachments. The media repository must hold the final commit
+    /// complete, unless this repository holds it complete. If the import
+    /// does not take the ref complete, the base commit and each commit
+    /// between the base commit and the final commit keep their
+    /// `.commitpartial` markers, and the pull takes no other attachment of
+    /// them. A commit that this repository holds complete before the pull
+    /// stays complete. The pull writes the ref `@ID:NAME` at the base
+    /// commit, so [`Repo::resolve_rev_chain`] reads the path from that ref
+    /// after the pull. A later import of the ref with no entry completes
+    /// each commit of the ref.
+    ///
+    /// The pull gives each step of each path to
+    /// [`on_step`](MediaImportOptions::on_step), after the checks of the
+    /// base commit and before its transaction opens. The callback gets no
+    /// call for a ref that the import does not pull.
+    ///
     /// A read of the current ref that fails refuses its ref, and so does a
     /// pull that fails. The import then continues with the next ref.
     /// [`MediaImportReport::refused`] holds the error. For example, on macOS
     /// in a `bare` repository, a pull gives [`Error::Unsupported`] if a
-    /// content object records the xattr `com.apple.provenance`.
+    /// content object records the xattr `com.apple.provenance`. A media
+    /// repository that does not hold a commit of a path gives
+    /// [`Error::ObjectNotFound`], and a step that the callback refuses gives
+    /// [`Error::RevChainStepRefused`].
     ///
     /// # Errors
     ///
     /// The import gives each error below before its first pull, and then
     /// changes no ref.
     ///
-    /// - [`Error::InvalidRefspec`] if a ref of
-    ///   [`refs`](MediaImportOptions::refs) is a remote ref or fails
-    ///   [`Ref::validate`], or if a collection id of
-    ///   [`collections`](MediaImportOptions::collections) is not valid. The
-    ///   error of a collection id holds the text `@ID:`.
+    /// - [`Error::InvalidRefspec`] with the text of the revision chain if
+    ///   the base of a revision chain of [`refs`](MediaImportOptions::refs)
+    ///   is a checksum, an abbreviated checksum, a base with `^`, or a remote
+    ///   ref.
+    /// - [`Error::InvalidRefspec`] with the text `@ID:` if a collection id
+    ///   of [`collections`](MediaImportOptions::collections) is not valid.
     /// - [`Error::InvalidInput`] if a ref is a local ref and this repository
     ///   has no `[core] collection-id`, or if two different refs name one
-    ///   ref, for example `NAME` and `@OWN:NAME`.
+    ///   ref, for example `NAME` and `@OWN:NAME`, whatever the entries of
+    ///   their revision chains.
     /// - [`Error::InvalidInput`] if a collection of the options has no
-    ///   matched remote. The import gives this error before it reads the
-    ///   media.
+    ///   matched remote. The import gives this error and each error above
+    ///   before it reads the media. It checks the revision chains of
+    ///   [`refs`](MediaImportOptions::refs) in order, and gives the first
+    ///   error of the first revision chain that fails.
     /// - [`Error::Core`] if the `collection-id` of a remote holds a malformed
     ///   escape sequence, and the errors of
     ///   [`RemoteSectionExt::mirrored_collection_ids`](crate::config::RemoteSectionExt::mirrored_collection_ids).
@@ -478,9 +655,54 @@ impl Repo {
     ///   ref that the import pulls. The import reads no trust for an
     ///   unchanged ref, or for a ref whose current ref it cannot read.
     pub async fn import_media(&self, options: MediaImportOptions) -> Result<MediaImportReport> {
-        let named = self.media_refs(&options.refs)?;
+        let MediaImportOptions {
+            mount,
+            refs,
+            collections: given,
+            mut on_step,
+        } = options;
+        // Each check of a revision chain, in the order of the revision
+        // chains: the base form, the ref, the collection id, and one ref in
+        // two forms.
+        let own = self.config().collection_id();
+        let mut asks: Vec<MediaAsk<'_>> = Vec::with_capacity(refs.len());
+        let mut asked: HashMap<(String, String), usize> = HashMap::new();
+        // The entries of each revision chain of each ask, by the position of
+        // the ask.
+        let mut taken: HashSet<(usize, &[String])> = HashSet::new();
+        for chain in &refs {
+            let base = media_base(chain)?;
+            let (id, name) = media_ref(own, &base)?;
+            let key = (id.to_owned(), name.to_owned());
+            let at = match asked.get(&key) {
+                Some(&at) if asks[at].base == base => at,
+                Some(&at) => return Err(one_ref(&asks[at].base, &base, &key.0, &key.1)),
+                None => {
+                    asked.insert(key.clone(), asks.len());
+                    asks.push(MediaAsk {
+                        id: key.0,
+                        name: key.1,
+                        base,
+                        whole: false,
+                        chains: Vec::new(),
+                    });
+                    asks.len() - 1
+                }
+            };
+            if chain.entries().is_empty() {
+                asks[at].whole = true;
+            } else if taken.insert((at, chain.entries())) {
+                asks[at].chains.push(chain);
+            }
+        }
+        drop(asked);
+        drop(taken);
+        let named: Vec<(&str, &str)> = asks
+            .iter()
+            .map(|ask| (ask.id.as_str(), ask.name.as_str()))
+            .collect();
         let mut prefixes: Vec<&str> = Vec::new();
-        for id in &options.collections {
+        for id in &given {
             if !is_valid_collection_id(id) {
                 return Err(Error::InvalidRefspec(format!("@{id}:")));
             }
@@ -533,7 +755,7 @@ impl Repo {
                 .collect();
         }
 
-        let choice = match &options.mount {
+        let choice = match &mount {
             Some(dir) => find::find_media_in(self, dir).await?,
             None => find::find_media(self, mountinfo::read_table().await?).await?,
         };
@@ -579,29 +801,55 @@ impl Repo {
         }
         drop(listed);
 
-        let mut selected: Vec<(&str, String, (Checksum, u64))> = Vec::new();
+        // A ref that a collection of the options selects is taken complete,
+        // also when a revision chain with entries names it.
+        let mut selected: Vec<MediaPick<'_>> = Vec::new();
         let seen: HashSet<(&str, &str)> = named.iter().copied().collect();
-        for &(id, name) in &named {
-            let Some(&tip) = on_media[id].get(name) else {
-                return Err(Error::RefNotFound(Ref::collection(id, name).to_string()));
+        for ask in &asks {
+            let id = ask.id.as_str();
+            let Some(&(commit, timestamp)) = on_media[id].get(&ask.name) else {
+                return Err(Error::RefNotFound(
+                    Ref::collection(id, ask.name.as_str()).to_string(),
+                ));
             };
-            selected.push((id, name.to_owned(), tip));
+            selected.push(MediaPick {
+                id,
+                name: ask.name.clone(),
+                commit,
+                timestamp,
+                whole: ask.whole || prefixes.contains(&id),
+                chains: ask.chains.clone(),
+            });
         }
         for &id in &prefixes {
             let refs = on_media.remove(id).unwrap_or_default();
             if refs.is_empty() {
                 return Err(Error::RefNotFound(format!("@{id}:")));
             }
-            for (name, tip) in refs {
+            for (name, (commit, timestamp)) in refs {
                 if !seen.contains(&(id, name.as_str())) {
-                    selected.push((id, name, tip));
+                    selected.push(MediaPick {
+                        id,
+                        name,
+                        commit,
+                        timestamp,
+                        whole: true,
+                        chains: Vec::new(),
+                    });
                 }
             }
         }
         if no_operand {
             for &(id, _) in &collections {
-                for (name, tip) in on_media.remove(id).unwrap_or_default() {
-                    selected.push((id, name, tip));
+                for (name, (commit, timestamp)) in on_media.remove(id).unwrap_or_default() {
+                    selected.push(MediaPick {
+                        id,
+                        name,
+                        commit,
+                        timestamp,
+                        whole: true,
+                        chains: Vec::new(),
+                    });
                 }
             }
         }
@@ -611,7 +859,6 @@ impl Repo {
         // The matched remote whose remote refs count for each collection: a
         // remote whose `collection-id` is the collection, when the collection
         // is not the `[core] collection-id` of this repository.
-        let own = self.config().collection_id();
         let tracked: HashMap<&str, &str> = collections
             .iter()
             .copied()
@@ -628,15 +875,20 @@ impl Repo {
         // ref whose commit this repository does not store is no current ref.
         // The ref that the pull writes is read with the reader of the pull,
         // so a directory at that place fails the read with `NotARef`.
+        //
+        // A ref whose current ref names the commit of the media needs no
+        // pull if this repository holds what each of its operands asks for.
+        // The paths of such a ref are then the result of the local
+        // resolution.
         let mut tips = Vec::with_capacity(selected.len());
-        for &(id, ref name, _) in &selected {
+        for pick in &selected {
             let mut check = TimestampCheck::CurrentRef;
-            let mut tip = match ref_relpath(own, &Ref::collection(id, name)) {
+            let mut tip = match ref_relpath(own, &Ref::collection(pick.id, pick.name.as_str())) {
                 Ok(relpath) => self.resolve_relpath_tip(relpath).await,
                 Err(e) => Err(e),
             };
-            if let (Ok(None), Some(&remote)) = (&tip, tracked.get(id)) {
-                tip = self.resolve_ref_tip(&Ref::remote(remote, name)).await;
+            if let (Ok(None), Some(&remote)) = (&tip, tracked.get(pick.id)) {
+                tip = self.resolve_ref_tip(&Ref::remote(remote, &pick.name)).await;
                 if let Ok(Some(remote_tip)) = tip {
                     match self.has_object(ObjectType::Commit, &remote_tip).await {
                         Ok(true) => check = TimestampCheck::Rev(remote_tip),
@@ -645,16 +897,22 @@ impl Repo {
                     }
                 }
             }
-            tips.push((tip, check));
+            let held = match &tip {
+                Ok(Some(tip)) if *tip == pick.commit => {
+                    self.held_paths(pick.commit, pick.whole, &pick.chains).await
+                }
+                _ => None,
+            };
+            tips.push((tip, check, held));
         }
 
         // The trust of each matched remote of a ref to pull, one time, before
         // the first pull.
         let remote_of: HashMap<&str, &str> = collections.iter().copied().collect();
         let mut trusts: HashMap<&str, Option<PullTrust>> = HashMap::new();
-        for ((id, _, (commit, _)), (tip, _)) in selected.iter().zip(&tips) {
-            let remote = remote_of[id];
-            if matches!(tip, Ok(tip) if *tip != Some(*commit)) && !trusts.contains_key(remote) {
+        for (pick, (tip, _, held)) in selected.iter().zip(&tips) {
+            let remote = remote_of[pick.id];
+            if tip.is_ok() && held.is_none() && !trusts.contains_key(remote) {
                 trusts.insert(remote, self.media_trust(remote).await?);
             }
         }
@@ -664,36 +922,110 @@ impl Repo {
             written: Vec::new(),
             unchanged: Vec::new(),
             refused: Vec::new(),
+            chains: Vec::new(),
         };
-        for ((id, name, (commit, timestamp)), (tip, check)) in selected.into_iter().zip(tips) {
+        for (pick, (tip, check, held)) in selected.into_iter().zip(tips) {
+            let MediaPick {
+                id,
+                name,
+                commit,
+                timestamp,
+                whole,
+                chains,
+            } = pick;
             let target = Ref::collection(id, name.as_str());
-            match tip {
-                Ok(Some(tip)) if tip == commit => {
-                    report.unchanged.push((target, commit));
-                    continue;
+            if let Err(e) = tip {
+                report.refused.push((target, e));
+                continue;
+            }
+            // The base of each path in the report is the collection ref.
+            let base = RevChainBase::Ref(target.clone());
+            if let Some(paths) = held {
+                report.unchanged.push((target, commit));
+                for (chain, mut path) in chains.into_iter().zip(paths) {
+                    path.base = base.clone();
+                    report.chains.push(MediaImportChain {
+                        chain: chain.clone(),
+                        path,
+                    });
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    report.refused.push((target, e));
-                    continue;
-                }
+                continue;
             }
             let remote = remote_of[id];
             let Some(trust) = &trusts[remote] else {
                 report.refused.push((target, no_gpg_engine(remote)));
                 continue;
             };
-            let listed = HashMap::from([(name.clone(), timestamp)]);
-            let targets = vec![(name, commit)];
+            let targets = vec![PinnedTarget {
+                name,
+                commit,
+                timestamp: Some(timestamp),
+                whole,
+                chains: chains
+                    .iter()
+                    .map(|chain| PinnedChain {
+                        operand: chain.to_string(),
+                        entries: chain.entries().to_vec(),
+                    })
+                    .collect(),
+            }];
             match self
-                .pull_local_pinned(&media, id, targets, listed, trust.clone(), check)
+                .pull_local_pinned(
+                    &media,
+                    id,
+                    targets,
+                    trust.clone(),
+                    check,
+                    on_step.as_deref_mut(),
+                )
                 .await
             {
-                Ok(_) => report.written.push((target, commit)),
+                Ok(pulled) => {
+                    report.written.push((target, commit));
+                    debug_assert_eq!(pulled.chains.len(), chains.len());
+                    for (chain, (_, mut path)) in chains.into_iter().zip(pulled.chains) {
+                        path.base = base.clone();
+                        report.chains.push(MediaImportChain {
+                            chain: chain.clone(),
+                            path,
+                        });
+                    }
+                }
                 Err(e) => report.refused.push((target, e)),
             }
         }
         Ok(report)
+    }
+
+    /// Returns the path of each of `chains` from the commit `commit`, if this
+    /// repository holds what the operands of a ref at `commit` ask for, and
+    /// else `None`.
+    ///
+    /// If `whole` is `true`, `commit` must have no `.commitpartial` marker.
+    /// The check reads the marker alone. The final commit of each path must
+    /// have no marker. A resolution that fails gives `None`.
+    async fn held_paths(
+        &self,
+        commit: Checksum,
+        whole: bool,
+        chains: &[&RevChain],
+    ) -> Option<Vec<ResolvedRevChain>> {
+        if whole && !matches!(self.commit_state(&commit).await, Ok(CommitState::Normal)) {
+            return None;
+        }
+        let mut paths = Vec::with_capacity(chains.len());
+        for chain in chains {
+            let mut local = RevChain::from(commit);
+            for entry in chain.entries() {
+                local = local.with_entry(entry.as_str()).ok()?;
+            }
+            let path = self.resolve_rev_chain(&local).await.ok()?;
+            if path.steps.last()?.state != CommitState::Normal {
+                return None;
+            }
+            paths.push(path);
+        }
+        Some(paths)
     }
 
     /// Returns the trust of the import of the refs whose matched remote is
@@ -731,28 +1063,10 @@ impl Repo {
         let mut seen: HashMap<(&str, &str), &Ref> = HashMap::new();
         let mut wanted = Vec::with_capacity(refs.len());
         for r in refs {
-            r.validate()?;
-            let pair = match r {
-                Ref::Local { name } => match own {
-                    Some(id) => (id, name.as_str()),
-                    None => {
-                        return Err(Error::InvalidInput(format!(
-                            "the ref {r} needs the collection id of the repository, and the \
-                             repository has none"
-                        )));
-                    }
-                },
-                Ref::Collection { id, name } => (id.as_str(), name.as_str()),
-                Ref::Remote { .. } => return Err(Error::InvalidRefspec(r.to_string())),
-            };
+            let pair = media_ref(own, r)?;
             match seen.get(&pair) {
                 Some(first) if *first == r => continue,
-                Some(first) => {
-                    return Err(Error::InvalidInput(format!(
-                        "the refs {first} and {r} name one ref @{}:{}",
-                        pair.0, pair.1
-                    )));
-                }
+                Some(first) => return Err(one_ref(first, r, pair.0, pair.1)),
                 None => {
                     seen.insert(pair, r);
                     wanted.push(pair);
@@ -761,6 +1075,94 @@ impl Repo {
         }
         Ok(wanted)
     }
+}
+
+/// Returns the collection id and the name of the ref `r` of a media export
+/// or a media import, in a repository whose `[core] collection-id` is `own`.
+///
+/// # Errors
+///
+/// - [`Error::InvalidRefspec`] if `r` fails [`Ref::validate`] or is a remote
+///   ref.
+/// - [`Error::InvalidInput`] if `r` is a local ref and `own` is `None`.
+fn media_ref<'a>(own: Option<&'a str>, r: &'a Ref) -> Result<(&'a str, &'a str)> {
+    r.validate()?;
+    match r {
+        Ref::Local { name } => match own {
+            Some(id) => Ok((id, name.as_str())),
+            None => Err(Error::InvalidInput(format!(
+                "the ref {r} needs the collection id of the repository, and the repository has \
+                 none"
+            ))),
+        },
+        Ref::Collection { id, name } => Ok((id.as_str(), name.as_str())),
+        Ref::Remote { .. } => Err(Error::InvalidRefspec(r.to_string())),
+    }
+}
+
+/// Returns the refusal of the two different refs `first` and `second` that
+/// name the one ref `@id:name`.
+fn one_ref(first: &Ref, second: &Ref, id: &str, name: &str) -> Error {
+    Error::InvalidInput(format!(
+        "the refs {first} and {second} name one ref @{id}:{name}"
+    ))
+}
+
+/// Returns the ref that the base of the revision chain `chain` of a media
+/// import names.
+///
+/// A [`RevChainBase::Ref`] base is the ref. A [`RevChainBase::Revision`] base
+/// with no `^` whose name is not an abbreviated checksum is the ref of its
+/// text.
+///
+/// # Errors
+///
+/// [`Error::InvalidRefspec`] with the text of `chain` for each other base,
+/// and for a base that is a remote ref.
+fn media_base(chain: &RevChain) -> Result<Ref> {
+    let base = match chain.base() {
+        RevChainBase::Ref(r) => Some(r.clone()),
+        RevChainBase::Revision { name, ancestry: 0 } if !is_abbreviated_checksum(name) => {
+            name.parse::<Ref>().ok()
+        }
+        _ => None,
+    };
+    match base {
+        Some(Ref::Remote { .. }) | None => Err(Error::InvalidRefspec(chain.to_string())),
+        Some(r) => Ok(r),
+    }
+}
+
+/// One ref that the revision chains of a media import name.
+struct MediaAsk<'a> {
+    /// The collection id of the ref.
+    id: String,
+    /// The name of the ref.
+    name: String,
+    /// The ref as the base of its first revision chain gives it.
+    base: Ref,
+    /// `true` if a revision chain with no entry names the ref.
+    whole: bool,
+    /// Each revision chain of the ref with an entry, one time for each list
+    /// of entries, in the order of the options.
+    chains: Vec<&'a RevChain>,
+}
+
+/// One ref that a media import selected, at the commit that the summary of
+/// the media lists.
+struct MediaPick<'a> {
+    /// The collection id of the ref.
+    id: &'a str,
+    /// The name of the ref.
+    name: String,
+    /// The commit that the summary lists for the ref.
+    commit: Checksum,
+    /// The timestamp that the summary lists for the ref.
+    timestamp: u64,
+    /// `true` if the import takes the commit complete.
+    whole: bool,
+    /// Each revision chain of the ref with an entry.
+    chains: Vec<&'a RevChain>,
 }
 
 /// Opens the directory `mount`, refuses a `mount/.ostree/repo` that is the
@@ -914,6 +1316,7 @@ const _: fn() = || {
     assert_send_sync::<MediaExportReport>();
     assert_send_sync::<MediaImportOptions>();
     assert_send_sync::<MediaImportReport>();
+    assert_send_sync::<MediaImportChain>();
     assert_send_sync::<MediaSkip>();
     fn assert_send<T: Send>(_: &T) {}
     let _ = |repo: &Repo, mount: &Path, refs: &[Ref]| {
@@ -948,6 +1351,98 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("/mnt/b/ostree/repo"), "{err}");
+    }
+
+    /// The base of a revision chain of a media import is a ref: a ref base,
+    /// or a parsed name with no `^` that is not an abbreviated checksum. Each
+    /// other base, and a remote ref, is refused with the text of the revision
+    /// chain.
+    #[test]
+    fn the_base_of_an_import_chain_is_a_ref() {
+        let hex = "ab".repeat(32);
+        let parsed = |text: &str| text.parse::<RevChain>().unwrap();
+        let by_ref = |r: Ref| RevChain::from_ref(r).unwrap();
+
+        for (chain, base) in [
+            (parsed("main"), Ref::local("main")),
+            (parsed("main#role/mp"), Ref::local("main")),
+            (
+                parsed("@org.example.X:main#role/mp"),
+                Ref::collection("org.example.X", "main"),
+            ),
+            // An uppercase character makes the name a ref name.
+            (parsed("0123ABC#x"), Ref::local("0123ABC")),
+            (parsed(&hex.to_uppercase()), Ref::local(hex.to_uppercase())),
+            (by_ref(Ref::local("main")), Ref::local("main")),
+            (
+                by_ref(Ref::collection("org.example.X", "main")),
+                Ref::collection("org.example.X", "main"),
+            ),
+            // A hex-shaped name of a ref base is a ref.
+            (by_ref(Ref::local("0123abc")), Ref::local("0123abc")),
+            (by_ref(Ref::local(hex.as_str())), Ref::local(hex.as_str())),
+            (
+                by_ref(Ref::collection("org.example.X", "0123abc"))
+                    .with_entry("x")
+                    .unwrap(),
+                Ref::collection("org.example.X", "0123abc"),
+            ),
+        ] {
+            assert_eq!(media_base(&chain).unwrap(), base, "{chain}");
+        }
+
+        let checksum = Checksum::from_hex_lower(&hex).unwrap();
+        for chain in [
+            parsed(&hex),
+            parsed(&format!("{hex}#x")),
+            RevChain::from(checksum),
+            RevChain::from(checksum).with_entry("x").unwrap(),
+            parsed("0123abc"),
+            parsed("0123abc#x"),
+            parsed("main^"),
+            parsed("main^#x"),
+            parsed(&format!("{hex}^#x")),
+            parsed("origin:main"),
+            parsed("origin:main#x"),
+            by_ref(Ref::remote("origin", "main")),
+            by_ref(Ref::remote("origin", "main"))
+                .with_entry("x")
+                .unwrap(),
+        ] {
+            let err = media_base(&chain).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRefspec(text) if *text == chain.to_string()),
+                "{chain}: {err:?}"
+            );
+        }
+    }
+
+    /// The debug text of the options shows each field, and a callback as
+    /// `<callback>`.
+    #[test]
+    fn the_debug_text_of_the_import_options_hides_the_callback() {
+        let options = MediaImportOptions {
+            mount: Some(PathBuf::from("/mnt/usb")),
+            refs: vec!["main#role/mp".parse().unwrap()],
+            collections: vec!["org.example.X".to_owned()],
+            on_step: None,
+        };
+        let text = format!("{options:?}");
+        assert!(text.starts_with("MediaImportOptions {"), "{text}");
+        for part in [
+            "mount: Some(\"/mnt/usb\")",
+            "role/mp",
+            "collections: [\"org.example.X\"]",
+            "on_step: None",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let options = MediaImportOptions {
+            on_step: Some(Box::new(|_| Ok(()))),
+            ..options
+        };
+        let text = format!("{options:?}");
+        assert!(text.contains("on_step: Some(\"<callback>\")"), "{text}");
     }
 
     /// The summary parse reads the first collection-map entry of an id, with

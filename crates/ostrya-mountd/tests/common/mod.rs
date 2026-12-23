@@ -445,13 +445,12 @@ pub async fn commit_dev_tree(repo: &Repo, root: &ostrya::RepoTree, commit: &Chec
 ///
 /// A compact inode is 32 bytes at a 32-byte boundary. It starts with the
 /// format, the xattr count, and the mode, each 16 bits. The device number is
-/// at byte 16.
+/// at byte 16. The search ignores the xattr count, because a host with SELinux
+/// labels the source file.
 pub fn make_devnode(image: &mut [u8]) {
     let at = (0..image.len() - 32)
         .step_by(32)
-        .find(|&i| {
-            image[i..i + 4] == [0, 0, 0, 0] && image[i + 4..i + 6] == DEVNODE_MODE.to_le_bytes()
-        })
+        .find(|&i| image[i..i + 2] == [0, 0] && image[i + 4..i + 6] == DEVNODE_MODE.to_le_bytes())
         .expect("the image holds the inode of devnode");
     image[at + 4..at + 6].copy_from_slice(&(0o020_666u16).to_le_bytes());
     image[at + 16..at + 20].copy_from_slice(&DEVNODE_RDEV.to_le_bytes());

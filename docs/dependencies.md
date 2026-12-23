@@ -36,10 +36,10 @@ of the crate. Each term below is measured on the resolved dependency graph.
   `Cargo.lock` when the crate was authorized. Two names appear at two versions,
   `serdect` 0.2.0 and 0.3.0, and `syn` 2.0.119 and 3.0.10. `zerocopy-derive`
   0.8.66 is in the graph because `slh-dsa` turns on the feature `derive` of
-  `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide`
-  turns on the feature `oci` of `ostrya`. With `--target all` it holds 156
-  packages under 154 distinct names, adding `fiat-crypto` 0.2.9 and `wasi`
-  0.11.1+wasi-snapshot-preview1.
+  `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide` and
+  the default feature `oci` of `ostrya-cli` turn on the feature `oci` of
+  `ostrya`. With `--target all` it holds 156 packages under 154 distinct names,
+  adding `fiat-crypto` 0.2.9 and `wasi` 0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
 - `pgp` takes the RustCrypto generation of `rsa` 0.9.10, `p256` and `p384` 0.13,
@@ -1155,5 +1155,23 @@ measured on the resolved dependency graph.
 - No package enters `Cargo.lock` with the two crates. `pgp` takes `serde_json`
   through `cx448` and `elliptic-curve`. The dependency list of `ostrya` gains
   the entries `serde` and `serde_json`.
-- `ostrya-guide` turns on the feature `oci` for its doctests. No binary of the
-  workspace names the feature, so the cost in a binary is not measured.
+- The parser is in the binary of `ostrya-cli`, which turns on the feature `oci`
+  in its default set. The feature adds `serde_derive` to the host graph of
+  `ostrya-cli`, which goes from 343 to 344 packages. The graph of
+  `cargo tree -p ostrya-cli -e normal,build --target all` holds 361 packages
+  with and without the feature. In a build of `ostrya-cli` with `smol` alone,
+  `oci` adds the 6 packages of the item above, and the graph goes from 192
+  to 198.
+- The feature `oci` costs 148,480 bytes of the stripped `target/release/ostrya`,
+  the binary `cargo build --release -p ostrya-cli --bin ostrya` writes with its
+  default feature set, which holds `oci`. The profile `release` does not strip
+  the binary, so `strip` of GNU Binutils 2.46 strips a copy of each binary with
+  no option. Two builds of one tree under Rust 1.97.1 on `x86_64` Linux are
+  compared. The second build takes the default set without `oci`:
+  `--no-default-features --features
+  smol,spki,gpg,receive,push,serve,send,s3,lzma-static`. `cargo tree -p
+  ostrya-cli -i serde_derive` with these features reaches no `serde_derive`
+  package. The first binary measures 29,458,688 bytes and the second 29,310,208.
+  A rebuild of the first tree gives the same byte count. The cost covers the
+  parser, the writer of the OCI config commit, and the option with its help.
+- `ostrya-guide` also turns on the feature `oci`, for its doctests.

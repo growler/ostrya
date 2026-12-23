@@ -2043,6 +2043,56 @@ Rejected alternatives:
 - A check of the checksums of the objects. The load calls of `Repo` do not make
   it. `Repo::fsck` makes it.
 
+### The command
+
+`commit --oci-config=FILE` writes the OCI config commit of the text in FILE and
+names it as the attachment `oci/config` of the new commit. The rules:
+
+- The feature `oci` of `ostrya-cli` gives the option, and is a default feature.
+  Without the feature, the option parser does not know the option, and no text
+  of the help names it. The sentences on `--oci-config` in the help of five
+  other options are `doc` attributes under `cfg_attr`.
+- `generated_attachments` lists the options of the run that write an attachment,
+  each with the name of the attachment: `--generate-composefs` with `composefs`,
+  and `--oci-config` with `oci/config`. `attachment_edit_refusal` and
+  `edited_attachments` take this list. So the two options have the same rules:
+  no edit option can name the attachment, and the generated attachment replaces
+  the inherited one.
+- The command reads FILE after the checks of the attachment options that need no
+  repository lock, the commit of `--inherit-relateds` included. FILE can be a
+  pipe, and a refusal of one of these checks consumes nothing. The read comes
+  before the body file, the editor, and the repository lock. So no edit is lost
+  for a defect of FILE, and a wait for the writer of a pipe holds no lock. The
+  command checks the attachments under the lock, thus after the read. So it
+  reads FILE before it refuses an empty NAME or an attachment that is absent or
+  partial.
+- The read stops one byte after the size limit. The command checks the text at
+  the read, and `Transaction::write_oci_config_commit` checks it again. A check
+  of 1 MiB takes up to 30 ms.
+- An error on FILE has the form `--oci-config FILE: REASON`, also for the text
+  of the parser. The `ostree` command has no equivalent text to copy.
+- The command stages the OCI config commit one time, after the tree and before
+  the compare of `--skip-if-unchanged`. The compare needs the checksum of the
+  commit. If the command writes the new commit, the write needs it.
+- The check of the attachment refuses an OCI config commit that the repository
+  marks partial. It comes after the compare, so a run that skips does not refuse
+  it. If the compare did not build the composefs image, the check comes before
+  the build, so a refusal builds no image.
+- In a `bare` repository, the write of the file object as a user who is not root
+  fails after the read of the tree, with the text of the library.
+  `--generate-composefs` has the same limit.
+
+Rejected alternatives:
+
+- `-` as the name of standard input. `--body-file`, `--skip-list`, and
+  `--statoverride` take `-` as the name of a file. `/dev/stdin` gives standard
+  input.
+- The last value for an option that occurs two times. The option is an extension
+  of Ostrya, and a second value is an error of the caller.
+- The text `openat(FILE): REASON` of `--body-file`. It does not name the option.
+- A check of the owner before the tree is read in `bare` mode. The command has
+  no such check for the composefs image commit.
+
 ## The spki sign engine
 
 The spki engine is pure Rust. It has these key types: ECDSA on NIST P-256 with

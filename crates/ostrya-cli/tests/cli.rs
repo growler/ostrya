@@ -30302,6 +30302,18 @@ fn commit_generate_sizes_ignores_a_generated_commit() {
     std::fs::create_dir(&top).unwrap();
     std::fs::write(lower.join("usr/f"), b"lower\n").unwrap();
     std::fs::write(top.join("g"), b"top\n").unwrap();
+    let options = vec![vec!["--generate-composefs".to_owned()]];
+    // The file of an OCI config commit is `0:0 0644` with no xattrs, as its
+    // copy in `usr` is.
+    #[cfg(feature = "oci")]
+    let options = {
+        let copy = lower.join("usr/oci.json");
+        std::fs::write(&copy, OCI_CONFIG).unwrap();
+        chmod_to(&copy, 0o644);
+        let config = format!("--oci-config={}", copy.display());
+        let both = vec!["--generate-composefs".to_owned(), config.clone()];
+        [options, vec![vec![config], both]].concat()
+    };
     for dir in [&lower, &lower.join("usr"), &top] {
         chmod_to(dir, 0o755);
     }
@@ -30333,8 +30345,12 @@ fn commit_generate_sizes_ignores_a_generated_commit() {
         }
         let expected = sizes_key(&port_repo, "main");
         assert_eq!(expected.len(), entries, "{layer}");
-        ostrya_repo(&port_repo, &[&args[..], &["--generate-composefs"]].concat()).ok();
-        assert_eq!(sizes_key(&port_repo, "main"), expected, "{layer}");
+        for generated in &options {
+            let generated: Vec<_> = generated.iter().map(String::as_str).collect();
+            ostrya_repo(&port_repo, &[&args[..], &generated].concat()).ok();
+            let sizes = sizes_key(&port_repo, "main");
+            assert_eq!(sizes, expected, "{layer} {generated:?}");
+        }
     }
 }
 
@@ -31195,6 +31211,215 @@ fn relations_of(repo: &Path, commit: &Checksum) -> ostrya::CommitRelations {
         let repo = Repo::open(repo).await.unwrap();
         repo.read_commit_relations(commit).await.unwrap()
     })
+}
+
+/// An OCI image configuration with the required fields alone, and the OCI
+/// config commit that holds this text.
+#[cfg(feature = "oci")]
+const OCI_CONFIG: &str =
+    r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
+#[cfg(feature = "oci")]
+const OCI_CONFIG_COMMIT: &str = "46004cf52c0f0d2679ca661e72046511aec3b0610ddde0d1852d347e01c0d37c";
+
+/// Writes `text` to the file `base/<name>`, and returns the argument
+/// `--oci-config` that names the file.
+#[cfg(feature = "oci")]
+fn oci_config_arg(base: &Path, name: &str, text: impl AsRef<[u8]>) -> String {
+    let path = base.join(name);
+    std::fs::write(&path, text).unwrap();
+    format!("--oci-config={}", path.display())
+}
+
+/// `commit --oci-config` writes the text of its file as the OCI config commit,
+/// and names that commit as the attachment `oci/config`. The library reads the
+/// configuration, and a revision chain reaches the text.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_writes_the_config_commit_as_the_attachment() {
+    for mode in [RepoMode::Archive, RepoMode::BareUser] {
+        let tmp = TmpDir::new("commit-oci-config");
+        let base = tmp.path();
+        let repo = create_repo(base, mode);
+        let tree = ex_ostrya_tree(base, "head");
+        let other = ex_ostrya_commit(&repo, base, "other", None);
+        let config = Checksum::from_hex(OCI_CONFIG_COMMIT).unwrap();
+
+        let related = format!("--related=role/mp={other}");
+        let option = oci_config_arg(base, "config.json", OCI_CONFIG);
+        commit_main_run(&repo, &tree, &[&option, &related]).ok();
+        let head = rev_checksum(&repo, "main");
+        assert_eq!(
+            relations_of(&repo, &head).attachments,
+            [
+                ("oci/config".to_owned(), config),
+                ("role/mp".to_owned(), other)
+            ],
+            "{mode:?}"
+        );
+        let read = block_on(async {
+            let repo = Repo::open(&repo).await.unwrap();
+            repo.read_oci_config(&head).await.unwrap().unwrap()
+        });
+        assert_eq!(
+            read,
+            ostrya::OciConfig::parse(OCI_CONFIG.as_bytes()).unwrap()
+        );
+        let text = ostrya_repo(&repo, &["cat", "main#oci/config", "/oci.json"]);
+        assert_eq!(text.ok().stdout, OCI_CONFIG.as_bytes(), "{mode:?}");
+        if ostree_available() {
+            let fsck = ostree(&["fsck", &format!("--repo={}", repo.display())]);
+            assert!(fsck.status.success(), "{:?}", fsck.stderr);
+        }
+    }
+}
+
+/// `commit --oci-config` refuses a file that it cannot read and a text that is
+/// not a valid configuration, before it writes an object or a ref. The size
+/// limit is inclusive. `-` is the name of a file. The command reads the file
+/// after the checks of the attachment options that need no repository lock, and
+/// before the body file and the check of the attachments.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_refuses_a_bad_file() {
+    let tmp = TmpDir::new("commit-oci-config-bad");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let tree = ex_ostrya_tree(base, "head");
+    ex_ostrya_commit(&repo, base, "other", Some("other"));
+    let before = skip_state(&repo);
+    let refused = |option: &str, extra: &[&str], reason: &str| {
+        let file = option.strip_prefix("--oci-config=").unwrap();
+        let run = commit_main_run(&repo, &tree, &[&[option], extra].concat());
+        assert_refused(&run, &format!("--oci-config {file}: {reason}"));
+        assert!(
+            skip_state(&repo) == before,
+            "{file}: the repository changed"
+        );
+    };
+    let absent = format!("--oci-config={}", base.join("absent").display());
+    let absent_reason = "No such file or directory";
+    refused(&absent, &[], absent_reason);
+    refused("--oci-config=-", &[], absent_reason);
+    let directory = format!("--oci-config={}", tree.display());
+    refused(&directory, &[], "Is a directory");
+    refused(
+        &oci_config_arg(base, "syntax", "{"),
+        &[],
+        "invalid OCI config: EOF while parsing an object at line 1 column 1",
+    );
+    refused(
+        &oci_config_arg(base, "field", r#"{"os":"linux"}"#),
+        &[],
+        "invalid OCI config: missing field `architecture` at line 1 column 14",
+    );
+    let mut text = OCI_CONFIG.as_bytes().to_vec();
+    text.resize(1_048_577, b' ');
+    refused(
+        &oci_config_arg(base, "large", &text),
+        &[],
+        "invalid OCI config: the size is more than 1048576 bytes",
+    );
+
+    refused(&absent, &["--body-file=/nonexistent"], absent_reason);
+    let unknown = format!("--related=a={}", "0".repeat(64));
+    refused(&absent, &[&unknown], absent_reason);
+    refused(&absent, &[&unknown.replace("=a=", "==")], absent_reason);
+    let run = commit_main_run(&repo, &tree, &[&absent, "--inherit-relateds=none"]);
+    assert_refused(&run, "Refspec 'none' not found");
+    let related = format!("--related=oci/config={OCI_CONFIG_COMMIT}");
+    let run = commit_main_run(&repo, &tree, &[&absent, &related]);
+    assert_refused(
+        &run,
+        "--oci-config writes the attachment oci/config; --related cannot name it",
+    );
+    assert!(skip_state(&repo) == before);
+
+    text.pop();
+    let option = oci_config_arg(base, "limit", &text);
+    commit_main_run(&repo, &tree, &[&option]).ok();
+    let stored = ostrya_repo(&repo, &["cat", "main#oci/config", "/oci.json"]);
+    assert!(stored.ok().stdout == text);
+}
+
+/// `commit --oci-config=/dev/stdin` reads a pipe, and gives the commit that
+/// a file of the same text gives.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_reads_a_pipe() {
+    let tmp = TmpDir::new("commit-oci-config-pipe");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let tree = ex_ostrya_tree(base, "head");
+    let commit = |option: &str| {
+        let tree = tree.to_str().unwrap();
+        let repo = format!("--repo={}", repo.display());
+        let args = ["commit", &repo, "--orphan", FIXED_TIMESTAMP, option, tree];
+        ostrya(&args, Some(OCI_CONFIG.as_bytes()), &[])
+            .ok()
+            .stdout_trimmed()
+    };
+    let file = commit(&oci_config_arg(base, "config.json", OCI_CONFIG));
+    assert_eq!(commit("--oci-config=/dev/stdin"), file);
+}
+
+/// The OCI config commit of `commit --oci-config` replaces the attachment
+/// `oci/config` that `--inherit-relateds` copies. The other attachments stay.
+/// Without `--oci-config`, the attachment `oci/config` is copied too.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_replaces_the_inherited_config() {
+    let tmp = TmpDir::new("commit-oci-config-inherit");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let other = ex_ostrya_commit(&repo, base, "other", None);
+    let tree = ex_ostrya_tree(base, "head");
+    let related = format!("--related=role/mp={other}");
+    let old = oci_config_arg(base, "old.json", format!("{OCI_CONFIG}\n"));
+    commit_main_run(&repo, &tree, &[&old, &related]).ok();
+    let source = rev_checksum(&repo, "main");
+    let inherit = format!("--inherit-relateds={source}");
+
+    commit_main_run(&repo, &tree, &[&inherit]).ok();
+    let copied = rev_checksum(&repo, "main");
+    assert_eq!(
+        relations_of(&repo, &copied).attachments,
+        relations_of(&repo, &source).attachments
+    );
+
+    let new = oci_config_arg(base, "new.json", OCI_CONFIG);
+    commit_main_run(&repo, &tree, &[&inherit, &new]).ok();
+    let config = Checksum::from_hex(OCI_CONFIG_COMMIT).unwrap();
+    let head = rev_checksum(&repo, "main");
+    assert_eq!(
+        relations_of(&repo, &head).attachments,
+        [
+            ("oci/config".to_owned(), config),
+            ("role/mp".to_owned(), other)
+        ]
+    );
+    assert_ne!(relations_of(&repo, &source).attachments[0].1, config);
+}
+
+/// `commit --skip-if-unchanged --oci-config` compares the OCI config commit
+/// with the attachments of the parent. An equal text skips the commit, and
+/// another text writes it.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_skips_an_equal_tree_and_config() {
+    let tmp = TmpDir::new("commit-oci-config-skip");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let tree = ex_ostrya_tree(base, "head");
+    let equal = oci_config_arg(base, "config.json", OCI_CONFIG);
+    commit_main_run(&repo, &tree, &[&equal]).ok();
+    let head = rev_checksum(&repo, "main");
+    assert_commit_skips(&repo, &tree, &[&equal], &head);
+
+    let changed = oci_config_arg(base, "changed.json", format!("{OCI_CONFIG}\n"));
+    let config = "5a118dd46c9b6e9dc17b178fcbd4c7affc93222ca7e7c8d7c148ed467738073d";
+    let config = Checksum::from_hex(config).unwrap();
+    let made = assert_commit_writes(&repo, &tree, &[&changed], &[("oci/config", &config)]);
+    assert_commit_skips(&repo, &tree, &[&changed], &made);
 }
 
 /// Returns the lookup of the composefs image of `commit` in the repository

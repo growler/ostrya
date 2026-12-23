@@ -336,7 +336,7 @@ jobs:
       # unsupported. This step runs the tests of `ostrya-cli` with its default
       # set without `spki`.
       - name: The ostrya-cli tests pass without the spki feature
-        run: cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,lzma-static
+        run: cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,oci,lzma-static
 
       # The portable crates compile for macOS and Windows as well as Linux.
       # `cargo check` needs the standard library of each target and no linker,

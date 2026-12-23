@@ -14,7 +14,7 @@
 //!
 //! The module is compiled for tests alone, so the `ostrya` binary carries no
 //! generator. The pages describe the default feature set, so the module is
-//! compiled only when each subcommand feature is on.
+//! compiled only when each feature that adds a subcommand or an option is on.
 //!
 //! # Pages
 //!
@@ -588,15 +588,15 @@ fn orphan_files(dir: &Path, orphan: impl Fn(&str) -> bool) -> Vec<String> {
 /// The committed pages are the pages that the `clap` definition renders.
 ///
 /// The pages describe the default feature set, which the shipped binary
-/// has, so the test runs only when each subcommand feature is on. The test
-/// compares the roff pages, the Markdown pages, and the list of the Markdown
-/// pages with their files. If a file differs or is missing, or if a page file
-/// has no subcommand and is not in [`FILE_PAGES`], the test fails. A Markdown
-/// file is extra if it is not a page of this binary, not the list, and not a
-/// page of [`MOUNTD_PAGES`]. Only then does it read `OSTRYA_BLESS_MAN`. If
-/// the variable is set, the test writes the files again and removes each
-/// extra file. The test also fails if an explicit ID repeats in the Markdown
-/// pages.
+/// has, so the test runs only when each feature that adds a subcommand or an
+/// option is on. The test compares the roff pages, the Markdown pages, and the
+/// list of the Markdown pages with their files. If a file differs or is
+/// missing, or if a page file has no subcommand and is not in [`FILE_PAGES`],
+/// the test fails. A Markdown file is extra if it is not a page of this
+/// binary, not the list, and not a page of [`MOUNTD_PAGES`]. Only then does it
+/// read `OSTRYA_BLESS_MAN`. If the variable is set, the test writes the files
+/// again and removes each extra file. The test also fails if an explicit ID
+/// repeats in the Markdown pages.
 #[test]
 fn man_pages_match_the_committed_files() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));

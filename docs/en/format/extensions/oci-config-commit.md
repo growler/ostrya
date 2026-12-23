@@ -6,8 +6,12 @@ other settings of a container that runs the tree of the first commit. This
 document calls the first commit A and the second commit C, the OCI config
 commit. The tool reads C as a usual commit.
 
-You can verify each fact below with a run of the library call
-`Transaction::write_oci_config_commit` and a check of the objects.
+You can verify each fact below with these sources:
+
+- a run of `ostrya commit --oci-config`
+- the library calls `Transaction::write_oci_config_commit` and
+  `Repo::read_oci_config`
+- a check of the objects
 
 The shape of C:
 
@@ -56,7 +60,7 @@ The name:
 - Each transfer that carries the attachments of a commit carries the attachment
   `oci/config` and C with it.
 
-The writer:
+The writers:
 
 - `Transaction::write_oci_config_commit` checks the text before it stages an
   object, and refuses a text that fails a check. The text must be one JSON
@@ -65,7 +69,8 @@ The writer:
   `Env`, `Entrypoint`, `Cmd`, `Labels`, `Volumes`, `ExposedPorts`,
   `Healthcheck`, `Memory`, `MemorySwap`, `CpuShares`, and `ArgsEscaped`. The
   writer ignores each other field, for example `created` and `history`.
-- The caller writes the attachment. C does not name A.
+- The caller of `Transaction::write_oci_config_commit` writes the attachment. C
+  does not name A.
 - In a `bare` repository, the file object has the owner `0:0` on disk. If the
   repository does not hold the file object, the write sets this owner, and fails
   if the process cannot set it. For a user who is not root, the error is
@@ -73,6 +78,18 @@ The writer:
 - If the repository marks C partial, the write keeps the marker.
 - A completed write of C adds no entry to the `ostree.sizes` of A ([The
   `ostree.sizes` key](../metadata-objects.md "The `ostree.sizes` key")).
+- `ostrya commit --oci-config=FILE` reads FILE one time and checks its text
+  before it takes the repository lock. In the transaction of A, it writes C, and
+  then A with the attachment `oci/config` that names C. The command refuses
+  `--related`, `--replace-related`, and `--drop-related` with the name
+  `oci/config` before it takes the repository lock. C replaces an attachment
+  `oci/config` that `--inherit-relateds` copies. If the repository holds C and
+  marks it partial, the command refuses C with the reason `which is partial` of
+  the attachment check. In that case, it writes no object and no ref. With
+  `--skip-if-unchanged` and a tree that is equal to the tree of the parent, the
+  command compares C and the other attachments with the attachments of the
+  parent. If they are equal, the command skips the commit and writes nothing,
+  also when the repository holds C partial or does not hold C.
 
 The lookup of the configuration of A, `Repo::read_oci_config`:
 

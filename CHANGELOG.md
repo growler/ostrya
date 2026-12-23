@@ -47,6 +47,9 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   complete commit before the mount. For a revision chain, the rule applies to
   the final commit alone. An absent commit gives the error
   `resolve REV: object not found: Commit CHECKSUM` on each path.
+- `ostrya commit --oci-config=FILE` checks the OCI image configuration in FILE,
+  writes it as an OCI config commit, and names that commit as the attachment
+  `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.
 - Fix: `ostrya commit --generate-sizes --generate-composefs` writes the
   `ostree.sizes` that the command writes without `--generate-composefs`. In an
   `archive` repository, the key could list an object of the composefs image

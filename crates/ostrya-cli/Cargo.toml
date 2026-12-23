@@ -13,7 +13,7 @@ name = "ostrya"
 path = "src/main.rs"
 
 [features]
-default = ["smol", "spki", "gpg", "receive", "push", "serve", "send", "s3", "lzma-static"]
+default = ["smol", "spki", "gpg", "receive", "push", "serve", "send", "s3", "oci", "lzma-static"]
 smol = ["ostrya/smol", "ostrya-rt/smol", "ostrya-server?/smol"]
 tokio = ["ostrya/tokio", "ostrya-rt/tokio", "ostrya-server?/tokio"]
 # The spki engine. `sign-x509` reads the leaf of each `--x509-chain` and
@@ -34,6 +34,8 @@ send = []
 # `remote init`, and the S3 options of `push`, `push-tree`, `pull`,
 # `remote refs`, and `remote summary`.
 s3 = ["ostrya/s3"]
+# `commit --oci-config`, which attaches an OCI image configuration.
+oci = ["ostrya/oci"]
 # The shipped binary links xz statically, so it needs no runtime liblzma.
 lzma-static = ["ostrya/lzma-static"]
 

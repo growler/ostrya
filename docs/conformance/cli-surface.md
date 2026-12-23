@@ -1154,11 +1154,12 @@ The command exists and the matrix exercises an option it does not accept.
 `--tar-autocreate-parents`, `--tar-pathname-filter=REGEX,REPLACEMENT`,
 `--gpg-sign=KEY-ID`, `--gpg-homedir=HOMEDIR`, `--sign=KEY_ID`,
 `--sign-from-file=PATH`, `--sign-type=NAME`, and the port extensions
-`--tag=NAME`, `--generate-composefs`, `--related=NAME=CHECKSUM`,
-`--inherit-relateds=REV`, `--replace-related=NAME=CHECKSUM`,
-`--drop-related=NAME`, `--x509-chain=FILE`, and `--x509-crl=FILE` ("X.509
-chains" in "Port extensions"). Missing: `--selinux-policy=PATH`,
-`-P/--selinux-policy-from-base`, `--selinux-labeling-epoch`.
+`--tag=NAME`, `--generate-composefs`, `--oci-config=FILE`,
+`--related=NAME=CHECKSUM`, `--inherit-relateds=REV`,
+`--replace-related=NAME=CHECKSUM`, `--drop-related=NAME`, `--x509-chain=FILE`,
+and `--x509-crl=FILE` ("X.509 chains" in "Port extensions"). Missing:
+`--selinux-policy=PATH`, `-P/--selinux-policy-from-base`,
+`--selinux-labeling-epoch`.
 
 `--tag=NAME` of the port is one `--bind-ref=NAME` of the tool, and the creation
 of the local ref `NAME` at the new commit. `NAME` goes into `ostree.ref-binding`
@@ -8481,6 +8482,63 @@ ostrya composefs-image [--repo=PATH] --add=REV
   key. The lookup does not compare the key with an attachment either.
 - `crates/ostrya/tests/composefs_commit.rs` and `crates/ostrya-cli/tests/cli.rs`
   hold the tests.
+
+### The OCI config of a commit
+
+```text
+ostrya commit ... --oci-config=FILE
+```
+
+- The option is in a build with the feature `oci`, which is a default feature of
+  `ostrya-cli`. A build without the feature refuses the option with `error:
+  unexpected argument '--oci-config' found` at exit 1, and its help does not
+  name the option. The tool refuses it with `error: Unknown option
+  --oci-config=FILE` at exit 1.
+- The command writes the text of FILE as the OCI config commit in the
+  transaction of the commit, and names that commit as the attachment
+  `oci/config` in field 2 (`../en/format/extensions/oci-config-commit.md`, "The
+  OCI config commit"). The option works in each repository mode. In a `bare`
+  repository that does not hold the file object, the write needs root. Another
+  user gets `error: i/o error: Operation not permitted (os error 1)` at exit 1,
+  after the read of the tree, with no object and no ref.
+- The command reads FILE one time, and at most 1,048,577 bytes of it. The read
+  comes after the checks of the attachment options that need no repository lock,
+  and before the body file, the editor, and the lock. The command refuses an
+  empty NAME and an attachment that is absent or partial under the lock, thus
+  after the read. FILE can be a pipe, for example `/dev/stdin`. `-` is the name
+  of a file.
+- The command refuses these values at exit 1, before it takes the repository
+  lock:
+  - a FILE that it cannot open or read, with `error: --oci-config FILE: REASON`,
+    where `REASON` is the text of the system, for example `No such file or
+    directory`;
+  - a text that is not a valid configuration, with `error: --oci-config FILE:
+    invalid OCI config: REASON`. A text of more than 1 MiB gives the reason
+    `the size is more than 1048576 bytes`;
+  - the name `oci/config` in `--related`, `--replace-related`, or
+    `--drop-related`, with `error: --oci-config writes the attachment
+    oci/config; OPTION cannot name it`. The command does not open FILE then;
+  - a second `--oci-config`, with the error of the option parser.
+- The OCI config commit replaces an attachment `oci/config` that
+  `--inherit-relateds` copies. Without `--oci-config`, `oci/config` is an
+  ordinary attachment.
+- The command refuses an OCI config commit that the repository holds partial at
+  the check of the attachment, with the reason `which is partial`, and writes no
+  object and no ref.
+- `--skip-if-unchanged` gives the parent when the tree is equal and the
+  attachments of the parent are equal, the OCI config commit included. A skip
+  writes no object, also when the repository holds the OCI config commit partial
+  or does not hold it.
+- With `--generate-composefs`, the command writes the two attachments, and each
+  one follows its own rules.
+- The counts of `--table-output` include the objects of the OCI config commit: 3
+  metadata objects and 1 content object.
+- A sign option signs the commit alone, and the OCI config commit has no
+  signature.
+- `--generate-sizes` writes the `ostree.sizes` that the command writes without
+  `--oci-config`. The objects of the OCI config commit add no entry.
+- `crates/ostrya/tests/oci_commit.rs` and `crates/ostrya-cli/tests/cli.rs` hold
+  the tests.
 
 ### `media export`
 

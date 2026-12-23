@@ -1,5 +1,8 @@
 ostrya (0.23.0) UNRELEASED; urgency=medium
 
+  * commit --oci-config=FILE checks the OCI image configuration in FILE,
+    writes it as an OCI config commit, and names that commit as the
+    attachment oci/config.
   * commit --generate-sizes --generate-composefs writes the ostree.sizes
     that the command writes without --generate-composefs. In an archive
     repository, the checksum of some new commits changes.

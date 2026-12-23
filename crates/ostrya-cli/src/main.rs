@@ -34,6 +34,8 @@
 //! - `s3` (default): the pull from and the push to a bucket repository at an
 //!   `s3://` address, `remote init`, `remote fsck`, `remote prune`, and the
 //!   S3 options.
+//! - `oci` (default): `commit --oci-config`, which attaches an OCI image
+//!   configuration.
 //! - `lzma-static` (default): a static liblzma, so the binary needs no
 //!   liblzma at run time.
 //!
@@ -84,6 +86,8 @@ use ostrya::{
 };
 #[cfg(feature = "gpg")]
 use ostrya::{FromOstreeKeyrings, GpgSigner, GpgVerifier, SignatureInfo, valid_remote_name};
+#[cfg(feature = "oci")]
+use ostrya::{MAX_OCI_CONFIG_SIZE, OCI_CONFIG_RELATION, OciConfig};
 #[cfg(feature = "spki")]
 use ostrya::{
     SpkiSigner, SpkiVerifier, X509Chain, X509Trust, spki_public_keys, spki_secret_key_lines,
@@ -98,7 +102,8 @@ use pcre2::bytes::{CaptureLocations, RegexBuilder};
     feature = "push",
     feature = "serve",
     feature = "send",
-    feature = "s3"
+    feature = "s3",
+    feature = "oci"
 ))]
 mod man;
 
@@ -1163,8 +1168,14 @@ struct CommitArgs {
     /// that the repository does not hold complete before it reads the tree.
     /// The command does not check the attachments of an attachment. With
     /// --generate-composefs, the command refuses the NAME `composefs` before
-    /// it takes the repository lock. A refusal gives no new object and no ref.
-    /// This option is an extension of ostrya.
+    /// it takes the repository lock.
+    #[cfg_attr(
+        feature = "oci",
+        doc = " With --oci-config, the command refuses the NAME `oci/config` before it",
+        doc = " takes the repository lock."
+    )]
+    /// A refusal gives no new object and no ref. This option is an extension of
+    /// ostrya.
     #[arg(long = "related", value_name = "NAME=CHECKSUM")]
     related: Vec<String>,
     /// Copy the attachments of the commit REV into field 2 of the commit
@@ -1187,6 +1198,11 @@ struct CommitArgs {
     /// replaces it. Without --generate-composefs, the command refuses a REV
     /// that has this attachment, unless --replace-related or --drop-related
     /// names it.
+    #[cfg_attr(
+        feature = "oci",
+        doc = " With --oci-config, the attachment that the command generates replaces the",
+        doc = " attachment `oci/config` of REV."
+    )]
     ///
     /// The command refuses a REV that does not exist, and a REV that has two
     /// attachments of one name, before it takes the repository lock. A refusal
@@ -1198,7 +1214,12 @@ struct CommitArgs {
     /// The argument has the form of --related. The option can occur more than
     /// once, and needs --inherit-relateds. The command refuses a NAME that the
     /// commit of --inherit-relateds does not have. With --generate-composefs,
-    /// it refuses the NAME `composefs`. This option is an extension of ostrya.
+    /// it refuses the NAME `composefs`.
+    #[cfg_attr(
+        feature = "oci",
+        doc = " With --oci-config, it refuses the NAME `oci/config`."
+    )]
+    /// This option is an extension of ostrya.
     #[arg(
         long = "replace-related",
         value_name = "NAME=CHECKSUM",
@@ -1210,8 +1231,12 @@ struct CommitArgs {
     /// NAME is the full argument, so it can hold `=`. The option can occur
     /// more than once, and needs --inherit-relateds. The command refuses a
     /// NAME that the commit of --inherit-relateds does not have. With
-    /// --generate-composefs, it refuses the NAME `composefs`. This option is
-    /// an extension of ostrya.
+    /// --generate-composefs, it refuses the NAME `composefs`.
+    #[cfg_attr(
+        feature = "oci",
+        doc = " With --oci-config, it refuses the NAME `oci/config`."
+    )]
+    /// This option is an extension of ostrya.
     #[arg(
         long = "drop-related",
         value_name = "NAME",
@@ -1320,6 +1345,10 @@ struct CommitArgs {
     /// effect. A new commit with no attachment is different from a parent that
     /// has one. With --generate-composefs and an equal tree, the command
     /// builds the image before it compares the attachments.
+    #[cfg_attr(
+        feature = "oci",
+        doc = " With --oci-config, the OCI config commit is also one of the attachments."
+    )]
     ///
     /// The command does not compare the subject, the body, the commit
     /// metadata, the detached metadata, and the signatures. So a new subject
@@ -1430,6 +1459,35 @@ struct CommitArgs {
     /// extension of ostrya.
     #[arg(long)]
     generate_composefs: bool,
+    /// Write the OCI image configuration in FILE as an OCI config commit, and
+    /// name it as the attachment `oci/config` of the commit.
+    ///
+    /// FILE holds the JSON text of one OCI image configuration. It gives the
+    /// command, the environment, and the user of a container that runs the
+    /// tree of the commit. In the transaction of the commit, the command
+    /// writes the OCI config commit, whose tree holds the text, unchanged, as
+    /// the file `/oci.json`. The commit names it as the attachment
+    /// `oci/config` in field 2. The same text gives the same OCI config
+    /// commit, and a change of the whitespace gives another one. Each transfer
+    /// that carries attachments carries the OCI config commit.
+    ///
+    /// The command reads FILE one time, before it takes the repository lock.
+    /// FILE can be a pipe, and holds at most 1 MiB. The command refuses a text
+    /// that is not a valid configuration. It does not compare the architecture
+    /// and the operating system with the host. A refusal gives no new object
+    /// and no ref.
+    ///
+    /// The command refuses --related, --replace-related, and --drop-related
+    /// with the name `oci/config` before it takes the repository lock. The OCI
+    /// config commit replaces an attachment `oci/config` of
+    /// --inherit-relateds. The command refuses an OCI config commit that the
+    /// repository marks partial. A run that --skip-if-unchanged skips does not
+    /// refuse it. In a `bare` repository that does not hold the file
+    /// `/oci.json`, the write needs root. The option can occur one time. This
+    /// option is an extension of ostrya.
+    #[cfg(feature = "oci")]
+    #[arg(long, value_name = "FILE")]
+    oci_config: Option<PathBuf>,
     /// Add a tree source: a directory, a tar archive, or a committed tree.
     ///
     /// The option can occur more than once. `tar=-` and `tar=/dev/stdin` read
@@ -10845,12 +10903,10 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     let detached_pairs = refuse_unlocked!(metadata_pairs(&args.add_detached_metadata_string));
     let mut related = refuse_unlocked!(related_pairs(&args.related));
     let replaced = refuse_unlocked!(related_pairs(&args.replace_related));
-    if let Some(message) = attachment_edit_refusal(
-        &related,
-        &replaced,
-        &args.drop_related,
-        args.generate_composefs,
-    ) {
+    let generated = generated_attachments(&args);
+    if let Some(message) =
+        attachment_edit_refusal(&related, &replaced, &args.drop_related, &generated)
+    {
         exit_error(&message);
     }
     if let Some(rev) = args.inherit_relateds.as_deref() {
@@ -10862,13 +10918,20 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
             related,
             replaced,
             &args.drop_related,
-            args.generate_composefs,
+            &generated,
         ));
     }
     let kept = match parent.as_ref() {
         Some(parent) => refuse_unlocked!(kept_metadata(&repo, parent, &args.keep_metadata).await?),
         None => Vec::new(),
     };
+    // A pipe gives its bytes one time, so the read comes after the checks of
+    // the attachment options that need no repository lock.
+    #[cfg(feature = "oci")]
+    let oci_config = args
+        .oci_config
+        .as_deref()
+        .map(|path| refuse_unlocked!(read_oci_config_file(path)));
 
     // `-e` replaces the subject and the body, so if it is given, neither `-m`
     // nor `-F` is read. `-F` wins over `-m` in either order.
@@ -11045,6 +11108,19 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
     ));
     let detached = detached_metadata_dict(&detached_pairs);
 
+    // The OCI config commit is an attachment of the new commit, so its
+    // checksum takes part in the compare of `--skip-if-unchanged`. It is staged
+    // one time, for the compare and for the write.
+    #[cfg(feature = "oci")]
+    let oci_commit = match oci_config {
+        Some(text) => {
+            let commit = txn.write_oci_config_commit(&text).await?;
+            related.push((OCI_CONFIG_RELATION.to_owned(), commit));
+            Some(commit)
+        }
+        None => None,
+    };
+
     // `--skip-if-unchanged` compares the walked tree and the attachments with
     // the resolved parent: the root contents, the root metadata, and field 2.
     // The metadata of the commit is not compared, so a new subject or a new
@@ -11077,6 +11153,12 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
                 return Ok(());
             }
         }
+    }
+    // The check of the new attachment refuses an OCI config commit that the
+    // repository marks partial.
+    #[cfg(feature = "oci")]
+    if let Some(commit) = &oci_commit {
+        checked.add(OCI_CONFIG_RELATION, commit).await?;
     }
 
     // The two derived keys come from the committed tree, so they come after the
@@ -19030,17 +19112,47 @@ fn related_pairs(arguments: &[String]) -> std::result::Result<Vec<(String, Check
         .collect()
 }
 
+/// Returns the options of the command line that generate an attachment, each
+/// with the name of its attachment.
+fn generated_attachments(args: &CommitArgs) -> Vec<(&'static str, &'static str)> {
+    let mut generated = Vec::new();
+    if args.generate_composefs {
+        generated.push(("--generate-composefs", COMPOSEFS_RELATION));
+    }
+    #[cfg(feature = "oci")]
+    if args.oci_config.is_some() {
+        generated.push(("--oci-config", OCI_CONFIG_RELATION));
+    }
+    generated
+}
+
+/// Reads the file of `--oci-config`, and checks that its text is a valid OCI
+/// image configuration.
+///
+/// The read stops one byte after the size limit, and the parser then refuses
+/// the size.
+#[cfg(feature = "oci")]
+fn read_oci_config_file(path: &Path) -> std::result::Result<Vec<u8>, String> {
+    let refused = |reason: String| format!("--oci-config {}: {reason}", path.display());
+    let file = std::fs::File::open(path).map_err(|err| refused(io_reason(&err)))?;
+    let mut text = Vec::new();
+    let mut bounded = std::io::Read::take(file, MAX_OCI_CONFIG_SIZE as u64 + 1);
+    std::io::Read::read_to_end(&mut bounded, &mut text).map_err(|err| refused(io_reason(&err)))?;
+    OciConfig::parse(&text).map_err(|err| refused(err.to_string()))?;
+    Ok(text)
+}
+
 /// Returns the message that refuses the attachment names of `--related`,
 /// `--replace-related`, and `--drop-related`, or `None`.
 ///
-/// Each name occurs one time in the three options. Under
-/// `--generate-composefs`, the command names the image commit as the
-/// attachment `composefs`, so no option can give that name.
+/// Each name occurs one time in the three options. The command writes each
+/// attachment of `generated`, the list of [`generated_attachments`], so no
+/// option can give one of these names.
 fn attachment_edit_refusal(
     added: &[(String, Checksum)],
     replaced: &[(String, Checksum)],
     dropped: &[String],
-    generate_composefs: bool,
+    generated: &[(&str, &str)],
 ) -> Option<String> {
     let named = added
         .iter()
@@ -19049,10 +19161,9 @@ fn attachment_edit_refusal(
         .chain(dropped.iter().map(|name| ("--drop-related", name)));
     let mut seen = HashSet::new();
     for (option, name) in named {
-        if generate_composefs && name == COMPOSEFS_RELATION {
+        if let Some((writer, name)) = generated.iter().find(|(_, own)| own == name) {
             return Some(format!(
-                "--generate-composefs writes the attachment {COMPOSEFS_RELATION}; \
-                 {option} cannot name it"
+                "{writer} writes the attachment {name}; {option} cannot name it"
             ));
         }
         if !seen.insert(name) {
@@ -19069,17 +19180,17 @@ fn attachment_edit_refusal(
 /// attachments `inherited` of the commit `source`.
 ///
 /// [`attachment_edit_refusal`] passed the names of the three options, so each
-/// name has one edit, and the order of the edits has no effect. The inherited
-/// attachment `composefs` is the image of the tree of `source`. Under
-/// `--generate-composefs`, the result does not hold it. Without the option,
-/// `dropped` or `replaced` must name it.
+/// name has one edit, and the order of the edits has no effect. The result
+/// holds no attachment of `generated`, the list of [`generated_attachments`].
+/// The inherited attachment `composefs` is the image of the tree of `source`.
+/// If `generated` does not have it, `dropped` or `replaced` must name it.
 fn edited_attachments(
     source: &Checksum,
     inherited: Vec<(String, Checksum)>,
     added: Vec<(String, Checksum)>,
     replaced: Vec<(String, Checksum)>,
     dropped: &[String],
-    generate_composefs: bool,
+    generated: &[(&str, &str)],
 ) -> std::result::Result<Vec<(String, Checksum)>, String> {
     let mut edited = BTreeMap::new();
     for (name, checksum) in inherited {
@@ -19101,7 +19212,10 @@ fn edited_attachments(
             ));
         }
     }
-    if edited.remove(COMPOSEFS_RELATION).is_some() && !generate_composefs {
+    for (_, name) in generated {
+        edited.remove(*name);
+    }
+    if edited.contains_key(COMPOSEFS_RELATION) {
         return Err(format!(
             "--inherit-relateds: commit {source} has the attachment '{COMPOSEFS_RELATION}', \
              the image of its tree; give --generate-composefs, --replace-related, or \
@@ -19675,6 +19789,40 @@ mod tests {
             assert!(matches!(err, Error::Unsupported(_)), "{err}");
             assert_eq!(err.to_string(), x509_unsupported().to_string());
         }
+    }
+
+    /// The option `--oci-config` of `commit`, and each text of its help that
+    /// names the option or its attachment, exist only in a build with the
+    /// feature `oci`.
+    #[test]
+    fn the_oci_config_option_follows_the_feature() {
+        let mut cli = Cli::command();
+        let commit = cli.find_subcommand_mut("commit").unwrap();
+        let option = commit
+            .get_arguments()
+            .any(|arg| arg.get_id() == "oci_config");
+        assert_eq!(option, cfg!(feature = "oci"));
+        let help = commit.render_long_help().to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // One sentence in the help of five options, and the option itself.
+        let named = help.matches("With --oci-config, ").count();
+        assert_eq!(named, if cfg!(feature = "oci") { 5 } else { 0 });
+        for text in ["oci-config", "oci/config"] {
+            assert_eq!(help.contains(text), cfg!(feature = "oci"), "{text}");
+        }
+    }
+
+    /// A command line with two `--oci-config` is refused.
+    #[cfg(feature = "oci")]
+    #[test]
+    fn the_oci_config_option_occurs_one_time() {
+        let parse = |files: &[&str]| {
+            let options = files.iter().flat_map(|file| ["--oci-config", *file]);
+            Cli::try_parse_from(["ostrya", "commit", "--orphan"].into_iter().chain(options))
+        };
+        assert!(parse(&["a"]).is_ok());
+        let kind = parse(&["a", "a"]).err().unwrap().kind();
+        assert_eq!(kind, clap::error::ErrorKind::ArgumentConflict);
     }
 
     /// With --collection, a local ref takes the collection, a ref of the

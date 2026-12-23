@@ -105,6 +105,8 @@ and `--features` select a different set.
 - `s3`: the pull from and the push to a bucket repository at an `s3://` address.
   It also gives `ostrya remote init`, `ostrya remote fsck`, and `ostrya remote
   prune`.
+- `oci`: `ostrya commit --oci-config`, which attaches an OCI image configuration
+  to a commit.
 - `lzma-static`: liblzma, for xz in static deltas, compiled from source and
   linked statically.
 

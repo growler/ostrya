@@ -1,0 +1,17 @@
+#![forbid(unsafe_code)]
+
+//! The parts of `ostrya-container`, the launcher of a commit as a container
+//! with `podman run` or `systemd-nspawn`. The package has no program at
+//! present. It holds the parser of the command line alone.
+//!
+//! - [`args`] parses the command line into the options of the launcher, the
+//!   engine and its options, the spec, and the command of the container.
+//!
+//! The package is not published, and the library has no stable API.
+//!
+//! The crate has content on Linux alone. On other targets it is empty.
+
+#![cfg_attr(not(target_os = "linux"), allow(rustdoc::broken_intra_doc_links))]
+#![cfg(target_os = "linux")]
+
+pub mod args;

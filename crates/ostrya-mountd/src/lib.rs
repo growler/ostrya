@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 
 //! The steps before a mount: the parse of a spec, the resolution of its
-//! revision, and the repository reads. The programs of `ostrya-mountd` use
-//! this library.
+//! revision, and the repository reads. The programs of `ostrya-mountd`
+//! and the launcher `ostrya-container` use this library.
 //!
 //! - [`spec`] splits the spec `REPO:REV` into the repository path and the
-//!   revision. The helper `mount.ostrya` uses it.
+//!   revision. The helper `mount.ostrya` and the launcher `ostrya-container`
+//!   use it.
 //! - [`prepare`] opens a repository, resolves a revision in it, and selects,
 //!   opens, or builds the image of the commit. The helper `mount.ostrya` uses
 //!   it.

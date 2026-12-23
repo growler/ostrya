@@ -1,0 +1,29 @@
+[package]
+name = "ostrya-container"
+description = "Launcher that runs an ostrya commit as a container with podman or systemd-nspawn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The crate name differs from `ostrya_container`, because cargo doc skips a
+# binary that has the crate name of the library of its own package.
+[lib]
+name = "ostrya_container_launcher"
+path = "src/lib.rs"
+
+[features]
+default = ["smol", "lzma-static"]
+smol = ["ostrya-mountd/smol"]
+tokio = ["ostrya-mountd/tokio"]
+# A default build links xz statically, so it needs no runtime liblzma.
+lzma-static = ["ostrya-mountd/lzma-static"]
+
+[dependencies]
+# The parse of a spec.
+ostrya-mountd = { path = "../ostrya-mountd", default-features = false }
+clap = { version = "4", features = ["derive"] }
+# The JSON array of `--entrypoint`.
+serde_json = "1.0.154"

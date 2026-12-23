@@ -2110,6 +2110,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostrya-container"
+version = "0.23.0"
+dependencies = [
+ "clap",
+ "ostrya-mountd",
+ "serde_json",
+]
+
+[[package]]
 name = "ostrya-core"
 version = "0.23.0"
 dependencies = [

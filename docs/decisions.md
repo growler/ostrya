@@ -81,12 +81,15 @@ authorization, and `dependencies.md` holds the record of each one.
   certificate chains".
 - `thiserror` -- the error types.
 - `libc` -- in `ostrya-sys`, `ostrya-remote` and `ostrya-sign`.
-- `clap` -- command-line parsing, in `ostrya-cli` and `ostrya-mountd`.
+- `clap` -- command-line parsing, in `ostrya-cli`, `ostrya-mountd`, and
+  `ostrya-container`.
 - `pcre2` -- the `commit --tar-pathname-filter` expression, in `ostrya-cli`
   alone. See "The expression engine of `--tar-pathname-filter`".
 - `indicatif` -- the progress bar of `push` and `push-tree`, in `ostrya-cli`.
 - `serde` and `serde_json` -- the parser of an OCI image configuration, in
   `ostrya` under the feature `oci`. See "The OCI image configuration".
+  `serde_json` also reads the JSON array of `--entrypoint`, in
+  `ostrya-container`. See "The container launcher".
 
 ## The repository lock
 
@@ -1488,6 +1491,75 @@ Rejected alternatives:
   That ties the helper to the private layout of podman.
 - The helper mounts the recorded image alone, and builds an image only with `-o
   build`.
+
+## The container launcher
+
+`ostrya-container` is the launcher of a commit as a container with `podman run`
+or `systemd-nspawn`. The package has no program at present. It holds the parser
+of the command line alone. The package is not published, and its library
+`ostrya_container_launcher` gives no public API. The library name differs from
+`ostrya_container`, because `cargo doc` skips a binary that has the crate name
+of the library of its own package. The library has content on Linux alone.
+
+The module `args` parses the command line:
+
+```text
+ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COMMAND...]
+ostrya-container [OPTIONS] nspawn [NSPAWN OPTIONS] -D SPEC [COMMAND...]
+```
+
+The rules of the parse:
+
+- The launcher reads its own options before the engine alone. `clap` reads these
+  options, and the engine is the first word of one trailing argument, so `clap`
+  gives all later words back unchanged. A `--` before the engine is accepted.
+- `--entrypoint=VALUE` needs the `=`. With the value in a word of its own, a
+  forgotten value takes the word `podman` as its value. A repeated option of the
+  launcher is refused.
+- An empty VALUE is an empty vector. A VALUE that starts with `[` is a JSON
+  array of strings. Each other VALUE is the name of one program, and the
+  launcher does not split it into words. A VALUE that is not UTF-8 is refused
+  for each engine, because an image configuration and Podman hold the entrypoint
+  as JSON text. The parse keeps an empty element and a NUL character.
+- `run` comes directly after `podman`. Each other subcommand is refused.
+- The first word that is exactly `--rootfs` (Podman) or `-D` (nspawn) ends the
+  options of the engine, and the next word is SPEC. The launcher interprets no
+  option of the engine, so it needs no list of these options. A joined form,
+  such as `--rootfs=SPEC`, does not end the options. If the value of an engine
+  option is one of the two words, the operator uses the joined form of that
+  option.
+- The options of the engine and the words after SPEC are OS strings. They keep
+  their bytes, their order, and their count, also an empty word.
+- SPEC is the spec of the mount helper, and `spec` of `ostrya_mountd_shared`
+  splits it. Its errors are the errors of the helper.
+- For Podman, the text after the last colon of the revision part is a mount
+  option if it is `O` or `idmap`, or if it starts with `idmap=`. The split comes
+  before the parse of the revision, because a mapping can hold a `#`. Podman
+  checks the mapping. `repo:O` names the ref `O`, and `repo:origin:O` names the
+  ref `origin` with the option `O`. nspawn has no such option.
+
+`parse` returns a value and does not write or exit. `ArgsError` has two
+variants: an error of `clap`, which has its own form and usage lines, and a text
+of the launcher. `ArgsError::status` gives 0 for the help and the version, and
+125 for each refusal.
+
+The manifest names `ostrya-mountd` with no default features, `clap`, and
+`serde_json`. The features `smol`, `tokio`, and `lzma-static` go through
+`ostrya-mountd`. The crates `ostrya`, `ostrya-rt`, `ostrya-mount`, `ostrya-sys`,
+and `rustix` 1 are also authorized for the package. The manifest names one of
+them only when the code of the package uses it.
+
+Rejected alternatives:
+
+- A `clap` subcommand for each engine. `clap` then removes a `--` that comes
+  directly after the engine, so the words of the engine are not complete.
+- The external subcommand of `clap`. It is no argument of the command
+  definition, so the help does not list the engine, and an engine name that is
+  not UTF-8 gets a general error.
+- A list of the engine options that take a value, to find a delimiter that is
+  such a value. The list follows each release of Podman and systemd.
+- A parser of the launcher itself for the JSON array. It must also decode the
+  escapes of a JSON string.
 
 ## The split of the mount library
 

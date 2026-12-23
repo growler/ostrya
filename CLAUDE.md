@@ -447,10 +447,12 @@ commit. A new authorization adds an entry here and a record there.
   `default-features = false` is mandatory, and no feature is turned on. The
   caller refuses a `DOCTYPE`, each entity that is not predefined, and a body
   whose elements are deeper than 32 levels.
-- `serde` 1.0.230 and `serde_json` 1.0.154 -- in `ostrya` alone, behind the
+- `serde` 1.0.230 and `serde_json` 1.0.154 -- in `ostrya`, behind the
   feature `oci`, for the parser of an OCI image configuration. Both take the
   default feature set, and `serde` also takes the feature `derive`. No type
-  of the two crates enters the public API.
+  of the two crates enters the public API. Also `serde_json` alone in
+  `ostrya-container`, with the default feature set, for the JSON array of the
+  option `--entrypoint`.
 
 ## Requirement: permissive licenses only
 

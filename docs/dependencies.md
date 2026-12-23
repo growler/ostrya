@@ -1107,12 +1107,18 @@ term below is measured on the resolved dependency graph.
 
 ## Authorized: the `serde` and `serde_json` crates
 
-`serde` 1.0.230 and `serde_json` 1.0.154 are authorized for `crates/ostrya`
-alone, as optional dependencies behind the feature `oci`. They read the JSON
-text of an OCI image configuration in `crates/ostrya/src/oci.rs`. The text has
-at most 1 MiB and is in memory. The types that implement `Deserialize` are
-private, and no type of the two crates is in the public API. Each term below is
-measured on the resolved dependency graph.
+`serde` 1.0.230 and `serde_json` 1.0.154 are authorized for `crates/ostrya`, as
+optional dependencies behind the feature `oci`. They read the JSON text of an
+OCI image configuration in `crates/ostrya/src/oci.rs`. The text has at most 1
+MiB and is in memory. The types that implement `Deserialize` are private, and no
+type of the two crates is in the public API.
+
+`serde_json` 1.0.154 is also authorized for `crates/ostrya-container`, as a
+regular dependency with the default feature set. It reads the JSON array of the
+option `--entrypoint` in `crates/ostrya-container/src/args.rs`. That manifest
+does not name `serde`.
+
+Each term below is measured on the resolved dependency graph.
 
 - License `MIT OR Apache-2.0` for both crates.
 - Both crates take the default feature set, which is `std`. `serde` also takes
@@ -1175,3 +1181,14 @@ measured on the resolved dependency graph.
   A rebuild of the first tree gives the same byte count. The cost covers the
   parser, the writer of the OCI config commit, and the option with its help.
 - `ostrya-guide` also turns on the feature `oci`, for its doctests.
+- `serde_json` adds 4 packages to a build of `ostrya-container` on the host
+  target: `serde_json`, `serde_core`, `memchr`, and `zmij`. The graph of
+  `cargo tree -p ostrya-container -e normal,build` holds 190 packages, and the
+  graph of `ostrya-mountd`, which the launcher takes, holds 185. The fifth
+  package is `ostrya-container`. With `tokio` in place of `smol`, the two graphs
+  hold 174 and 169 packages. With `--target all`, the graph also holds `serde`
+  and `serde_derive`, which `serde_json` and `serde_core` name under
+  `cfg(any())`, a condition that no target meets. It goes from 199 to 206
+  packages with `smol`, and from 183 to 190 with `tokio`.
+- `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
+  list there is `clap`, `ostrya-mountd`, and `serde_json`.

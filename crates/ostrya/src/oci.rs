@@ -1,5 +1,5 @@
-//! The parser of an OCI image configuration, and the writer of the commit that
-//! holds one.
+//! The parser of an OCI image configuration, and the writer and the reader of
+//! the commit that holds one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -9,9 +9,14 @@ use serde::Deserialize;
 use serde::de::value::{MapAccessDeserializer, StrDeserializer};
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 
-use ostrya_core::Checksum;
+use futures_lite::AsyncReadExt;
+use ostrya_core::{Checksum, ObjectType};
 
+use crate::commit::SingleFileDefect;
 use crate::error::{Error, Result};
+use crate::file::{FileKind, FileObject, Payload};
+use crate::related;
+use crate::repo::Repo;
 use crate::transaction::Transaction;
 use crate::write::FileMeta;
 
@@ -29,6 +34,10 @@ const CONFIG_SUBJECT: &str = "oci config";
 
 /// The permission bits of the file of the OCI config commit.
 const CONFIG_PERM: u32 = 0o644;
+
+/// The maximum number of characters of an entry name that the text of
+/// [`OciConfigDefect::ExtraEntry`] gives.
+const MAX_SHOWN_NAME: usize = 256;
 
 /// The fields of an OCI image configuration that start a container.
 ///
@@ -115,17 +124,82 @@ impl OciConfig {
     /// # Ok::<(), ostrya::Error>(())
     /// ```
     pub fn parse(bytes: &[u8]) -> Result<OciConfig> {
-        let invalid = Error::InvalidOciConfig;
-        if bytes.len() > MAX_OCI_CONFIG_SIZE {
-            return Err(invalid(format!(
-                "the size is more than {MAX_OCI_CONFIG_SIZE} bytes"
-            )));
+        parse_text(bytes).map_err(Error::InvalidOciConfig)
+    }
+}
+
+/// Runs [`OciConfig::parse`]. The error is the text that names the defect.
+fn parse_text(bytes: &[u8]) -> std::result::Result<OciConfig, String> {
+    if bytes.len() > MAX_OCI_CONFIG_SIZE {
+        return Err(format!("the size is more than {MAX_OCI_CONFIG_SIZE} bytes"));
+    }
+    // serde_json does not check the UTF-8 of a string that it ignores.
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let Object(image) =
+        serde_json::from_str::<Object<RawImage>>(text).map_err(|e| e.to_string())?;
+    image.check()
+}
+
+/// The defect of an OCI config commit that [`Repo::read_oci_config`] refuses
+/// with [`Error::InvalidOciConfigCommit`].
+///
+/// The text of each defect is a clause that follows the checksum of the OCI
+/// config commit in the text of the error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OciConfigDefect {
+    /// The repository does not hold the OCI config commit.
+    Absent,
+    /// The repository marks the OCI config commit partial.
+    Partial,
+    /// The repository holds the OCI config commit complete, and does not hold
+    /// its root dirtree or the file object of `oci.json`.
+    MissingObject {
+        /// The checksum of the absent object.
+        checksum: Checksum,
+        /// The type of the absent object.
+        ty: ObjectType,
+    },
+    /// The root directory of the OCI config commit holds no entry `oci.json`.
+    NoConfigFile,
+    /// The entry `oci.json` is a directory or a symlink.
+    NotRegular,
+    /// The root directory of the OCI config commit holds an entry other than
+    /// `oci.json`. The value is the whole name of the entry. The text of the
+    /// defect gives at most the first 256 characters of the name, with escapes
+    /// as [`str::escape_debug`] makes them, and `...` after a cut name.
+    ExtraEntry(String),
+    /// [`OciConfig::parse`] refuses the content of `/oci.json`. The value is
+    /// the text of its error.
+    InvalidConfig(String),
+}
+
+impl fmt::Display for OciConfigDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OciConfigDefect::Absent => f.write_str(related::ABSENT_REASON),
+            OciConfigDefect::Partial => f.write_str(related::PARTIAL_REASON),
+            OciConfigDefect::MissingObject { checksum, ty } => write!(
+                f,
+                "whose {ty:?} object {checksum} the repository does not hold"
+            ),
+            OciConfigDefect::NoConfigFile => write!(f, "whose tree holds no /{CONFIG_FILE}"),
+            OciConfigDefect::NotRegular => write!(f, "whose /{CONFIG_FILE} is not a regular file"),
+            OciConfigDefect::ExtraEntry(name) => {
+                let (shown, mark) = match name.char_indices().nth(MAX_SHOWN_NAME) {
+                    Some((end, _)) => (&name[..end], "..."),
+                    None => (name.as_str(), ""),
+                };
+                write!(
+                    f,
+                    "whose tree holds the entry {}{mark} next to /{CONFIG_FILE}",
+                    shown.escape_debug()
+                )
+            }
+            OciConfigDefect::InvalidConfig(text) => {
+                write!(f, "whose /{CONFIG_FILE} is not a valid OCI config: {text}")
+            }
         }
-        // serde_json does not check the UTF-8 of a string that it ignores.
-        let text = std::str::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
-        let Object(image) =
-            serde_json::from_str::<Object<RawImage>>(text).map_err(|e| invalid(e.to_string()))?;
-        image.check().map_err(invalid)
     }
 }
 
@@ -198,6 +272,159 @@ impl Transaction {
         let file = self.write_regfile_inline(None, &meta, bytes).await?;
         self.stage_single_file_commit(CONFIG_FILE, file, CONFIG_SUBJECT)
             .await
+    }
+}
+
+/// Methods that find and read the OCI image configuration of a commit.
+impl Repo {
+    /// Reads the OCI image configuration that the commit `commit` names.
+    ///
+    /// The call returns `None` if field 2 of `commit` has no attachment
+    /// [`OCI_CONFIG_RELATION`]. It does not read the detached metadata, so a
+    /// supplement of this name has no effect.
+    ///
+    /// The call checks each entry of field 2. A defective entry fails the
+    /// call, also if its name is not [`OCI_CONFIG_RELATION`]. Two entries of
+    /// the name fail the call.
+    ///
+    /// The call does not check the state of `commit`. A partial commit gives
+    /// its configuration as a complete commit does.
+    ///
+    /// # Checks
+    ///
+    /// The call checks the OCI config commit in this order:
+    ///
+    /// 1. The repository holds the commit.
+    /// 2. The repository does not mark the commit partial.
+    /// 3. The root directory holds the entry `oci.json`.
+    /// 4. The entry `oci.json` is not a directory.
+    /// 5. The root directory holds no other entry.
+    /// 6. The file object of `oci.json` is not a symlink.
+    /// 7. [`OciConfig::parse`] accepts the content.
+    ///
+    /// The call accepts each subject, body, timestamp, parent, metadata, and
+    /// related entry of the OCI config commit. It accepts each owner, mode,
+    /// and xattr of the file, and it does not read the root dirmeta.
+    ///
+    /// The call works in each repository mode. It reads at most
+    /// [`MAX_OCI_CONFIG_SIZE`] bytes and one more byte of the content, after
+    /// the inflate in an `archive` repository. It does not verify the checksum
+    /// of an object. [`Repo::fsck`] makes that check.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::ObjectNotFound`] if the repository does not hold the commit
+    ///   object of `commit`.
+    /// - [`Error::InvalidRelations`] with `commit` and
+    ///   [`RelationField::Attachments`](crate::RelationField::Attachments), if
+    ///   an entry of field 2 has an empty name or a checksum that is not 32
+    ///   bytes, or if two or more entries have the name
+    ///   [`OCI_CONFIG_RELATION`].
+    /// - [`Error::InvalidOciConfigCommit`] with `commit`, the OCI config
+    ///   commit, and the [`OciConfigDefect`], if a check fails, or if the
+    ///   repository holds the OCI config commit complete and does not hold its
+    ///   root dirtree or the file object of `oci.json`.
+    /// - [`Error::Core`] if the commit tuple of `commit` does not frame, if its
+    ///   field 2 does not decode, or if the OCI config commit or its root
+    ///   dirtree does not parse.
+    /// - [`Error::InvalidFormat`] if a metadata object is larger than
+    ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
+    ///   file, if a symlink is on its path, or if `objects/<xx>` of an object is
+    ///   not a directory.
+    /// - The errors of [`Repo::commit_state`] for the OCI config commit.
+    /// - The errors of [`Repo::load_file`] for the file object of `oci.json`,
+    ///   other than [`Error::ObjectNotFound`].
+    /// - [`Error::Io`] if the file object of an `archive` repository ends
+    ///   before the end of its header or of its content, if the content does
+    ///   not inflate, or if another file system operation fails.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(repo: ostrya::Repo, commit: ostrya::Checksum) -> ostrya::Result<()> {
+    /// match repo.read_oci_config(&commit).await? {
+    ///     Some(config) => println!("{:?} {:?}", config.entrypoint, config.cmd),
+    ///     None => println!("the commit names no OCI config"),
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn read_oci_config(&self, commit: &Checksum) -> Result<Option<OciConfig>> {
+        let repo = self.clone();
+        let commit = *commit;
+        let Some((config, object, payload)) =
+            ostrya_rt::unblock(move || repo.open_oci_config_blocking(&commit)).await?
+        else {
+            return Ok(None);
+        };
+        // The size in the header of an `archive` object is a declared value,
+        // so it sets the reserve alone, up to the limit. The bound is on the
+        // bytes that the reader gives. `read_to_end` grows a buffer that has
+        // less than 32 free bytes, so the reserve has 32 bytes more.
+        let limit = MAX_OCI_CONFIG_SIZE as u64 + 1;
+        let size = match object.kind {
+            FileKind::Regular { size } => size.min(limit),
+            FileKind::Symlink { .. } => 0,
+        };
+        let mut text = Vec::with_capacity(size as usize + 32);
+        object
+            .reader_over(payload)
+            .take(limit)
+            .read_to_end(&mut text)
+            .await?;
+        ostrya_rt::unblock(move || parse_text(&text))
+            .await
+            .map(Some)
+            .map_err(|text| invalid_config(&commit, &config, OciConfigDefect::InvalidConfig(text)))
+    }
+
+    /// Finds the OCI config commit that `commit` names, and runs the checks of
+    /// [`read_oci_config`](Repo::read_oci_config) up to the type of the file
+    /// object of `oci.json`.
+    ///
+    /// The call returns the checksum of the OCI config commit, and the file
+    /// object with its object file, open at the start of its payload. The
+    /// reads block the thread, so an async caller runs this call on the
+    /// blocking pool.
+    fn open_oci_config_blocking(
+        &self,
+        commit: &Checksum,
+    ) -> Result<Option<(Checksum, FileObject, Option<Payload>)>> {
+        // The block frees the bytes of `commit` before the lookup reads the
+        // OCI config commit. Each of the two can be up to the metadata cap.
+        let entries = {
+            let bytes = self.load_object_bytes_blocking(ObjectType::Commit, commit)?;
+            related::parse_attachments(&bytes)?
+        };
+        let Some(config) = related::attachment_named(commit, entries, OCI_CONFIG_RELATION)? else {
+            return Ok(None);
+        };
+        let invalid = |defect| invalid_config(commit, &config, defect);
+        let opened = self.open_single_file_blocking(&config, CONFIG_FILE, false, |defect| {
+            invalid(match defect {
+                SingleFileDefect::Absent => OciConfigDefect::Absent,
+                SingleFileDefect::Partial => OciConfigDefect::Partial,
+                SingleFileDefect::NoFile => OciConfigDefect::NoConfigFile,
+                SingleFileDefect::NotRegular => OciConfigDefect::NotRegular,
+                SingleFileDefect::ExtraEntry(name) => OciConfigDefect::ExtraEntry(name),
+            })
+        });
+        match opened {
+            Ok((object, payload)) => Ok(Some((config, object, payload))),
+            Err(Error::ObjectNotFound { checksum, ty }) => {
+                Err(invalid(OciConfigDefect::MissingObject { checksum, ty }))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Returns the error of the defect `defect` of the OCI config commit `config`,
+/// which `commit` names.
+fn invalid_config(commit: &Checksum, config: &Checksum, defect: OciConfigDefect) -> Error {
+    Error::InvalidOciConfigCommit {
+        commit: *commit,
+        config: *config,
+        defect: Box::new(defect),
     }
 }
 
@@ -367,10 +594,12 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Named<A> {
     }
 }
 
-/// The future of the writer is `Send`, so a caller can spawn it.
+/// The futures of the writer and of the reader are `Send`, so a caller can
+/// spawn them.
 const _: () = {
     fn assert_send<T: Send>(_: &T) {}
     let _ = |txn: &Transaction, bytes: &[u8]| assert_send(&txn.write_oci_config_commit(bytes));
+    let _ = |repo: &Repo, commit: &Checksum| assert_send(&repo.read_oci_config(commit));
 };
 
 #[cfg(test)]

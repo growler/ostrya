@@ -24,7 +24,8 @@ use ostrya_core::{
 
 use crate::config::repo;
 use crate::error::{Error, Result};
-use crate::file::FileKind;
+use crate::file::{FileKind, FileObject, Payload};
+use crate::read::CommitState;
 use crate::related::{self, CommitRelations, RelationField};
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, FsResultExt, Publish, RepoDir, TempFile};
@@ -46,6 +47,21 @@ const COMMITMETA_MODE: u32 = 0o644;
 /// The mode of the root directory of a commit that
 /// [`Transaction::stage_single_file_commit`] stages.
 pub(crate) const ROOT_DIR_MODE: u32 = 0o040755;
+
+/// The defect of a commit whose tree must hold one regular file alone, from
+/// [`Repo::open_single_file_blocking`].
+pub(crate) enum SingleFileDefect {
+    /// The repository does not hold the commit.
+    Absent,
+    /// The repository marks the commit partial.
+    Partial,
+    /// The root directory holds no entry of the name of the file.
+    NoFile,
+    /// The entry of the name of the file is a directory or a symlink.
+    NotRegular,
+    /// The root directory holds another entry. The value is its name.
+    ExtraEntry(String),
+}
 
 /// The options of [`Transaction::write_commit`] and
 /// [`Transaction::write_commit_checked`].
@@ -624,6 +640,81 @@ impl Transaction {
         })
         .await?;
         bytes.map(|bytes| Ok(DirTree::parse(&bytes)?)).transpose()
+    }
+}
+
+/// Methods that read a commit whose tree holds one file.
+impl Repo {
+    /// Checks that the tree of the commit `commit` holds the regular file
+    /// `name` alone, and returns the file object of `name` with its object
+    /// file, open at the start of its payload.
+    ///
+    /// The checks run in this order:
+    ///
+    /// 1. The repository holds the commit object.
+    /// 2. The repository does not mark the commit partial. The call reads the
+    ///    marker after the object, so a pull that starts between the two reads
+    ///    does not make the commit look complete.
+    /// 3. The root directory holds the entry `name`.
+    /// 4. The entry `name` is not a directory.
+    /// 5. The root directory holds no other entry. A file comes before a
+    ///    directory.
+    /// 6. The file object of `name` is not a symlink.
+    ///
+    /// The call reads no root dirmeta. If `measure` is set, the load of the
+    /// file object also reads the fs-verity digest that the kernel holds for
+    /// it. The reads block the thread, so an async caller runs this call on
+    /// the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// - The error that `invalid` gives for the [`SingleFileDefect`], if a
+    ///   check fails.
+    /// - [`Error::ObjectNotFound`] if the repository does not hold the root
+    ///   dirtree or the file object of a complete commit.
+    /// - The errors of the reads and of the parse of an object.
+    pub(crate) fn open_single_file_blocking(
+        &self,
+        commit: &Checksum,
+        name: &str,
+        measure: bool,
+        invalid: impl Fn(SingleFileDefect) -> Error,
+    ) -> Result<(FileObject, Option<Payload>)> {
+        let Some(bytes) = self.held_object_bytes_blocking(ObjectType::Commit, commit)? else {
+            return Err(invalid(SingleFileDefect::Absent));
+        };
+        if self.commit_state_blocking(commit)? == CommitState::Partial {
+            return Err(invalid(SingleFileDefect::Partial));
+        }
+        let root = Commit::parse(&bytes)?.root_dirtree;
+        let tree = DirTree::parse(&self.load_object_bytes_blocking(ObjectType::DirTree, &root)?)?;
+        let file = single_file(&tree, name).map_err(&invalid)?;
+        let (object, payload) = self.open_file_blocking(&file, measure)?;
+        if !matches!(object.kind, FileKind::Regular { .. }) {
+            return Err(invalid(SingleFileDefect::NotRegular));
+        }
+        Ok((object, payload))
+    }
+}
+
+/// Returns the checksum of the file object of the entry `name` in `tree`, or
+/// the defect of a tree that does not hold the file `name` alone.
+///
+/// A tree with no entry `name` gives [`SingleFileDefect::NoFile`], a directory
+/// `name` gives [`SingleFileDefect::NotRegular`], and each other entry gives
+/// [`SingleFileDefect::ExtraEntry`], in this order.
+fn single_file(tree: &DirTree, name: &str) -> std::result::Result<Checksum, SingleFileDefect> {
+    if tree.dirs.iter().any(|(entry, _, _)| entry == name) {
+        return Err(SingleFileDefect::NotRegular);
+    }
+    let Some((_, file)) = tree.files.iter().find(|(entry, _)| entry == name) else {
+        return Err(SingleFileDefect::NoFile);
+    };
+    let files = tree.files.iter().map(|(entry, _)| entry);
+    let dirs = tree.dirs.iter().map(|(entry, _, _)| entry);
+    match files.chain(dirs).find(|entry| *entry != name) {
+        Some(entry) => Err(SingleFileDefect::ExtraEntry(entry.clone())),
+        None => Ok(*file),
     }
 }
 

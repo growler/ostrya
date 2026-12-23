@@ -2,8 +2,8 @@
 
 This page is for the developer who reads an ostree repository from Rust code.
 The examples open a repository, resolve and list refs, resolve a revision chain,
-and read a commit. Then they walk the tree of the commit and read the content of
-a file as a stream.
+and read a commit. Then they walk the tree of the commit, read the content of a
+file as a stream, and read the OCI config of the commit.
 
 ## Conditions {#library-read-conditions}
 
@@ -17,6 +17,12 @@ a file as a stream.
   [`--related=NAME=CHECKSUM`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-related)
   of `ostrya commit` writes an attachment. The page [Attachments and
   supplements](../transfer/related.md) makes such a commit.
+- For the section [Read the OCI config of a commit](#library-read-oci), the
+  package takes the feature `oci` of `ostrya`, and the commit at
+  `exampleos/stable` has the attachment `oci/config`. In a repository with a
+  collection id, the program of [Attach an OCI
+  config](write.md#library-write-oci) makes such a commit. That commit has no
+  other attachment, so run the example of the revision chain first.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 
@@ -295,6 +301,48 @@ fn main() -> ostrya::Result<()> {
 `FileObject::write_to` is a short form of the same copy. A symlink has no
 content: its `FileKind::Symlink` holds the target.
 
+## Read the OCI config of a commit {#library-read-oci}
+
+A commit can name an OCI image configuration as the attachment `oci/config`. The
+configuration gives the command, the environment, and the user of a container.
+`Repo::read_oci_config` finds the attachment, reads the configuration, and
+checks it. The call needs the feature `oci`:
+
+```sh
+cargo add ostrya --features oci
+```
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{Error, Repo};
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let commit = repo
+            .resolve_rev("exampleos/stable", false)
+            .await?
+            .ok_or_else(|| Error::RefNotFound("exampleos/stable".into()))?;
+
+        match repo.read_oci_config(&commit).await? {
+            Some(config) => {
+                println!("platform: {}/{}", config.os, config.architecture);
+                println!("command: {:?} {:?}", config.entrypoint, config.cmd);
+            }
+            None => println!("the commit names no OCI config"),
+        }
+        Ok(())
+    })
+}
+```
+
+A commit with no such attachment gives `None`. A supplement of this name has no
+effect. If the configuration or the commit that holds it has a defect, the call
+gives `Error::InvalidOciConfigCommit`, which holds the two commits and the
+defect. [The OCI config commit](../format/extensions/oci-config-commit.md) gives
+the rules.
+
 ## List the objects of a commit {#library-read-traverse}
 
 `Repo::traverse_commit` gives the name of each object that a commit reaches: the
@@ -326,7 +374,8 @@ fn main() -> ostrya::Result<()> {
 ## Result {#library-read-result}
 
 The programs print the refs of the repository, the fields of a commit, the files
-of its tree, and the content of one file. They do not change the repository.
+of its tree, the content of one file, and the fields of the OCI config. They do
+not change the repository.
 
 ## Reference {#library-read-reference}
 

@@ -1955,6 +1955,59 @@ Rejected alternatives:
   of the system, and the composefs image commit has no such check.
 - A parse on the blocking pool. The pool needs a copy of the text.
 
+### The lookup
+
+`Repo::read_oci_config` finds the OCI config commit that a commit names, checks
+it, and gives the `OciConfig`. The rules:
+
+- The lookup reads field 2 of the commit alone. A supplement `oci/config` has no
+  effect, and the lookup does not read the detached metadata.
+- The lookup does not check the state of the commit that names the
+  configuration. The composefs lookup has the same rule.
+- The checks of the OCI config commit run in this order: the commit object, the
+  partial marker, the entry `oci.json` of the root directory, each other entry,
+  the type of the file object, and the content. The lookup reads the commit
+  object before the marker, so a pull that starts between the two reads does not
+  make the commit look complete.
+- The lookup accepts each value of the other fields of the OCI config commit,
+  and each owner, mode, and xattr of the file. It does not read the root
+  dirmeta, because it uses none of its fields.
+- An error of a check names both commits and an `OciConfigDefect`. An absent
+  dirtree or file object of a complete OCI config commit is also a defect,
+  because `Error::ObjectNotFound` names neither commit. An object that does not
+  parse and a read that fails give the errors of the reads.
+- The error has no `source()`, so an error chain prints the text of the defect
+  one time. The text can have 6 times the size of the content.
+- The text of an entry name has escapes, because a name can hold a newline or a
+  terminal escape sequence. It has at most the first 256 characters of the name,
+  because a name can have almost the size of the dirtree, up to 128 MiB. The
+  field of the defect holds the whole name.
+- The size limit is on the bytes that the reader gives, because the size in the
+  header of an `archive` object is a declared value. The lookup reads at most
+  1,048,577 bytes of the content. The size from the load of the file object sets
+  only the reserve of the buffer, which has at most 32 bytes more than this
+  limit.
+- The lookup frees the bytes of the first commit before it reads the OCI config
+  commit. Each commit object can have up to 128 MiB.
+- The file object opens one time, for its header and its content.
+- The parse runs on the blocking pool. The lookup owns the text, so the pool
+  needs no copy.
+- `Repo::open_single_file_blocking` in `crates/ostrya/src/commit.rs` and
+  `attachment_named` in `crates/ostrya/src/related.rs` hold the checks. The
+  composefs lookup takes the same functions.
+
+Rejected alternatives:
+
+- The supplement as a second source. A supplement is not part of the commit
+  checksum, and the configuration selects the command and the user of the
+  container.
+- A refusal from the size in the file header, before the read. The value can be
+  wrong, so the lookup needs the limit on the bytes also.
+- A refusal of other fixed fields. They make the commit reproducible, and the
+  lookup does not use them.
+- A check of the checksums of the objects. The load calls of `Repo` do not make
+  it. `Repo::fsck` makes it.
+
 ## The spki sign engine
 
 The spki engine is pure Rust. It has these key types: ECDSA on NIST P-256 with
@@ -7760,6 +7813,8 @@ the port owns its set of members and expects the set to grow.
   finding.
 - `ostrya::OciConfig` has the attribute. `OciConfig::parse` builds it, and a
   later version can add a field.
+- `ostrya::OciConfigDefect` has the attribute. `Repo::read_oci_config` builds
+  it, and a later version can add a defect.
 - The option structs of the `ostrya` crate do not have the attribute:
   `PruneOptions`, `PullOptions`, `TarExportOptions`, `TarImportOptions` and the
   others. The attribute stops a struct expression outside the defining crate,

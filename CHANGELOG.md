@@ -22,7 +22,11 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   text, and `OCI_CONFIG_RELATION` is the attachment name `oci/config`.
   `Transaction::write_oci_config_commit` checks the text and stages the commit
   that holds it as the file `oci.json`. The same text gives the same commit in
-  each repository mode. `Error` has the variant `InvalidOciConfig`.
+  each repository mode. `Repo::read_oci_config` reads and checks the
+  configuration that the attachment `oci/config` of a commit names, in each
+  repository mode. `Error` has the variants `InvalidOciConfig` and
+  `InvalidOciConfigCommit`, and `OciConfigDefect` names the defect of the commit
+  that holds the configuration.
 
 ### CLI
 

@@ -673,6 +673,16 @@ pub enum Error {
     ///   an entry with an empty name or with a checksum that is not 32 bytes,
     ///   and for an `ostrya.related` value that is not a variant of type
     ///   `a(say)`. `commit` is the commit that the call reads.
+    /// - [`Repo::open_composefs_image`](crate::Repo::open_composefs_image) and
+    ///   [`Repo::add_composefs_supplement`](crate::Repo::add_composefs_supplement),
+    ///   for an entry of field 2 or of `ostrya.related` with an empty name or
+    ///   with a checksum that is not 32 bytes, for an `ostrya.related` value
+    ///   that is not a variant of type `a(say)`, and for two entries of one
+    ///   field with the name [`COMPOSEFS_RELATION`](crate::COMPOSEFS_RELATION).
+    ///   `commit` is the commit that the call reads.
+    /// - `Repo::read_oci_config`, for an entry of field 2 with an empty name or
+    ///   with a checksum that is not 32 bytes, and for two entries with the
+    ///   name `oci/config`. `commit` is the commit that the call reads.
     /// - [`Repo::write_commit_detached_metadata`](crate::Repo::write_commit_detached_metadata),
     ///   and [`Transaction::commit`](crate::Transaction::commit) for a dict
     ///   that
@@ -855,6 +865,26 @@ pub enum Error {
     #[cfg_attr(docsrs, doc(cfg(feature = "oci")))]
     #[error("invalid OCI config: {0}")]
     InvalidOciConfig(String),
+    /// An OCI config commit that a commit names, with a defect of the OCI
+    /// config commit.
+    ///
+    /// [`Repo::read_oci_config`](crate::Repo::read_oci_config) gives this
+    /// error.
+    #[cfg(feature = "oci")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "oci")))]
+    #[error(
+        "OCI config of commit {commit}: attachment {} names commit {config}, {defect}",
+        crate::OCI_CONFIG_RELATION
+    )]
+    InvalidOciConfigCommit {
+        /// The commit that names the OCI config commit.
+        commit: Checksum,
+        /// The checksum of the OCI config commit.
+        config: Checksum,
+        /// The defect of the OCI config commit. The box keeps the size of
+        /// `Error` small.
+        defect: Box<crate::OciConfigDefect>,
+    },
     /// The writer lock of a bucket repository that another writer holds.
     ///
     /// The take of the lock found a lock. A take with no break of the lock

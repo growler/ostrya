@@ -11,7 +11,7 @@ publish = false
 # The examples of the library guide use these crates of the workspace. The
 # features of `ostrya` are the features that the examples need.
 [dependencies]
-ostrya = { workspace = true, features = ["smol", "push", "receive", "sign-spki", "sign-gpg"] }
+ostrya = { workspace = true, features = ["smol", "push", "receive", "sign-spki", "sign-gpg", "oci"] }
 ostrya-server = { workspace = true, features = ["smol"] }
 
 # A complete program of the guide runs its futures with `smol`, the default

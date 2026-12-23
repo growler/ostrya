@@ -661,6 +661,49 @@ pub(crate) fn checked_entries(
         .collect()
 }
 
+/// Returns the checksum of the entry `name` of `entries`, the checked entries
+/// of the field `field` of `commit`, or `None` if no entry has the name.
+///
+/// # Errors
+///
+/// [`Error::InvalidRelations`] with `commit` and `field` if two or more
+/// entries have the name.
+pub(crate) fn entry_named(
+    commit: &Checksum,
+    field: RelationField,
+    entries: &[(String, Checksum)],
+    name: &str,
+) -> Result<Option<Checksum>> {
+    let mut named = entries.iter().filter(|(entry, _)| entry == name);
+    let first = named.next().map(|(_, checksum)| *checksum);
+    if named.next().is_some() {
+        return Err(Error::InvalidRelations {
+            commit: Some(*commit),
+            field,
+            reason: format!("two or more entries have the name {name}"),
+        });
+    }
+    Ok(first)
+}
+
+/// Returns the checksum of the commit that the attachment `name` of `commit`
+/// names, or `None` if `commit` has no such attachment. `entries` are the
+/// entries of field 2 of `commit`.
+///
+/// # Errors
+///
+/// [`Error::InvalidRelations`] with `commit` and
+/// [`RelationField::Attachments`] if an entry is defective, or if two or more
+/// entries have the name.
+pub(crate) fn attachment_named(
+    commit: &Checksum,
+    entries: Vec<RelatedEntry>,
+    name: &str,
+) -> Result<Option<Checksum>> {
+    let attachments = checked_entries(RelationField::Attachments, Some(*commit), entries)?;
+    entry_named(commit, RelationField::Attachments, &attachments, name)
+}
+
 /// Checks the format of each entry of field 2 of the parsed commit `commit`
 /// and returns the entries as names and checksums, in the stored order.
 ///

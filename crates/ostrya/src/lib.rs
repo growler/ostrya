@@ -56,7 +56,7 @@
 //! - `receive`: the `receive` module, the receive side of a push.
 //! - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push from a repository.
 //! - `s3`: the pull from a bucket repository at an `s3://` address and the pull of collection refs from one, the `bucket` module with the fsck, the prune, and the summary update of a bucket repository, the `s3` module of `ostrya-remote`, and with `push`, the push of commits and of a local directory to a bucket repository.
-//! - `oci`: `OciConfig`, the parser of an OCI image configuration, and `Transaction::write_oci_config_commit`, which writes the commit that holds one, with `OCI_CONFIG_RELATION`, `MAX_OCI_CONFIG_SIZE`, and `Error::InvalidOciConfig`.
+//! - `oci`: `OciConfig`, the parser of an OCI image configuration, `Transaction::write_oci_config_commit`, which writes the commit that holds one, and `Repo::read_oci_config`, which reads the one that a commit names, with `OCI_CONFIG_RELATION`, `MAX_OCI_CONFIG_SIZE`, `OciConfigDefect`, `Error::InvalidOciConfig`, and `Error::InvalidOciConfigCommit`.
 //! - `lzma-static`: xz built from source and linked statically, with no runtime liblzma.
 //!
 //! # Platforms
@@ -251,7 +251,7 @@ pub use modifier::{
 pub use mtree::MutableTree;
 pub use object::MAX_METADATA_SIZE;
 #[cfg(feature = "oci")]
-pub use oci::{MAX_OCI_CONFIG_SIZE, OCI_CONFIG_RELATION, OciConfig};
+pub use oci::{MAX_OCI_CONFIG_SIZE, OCI_CONFIG_RELATION, OciConfig, OciConfigDefect};
 pub use ostrya_composefs::{Image, Metadata};
 #[doc(hidden)]
 pub use ostrya_core::__config_group;

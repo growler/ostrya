@@ -31,17 +31,18 @@
 //!
 //! The same image therefore gives the same image commit.
 
-use ostrya_core::{Checksum, Commit, DirTree, ObjectType};
+use ostrya_core::{Checksum, Commit, ObjectType};
 
 use async_compression::futures::bufread::DeflateDecoder;
 
+use crate::commit::SingleFileDefect;
 use crate::composefs::{
     COMPOSEFS_DIGEST_KEY, ComposefsEntryFn, ComposefsOptions, DIGEST_CHUNK, digest_hex,
     image_file_digest, recorded_digest,
 };
 use crate::config::Tristate;
 use crate::error::{Error, Result};
-use crate::file::{FileKind, FileObject, Payload};
+use crate::file::{FileObject, Payload};
 use crate::inflate::BufSource;
 use crate::read::CommitState;
 use crate::related::{self, RelationField};
@@ -377,9 +378,10 @@ impl Repo {
     ///   `root.cfs`.
     /// - [`Error::InvalidFormat`] if a metadata object is larger than
     ///   [`MAX_METADATA_SIZE`](crate::MAX_METADATA_SIZE) or is not a regular
-    ///   file, if a symlink is on its path, or if the file object does not
-    ///   have the form of the repository mode. [`Repo::load_file`] lists the
-    ///   cases.
+    ///   file, if a symlink is on its path, or if `objects/<xx>` of an object is
+    ///   not a directory.
+    /// - The errors of [`Repo::commit_state`] for the image commit.
+    /// - The errors of [`Repo::load_file`] for the file object of `root.cfs`.
     /// - [`Error::Io`] if a read of the image or another file system
     ///   operation fails.
     pub async fn open_composefs_image(&self, commit: &Checksum) -> Result<Option<ComposefsImage>> {
@@ -620,7 +622,11 @@ impl Repo {
         let bytes = self.load_object_bytes_blocking(ObjectType::Commit, commit)?;
         let parsed = Commit::parse(&bytes)?;
         let key = recorded_digest(&parsed)?;
-        if let Some(image) = attached_image(commit, related::entries_of(&parsed.related))? {
+        if let Some(image) = related::attachment_named(
+            commit,
+            related::entries_of(&parsed.related),
+            COMPOSEFS_RELATION,
+        )? {
             return Err(Error::InvalidInput(format!(
                 "commit {commit} names its composefs image commit {image} as an \
                  attachment; a supplement is not written"
@@ -699,7 +705,11 @@ impl Repo {
         commit: &Checksum,
         bytes: &[u8],
     ) -> Result<Option<(ComposefsImageSource, Checksum)>> {
-        if let Some(image) = attached_image(commit, related::parse_attachments(bytes)?)? {
+        if let Some(image) = related::attachment_named(
+            commit,
+            related::parse_attachments(bytes)?,
+            COMPOSEFS_RELATION,
+        )? {
             return Ok(Some((ComposefsImageSource::Attachment, image)));
         }
         Ok(self
@@ -727,7 +737,12 @@ impl Repo {
             })
             .transpose()?
             .unwrap_or_default();
-        composefs_entry(commit, RelationField::Supplements, &supplements)
+        related::entry_named(
+            commit,
+            RelationField::Supplements,
+            &supplements,
+            COMPOSEFS_RELATION,
+        )
     }
 
     /// Checks the image commit `image`, which `commit` names in the field
@@ -853,21 +868,9 @@ impl Repo {
         image: &Checksum,
         measure: bool,
     ) -> Result<(FileObject, Option<Payload>)> {
-        let invalid = |defect| invalid_image(commit, relation, image, defect);
-        let Some(bytes) = self.held_object_bytes_blocking(ObjectType::Commit, image)? else {
-            return Err(invalid(ComposefsImageDefect::Absent));
-        };
-        if self.commit_state_blocking(image)? == CommitState::Partial {
-            return Err(invalid(ComposefsImageDefect::Partial));
-        }
-        let root = Commit::parse(&bytes)?.root_dirtree;
-        let tree = DirTree::parse(&self.load_object_bytes_blocking(ObjectType::DirTree, &root)?)?;
-        let file = image_entry(&tree).map_err(invalid)?;
-        let (object, payload) = self.open_file_blocking(&file, measure)?;
-        if !matches!(object.kind, FileKind::Regular { .. }) {
-            return Err(invalid(ComposefsImageDefect::NotRegular));
-        }
-        Ok((object, payload))
+        self.open_single_file_blocking(image, IMAGE_FILE, measure, |defect| {
+            invalid_image(commit, relation, image, image_defect(defect))
+        })
     }
 }
 
@@ -927,6 +930,17 @@ fn invalid_image(
     }
 }
 
+/// Returns the defect of an image commit for `defect`.
+fn image_defect(defect: SingleFileDefect) -> ComposefsImageDefect {
+    match defect {
+        SingleFileDefect::Absent => ComposefsImageDefect::Absent,
+        SingleFileDefect::Partial => ComposefsImageDefect::Partial,
+        SingleFileDefect::NoFile => ComposefsImageDefect::NoImageFile,
+        SingleFileDefect::NotRegular => ComposefsImageDefect::NotRegular,
+        SingleFileDefect::ExtraEntry(name) => ComposefsImageDefect::ExtraEntry(name),
+    }
+}
+
 /// Returns the error of the file object `object` of `/root.cfs` that the load
 /// gives with no payload.
 fn no_payload(object: &FileObject) -> Error {
@@ -946,23 +960,6 @@ fn archive_refusal() -> Error {
     )
 }
 
-/// Returns the checksum of the image commit that the attachment
-/// [`COMPOSEFS_RELATION`] of `commit` names, or `None` if `commit` has no
-/// such attachment. `entries` are the entries of field 2 of `commit`.
-///
-/// # Errors
-///
-/// [`Error::InvalidRelations`] with `commit` and
-/// [`RelationField::Attachments`] if an entry is defective, or if two or more
-/// entries have the name.
-fn attached_image(
-    commit: &Checksum,
-    entries: Vec<related::RelatedEntry>,
-) -> Result<Option<Checksum>> {
-    let attachments = related::checked_entries(RelationField::Attachments, Some(*commit), entries)?;
-    composefs_entry(commit, RelationField::Attachments, &attachments)
-}
-
 /// Returns `true` if `error` is the refusal of an image commit whose
 /// `/root.cfs` has no fs-verity seal.
 fn is_not_sealed(error: &Error) -> bool {
@@ -970,64 +967,6 @@ fn is_not_sealed(error: &Error) -> bool {
         error,
         Error::InvalidComposefsImage { defect, .. } if **defect == ComposefsImageDefect::NotSealed
     )
-}
-
-/// Returns the checksum of the entry [`COMPOSEFS_RELATION`] of `entries`, the
-/// checked entries of the field `field` of `commit`, or `None` if no entry
-/// has the name.
-///
-/// # Errors
-///
-/// [`Error::InvalidRelations`] with `commit` and `field` if two or more
-/// entries have the name.
-fn composefs_entry(
-    commit: &Checksum,
-    field: RelationField,
-    entries: &[(String, Checksum)],
-) -> Result<Option<Checksum>> {
-    let mut named = entries
-        .iter()
-        .filter(|(name, _)| name == COMPOSEFS_RELATION);
-    let first = named.next().map(|(_, checksum)| *checksum);
-    if named.next().is_some() {
-        return Err(Error::InvalidRelations {
-            commit: Some(*commit),
-            field,
-            reason: format!("two or more entries have the name {COMPOSEFS_RELATION}"),
-        });
-    }
-    Ok(first)
-}
-
-/// Returns the checksum of the file object of `root.cfs` in `tree`, the root
-/// dirtree of an image commit, or the structural defect of the tree.
-///
-/// A tree with no entry `root.cfs` gives [`ComposefsImageDefect::NoImageFile`],
-/// a directory `root.cfs` gives [`ComposefsImageDefect::NotRegular`], and
-/// each other entry gives [`ComposefsImageDefect::ExtraEntry`], in this order.
-fn image_entry(tree: &DirTree) -> std::result::Result<Checksum, ComposefsImageDefect> {
-    let file = tree
-        .files
-        .iter()
-        .find(|(name, _)| name == IMAGE_FILE)
-        .map(|(_, checksum)| *checksum);
-    let dir = tree.dirs.iter().any(|(name, _, _)| name == IMAGE_FILE);
-    if file.is_none() && !dir {
-        return Err(ComposefsImageDefect::NoImageFile);
-    }
-    if dir {
-        return Err(ComposefsImageDefect::NotRegular);
-    }
-    let extra = tree
-        .files
-        .iter()
-        .map(|(name, _)| name)
-        .chain(tree.dirs.iter().map(|(name, _, _)| name))
-        .find(|name| *name != IMAGE_FILE);
-    if let Some(name) = extra {
-        return Err(ComposefsImageDefect::ExtraEntry(name.clone()));
-    }
-    Ok(file.expect("the tree holds the file root.cfs"))
 }
 
 /// Returns the digest that the lookup compares with the digest of

@@ -30,14 +30,15 @@ of the crate. Each term below is measured on the resolved dependency graph.
   compressed packet, so the verification path has no use for the feature.
 - The `asm` feature stays off. It pulls `sha1-asm` and turns on the assembly
   paths in `sha2`.
-- With `default-features = false` the graph holds 153 packages under 151
+- With `default-features = false` the graph holds 154 packages under 152
   distinct names, measured with `cargo tree -p pgp -e normal,build`, which reads
   the features the workspace resolves. 91 of these packages were new to
   `Cargo.lock` when the crate was authorized. Two names appear at two versions,
   `serdect` 0.2.0 and 0.3.0, and `syn` 2.0.119 and 3.0.10. `zerocopy-derive`
   0.8.66 is in the graph because `slh-dsa` turns on the feature `derive` of
-  `zerocopy`. With `--target all` it holds 156 packages under 154 distinct
-  names, adding `fiat-crypto` 0.2.9, `serde_derive` 1.0.230, and `wasi`
+  `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide`
+  turns on the feature `oci` of `ostrya`. With `--target all` it holds 156
+  packages under 154 distinct names, adding `fiat-crypto` 0.2.9 and `wasi`
   0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
@@ -1154,5 +1155,5 @@ measured on the resolved dependency graph.
 - No package enters `Cargo.lock` with the two crates. `pgp` takes `serde_json`
   through `cx448` and `elliptic-curve`. The dependency list of `ostrya` gains
   the entries `serde` and `serde_json`.
-- No binary of the workspace turns on the feature `oci`, so the cost in a binary
-  is not measured.
+- `ostrya-guide` turns on the feature `oci` for its doctests. No binary of the
+  workspace names the feature, so the cost in a binary is not measured.

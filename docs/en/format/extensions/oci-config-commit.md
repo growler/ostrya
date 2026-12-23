@@ -71,3 +71,43 @@ The writer:
   if the process cannot set it. For a user who is not root, the error is
   `EPERM`.
 - If the repository marks C partial, the write keeps the marker.
+
+The lookup of the configuration of A, `Repo::read_oci_config`:
+
+- The lookup reads the commit object of A and checks each entry of field 2. A
+  defective entry fails the lookup, also if its name is not `oci/config`. Two
+  entries with the name `oci/config` fail the lookup.
+- If field 2 has no entry `oci/config`, A names no configuration. The lookup
+  does not read the `.commitmeta` of A, so a supplement `oci/config` has no
+  effect.
+- The lookup does not check the state of A, so a partial A gives its
+  configuration.
+- The lookup works in each repository mode. It reads at most 1,048,577 bytes of
+  the content of `oci.json`, after the inflate in an `archive` repository.
+- The fixed fields of C are a rule for the writer. The lookup accepts each
+  subject, body, timestamp, parent, metadata dict, and field 2 of C, and each
+  owner, mode, and extended attribute of the file. It does not read the root
+  dirmeta.
+
+The lookup checks C in the order of this list. If a check fails, the error is
+`OCI config of commit A: attachment oci/config names commit C, DEFECT`, where
+`DEFECT` is the text of the check:
+
+1. The repository holds the commit object of C: `which the repository does not
+   hold`.
+2. The repository does not mark C partial: `which is partial`.
+3. The root directory holds the entry `oci.json`: `whose tree holds no
+   /oci.json`.
+4. The entry is not a directory: `whose /oci.json is not a regular file`.
+5. The root directory holds no other entry: `whose tree holds the entry NAME
+   next to /oci.json`. `NAME` gives at most the first 256 characters of the
+   name. If the name is longer, `...` follows them. A character that does not
+   print, a quote, and a backslash are escapes in `NAME`, for example `\n` and
+   `\'`.
+6. The file object is not a symlink: `whose /oci.json is not a regular file`.
+7. The content passes the checks of the writer: `whose /oci.json is not a valid
+   OCI config: TEXT`, where `TEXT` names the defect of the content.
+
+If the repository holds a complete C and does not hold its root dirtree or its
+file object, `DEFECT` is `whose DirTree object CHECKSUM the repository does not
+hold` or `whose File object CHECKSUM the repository does not hold`.

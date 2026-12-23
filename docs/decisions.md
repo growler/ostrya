@@ -1944,6 +1944,29 @@ configuration. The rules:
 - The parse runs on the calling task. The text has at most 1 MiB. The store of
   the file also hashes the same bytes on that task, and compresses them there in
   an `archive` repository.
+- A completed write of the OCI config commit or of the composefs image commit
+  adds nothing to the `ostree.sizes` of another commit of the transaction. After
+  a call of `Transaction::begin_tree_source`, the transaction holds the scope of
+  the key, with the number of records of each object. `stage_single_file_commit`
+  takes one record of each object of the generated commit out of the scope. So
+  the key lists no object that the tree has only from a `--base` layer and that
+  the generated commit also has. An object that the last tree source also adds
+  stays in the key, also if the transaction reads the source during the write of
+  the generated commit. The key is then the key of the same tree sources with no
+  generated commit.
+- The rule has conditions, which the rustdoc of `Transaction::begin_tree_source`
+  states. It does not cover a generated commit whose write fails or is dropped,
+  and it does not cover a commit that the caller writes during that write.
+  `ostrya commit` makes the writes one after the other and stops at an error, so
+  the rule holds for each run of the command.
+- The walk of a committed tree source records each object of the source, also an
+  object that the scope holds, and keeps its own set of the visited dirtrees. A
+  dirtree in the scope does not show that the scope holds its files. The files
+  of an earlier source leave the scope and its dirtrees stay. The objects of a
+  generated commit leave the scope at the end of the write.
+- `ostrya commit` opens the scope only with `--generate-sizes`. In an `archive`
+  repository, the scope has an entry for each object that the run writes, and a
+  run that writes no key does not read it.
 
 Rejected alternatives:
 
@@ -1954,6 +1977,18 @@ Rejected alternatives:
 - A check of the mode and the user before the write. The write gives the error
   of the system, and the composefs image commit has no such check.
 - A parse on the blocking pool. The pool needs a copy of the text.
+- A generated object with no size record. If the tree source then adds the same
+  object, the transaction holds no sizes for it, and the object is not yet in
+  `objects/`.
+- The end of the scope at the end of `Transaction::write_mtree`. A caller can
+  stage the generated commit before the tree.
+- The removal of the scope during the write of the generated commit. A tree
+  source that runs at the same time then loses its records.
+- A flag through each writer, which leaves the object out of the scope. It
+  changes the writers of content and of metadata in four files.
+- A drop guard that takes the records back after a write that fails or that the
+  caller drops. A commit that the caller writes during that write can still list
+  the objects, so the conditions stay.
 
 ### The lookup
 

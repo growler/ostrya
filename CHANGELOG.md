@@ -27,6 +27,18 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   repository mode. `Error` has the variants `InvalidOciConfig` and
   `InvalidOciConfigCommit`, and `OciConfigDefect` names the defect of the commit
   that holds the configuration.
+- Fix: In an `archive` repository with size generation, a completed write of an
+  OCI config commit or a composefs image commit adds no entry to the
+  `ostree.sizes` of another commit of the transaction. The defect needed a call
+  of `Transaction::begin_tree_source` and a tree that has an object of the
+  generated commit from a layer before the last tree source. The checksum of such
+  a new commit changes. A commit that exists stays valid.
+- Fix: In an `archive` repository with size generation, a committed tree that
+  `Transaction::overlay_tree_to_mtree` merges as the last tree source adds each
+  of its files to `ostree.sizes`. The key had no entry for a file below a
+  directory that an earlier committed tree source also holds, if the caller used
+  `Transaction::begin_tree_source`. The checksum of such a new commit changes. A
+  commit that exists stays valid.
 
 ### CLI
 
@@ -35,6 +47,17 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   complete commit before the mount. For a revision chain, the rule applies to
   the final commit alone. An absent commit gives the error
   `resolve REV: object not found: Commit CHECKSUM` on each path.
+- Fix: `ostrya commit --generate-sizes --generate-composefs` writes the
+  `ostree.sizes` that the command writes without `--generate-composefs`. In an
+  `archive` repository, the key could list an object of the composefs image
+  commit that the tree has only from `--base`. The checksum of such a new commit
+  changes. A commit that exists stays valid.
+- Fix: `ostrya commit --generate-sizes` with two or more `--tree=ref=` options
+  lists each file of the last source in `ostree.sizes`, as the `ostree` command
+  does. In an `archive` repository, the key had no entry for a file below a
+  directory that an earlier `--tree=ref=` source also holds, for example with
+  one ref two times. The checksum of such a new commit changes. A commit that
+  exists stays valid.
 
 ## [0.22.0] - 2026-12-22
 

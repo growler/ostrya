@@ -33,6 +33,8 @@ The shape of C:
 - The write streams the image to an unnamed temp file in the staging directory,
   and then streams that file into the content object. The content object gets
   the seal, the compression, and the sync of the repository mode.
+- A completed write of C adds no entry to the `ostree.sizes` of A ([The
+  `ostree.sizes` key](../metadata-objects.md "The `ostree.sizes` key")).
 
 The names:
 

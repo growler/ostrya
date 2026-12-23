@@ -13,6 +13,9 @@
 //! - The same text gives the same objects in each repository mode, and with
 //!   the size generation of an `archive` transaction. The `ostree` command
 //!   writes the same commit. A whitespace change gives another commit.
+//! - The objects of the commit add nothing to the `ostree.sizes` of another
+//!   commit of the transaction, and remove nothing from it, also if a committed
+//!   tree source is read during the write.
 //! - The size limit is inclusive.
 //! - A refused text stages no object, and the transaction stays usable. An
 //!   abort leaves the repository unchanged.
@@ -36,6 +39,9 @@ use std::process::Command;
 
 use common::composefs::{dict, new_repo};
 use common::modes::ALL_MODES;
+use common::sizes::{
+    assert_generated_commit_adds_no_size, assert_source_during_generated_commit_is_sized,
+};
 use common::{
     Field2Entry, TmpDir, attachment_error, file_inventory, mark_partial, mkfifo, ostree_available,
     regular_objects, running_as_root, store_with_undecodable_field2, tool_fsck, within,
@@ -244,6 +250,36 @@ fn size_generation_does_not_change_the_config_commit() {
             check_config(&repo, &commit).await;
         }
     });
+}
+
+/// The objects of the config commit add nothing to the `ostree.sizes` of
+/// another commit of the transaction.
+#[test]
+fn a_config_commit_adds_nothing_to_the_sizes_of_another_commit() {
+    let scratch = TmpDir::new("oci-commit-other-sizes");
+    block_on(assert_generated_commit_adds_no_size(
+        scratch.path(),
+        async |txn| {
+            txn.write_oci_config_commit(MINIMAL.as_bytes())
+                .await
+                .unwrap()
+        },
+    ));
+}
+
+/// A committed tree source that is read during the write of the config commit
+/// adds each of its objects to `ostree.sizes`.
+#[test]
+fn a_source_during_the_write_of_a_config_commit_is_sized() {
+    let scratch = TmpDir::new("oci-commit-during-sizes");
+    block_on(assert_source_during_generated_commit_is_sized(
+        scratch.path(),
+        async |txn| {
+            txn.write_oci_config_commit(MINIMAL.as_bytes())
+                .await
+                .unwrap()
+        },
+    ));
 }
 
 /// A newline at the end and a space between two tokens each give another

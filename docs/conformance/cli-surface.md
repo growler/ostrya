@@ -8472,7 +8472,10 @@ ostrya composefs-image [--repo=PATH] --add=REV
     commit. A skip writes no object, also when the repository holds the image
     commit partial or does not hold it;
   - the counts of `--table-output` include the objects of the image commit;
-  - a sign option signs the commit alone, and the image commit has no signature.
+  - a sign option signs the commit alone, and the image commit has no signature;
+  - `--generate-sizes` writes the `ostree.sizes` that the command writes with
+    `--generate-composefs-metadata` alone, also with `--base` and with more than
+    one `--tree`. The objects of the image commit add no entry.
 - `commit --generate-composefs-metadata --related=composefs=CHECKSUM` writes the
   attachment of the caller and makes no check of its image commit against the
   key. The lookup does not compare the key with an attachment either.

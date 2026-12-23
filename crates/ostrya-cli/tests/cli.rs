@@ -10,6 +10,7 @@
 //! binary with `--canonical-permissions` (owner 0:0, `perm & 0755`, no xattrs)
 //! and `SOURCE_DATE_EPOCH=1700000000` gives the fixture commit id.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsFd;
@@ -30283,6 +30284,132 @@ fn commit_generate_sizes_matches_the_tool() {
         &format!("--tree=dir={t2}"),
         "--tree=ref=sizebase",
     ]);
+}
+
+/// A commit that `commit` generates next to the main commit adds nothing to
+/// the `ostree.sizes` of the main commit. The key is the key of the same
+/// command without the option, also when the tree has an object of the
+/// generated commit from `--base` or from an earlier source. If the `ostree`
+/// command is installed, it writes the same key.
+#[test]
+fn commit_generate_sizes_ignores_a_generated_commit() {
+    let tmp = TmpDir::new("commit-sizes-generated");
+    let base = tmp.path();
+    // The root directory of a generated commit is `0:0 0755` with no xattrs,
+    // as the directory `usr` is.
+    let [lower, top] = [base.join("lower"), base.join("top")];
+    std::fs::create_dir_all(lower.join("usr")).unwrap();
+    std::fs::create_dir(&top).unwrap();
+    std::fs::write(lower.join("usr/f"), b"lower\n").unwrap();
+    std::fs::write(top.join("g"), b"top\n").unwrap();
+    for dir in [&lower, &lower.join("usr"), &top] {
+        chmod_to(dir, 0o755);
+    }
+    let (port_repo, tool_repo) = create_repo_pair(base, RepoMode::Archive);
+    let tool = ostree_available();
+    let root = ["--owner-uid=0", "--owner-gid=0"];
+    let user = ["--owner-uid=1", "--owner-gid=1"];
+    let common = ["commit", FIXED_TIMESTAMP, "--no-xattrs", "--parent=none"];
+    let source = format!("--tree=dir={}", lower.display());
+    let lower = [&common[..], &root, &["-b", "lower", &source]].concat();
+    if tool {
+        assert_agrees(&port_repo, &tool_repo, &lower);
+    } else {
+        ostrya_repo(&port_repo, &lower).ok();
+    }
+
+    let last = format!("--tree=dir={}", top.display());
+    for (layer, entries) in [("--base=lower", 3), ("--tree=ref=lower", 4)] {
+        let args = [
+            &common[..],
+            &user,
+            &["-b", "main", "--generate-sizes", layer, &last],
+        ]
+        .concat();
+        if tool {
+            assert_agrees(&port_repo, &tool_repo, &args);
+        } else {
+            ostrya_repo(&port_repo, &args).ok();
+        }
+        let expected = sizes_key(&port_repo, "main");
+        assert_eq!(expected.len(), entries, "{layer}");
+        ostrya_repo(&port_repo, &[&args[..], &["--generate-composefs"]].concat()).ok();
+        assert_eq!(sizes_key(&port_repo, "main"), expected, "{layer}");
+    }
+}
+
+/// The last `--tree=ref=` source adds each file of its tree to `ostree.sizes`,
+/// also a file of a directory that an earlier source holds. If the `ostree`
+/// command is installed, the key names the same objects.
+#[test]
+fn commit_generate_sizes_counts_a_directory_of_two_refs() {
+    let tmp = TmpDir::new("commit-sizes-two-refs");
+    let base = tmp.path();
+    let (port_repo, tool_repo) = create_repo_pair(base, RepoMode::Archive);
+    let tool = ostree_available();
+    let tool_arg = format!("--repo={}", tool_repo.display());
+    let run = |args: &[&str]| {
+        let mut all = vec!["commit", FIXED_TIMESTAMP, "--no-xattrs", "--parent=none"];
+        all.extend(args);
+        ostrya_repo(&port_repo, &all).ok();
+        if tool {
+            all.push(&tool_arg);
+            assert!(ostree(&all).status.success(), "{args:?}");
+        }
+    };
+    // The directory `usr` is the same in the two trees.
+    for name in ["one", "two"] {
+        let tree = base.join(name);
+        std::fs::create_dir_all(tree.join("usr")).unwrap();
+        for (file, text) in [("usr/f", "shared\n"), (name, name)] {
+            std::fs::write(tree.join(file), text).unwrap();
+            chmod_to(&tree.join(file), 0o644);
+        }
+        chmod_to(&tree, 0o755);
+        chmod_to(&tree.join("usr"), 0o755);
+        let source = format!("--tree=dir={}", tree.display());
+        run(&["--owner-uid=0", "--owner-gid=0", "-b", name, &source]);
+    }
+
+    for (first, last) in [("one", "one"), ("one", "two")] {
+        let sources = [first, last].map(|name| format!("--tree=ref={name}"));
+        run(&["-b", "main", "--generate-sizes", &sources[0], &sources[1]]);
+        let expected = block_on(async {
+            let repo = Repo::open(&port_repo).await.unwrap();
+            let commit = rev_checksum(&port_repo, "main");
+            let (commit, _) = repo.load_commit(&commit).await.unwrap();
+            let root = repo.load_dirtree(&commit.root_dirtree).await.unwrap();
+            let usr = root.dirs[0].1;
+            let shared = repo.load_dirtree(&usr).await.unwrap().files[0].1;
+            let own = root.files.iter().find(|(name, _)| name == last).unwrap().1;
+            // The two directories have the same dirmeta.
+            BTreeSet::from([commit.root_dirtree, commit.root_dirmeta, usr, shared, own])
+        });
+        assert_eq!(expected.len(), 5);
+        let objects = |repo: &Path| {
+            let entries = sizes_key(repo, "main").into_iter();
+            entries
+                .map(|entry| entry.as_bytes().unwrap()[..32].try_into().unwrap())
+                .map(Checksum::from_bytes)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(objects(&port_repo), expected, "{first} {last}");
+        if tool {
+            assert_eq!(objects(&tool_repo), expected, "ostree: {first} {last}");
+        }
+    }
+}
+
+/// Returns the entries of the `ostree.sizes` of the commit that `rev` names in
+/// the repository at `repo`.
+fn sizes_key(repo: &Path, rev: &str) -> Vec<Value> {
+    block_on(async {
+        let commit = rev_checksum(repo, rev);
+        let repo = Repo::open(repo).await.unwrap();
+        let (commit, _) = repo.load_commit(&commit).await.unwrap();
+        let value = commit.metadata.dict_get("ostree.sizes").unwrap();
+        value.as_variant().unwrap().1.as_array().unwrap().to_vec()
+    })
 }
 
 /// Returns the stored size of one loose object, named by its checksum, in an

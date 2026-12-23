@@ -10,6 +10,7 @@
 //! extended attributes of a file object.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 #[cfg(test)]
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,7 +127,11 @@ struct Staged {
     /// The objects that `ostree.sizes` covers, if a caller limits the key by
     /// tree source with [`begin_tree_source`](Transaction::begin_tree_source).
     /// `None` makes the key cover each object that the commit reaches.
-    size_scope: Option<HashMap<Checksum, ObjectType>>,
+    ///
+    /// Each object has the number of its records. So a generated commit can
+    /// take its records back, and an object that the tree source also records
+    /// stays in the scope.
+    size_scope: Option<HashMap<Checksum, (ObjectType, u64)>>,
     /// The bytes that the transaction can write before the free space is less
     /// than the configured reserve.
     free_budget: u64,
@@ -587,20 +592,49 @@ impl Transaction {
     ///
     /// The `--base` layer of a commit goes in before the first call, so it adds
     /// nothing to the key. The `ostree` command records the same key.
+    ///
+    /// An OCI config commit and a composefs image commit that the transaction
+    /// writes add nothing to the key of another commit, if these conditions
+    /// hold:
+    ///
+    /// - The write of the generated commit completes. If the write fails, or if
+    ///   the caller drops its future, the records of the staged objects stay. A
+    ///   later commit can list these objects if its tree holds them.
+    /// - During the write, the caller writes no other commit and does not call
+    ///   this method.
     pub fn begin_tree_source(&self) {
         let mut staged = self.staged.lock().unwrap();
         let scope = staged.size_scope.get_or_insert_with(HashMap::new);
-        scope.retain(|_, ty| *ty != ObjectType::File);
+        scope.retain(|_, (ty, _)| *ty != ObjectType::File);
     }
 
     /// Records one object in the `ostree.sizes` scope, if a scope is in force.
-    ///
-    /// Returns `true` if the object was not in the scope before.
-    pub(crate) fn note_size_scope(&self, checksum: Checksum, ty: ObjectType) -> bool {
+    pub(crate) fn note_size_scope(&self, checksum: Checksum, ty: ObjectType) {
         let mut staged = self.staged.lock().unwrap();
-        match &mut staged.size_scope {
-            Some(scope) => scope.insert(checksum, ty).is_none(),
-            None => false,
+        if let Some(scope) = &mut staged.size_scope {
+            add_to_scope(scope, checksum, ty);
+        }
+    }
+
+    /// Takes one record of each object in `objects` out of the `ostree.sizes`
+    /// scope, if a scope is in force. An object with no record left leaves the
+    /// scope.
+    ///
+    /// The writer of a generated commit calls it with each object that it
+    /// staged. The size records of the objects stay, because a tree source can
+    /// add the same objects.
+    pub(crate) fn leave_size_scope(&self, objects: &[Checksum]) {
+        let mut staged = self.staged.lock().unwrap();
+        let Some(scope) = &mut staged.size_scope else {
+            return;
+        };
+        for checksum in objects {
+            if let Entry::Occupied(mut entry) = scope.entry(*checksum) {
+                entry.get_mut().1 -= 1;
+                if entry.get().1 == 0 {
+                    entry.remove();
+                }
+            }
         }
     }
 
@@ -1474,7 +1508,7 @@ impl Transaction {
             && mode.is_archive()
             && let Some(scope) = &mut staged.size_scope
         {
-            scope.insert(checksum, ty);
+            add_to_scope(scope, checksum, ty);
         }
         if outcome.deduped {
             return Ok(checksum);
@@ -2027,6 +2061,15 @@ struct Publication {
     synced: bool,
     /// `true` if the step put one or more objects in `objects/`.
     placed: bool,
+}
+
+/// Adds one record of an object to an `ostree.sizes` scope.
+fn add_to_scope(
+    scope: &mut HashMap<Checksum, (ObjectType, u64)>,
+    checksum: Checksum,
+    ty: ObjectType,
+) {
+    scope.entry(checksum).or_insert((ty, 0)).1 += 1;
 }
 
 /// Returns the staging name and the destination of each staged entry.

@@ -480,6 +480,12 @@ impl Transaction {
     ///   `ostree.sizes` key, also if the transaction generates the sizes.
     ///
     /// The call keeps a partial marker of the commit.
+    ///
+    /// The caller stages `file` one time before the call. The call takes the
+    /// records of the file and of the three metadata objects out of the
+    /// `ostree.sizes` scope after the last write. The docs of
+    /// [`begin_tree_source`](Transaction::begin_tree_source) state when the
+    /// commit then adds nothing to the key of another commit.
     pub(crate) async fn stage_single_file_commit(
         &self,
         name: &str,
@@ -511,8 +517,11 @@ impl Transaction {
             root_dirtree,
             root_dirmeta,
         };
-        self.write_metadata_owned(ObjectType::Commit, None, commit.serialize()?)
-            .await
+        let commit = self
+            .write_metadata_owned(ObjectType::Commit, None, commit.serialize()?)
+            .await?;
+        self.leave_size_scope(&[file, root_dirmeta, root_dirtree, commit]);
+        Ok(commit)
     }
 
     /// Builds the `ostree.sizes` entries for `root`.

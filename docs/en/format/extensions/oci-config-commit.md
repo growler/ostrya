@@ -71,6 +71,8 @@ The writer:
   if the process cannot set it. For a user who is not root, the error is
   `EPERM`.
 - If the repository marks C partial, the write keeps the marker.
+- A completed write of C adds no entry to the `ostree.sizes` of A ([The
+  `ostree.sizes` key](../metadata-objects.md "The `ostree.sizes` key")).
 
 The lookup of the configuration of A, `Repo::read_oci_config`:
 

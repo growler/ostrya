@@ -27,6 +27,9 @@
 //! - The lookup refuses an `archive` repository before any read. The write
 //!   of the image commit works in `archive` mode and writes no
 //!   `ostree.sizes`.
+//! - The objects of the image commit add nothing to the `ostree.sizes` of
+//!   another commit of the transaction, and remove nothing from it, also if a
+//!   committed tree source is read during the write.
 //! - With `[ex-integrity] fsverity=yes`, a `/root.cfs` with no seal gives
 //!   `NotSealed` for the attachment and for the supplement.
 //! - In a sealing repository, the returned descriptor is sealed and its
@@ -60,14 +63,17 @@ use std::path::Path;
 use ostrya::{
     COMPOSEFS_RELATION, Checksum, Commit, ComposefsEntryFn, ComposefsImageDefect,
     ComposefsImageSource, ComposefsOptions, ComposefsSupplementAdd, DirMeta, DirTree, EntryKind,
-    Error, FileMeta, Metadata, ObjectType, RelationField, Repo, RepoMode, RepoTree, Transaction,
-    Value, Xattrs, loose_path,
+    Error, FileMeta, Metadata, MutableTree, ObjectType, RelationField, Repo, RepoMode, RepoTree,
+    Transaction, Value, Xattrs, loose_path,
 };
 use ostrya_rt::block_on;
 
 #[cfg(target_os = "linux")]
 use common::composefs::verity_supported;
 use common::composefs::{DIGEST_KEY, build_owned_source, commit_owned, dict, key_dict, new_repo};
+use common::sizes::{
+    assert_generated_commit_adds_no_size, assert_source_during_generated_commit_is_sized,
+};
 use common::{TmpDir, mark_partial};
 
 /// The subject of each image commit.
@@ -1050,6 +1056,40 @@ fn the_image_commit_is_written_in_an_archive_repository() {
         assert_eq!(payload, export.bytes);
         assert_eq!(digest, export.fs_verity);
     });
+}
+
+/// The objects of the image commit add nothing to the `ostree.sizes` of
+/// another commit of the transaction.
+#[test]
+fn an_image_commit_adds_nothing_to_the_sizes_of_another_commit() {
+    let scratch = TmpDir::new("cfs-commit-other-sizes");
+    block_on(assert_generated_commit_adds_no_size(
+        scratch.path(),
+        write_private_image,
+    ));
+}
+
+/// A committed tree source that is read during the write of the image commit
+/// adds each of its objects to `ostree.sizes`.
+#[test]
+fn a_source_during_the_write_of_an_image_commit_is_sized() {
+    let scratch = TmpDir::new("cfs-commit-during-sizes");
+    block_on(assert_source_during_generated_commit_is_sized(
+        scratch.path(),
+        write_private_image,
+    ));
+}
+
+/// Stages the image commit of an empty directory that no other commit holds.
+async fn write_private_image(txn: &Transaction) -> Checksum {
+    let private = DirMeta {
+        mode: 0o040700,
+        ..root_dirmeta()
+    };
+    let mut tree = MutableTree::new();
+    tree.set_metadata_checksum(txn.write_dirmeta(&private).await.unwrap());
+    let root = txn.write_mtree(&mut tree).await.unwrap();
+    txn.write_composefs_commit(&root, None).await.unwrap().0
 }
 
 /// A commit with no key gives the file of the image commit of its attachment

@@ -1,6 +1,12 @@
 ostrya (0.23.0) UNRELEASED; urgency=medium
 
-  * New upstream release.
+  * commit --generate-sizes --generate-composefs writes the ostree.sizes
+    that the command writes without --generate-composefs. In an archive
+    repository, the checksum of some new commits changes.
+  * commit --generate-sizes with two or more --tree=ref= options lists each
+    file of the last source in ostree.sizes, also a file below a directory
+    that an earlier source holds. In an archive repository, the checksum of
+    such a new commit changes.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 21:43:06 +0100
 

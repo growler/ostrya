@@ -11001,8 +11001,11 @@ async fn commit(repo: Repo, args: CommitArgs, owner: Owner, fsync: Option<bool>)
             .store(matches!(source, OpenSource::Tar(_)), Ordering::Relaxed);
         // `ostree.sizes` covers the objects of the last source and the
         // directory objects that the serialization writes. For this reason,
-        // each source opens its own scope for the count.
-        txn.begin_tree_source();
+        // each source opens its own scope for the count. A run that writes no
+        // key opens no scope, because the scope records each object.
+        if args.generate_sizes {
+            txn.begin_tree_source();
+        }
         refuse!(overlay_source(&repo, &txn, &args, source, &mut mtree, modifier.as_mut()).await?);
     }
     // Both control files are checked after all sources are read, the

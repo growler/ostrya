@@ -31220,6 +31220,10 @@ const OCI_CONFIG: &str =
     r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
 #[cfg(feature = "oci")]
 const OCI_CONFIG_COMMIT: &str = "46004cf52c0f0d2679ca661e72046511aec3b0610ddde0d1852d347e01c0d37c";
+/// The OCI config commit of the text [`OCI_CONFIG`] with a newline at its end.
+#[cfg(feature = "oci")]
+const OCI_CONFIG_NEWLINE_COMMIT: &str =
+    "5a118dd46c9b6e9dc17b178fcbd4c7affc93222ca7e7c8d7c148ed467738073d";
 
 /// Writes `text` to the file `base/<name>`, and returns the argument
 /// `--oci-config` that names the file.
@@ -31256,13 +31260,9 @@ fn commit_oci_config_writes_the_config_commit_as_the_attachment() {
             ],
             "{mode:?}"
         );
-        let read = block_on(async {
-            let repo = Repo::open(&repo).await.unwrap();
-            repo.read_oci_config(&head).await.unwrap().unwrap()
-        });
         assert_eq!(
-            read,
-            ostrya::OciConfig::parse(OCI_CONFIG.as_bytes()).unwrap()
+            oci_config_of(&repo, &head),
+            Some(ostrya::OciConfig::parse(OCI_CONFIG.as_bytes()).unwrap())
         );
         let text = ostrya_repo(&repo, &["cat", "main#oci/config", "/oci.json"]);
         assert_eq!(text.ok().stdout, OCI_CONFIG.as_bytes(), "{mode:?}");
@@ -31416,10 +31416,476 @@ fn commit_oci_config_skips_an_equal_tree_and_config() {
     assert_commit_skips(&repo, &tree, &[&equal], &head);
 
     let changed = oci_config_arg(base, "changed.json", format!("{OCI_CONFIG}\n"));
-    let config = "5a118dd46c9b6e9dc17b178fcbd4c7affc93222ca7e7c8d7c148ed467738073d";
-    let config = Checksum::from_hex(config).unwrap();
+    let config = Checksum::from_hex(OCI_CONFIG_NEWLINE_COMMIT).unwrap();
     let made = assert_commit_writes(&repo, &tree, &[&changed], &[("oci/config", &config)]);
     assert_commit_skips(&repo, &tree, &[&changed], &made);
+}
+
+/// Returns the OCI config that the library reads from the attachment
+/// `oci/config` of `commit` in the repository at `repo`.
+#[cfg(feature = "oci")]
+fn oci_config_of(repo: &Path, commit: &Checksum) -> Option<ostrya::OciConfig> {
+    block_on(async {
+        let repo = Repo::open(repo).await.unwrap();
+        repo.read_oci_config(commit).await.unwrap()
+    })
+}
+
+/// `commit --oci-config` refuses each option that names `oci/config`, in each
+/// order of the options, before it reads the file and before it takes the
+/// repository lock. `--inherit-relateds` refuses a source with two attachments
+/// `oci/config` at the same point, with and without `--oci-config`. The test
+/// holds the exclusive lock, and the file and the tree do not exist.
+#[cfg(all(target_os = "linux", feature = "oci"))]
+#[test]
+fn commit_oci_config_refuses_each_edit_before_the_lock() {
+    let tmp = TmpDir::new("commit-oci-config-lock");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", Some("main")).to_string();
+    let valid = oci_config_arg(base, "config.json", OCI_CONFIG);
+    let entries = [("oci/config", OCI_CONFIG_COMMIT), ("oci/config", &att)];
+    let twice = craft_related_commit(&repo, &att, &entries);
+    set_core_key(&repo, "lock-timeout-secs=0");
+
+    let absent = format!("--oci-config={}", base.join("absent").display());
+    let missing = base.join("missing");
+    block_on(async {
+        let opened = Repo::open(&repo).await.unwrap();
+        let held = opened
+            .transaction_with_lock(LockKind::Exclusive)
+            .await
+            .unwrap();
+        let before = skip_state(&repo);
+        let refused = |options: &[&str], message: &str| {
+            assert_refused(&commit_main_run(&repo, &missing, options), message);
+            assert!(skip_state(&repo) == before, "{options:?}");
+        };
+        for (option, value) in [
+            ("--related", format!("={att}")),
+            ("--replace-related", format!("={att}")),
+            ("--drop-related", String::new()),
+        ] {
+            let edit = format!("{option}=oci/config{value}");
+            let message =
+                format!("--oci-config writes the attachment oci/config; {option} cannot name it");
+            refused(&["--inherit-relateds=main", &edit, &absent], &message);
+            refused(&[&absent, &edit, "--inherit-relateds=main"], &message);
+        }
+        // The name stays reserved if the command also generates the image.
+        refused(
+            &[
+                "--generate-composefs",
+                &absent,
+                &format!("--related=oci/config={att}"),
+            ],
+            "--oci-config writes the attachment oci/config; --related cannot name it",
+        );
+        let inherit = format!("--inherit-relateds={twice}");
+        let message =
+            format!("--inherit-relateds: commit {twice} has more than one attachment 'oci/config'");
+        refused(&[&inherit], &message);
+        refused(&[&inherit, &absent], &message);
+        // A command with no refusal fails on the lock.
+        refused(&[&valid], "timed out acquiring repository lock after 0s");
+        held.abort().await.unwrap();
+    });
+}
+
+/// Without `--oci-config`, `commit --inherit-relateds` handles `oci/config` as
+/// it handles each other attachment. It copies the attachment over an equal
+/// tree and over another tree, writes no config commit, and `--drop-related`
+/// removes the attachment.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_inherit_relateds_copies_the_oci_config_over_another_tree() {
+    let tmp = TmpDir::new("commit-oci-config-copy");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let att = ex_ostrya_commit(&repo, base, "att", None);
+    let config = Checksum::from_hex(OCI_CONFIG_COMMIT).unwrap();
+    let tree = ex_ostrya_tree(base, "head");
+    let option = oci_config_arg(base, "config.json", OCI_CONFIG);
+    let related = format!("--related=role/mp={att}");
+    commit_main_run(&repo, &tree, &[&option, &related]).ok();
+    let tip = rev_checksum(&repo, "main");
+    let inherit = "--inherit-relateds=main";
+    assert_commit_skips(&repo, &tree, &[inherit], &tip);
+
+    let commits = || {
+        let mut files = files_under(&repo.join("objects"));
+        files.retain(|path| path.extension().is_some_and(|ext| ext == "commit"));
+        files.len()
+    };
+    let before = commits();
+    let other = ex_ostrya_tree(base, "other");
+    let entries = [("oci/config", &config), ("role/mp", &att)];
+    assert_commit_writes(&repo, &other, &[inherit], &entries);
+    assert_eq!(commits(), before + 1, "the new commit alone");
+    let drop = "--drop-related=oci/config";
+    assert_commit_writes(&repo, &other, &[inherit, drop], &[("role/mp", &att)]);
+}
+
+/// `commit --skip-if-unchanged` writes a commit if the OCI config is changed,
+/// added, or removed over an equal tree, and for each config over another tree.
+/// With no parent, it writes the commit. A skip does not write a config commit
+/// that the repository does not hold.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_skip_if_unchanged_compares_the_oci_config_of_the_parent() {
+    let tmp = TmpDir::new("commit-oci-config-compare");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::Archive);
+    let [one, two] = [OCI_CONFIG_COMMIT, OCI_CONFIG_NEWLINE_COMMIT]
+        .map(|commit| Checksum::from_hex(commit).unwrap());
+    let first = &oci_config_arg(base, "one.json", OCI_CONFIG);
+    let second = &oci_config_arg(base, "two.json", format!("{OCI_CONFIG}\n"));
+    let [with_one, with_two] = [&one, &two].map(|config| [("oci/config", config)]);
+    let tree = ex_ostrya_tree(base, "head");
+
+    // The branch has no commit, and then the option gives no parent.
+    assert_commit_writes(&repo, &tree, &[first], &with_one);
+    let root = [first.as_str(), "--parent=none", "--body=root"];
+    assert_commit_writes(&repo, &tree, &root, &with_one);
+    let run = ostrya_repo(&repo, &["rev-parse", "main^"]);
+    assert_eq!(run.status.code(), Some(1), "the commit has no parent");
+
+    assert_commit_writes(&repo, &tree, &[second], &with_two);
+    assert_commit_writes(&repo, &tree, &[], &[]);
+    assert_commit_writes(&repo, &tree, &[first], &with_one);
+    let steps: [(&str, &[&str], &[_]); 4] = [
+        ("equal", &[first], &with_one),
+        ("changed", &[second], &with_two),
+        ("removed", &[], &[]),
+        ("added", &[first], &with_one),
+    ];
+    for (name, options, entries) in steps {
+        assert_commit_writes(&repo, &ex_ostrya_tree(base, name), options, entries);
+    }
+
+    let hex = one.to_hex();
+    let object = repo.join(format!("objects/{}/{}.commit", &hex[..2], &hex[2..]));
+    std::fs::remove_file(&object).unwrap();
+    let tip = rev_checksum(&repo, "main");
+    assert_commit_skips(&repo, &base.join("added"), &[first], &tip);
+    assert!(!object.exists());
+}
+
+/// `commit --oci-config` refuses a config commit that the repository marks
+/// partial, for each tree and parent. The refused run writes no object of the
+/// config commit and keeps the source of `--consume`. A skip and a commit with
+/// no config do not check the config commit. After a pull completes the config
+/// commit, the command writes the commit.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_refuses_a_partial_config_commit() {
+    let tmp = TmpDir::new("commit-oci-config-partial");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let source = build_dest(base, "source");
+    let tree = ex_ostrya_tree(base, "head");
+    let other = ex_ostrya_tree(base, "other");
+    let stored = &oci_config_arg(base, "stored.json", OCI_CONFIG);
+    let partial = &oci_config_arg(base, "partial.json", format!("{OCI_CONFIG}\n"));
+    commit_main_run(&repo, &tree, &[stored]).ok();
+    commit_main_run(&source, &tree, &[partial]).ok();
+    // The repository then holds the commit object of the config commit, and no
+    // tree and no file.
+    let source = source.to_str().unwrap();
+    let pull = ["pull-local", source, OCI_CONFIG_NEWLINE_COMMIT];
+    ostrya_repo(&repo, &[&pull[..], &["--commit-metadata-only"]].concat()).ok();
+
+    let before = (
+        skip_state(&repo),
+        describe_tree(&tree),
+        describe_tree(&other),
+    );
+    let cases: [(&Path, &[&str]); 6] = [
+        (&tree, &[]),
+        (&tree, &["--skip-if-unchanged"]),
+        (&other, &["--skip-if-unchanged"]),
+        (&tree, &["--parent=none"]),
+        (&tree, &["--generate-composefs"]),
+        (&other, &["--consume"]),
+    ];
+    for (tree_arg, options) in cases {
+        assert_refused(
+            &commit_main_run(&repo, tree_arg, &[&[partial.as_str()], options].concat()),
+            &format!(
+                "related commits in field 2: attachment oci/config names commit \
+                 {OCI_CONFIG_NEWLINE_COMMIT}, which is partial"
+            ),
+        );
+        let after = (
+            skip_state(&repo),
+            describe_tree(&tree),
+            describe_tree(&other),
+        );
+        assert!(after == before, "{options:?}: the run made a change");
+    }
+
+    let marker = repo.join(format!("state/{OCI_CONFIG_COMMIT}.commitpartial"));
+    std::fs::write(&marker, b"").unwrap();
+    let tip = rev_checksum(&repo, "main");
+    assert_commit_skips(&repo, &tree, &[stored], &tip);
+    assert_commit_writes(&repo, &tree, &[], &[]);
+    assert!(marker.exists());
+
+    ostrya_repo(&repo, &pull).ok();
+    let config = Checksum::from_hex(OCI_CONFIG_NEWLINE_COMMIT).unwrap();
+    assert_commit_writes(&repo, &tree, &[partial], &[("oci/config", &config)]);
+}
+
+/// `commit --oci-config --generate-composefs` writes the two attachments, and
+/// the order of the options has no effect. `--skip-if-unchanged` compares each
+/// attachment. With `--inherit-relateds`, each option replaces its own
+/// attachment and keeps the other one. A run that refuses a partial image
+/// commit writes no object of the config commit.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_oci_config_and_generate_composefs_write_both_attachments() {
+    let tmp = TmpDir::new("commit-oci-config-composefs");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let image_of = |tree: &Path| {
+        let args = ["commit", "--orphan", "--generate-composefs"];
+        let made = ostrya_repo(&repo, &[&args[..], &[tree.to_str().unwrap()]].concat());
+        rev_checksum(&repo, &format!("{}#composefs", made.ok().stdout_trimmed()))
+    };
+    let [tree, other] = ["head", "other"].map(|name| ex_ostrya_tree(base, name));
+    let [image, other_image] = [&tree, &other].map(|tree| image_of(tree));
+    assert_ne!(image, other_image);
+    let [one, two] = [OCI_CONFIG_COMMIT, OCI_CONFIG_NEWLINE_COMMIT]
+        .map(|commit| Checksum::from_hex(commit).unwrap());
+    let first = oci_config_arg(base, "one.json", OCI_CONFIG);
+    let second = oci_config_arg(base, "two.json", format!("{OCI_CONFIG}\n"));
+    let (first, second, composefs) = (&*first, &*second, "--generate-composefs");
+    let entries = |image, config| [("composefs", image), ("oci/config", config)];
+    let both = entries(&image, &one);
+    let write = |tree: &Path, options: &[&str], entries: &[(&str, &Checksum)]| {
+        assert_commit_writes(&repo, tree, options, entries)
+    };
+
+    let tip = write(&tree, &[first, composefs], &both);
+    let again = commit_main_run(&repo, &tree, &["--parent=none", composefs, first]);
+    assert_eq!(again.ok().stdout_trimmed(), tip.to_hex());
+    assert_eq!(
+        oci_config_of(&repo, &tip),
+        Some(ostrya::OciConfig::parse(OCI_CONFIG.as_bytes()).unwrap())
+    );
+    let (_, found, bytes) = composefs_lookup(&repo, &tip).unwrap().unwrap();
+    assert_eq!(found, image);
+    assert!(bytes == recorded_export_of(&repo, &tip).bytes);
+
+    // The repository does not hold the second config, so the refused run stages
+    // it and then drops it.
+    let marker = repo.join(format!("state/{image}.commitpartial"));
+    std::fs::write(&marker, b"").unwrap();
+    let before = skip_state(&repo);
+    assert_refused(
+        &commit_main_run(&repo, &tree, &[composefs, second]),
+        &format!(
+            "related commits in field 2: attachment composefs names commit {image}, which is \
+             partial"
+        ),
+    );
+    assert!(skip_state(&repo) == before, "the refused run made a change");
+    std::fs::remove_file(&marker).unwrap();
+
+    assert_commit_skips(&repo, &tree, &[composefs, first], &tip);
+    write(&tree, &[composefs, second], &entries(&image, &two));
+    write(&tree, &[composefs], &both[..1]);
+    write(&tree, &[composefs, first], &both);
+    write(&tree, &[first], &both[1..]);
+    let tip = write(&tree, &[composefs, first], &both);
+
+    let inherit = "--inherit-relateds=main";
+    assert_commit_skips(&repo, &tree, &[inherit, composefs], &tip);
+    assert_refused(
+        &commit_main_run(&repo, &tree, &[inherit, first]),
+        &format!(
+            "--inherit-relateds: commit {tip} has the attachment 'composefs', the image of \
+             its tree; give --generate-composefs, --replace-related, or --drop-related"
+        ),
+    );
+    let moved = entries(&other_image, &one);
+    let tip = write(&other, &[inherit, composefs], &moved);
+    assert_commit_skips(&repo, &other, &[inherit, composefs, first], &tip);
+    let options = [inherit, composefs, second];
+    write(&tree, &options, &entries(&image, &two));
+
+    ostrya_repo(&repo, &["fsck"]).ok();
+    if ostree_available() {
+        let fsck = ostree(&["fsck", &format!("--repo={}", repo.display())]);
+        assert!(fsck.status.success(), "{:?}", fsck.stderr);
+    }
+}
+
+/// `commit --table-output` counts the objects of the generated commits with
+/// the objects of the main commit. The two generated commits have one root
+/// metadata object in common, so the run writes one object less than the
+/// total.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_table_output_counts_the_generated_commits() {
+    let tmp = TmpDir::new("commit-oci-config-table");
+    for mode in [RepoMode::Archive, RepoMode::BareUser] {
+        let base = &tmp.path().join(mode.as_mode_str());
+        let tree = ex_ostrya_tree(base, "head");
+        let first = &oci_config_arg(base, "one.json", OCI_CONFIG);
+        let second = &oci_config_arg(base, "two.json", format!("{OCI_CONFIG}\n"));
+        // The root directory of a generated commit is `0:0`. Another owner
+        // keeps the root metadata of the tree different from it.
+        let common = ["--owner-uid=1", "--owner-gid=1", "--table-output"];
+        let assert_counts = |repo: &Path, options: &[&str], counts: [usize; 5]| {
+            let run = commit_main_run(repo, &tree, &[&common[..], options].concat());
+            let [metadata, metadata_new, content, content_new, bytes] = counts;
+            assert_eq!(
+                String::from_utf8_lossy(&run.ok().stdout),
+                format!(
+                    "Commit: {}\nMetadata Total: {metadata}\nMetadata Written: {metadata_new}\n\
+                     Content Total: {content}\nContent Written: {content_new}\n\
+                     Content Cache Hits: 0\nContent Bytes Written: {bytes}\n",
+                    rev_checksum(repo, "main")
+                ),
+                "{mode:?} {options:?}"
+            );
+        };
+        let [config, both] = ["config", "both"].map(|name| {
+            let dir = base.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            create_repo(&dir, mode)
+        });
+        let payload = "head\n".len();
+        let text = OCI_CONFIG.len();
+        assert_counts(&config, &[first], [6, 6, 2, 2, payload + text]);
+        let image = recorded_export_of(&config, &rev_checksum(&config, "main"));
+        let bytes = payload + text + image.bytes.len();
+        let composefs = "--generate-composefs";
+        assert_counts(&both, &[composefs, first], [9, 8, 3, 3, bytes]);
+        // The second run writes the new config and the main commit.
+        assert_counts(&both, &[composefs, second], [9, 3, 3, 1, text + 1]);
+    }
+}
+
+/// `commit --sign` signs the main commit alone, and not the commits of its
+/// generated attachments. With `--skip-if-unchanged`, an equal run makes no
+/// signature and keeps the source of `--consume`. A key that is not valid
+/// fails the run, and the repository keeps no object of the config commit.
+#[cfg(feature = "oci")]
+#[test]
+fn commit_with_generated_attachments_signs_the_main_commit_alone() {
+    let tmp = TmpDir::new("commit-oci-config-sign");
+    let base = tmp.path();
+    let repo = create_repo(base, RepoMode::BareUser);
+    let source = base.join("source");
+    consume_source(&source);
+    let first = &oci_config_arg(base, "one.json", OCI_CONFIG);
+    let second = &oci_config_arg(base, "two.json", format!("{OCI_CONFIG}\n"));
+    let composefs = "--generate-composefs";
+    commit_main_run(&repo, &source, &[composefs, first]).ok();
+    let tip = rev_checksum(&repo, "main");
+
+    let before = (skip_state(&repo), describe_tree(&source));
+    let run = commit_main_run(
+        &repo,
+        &source,
+        &[composefs, second, "--sign=zzz", "--consume"],
+    );
+    assert_refused(
+        &run,
+        "Invalid ed25519 secret key: Ill-formed input: expected 64 bytes, got 0 bytes",
+    );
+    let sign = format!("--sign={ED25519_SECRET_B64}");
+    let options = [composefs, &sign, "--consume"];
+    assert_commit_skips(&repo, &source, &[&options[..], &[first]].concat(), &tip);
+    assert!((skip_state(&repo), describe_tree(&source)) == before);
+
+    let skip = ["--skip-if-unchanged", second];
+    commit_main_run(&repo, &source, &[&options[..], &skip].concat()).ok();
+    assert!(!source.exists(), "the run consumes the source");
+    let hex = rev_checksum(&repo, "main").to_hex();
+    assert_ne!(hex, tip.to_hex());
+    let mut detached = files_under(&repo.join("objects"));
+    detached.retain(|path| path.extension().is_some_and(|ext| ext == "commitmeta"));
+    let expected = format!("{}/{}.commitmeta", &hex[..2], &hex[2..]);
+    assert_eq!(detached, [PathBuf::from(expected)]);
+    let verify = ostrya_repo(&repo, &["sign", "--verify", "main", ED25519_PUBLIC_B64]);
+    assert_eq!(
+        verify.ok().stdout_trimmed(),
+        "signature 1: good\nverification OK"
+    );
+}
+
+/// A pull of a revision chain fetches the final commit with its two generated
+/// attachments, and the config is readable through the chain in the
+/// destination. The pull fetches the commit object of the host commit and no
+/// tree of it. A chain that ends at the config fetches the config commit alone
+/// complete.
+#[cfg(feature = "oci")]
+#[test]
+fn a_revision_chain_pull_carries_the_oci_config() {
+    let tmp = TmpDir::new("pull-rev-chain-oci-config");
+    let base = tmp.path();
+    let source = build_dest(base, "source");
+    let config = oci_config_arg(base, "config.json", OCI_CONFIG);
+    let container_tree = ex_ostrya_tree(base, "container");
+    commit_main_run(&source, &container_tree, &["--generate-composefs", &config]).ok();
+    let container = rev_checksum(&source, "main");
+    let image = rev_checksum(&source, "main#composefs");
+    let config = Checksum::from_hex(OCI_CONFIG_COMMIT).unwrap();
+    let related = format!("--related=container/web={container}");
+    let host_tree = ex_ostrya_tree(base, "host");
+    commit_main_run(&source, &host_tree, &["--parent=none", &related]).ok();
+    let host = rev_checksum(&source, "main");
+    let source_arg = source.to_str().unwrap();
+    let assert_partial = |repo: &Path, commit: &Checksum, partial: bool| {
+        let marker = repo.join(format!("state/{commit}.commitpartial"));
+        assert_eq!(marker.exists(), partial, "the marker of {commit}");
+        let loaded = block_on(async {
+            let repo = Repo::open(repo).await.unwrap();
+            repo.load_commit(commit).await.is_ok()
+        });
+        assert!(loaded, "the object of {commit}");
+    };
+
+    let chain = "main#container/web";
+    let local = build_dest(base, "local");
+    ostrya_repo(&local, &["pull-local", source_arg, chain]).ok();
+    let server = FileServer::start(&source);
+    std::fs::create_dir(base.join("http")).unwrap();
+    let http = create_repo(&base.join("http"), RepoMode::BareUser);
+    configure_remote(&http, &server.url(), "gpg-verify=false\n");
+    ostrya_repo(&http, &["pull", "origin", chain]).ok();
+    for (dest, main) in [(&local, "main"), (&http, "origin:main")] {
+        assert_eq!(rev_checksum(dest, main), host);
+        assert_partial(dest, &host, true);
+        for commit in [&container, &config, &image] {
+            assert_partial(dest, commit, false);
+        }
+        let rev = format!("{main}#container/web#oci/config");
+        let text = ostrya_repo(dest, &["cat", &rev, "/oci.json"]);
+        assert_eq!(text.ok().stdout, OCI_CONFIG.as_bytes(), "{main}");
+        assert_eq!(
+            oci_config_of(dest, &container),
+            Some(ostrya::OciConfig::parse(OCI_CONFIG.as_bytes()).unwrap())
+        );
+        let run = ostrya_repo(dest, &["cat", main, "/payload.txt"]);
+        assert_eq!(run.status.code(), Some(1), "{main}: no tree of the host");
+        ostrya_repo(dest, &["fsck"]).ok();
+    }
+
+    let last = build_dest(base, "last");
+    let chain = "main#container/web#oci/config";
+    ostrya_repo(&last, &["pull-local", source_arg, chain]).ok();
+    assert_partial(&last, &host, true);
+    assert_partial(&last, &container, true);
+    assert_partial(&last, &config, false);
+    let text = ostrya_repo(&last, &["cat", OCI_CONFIG_COMMIT, "/oci.json"]);
+    assert_eq!(text.ok().stdout, OCI_CONFIG.as_bytes());
+    let hex = image.to_hex();
+    let object = last.join(format!("objects/{}/{}.commit", &hex[..2], &hex[2..]));
+    assert!(!object.exists(), "the pull does not fetch the image commit");
 }
 
 /// Returns the lookup of the composefs image of `commit` in the repository

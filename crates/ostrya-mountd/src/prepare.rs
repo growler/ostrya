@@ -2,6 +2,8 @@
 //! revision in it, and the selection, the open, or the build of the image of
 //! the commit.
 //!
+//! The resolution refuses a commit that is absent or partial.
+//!
 //! [`Resolved`] holds the open repository and the commit together, so a
 //! caller can read the repository before it prepares the image. Each error is
 //! the text for the user.
@@ -9,7 +11,7 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
-use ostrya::{COMPOSEFS_RELATION, Checksum, ComposefsImageSource, Repo};
+use ostrya::{COMPOSEFS_RELATION, Checksum, CommitState, ComposefsImageSource, Repo};
 use ostrya_mount::Verity;
 use ostrya_mount::sys::open_dir;
 use rustix::fs::CWD;
@@ -51,7 +53,9 @@ pub struct DirectImage {
 
 /// An open repository and the commit that a revision names in it.
 ///
-/// The commit stays the same if a ref moves after the resolution.
+/// At the resolution, the repository holds the commit object, and the commit
+/// has no partial marker. The commit stays the same if a ref moves after the
+/// resolution.
 #[derive(Debug)]
 pub struct Resolved {
     repo: Repo,
@@ -167,12 +171,23 @@ fn open_failure(path: &Path, e: &dyn std::fmt::Display) -> String {
     format!("open the repository {}: {e}", path.display())
 }
 
-/// Resolves `rev` in `repo` to a commit checksum.
+/// Resolves `rev` in `repo` to a commit checksum, and refuses a commit whose
+/// object is absent or that has a partial marker.
+///
+/// A commit that the resolution reads before the final commit can be partial.
 async fn resolve(repo: &Repo, rev: &str) -> Result<Checksum, String> {
-    match repo.resolve_rev(rev, false).await {
-        Ok(Some(commit)) => Ok(commit),
-        Ok(None) => Err(format!("the revision {rev} names no commit")),
-        Err(e) => Err(format!("resolve {rev}: {e}")),
+    let failure = |e: ostrya::Error| format!("resolve {rev}: {e}");
+    let Some(commit) = repo.resolve_rev(rev, false).await.map_err(failure)? else {
+        return Err(format!("the revision {rev} names no commit"));
+    };
+    // A full checksum and a ref resolve without a read of the commit object.
+    let (_, state) = repo.load_commit(&commit).await.map_err(failure)?;
+    match state {
+        CommitState::Normal => Ok(commit),
+        CommitState::Partial => Err(format!(
+            "commit {commit} is partial, and a mount needs a complete commit. Pull the \
+             complete commit first"
+        )),
     }
 }
 

@@ -408,6 +408,39 @@ pub async fn commit_named(
     (commit, image)
 }
 
+/// Writes a commit of the tree `root` with the subject `subject`, whose
+/// attachment `role/mp` is the commit `inner`, and returns it.
+pub async fn commit_over(
+    repo: &Repo,
+    root: &ostrya::RepoTree,
+    subject: &str,
+    inner: &Checksum,
+) -> Checksum {
+    let txn = repo.transaction().await.unwrap();
+    let opts = CommitOptions {
+        subject: Some(subject.to_owned()),
+        timestamp: Some(1),
+        attachments: vec![("role/mp".to_owned(), *inner)],
+        ..CommitOptions::default()
+    };
+    let outer = txn.write_commit(opts, root).await.unwrap();
+    txn.commit().await.unwrap();
+    outer
+}
+
+/// Writes the partial marker of `commit` in the repository at `repo`.
+pub fn mark_partial(repo: &Path, commit: &Checksum) {
+    std::fs::write(repo.join(format!("state/{commit}.commitpartial")), b"").unwrap();
+}
+
+/// Returns the text of the refusal of the partial commit `commit`.
+pub fn partial_text(commit: &Checksum) -> String {
+    format!(
+        "commit {commit} is partial, and a mount needs a complete commit. Pull the complete \
+         commit first"
+    )
+}
+
 /// Writes an image commit whose `/root.cfs` holds `image`, with the shape
 /// of an image commit, and returns its checksum.
 pub async fn write_image_commit(repo: &Repo, image: &[u8]) -> Checksum {

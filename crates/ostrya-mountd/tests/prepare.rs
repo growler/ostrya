@@ -17,10 +17,13 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, HELLO, Named, Scratch, commit_named, fixture_root, image_commit_of};
+use common::{
+    Fixture, HELLO, Named, Scratch, commit_named, commit_over, fixture_root, image_commit_of,
+    mark_partial, partial_text,
+};
 use ostrya::{
     COMPOSEFS_RELATION, Checksum, CommitOptions, ComposefsImageSource, ComposefsOptions,
-    CreateOptions, ObjectType, Ref, Repo, RepoMode, VerityPolicy,
+    CreateOptions, FsckOptions, ObjectType, Ref, Repo, RepoMode, VerityPolicy,
 };
 use ostrya_mount::Verity;
 use ostrya_mountd_shared::prepare::{ImageSource, Resolved};
@@ -100,6 +103,103 @@ fn an_invalid_revision_fails_with_the_text_of_the_resolver() {
             for text in failures(&fx.repo, rev).await {
                 assert_eq!(text, format!("resolve {rev}: {reason}"));
             }
+        }
+    });
+}
+
+/// A full checksum and a ref resolve with no read of the commit object. A
+/// partial marker with no commit object does not change the text.
+#[test]
+fn an_absent_commit_is_refused_on_each_route() {
+    let fx = Fixture::plain("prepare-absent-commit");
+    let absent = Checksum::from_hex(&"ab".repeat(32)).unwrap();
+    std::fs::write(fx.repo.join("refs/heads/dangling"), format!("{absent}\n")).unwrap();
+    ostrya_rt::block_on(async {
+        for marker in [false, true] {
+            if marker {
+                mark_partial(&fx.repo, &absent);
+            }
+            for rev in [absent.to_hex(), "dangling".to_owned()] {
+                for text in failures(&fx.repo, &rev).await {
+                    assert_eq!(
+                        text,
+                        format!("resolve {rev}: object not found: Commit {absent}")
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// The repository holds each object of the commit and of its image commit, so
+/// the marker alone gives the refusal.
+#[test]
+fn a_partial_commit_is_refused_on_each_route() {
+    let fx = Fixture::plain("prepare-partial");
+    ostrya_rt::block_on(async {
+        let (repo, root) = fixture_root(&fx).await;
+        let outer = commit_over(&repo, &root, "prepare outer", &fx.commit).await;
+        set_main(&repo, &fx.commit).await;
+        mark_partial(&fx.repo, &fx.commit);
+        let hex = fx.commit.to_hex();
+        let chain = format!("{outer}#role/mp");
+        for rev in ["main", &hex, &hex[..32], &chain] {
+            for text in failures(&fx.repo, rev).await {
+                assert_eq!(text, partial_text(&fx.commit), "{rev}");
+            }
+        }
+    });
+}
+
+/// `fsck` writes a partial marker for a commit whose tree is complete, if the
+/// repository does not hold an attachment of the commit. The marker gives the
+/// refusal.
+#[test]
+fn a_commit_that_fsck_marks_for_an_absent_attachment_is_refused() {
+    let fx = Fixture::plain("prepare-fsck");
+    ostrya_rt::block_on(async {
+        let (repo, root) = fixture_root(&fx).await;
+        let inner = commit_over(&repo, &root, "prepare inner", &fx.commit).await;
+        let commit = commit_over(&repo, &root, "prepare fsck", &inner).await;
+        let hex = inner.to_hex();
+        let object = format!("objects/{}/{}.commit", &hex[..2], &hex[2..]);
+        std::fs::remove_file(fx.repo.join(object)).unwrap();
+        let rev = commit.to_hex();
+        let before = Resolved::open(&fx.repo, &rev).await.unwrap();
+        assert_eq!(before.commit(), commit);
+        let report = repo.fsck(&FsckOptions::default()).await.unwrap();
+        assert_eq!(report.marked_partial, [commit]);
+        for text in failures(&fx.repo, &rev).await {
+            assert_eq!(text, partial_text(&commit));
+        }
+    });
+}
+
+/// Each commit that the resolution reads before the final commit is partial:
+/// the base and the step of a revision chain, and the child of a parent.
+#[test]
+fn a_partial_commit_before_the_final_commit_is_accepted() {
+    let fx = Fixture::plain("prepare-partial-path");
+    ostrya_rt::block_on(async {
+        let (repo, root) = fixture_root(&fx).await;
+        let middle = commit_over(&repo, &root, "prepare middle", &fx.commit).await;
+        let outer = commit_over(&repo, &root, "prepare outer", &middle).await;
+        let txn = repo.transaction().await.unwrap();
+        let opts = CommitOptions {
+            parent: Some(fx.commit),
+            timestamp: Some(2),
+            ..CommitOptions::default()
+        };
+        let child = txn.write_commit(opts, &root).await.unwrap();
+        txn.commit().await.unwrap();
+        for commit in [&middle, &outer, &child] {
+            mark_partial(&fx.repo, commit);
+        }
+        for rev in [format!("{outer}#role/mp#role/mp"), format!("{child}^")] {
+            let strict = Resolved::open_strict(&fx.repo, &rev).await.unwrap();
+            assert_eq!(strict.commit(), fx.commit, "{rev}");
+            let plain = Resolved::open(&fx.repo, &rev).await.unwrap();
+            assert_eq!(plain.commit(), fx.commit, "{rev}");
         }
     });
 }

@@ -1347,6 +1347,31 @@ revision can hold a colon, as `remote:ref` and `@ID:REF` do. A repository path
 cannot hold a colon. The helper resolves the revision with `Repo::resolve_rev`
 under its own credentials.
 
+The commit of a mount must be complete. The resolution of `prepare` calls
+`Repo::load_commit` on the commit, and refuses an absent commit object and a
+commit with a partial marker. The rules of this check:
+
+- The check is in the resolution, so it applies to the two paths of the helper,
+  also with `-f`. It comes before the selection of the image and before a
+  connect to the daemon. A partial commit can name a complete image commit. The
+  lookup of the image reads the partial marker of the image commit alone, so it
+  does not find that the commit is partial.
+- Each partial marker gives the refusal. `ostrya fsck` also writes the marker
+  for a commit whose tree is complete, but which has an absent or a partial
+  attachment. The helper does not mount such a commit.
+- `Repo::resolve_rev` gives a full checksum and the target of a ref with no read
+  of the commit object, and `Repo::commit_state` checks the marker alone.
+  `Repo::load_commit` does both checks. The selection of the image reads the
+  commit object again, because its calls take a checksum.
+- The base commit and each commit before the final commit can be partial,
+  because a pull of a revision chain leaves them partial.
+  `Repo::resolve_rev_chain_strict` refuses such a path, so `prepare` does not
+  use it.
+- The check reads the commit object and the marker, and walks no tree. It takes
+  no lock, so a prune or an fsck can change the repository after it.
+- The daemon does not check the commit of a request for a partial marker. The
+  protocol and the replies to other clients stay the same.
+
 The helper selects its path with `ostrya_mount::is_privileged`:
 
 - Root in the initial user namespace mounts in its own process. The helper opens

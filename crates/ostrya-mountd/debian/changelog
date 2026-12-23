@@ -1,6 +1,8 @@
 ostrya-mountd (0.23.0) UNRELEASED; urgency=medium
 
-  * New upstream release.
+  * mount.ostrya refuses a partial commit with the exit status 32, also
+    with -f. Pull the complete commit before the mount. For a revision
+    chain, the rule applies to the final commit alone.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 21:43:06 +0100
 

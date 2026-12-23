@@ -18,6 +18,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### CLI
 
+- Breaking: `mount.ostrya` refuses a partial commit with the exit status 32, on
+  each path and also with `-f`. The error gives the commit checksum. Pull the
+  complete commit before the mount. For a revision chain, the rule applies to
+  the final commit alone. An absent commit gives the error
+  `resolve REV: object not found: Commit CHECKSUM` on each path.
+
 ## [0.22.0] - 2026-12-22
 
 ### Library

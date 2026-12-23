@@ -28,6 +28,10 @@
 //! - `-f` on each path checks the arguments and finds the image, mounts
 //!   nothing, and connects to no daemon. On the daemon path with `-N`, this
 //!   check needs no root.
+//! - A partial final commit is refused with the exit status 32 on each path,
+//!   with and without `-f`, before a connect, and leaves no mount. On the
+//!   daemon path with `-N`, this check needs no root. A partial commit before
+//!   the final commit of a revision chain is accepted.
 //! - `rw` is refused on each path, and `noexec` on the daemon path.
 //! - mount(8) runs the helper from `/sbin`, as root and as user 0 of a user
 //!   namespace. With no `-o`, mount(8) gives `rw`, and the helper refuses it.
@@ -45,8 +49,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
-    ChildGuard, Fixture, HELLO, Named, Scratch, Unmount, commit_named, copy_program, fixture_root,
-    image_commit_of, loop_device_of, mounts_at, require_root, root_cfs_of, wait_detached,
+    ChildGuard, Fixture, HELLO, Named, Scratch, Unmount, commit_named, commit_over, copy_program,
+    fixture_root, image_commit_of, loop_device_of, mark_partial, mounts_at, partial_text,
+    require_root, root_cfs_of, wait_detached,
 };
 use ostrya::{Checksum, Ref};
 
@@ -154,28 +159,38 @@ impl Case {
     }
 }
 
+/// Returns the case of the commit of the fixture with the attachment, through
+/// the ref `main`, and sets that ref.
+fn attachment_case(fx: &Fixture) -> Case {
+    let (attachment, _) = image_commit_of(&fx.repo, &fx.commit);
+    ostrya_rt::block_on(async {
+        let repo = ostrya::Repo::open(&fx.repo).await.unwrap();
+        repo.set_ref_immediate(&Ref::local("main"), Some(&fx.commit))
+            .await
+            .unwrap();
+    });
+    Case {
+        name: "attachment",
+        rev: "main".to_owned(),
+        commit: fx.commit,
+        image: Image::Attachment(attachment),
+    }
+}
+
 /// Returns the three cases of the fixture: the commit of the fixture with
 /// the attachment, through the ref `main`, a commit with the supplement, and
 /// a commit with neither, whose image is built.
 fn cases(fx: &Fixture) -> Vec<Case> {
-    let (attachment, _) = image_commit_of(&fx.repo, &fx.commit);
+    let attachment = attachment_case(fx);
     let (supplemented, supplement, neither) = ostrya_rt::block_on(async {
         let (repo, root) = fixture_root(fx).await;
-        repo.set_ref_immediate(&Ref::local("main"), Some(&fx.commit))
-            .await
-            .unwrap();
         let (supplemented, supplement) =
             commit_named(&repo, &root, "helper supplement", Named::Supplement).await;
         let (neither, _) = commit_named(&repo, &root, "helper neither", Named::Neither).await;
         (supplemented, supplement, neither)
     });
     vec![
-        Case {
-            name: "attachment",
-            rev: "main".to_owned(),
-            commit: fx.commit,
-            image: Image::Attachment(attachment),
-        },
+        attachment,
         Case {
             name: "supplement",
             rev: supplemented.to_hex(),
@@ -196,25 +211,24 @@ fn cases(fx: &Fixture) -> Vec<Case> {
 fn chain_case(fx: &Fixture, case: &Case) -> Case {
     let outer = ostrya_rt::block_on(async {
         let (repo, root) = fixture_root(fx).await;
-        let txn = repo.transaction().await.unwrap();
-        let opts = ostrya::CommitOptions {
-            subject: Some("helper outer".to_owned()),
-            timestamp: Some(1),
-            attachments: vec![("role/mp".to_owned(), case.commit)],
-            ..ostrya::CommitOptions::default()
-        };
-        let outer = txn.write_commit(opts, &root).await.unwrap();
-        txn.set_ref(&Ref::local("outer"), Some(&outer));
-        txn.commit().await.unwrap();
+        let outer = commit_over(&repo, &root, "helper outer", &case.commit).await;
+        repo.set_ref_immediate(&Ref::local("outer"), Some(&outer))
+            .await
+            .unwrap();
         outer
     });
-    std::fs::write(fx.repo.join(format!("state/{outer}.commitpartial")), b"").unwrap();
+    mark_partial(&fx.repo, &outer);
     Case {
         name: "chain",
         rev: "outer#role/mp".to_owned(),
         commit: case.commit,
         image: case.image,
     }
+}
+
+/// Returns the standard error of the helper for the partial commit `commit`.
+fn partial_refusal(commit: &Checksum) -> String {
+    format!("{HELPER_NAME}: {}\n", partial_text(commit))
 }
 
 /// Returns the spec of `rev` in the repository of the fixture.
@@ -458,7 +472,9 @@ fn the_in_process_path_mounts_each_image_and_umount_releases_it() {
     }
     let _serial = serial();
     let fx = Fixture::new("helper-root");
-    for case in cases(&fx) {
+    let mut cases = cases(&fx);
+    cases.push(chain_case(&fx, &cases[0]));
+    for case in &cases {
         let dir = target(&fx, &format!("mnt-{}", case.name));
         let _unmount = Unmount(dir.clone());
         let out = helper(&[
@@ -561,7 +577,9 @@ fn the_daemon_path_mounts_in_a_user_namespace_and_umount_releases_it() {
     let sbin = install_helper();
     let sock = fx.scratch.path().join("mountd.sock");
     let _daemon = fx.standalone(&sock, None, 60);
-    for case in cases(&fx) {
+    let mut cases = cases(&fx);
+    cases.push(chain_case(&fx, &cases[0]));
+    for case in &cases {
         let dir = target(&fx, &format!("mnt-{}", case.name));
         let mut session = Session::start(
             &sock,
@@ -741,6 +759,105 @@ fn the_fake_option_reports_through_the_daemon_path_with_a_namespace() {
         stderr(&out),
         format!("{HELPER_NAME}: resolve absent: {failure}\n")
     );
+}
+
+/// The final commit names a complete image, so its partial marker alone gives
+/// the refusal. With no root, the test runs the daemon path with `-N`. No
+/// daemon listens on the socket, so the refusal comes before a connect.
+#[test]
+fn a_partial_final_commit_is_refused_before_a_connect() {
+    let Some(prefix) = unprivileged_prefix() else {
+        eprintln!("skipped: the test process is not in the initial user namespace");
+        return;
+    };
+    if !prefix.is_empty() && !require_root() {
+        return;
+    }
+    let fx = Fixture::plain("helper-partial-ns");
+    let sbin = install_helper();
+    let absent = fx.scratch.path().join("absent.sock");
+    let case = attachment_case(&fx);
+    let chain = chain_case(&fx, &case);
+    mark_partial(&fx.repo, &case.commit);
+    for rev in [&case.rev, &chain.rev] {
+        for fake in [false, true] {
+            let spec = spec(&fx, rev);
+            let mut args: Vec<&OsStr> = vec![
+                &spec,
+                "/nonexistent-target".as_ref(),
+                "-v".as_ref(),
+                "-o".as_ref(),
+                "ro".as_ref(),
+                "-N".as_ref(),
+                "/proc/self/ns/mnt".as_ref(),
+            ];
+            if fake {
+                args.push("-f".as_ref());
+            }
+            let out = command(prefix, sbin.join(HELPER_NAME), &args)
+                .env("OSTRYA_MOUNTD_SOCKET", &absent)
+                .output()
+                .unwrap();
+            assert_status(&out, 32, rev);
+            assert_eq!(stderr(&out), partial_refusal(&case.commit));
+        }
+    }
+}
+
+/// On each path, with and without `-f`, a partial final commit that names a
+/// complete image gives no mount and attaches no loop device. A daemon listens
+/// on the socket of the test.
+#[test]
+fn a_partial_final_commit_leaves_no_mount() {
+    if !require_root() {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::plain("helper-partial");
+    let sbin = install_helper();
+    let sock = fx.scratch.path().join("mountd.sock");
+    let _daemon = fx.standalone(&sock, None, 60);
+    let case = attachment_case(&fx);
+    let chain = chain_case(&fx, &case);
+    mark_partial(&fx.repo, &case.commit);
+    let dir = target(&fx, "mnt");
+    let _unmount = Unmount(dir.clone());
+    let backing = case.backing(&fx.repo);
+    for rev in [&case.rev, &chain.rev] {
+        for fake in [false, true] {
+            let spec = spec(&fx, rev);
+            let mut args: Vec<&OsStr> = vec![
+                &spec,
+                dir.as_os_str(),
+                "-v".as_ref(),
+                "-o".as_ref(),
+                "ro".as_ref(),
+            ];
+            if fake {
+                args.push("-f".as_ref());
+            }
+            let out = helper(&args);
+            assert_status(&out, 32, rev);
+            assert_eq!(stderr(&out), partial_refusal(&case.commit));
+            assert!(mounts_at(&dir).is_empty(), "{rev}");
+            assert!(loop_device_of(&*backing).is_none(), "{rev}");
+
+            let program = sbin.join(HELPER_NAME);
+            let mut run = vec![program.as_os_str()];
+            run.extend(&args);
+            let mut session = Session::start(&sock, &dir, &run);
+            let (lines, status) = session.read_to("status");
+            assert_eq!(status, 32, "{rev}: {lines:?}");
+            assert_eq!(
+                format!("{}\n", lines.join("\n")),
+                partial_refusal(&case.commit)
+            );
+            assert!(session.ns.mounts(&dir).is_empty(), "{rev}");
+            assert!(mounts_at(&dir).is_empty(), "{rev}");
+            assert!(loop_device_of(&*backing).is_none(), "{rev}");
+            session.finish();
+        }
+    }
 }
 
 #[test]

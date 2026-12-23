@@ -80,13 +80,13 @@ The helper selects one of two paths when it starts.
 
 [`Daemon`]{#mount-ostrya-8-paths-daemon}
 :   Each other caller. The helper opens the repository with the credentials
-    of the caller, resolves the revision, and reads the relations of the
-    commit. It then asks the mount daemon [ostrya-mountd(8)](ostrya-mountd.8.md) for the mount,
-    and sends the absolute path of the repository, the commit checksum, the
-    absolute path of the target, a user namespace, and a mount namespace. The
-    daemon opens the repository again with the credentials of the caller,
-    checks the image, and mounts the tree. Each mount of the daemon has
-    `nosuid` and `nodev`.
+    of the caller, resolves the revision, checks that the commit is complete,
+    and reads the relations of the commit. It then asks the mount daemon
+    [ostrya-mountd(8)](ostrya-mountd.8.md) for the mount, and sends the absolute path of the
+    repository, the commit checksum, the absolute path of the target, a user
+    namespace, and a mount namespace. The daemon opens the repository again
+    with the credentials of the caller, checks the image, and mounts the tree.
+    Each mount of the daemon has `nosuid` and `nodev`.
 
 The source label of the mount, which `/proc/self/mountinfo` shows, is
 the commit checksum on each path.
@@ -131,8 +131,14 @@ REPO with `-N` on each path, also on a direct run.
 ## Image {#mount-ostrya-8-image}
 
 If REV is a revision chain, the commit is the final commit of the
-revision chain. A commit before it can be partial. The rules of this
-section apply to the final commit.
+revision chain. The rules of this section apply to the final commit.
+
+The commit must be complete: the repository must hold the commit object,
+and must have no partial marker of the commit. On each path, also with
+`-f`, the helper checks this before it selects the image and before it
+connects to the daemon. The error for a partial commit gives the commit
+checksum. Pull the complete commit, and then run the mount again. A commit
+before the final commit of a revision chain can be partial.
 
 The helper mounts the image of the image commit that the commit names as
 the attachment `composefs`. If the commit has no such attachment, the
@@ -287,8 +293,9 @@ nsenter --target pid --user --mount --preserve-credentials ls /mnt/os
 
 [`32`]{#mount-ostrya-8-exit-status-32}
 :   The mount failed after the check of the arguments, for example on the
-    open of the repository, the resolve of the revision, the lookup of the
-    image, a mount step, or a refusal of the daemon.
+    open of the repository, the resolve of the revision, an absent or a
+    partial commit, the lookup of the image, a mount step, or a refusal of the
+    daemon.
 
 ## See also {#mount-ostrya-8-see-also}
 

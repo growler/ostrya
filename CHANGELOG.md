@@ -16,6 +16,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 
 ### Library
 
+- `ostrya` has the feature `oci`, which is off by default. `OciConfig::parse`
+  reads and checks the JSON text of an OCI image configuration, and gives the
+  fields that start a container. `MAX_OCI_CONFIG_SIZE` is the size limit of the
+  text, and `OCI_CONFIG_RELATION` is the attachment name `oci/config`. `Error`
+  has the variant `InvalidOciConfig`.
+
 ### CLI
 
 - Breaking: `mount.ostrya` refuses a partial commit with the exit status 32, on

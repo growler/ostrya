@@ -47,6 +47,7 @@ the library:
 - `receive`: the server side of a push.
 - `push`: the client side of a push.
 - `s3`: the bucket repositories in S3.
+- `oci`: the parser of an OCI image configuration.
 - `lzma-static`: xz built from source and linked statically.
 
 The section [Features](../../../crates/ostrya/README.md "Features") of the page

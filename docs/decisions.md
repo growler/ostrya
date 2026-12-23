@@ -85,6 +85,8 @@ authorization, and `dependencies.md` holds the record of each one.
 - `pcre2` -- the `commit --tar-pathname-filter` expression, in `ostrya-cli`
   alone. See "The expression engine of `--tar-pathname-filter`".
 - `indicatif` -- the progress bar of `push` and `push-tree`, in `ostrya-cli`.
+- `serde` and `serde_json` -- the parser of an OCI image configuration, in
+  `ostrya` under the feature `oci`. See "The OCI image configuration".
 
 ## The repository lock
 
@@ -1873,6 +1875,48 @@ Rejected alternatives:
 - A field of `ComposefsOptions`. A reference to a `dyn Fn` has no `Debug` and no
   `PartialEq`, so `ComposefsOptions` loses its derives of `Debug`, `PartialEq`,
   and `Eq`. The field also adds a lifetime parameter to `ComposefsOptions`.
+
+## The OCI image configuration
+
+`OciConfig::parse` in `crates/ostrya/src/oci.rs` reads the fields of an OCI
+image configuration that start a container. The feature `oci` gates it and is
+off by default. The rules:
+
+- The text has at most 1,048,576 bytes, and the limit is inclusive.
+- The parser checks the full text for UTF-8 before the JSON parse, because
+  `serde_json` does not check a string that it ignores.
+- Each JSON object that the parser reads goes through a visitor with
+  `visit_map` alone. A struct with a derived `Deserialize` also reads a JSON
+  array, with the fields by position.
+- A repeated checked field is refused, also after a null. For a repeated key in
+  `Labels`, `Volumes`, or `ExposedPorts`, the last value applies, and the type
+  of each value is checked.
+- A field name in another letter case is an unknown field, and the parser
+  ignores it. The JSON decoder of Go matches a name without regard to case.
+- A null value of a label, a volume, or a port is refused. The JSON decoder of
+  Go accepts it.
+- The value of an ignored field can hold a lone surrogate escape, for example
+  `\ud800`. A string that the parser reads cannot, and neither can a field
+  name of an object that the parser reads. The value of a volume or a port is
+  such an object. `serde_json` decodes each of these names.
+- The parser accepts NUL in a string, and an empty `architecture` or `os`.
+- An error for a value gives the path of the field, for example
+  `config: Volumes: /data`. An error of the JSON parse also gives the line and
+  the column. An error for the size or for the UTF-8 of the text gives no
+  path, no line, and no column. An error can contain the value that is
+  refused, with escapes.
+- An unset string and an empty string give the same value.
+- The types that implement `Deserialize` are private.
+
+Rejected alternatives:
+
+- A JSON parser written in the tree. It must handle escapes, ignored values, and
+  repeated fields.
+- A parse into `serde_json::Value`. It loses the repeated fields.
+- `#[serde(flatten)]` and an untagged enum, to refuse an array. Both keep each
+  unknown value in memory.
+- The crate `serde_path_to_error` for the path of a field. An adapter of the
+  map access gives the path with no dependency.
 
 ## The spki sign engine
 
@@ -7677,6 +7721,8 @@ the port owns its set of members and expects the set to grow.
   `BucketPruneReport`, and `BucketSummaryReport` have the attribute. The port
   builds them, and a later version can add an operation, a field, or a kind of
   finding.
+- `ostrya::OciConfig` has the attribute. `OciConfig::parse` builds it, and a
+  later version can add a field.
 - The option structs of the `ostrya` crate do not have the attribute:
   `PruneOptions`, `PullOptions`, `TarExportOptions`, `TarImportOptions` and the
   others. The attribute stops a struct expression outside the defining crate,

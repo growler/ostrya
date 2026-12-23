@@ -845,6 +845,14 @@ pub enum Error {
         /// table.
         paths: Vec<std::path::PathBuf>,
     },
+    /// An OCI image configuration that is not valid. The text names the
+    /// defect, and the path of the field if the defect is in a field.
+    ///
+    /// [`OciConfig::parse`](crate::OciConfig::parse) gives this error.
+    #[cfg(feature = "oci")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "oci")))]
+    #[error("invalid OCI config: {0}")]
+    InvalidOciConfig(String),
     /// The writer lock of a bucket repository that another writer holds.
     ///
     /// The take of the lock found a lock. A take with no break of the lock

@@ -42,20 +42,22 @@ push = []
 # update of a bucket repository.
 # With `push`, the push to a bucket repository.
 s3 = ["ostrya-remote/s3"]
+# The parser of an OCI image configuration.
+oci = ["dep:serde", "dep:serde_json"]
 # Builds xz from source and links it statically, so the build needs no
 # runtime liblzma. The feature is off by default, and a build without it
 # takes the system liblzma.
 lzma-static = ["liblzma/static"]
 
 # The crate documentation links items of the signing and verification
-# engines, of the receive policy, of the push client, and of the S3 support,
-# and a feature gates each item. docs.rs adds these seven features to the
-# default set, and the links then resolve. `sign-x509` adds the X.509 items
-# of the signing engines to the pages.
+# engines, of the receive policy, of the push client, of the S3 support, and
+# of the OCI configuration, and a feature gates each item. docs.rs adds these
+# eight features to the default set, and the links then resolve. `sign-x509`
+# adds the X.509 items of the signing engines to the pages.
 # The `tokio` and `lzma-static` features change no documented item, so the
 # list omits them.
 [package.metadata.docs.rs]
-features = ["sign-spki", "verify-gpg", "sign-gpg", "sign-x509", "receive", "push", "s3"]
+features = ["sign-spki", "verify-gpg", "sign-gpg", "sign-x509", "receive", "push", "s3", "oci"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
@@ -95,6 +97,9 @@ pin-project-lite = "0.2"
 futures-io = "0.3"
 futures-lite = "2"
 smol-tar = { version = "0.2.0", default-features = false, features = ["smol"] }
+# The JSON of an OCI image configuration.
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
 
 # The writer lock of a bucket repository reads the host name with `uname` on
 # macOS. The `system` feature gives `uname`.

@@ -1161,3 +1161,58 @@ Each term below is measured on the resolved dependency graph.
   25,425,560. A rebuild of the first tree gives the same byte count. The
   cost covers each part of the S3 support: the signer, the XML reader, the
   bucket client, the pull, the push, the writer lock, and the commands.
+
+## Authorized: the `serde` and `serde_json` crates
+
+`serde` 1.0.230 and `serde_json` 1.0.154 are authorized for `crates/ostrya`
+alone, as optional dependencies behind the feature `oci`. They read the JSON
+text of an OCI image configuration in `crates/ostrya/src/oci.rs`. The text has
+at most 1 MiB and is in memory. The types that implement `Deserialize` are
+private, and no type of the two crates is in the public API. Each term below
+is measured on the resolved dependency graph.
+
+- License `MIT OR Apache-2.0` for both crates.
+- Both crates take the default feature set, which is `std`. `serde` also
+  takes the feature `derive`, for the private types of the parser. `ostrya`
+  does not turn on the features `alloc`, `rc`, and `unstable` of `serde`, or
+  the features `alloc`, `arbitrary_precision`, `float_roundtrip`,
+  `preserve_order`, `raw_value`, and `unbounded_depth` of `serde_json`. In a
+  build with the feature `verify-gpg`, `alloc` is on for both crates, because
+  `elliptic-curve`, which `pgp` reaches through `cx448`, turns on
+  `serde_json/alloc`.
+- The graph of the two crates holds 11 packages under 11 distinct names:
+  `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230,
+  `serde_json` 1.0.154, `itoa` 1.0.19, `memchr` 2.8.3, `zmij` 1.0.23,
+  `proc-macro2` 1.0.107, `quote` 1.0.47, `syn` 3.0.10, and `unicode-ident`
+  1.0.27. The subtrees of the two crates in `cargo tree -p ostrya
+  --no-default-features --features smol,oci -e normal,build` hold these 11 on
+  the host target. `cargo tree -p serde -p serde_json -e normal,build
+  --target all` and the closure of `cargo metadata --format-version 1
+  --all-features` hold the same 11.
+- The feature `oci` adds 6 packages to a build of `ostrya` with a runtime
+  feature alone: `serde`, `serde_core`, `serde_derive`, `serde_json`,
+  `memchr`, and `zmij`. The other 5 are in each build. The build with `smol`
+  goes from 170 to 176 packages, and with `--target all` from 182 to 188. The
+  build with `tokio` goes from 154 to 160, and with `--target all` from 164 to
+  170. In a build with `s3`, `memchr` is present, and `oci` adds the other 5.
+  In a build with `verify-gpg`, `oci` adds `serde_derive` alone, and with
+  `--target all` it adds no package. A build with the default features holds
+  neither `serde` nor `serde_json`.
+- No package in the graph declares a `links` key, and no package name in it
+  ends in `-sys`.
+- Six packages carry a build script: `serde`, `serde_core`, `serde_json`,
+  `proc-macro2`, `quote`, and `zmij`.
+- Every license in the graph is permissive by the rule in "Requirement:
+  permissive licenses only": 8 packages state `MIT OR Apache-2.0`, `memchr`
+  states `Unlicense OR MIT`, `zmij` states `MIT`, and `unicode-ident` states
+  `(MIT OR Apache-2.0) AND Unicode-3.0`.
+- The highest minimum supported Rust version in the graph is 1.71, stated by
+  9 of the packages. `itoa` states 1.68, and `memchr` states 1.61. The
+  workspace pins 1.97.1, so the requirement holds.
+- 9 of the 11 packages hold `unsafe` code. `serde_derive` and `quote` hold
+  none.
+- No package enters `Cargo.lock` with the two crates. `pgp` takes `serde_json`
+  through `cx448` and `elliptic-curve`. The dependency list of `ostrya` gains
+  the entries `serde` and `serde_json`.
+- No binary of the workspace turns on the feature `oci`, so the cost in a
+  binary is not measured.

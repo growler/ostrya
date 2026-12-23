@@ -1320,10 +1320,12 @@ image whose digest is not the key, the reply is `composefs image of commit
 
 `mount.ostrya` is the helper that mount(8) runs for `mount -t ostrya -o ro
 <repo>:<rev> <dir>`. It is a second binary of `ostrya-mountd`, which already
-links `ostrya` and `clap` and holds the repository reads of a mount. Cargo takes
-no dot in the name of a binary target, so the target is `mount-ostrya`. The
-Debian package installs it as `/usr/sbin/mount.ostrya`, and the Nix package as
-`bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
+links `ostrya` and `clap` and holds the repository reads of a mount. The two
+binaries share these reads through the library target `ostrya_mountd_shared` of
+the package. The package is not published, so the library gives no public API.
+Cargo takes no dot in the name of a binary target, so the target is
+`mount-ostrya`. The Debian package installs it as `/usr/sbin/mount.ostrya`, and
+the Nix package as `bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
 
 The spec is `<repo>:<rev>`. The helper splits it at the first colon, so a
 revision can hold a colon, as `remote:ref` and `@ID:REF` do. A repository path
@@ -1479,8 +1481,8 @@ the socket of the daemon block the calling thread. A caller on an async runtime
 runs them on the blocking pool of its runtime. The daemon runs
 `sys::mount_composefs` with `ostrya_rt::unblock`.
 
-The daemon holds the repository reads of a mount. `ostrya-mount` makes the items
-that the daemon uses public, with documentation:
+The package `ostrya-mountd` holds the repository reads of a mount.
+`ostrya-mount` makes the items that the daemon uses public, with documentation:
 
 - `proto`, the wire protocol between the client and the daemon.
 - `sys`, the mount steps. `sys::mount_composefs` mounts an EROFS image and

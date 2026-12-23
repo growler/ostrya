@@ -40,6 +40,7 @@ use ostrya_mount::sys::{
     open_dir, top_overlay,
 };
 use ostrya_mount::{Access, Error, HelperCode};
+use ostrya_mountd_shared::repo::{self, RepoPlan, build_image, open_named_image};
 use rustix::fs::{
     AtFlags, CWD, Mode, OFlags, StatxAttributes, StatxFlags, fstat, fstatfs, openat, statx,
 };
@@ -51,8 +52,6 @@ use rustix::thread::{
     Gid, LinkNameSpaceType, Uid, move_into_link_name_space, set_thread_groups, set_thread_res_gid,
     set_thread_res_uid,
 };
-
-use crate::repo::{self, RepoPlan, build_image, open_named_image};
 
 /// The time that one connection can take, from the accept to the reply. The
 /// time covers the messages of the client, the worker process, and the work

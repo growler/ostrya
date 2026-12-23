@@ -41,6 +41,8 @@ use ostrya_mount::sys::{Plan, mount_composefs, move_onto, open_dir};
 #[cfg(target_os = "linux")]
 use ostrya_mount::{Access, Direct, Helper, MountFlags, MountOptions, Verity};
 #[cfg(target_os = "linux")]
+use ostrya_mountd_shared::repo::{self, DEFAULT_MAX_IMAGE_SIZE, RepoPlan, build_image, find_image};
+#[cfg(target_os = "linux")]
 use rustix::fs::{CWD, Mode, OFlags, openat};
 #[cfg(target_os = "linux")]
 use rustix::io::Errno;
@@ -53,13 +55,6 @@ use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 #[cfg(test)]
 #[path = "man.rs"]
 mod man;
-#[cfg(target_os = "linux")]
-#[path = "repo.rs"]
-#[allow(dead_code)]
-mod repo;
-
-#[cfg(target_os = "linux")]
-use repo::{DEFAULT_MAX_IMAGE_SIZE, RepoPlan, build_image, find_image};
 
 /// The name of the helper in each message.
 const NAME: &str = "mount.ostrya";

@@ -14,11 +14,11 @@ use rustix::io::Errno;
 const IMAGE_BLOCK: u64 = 4096;
 
 /// The default largest size of a built image, in bytes: 100 MiB.
-pub(crate) const DEFAULT_MAX_IMAGE_SIZE: u64 = 100 * 1024 * 1024;
+pub const DEFAULT_MAX_IMAGE_SIZE: u64 = 100 * 1024 * 1024;
 
 /// The error of a read of the repository.
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     /// An error of the repository: a failed open, an image commit with a
     /// defect, a failed export, a built image whose digest is not the key,
     /// or a malformed config value.
@@ -80,17 +80,17 @@ impl From<ostrya::Error> for Error {
 }
 
 /// The values that each mount of a repository takes from it.
-pub(crate) struct RepoPlan {
+pub struct RepoPlan {
     /// The `verity` option of the composefs overlay.
-    pub(crate) verity: Verity,
+    pub verity: Verity,
     /// The verity policy of a built image.
-    pub(crate) build: VerityPolicy,
+    build: VerityPolicy,
 }
 
 impl RepoPlan {
     /// Refuses a repository that cannot be mounted, and reads the verity
     /// choice from its config.
-    pub(crate) fn new(repo: &Repo) -> Result<RepoPlan, Error> {
+    pub fn new(repo: &Repo) -> Result<RepoPlan, Error> {
         check_mode(repo.mode())?;
         let (verity, build) = verity_for(repo.config().fsverity()?);
         Ok(RepoPlan { verity, build })
@@ -140,7 +140,7 @@ fn check_mode(mode: RepoMode) -> Result<(), Error> {
 /// Returns the descriptor of the image, the field that names the image
 /// commit, and the checksum of the image commit, or `None` if the commit
 /// names no image commit.
-pub(crate) async fn find_image(
+pub async fn find_image(
     repo: &Repo,
     commit: &Checksum,
 ) -> Result<Option<(OwnedFd, ComposefsImageSource, Checksum)>, Error> {
@@ -158,7 +158,7 @@ pub(crate) async fn find_image(
 
 /// Opens the image of the image commit that `commit` names, as
 /// [`find_image`] does, and refuses a commit that names no image commit.
-pub(crate) async fn open_named_image(repo: &Repo, commit: &Checksum) -> Result<OwnedFd, Error> {
+pub async fn open_named_image(repo: &Repo, commit: &Checksum) -> Result<OwnedFd, Error> {
     match find_image(repo, commit).await? {
         Some((image, _, _)) => Ok(image),
         None => Err(Error::NoImage { commit: *commit }),
@@ -173,7 +173,7 @@ pub(crate) async fn open_named_image(repo: &Repo, commit: &Checksum) -> Result<O
 /// the commit also carries the key `ostree.composefs.digest.v0`, the build
 /// compares the digest of the image with the key, and a mismatch fails the
 /// build before the seal.
-pub(crate) async fn build_image(
+pub async fn build_image(
     repo: &Repo,
     commit: &Checksum,
     repo_plan: &RepoPlan,

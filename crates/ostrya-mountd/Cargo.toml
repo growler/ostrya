@@ -8,6 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# The repository reads that the two binaries share. The crate name differs from
+# that of the binary `ostrya-mountd`, because cargo doc skips a binary that has
+# the crate name of the library of its own package.
+[lib]
+name = "ostrya_mountd_shared"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ostrya-mountd"
 path = "src/main.rs"

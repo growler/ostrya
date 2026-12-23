@@ -31,7 +31,7 @@
 //!
 //! The same image therefore gives the same image commit.
 
-use ostrya_core::{Checksum, Commit, DirMeta, DirTree, ObjectType, Value, Xattrs};
+use ostrya_core::{Checksum, Commit, DirTree, ObjectType};
 
 use async_compression::futures::bufread::DeflateDecoder;
 
@@ -62,9 +62,6 @@ const IMAGE_SUBJECT: &str = "composefs image";
 
 /// The permission bits of the image file.
 const IMAGE_PERM: u32 = 0o400;
-
-/// The mode of the root directory of the image commit.
-const ROOT_DIR_MODE: u32 = 0o040755;
 
 /// The field of a commit that names the image commit that
 /// [`Repo::open_composefs_image`] opens.
@@ -277,33 +274,8 @@ impl Transaction {
         let (image, digest) = self
             .write_composefs_content(root, &ComposefsOptions::RECORDED, filter, &meta)
             .await?;
-        let root_dirmeta = self
-            .write_dirmeta(&DirMeta {
-                uid: 0,
-                gid: 0,
-                mode: ROOT_DIR_MODE,
-                xattrs: Xattrs::empty(),
-            })
-            .await?;
-        let tree = DirTree {
-            files: vec![(IMAGE_FILE.to_owned(), image)],
-            dirs: Vec::new(),
-        };
-        let root_dirtree = self
-            .write_metadata(ObjectType::DirTree, None, &tree.serialize()?)
-            .await?;
-        let commit = Commit {
-            metadata: Value::Array(Vec::new()),
-            parent: None,
-            related: Vec::new(),
-            subject: IMAGE_SUBJECT.to_owned(),
-            body: String::new(),
-            timestamp: 0,
-            root_dirtree,
-            root_dirmeta,
-        };
         let checksum = self
-            .write_metadata(ObjectType::Commit, None, &commit.serialize()?)
+            .stage_single_file_commit(IMAGE_FILE, image, IMAGE_SUBJECT)
             .await?;
         Ok((checksum, image, digest))
     }
@@ -1154,7 +1126,8 @@ mod tests {
     use ostrya_core::{Checksum, DirMeta, DirTree, ObjectType, RepoMode, Xattrs};
     use ostrya_rt::block_on;
 
-    use super::{ComposefsImageDefect, ComposefsImageSource, ROOT_DIR_MODE};
+    use super::{ComposefsImageDefect, ComposefsImageSource};
+    use crate::commit::ROOT_DIR_MODE;
     use crate::tree::RepoTree;
     use crate::{CreateOptions, Error, FileMeta, Repo};
 

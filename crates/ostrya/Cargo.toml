@@ -42,7 +42,8 @@ push = []
 # update of a bucket repository.
 # With `push`, the push to a bucket repository.
 s3 = ["ostrya-remote/s3"]
-# The parser of an OCI image configuration.
+# The parser of an OCI image configuration, and the writer of the commit that
+# holds one.
 oci = ["dep:serde", "dep:serde_json"]
 # Builds xz from source and links it statically, so the build needs no
 # runtime liblzma. The feature is off by default, and a build without it

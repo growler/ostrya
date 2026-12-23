@@ -1885,9 +1885,9 @@ off by default. The rules:
 - The text has at most 1,048,576 bytes, and the limit is inclusive.
 - The parser checks the full text for UTF-8 before the JSON parse, because
   `serde_json` does not check a string that it ignores.
-- Each JSON object that the parser reads goes through a visitor with
-  `visit_map` alone. A struct with a derived `Deserialize` also reads a JSON
-  array, with the fields by position.
+- Each JSON object that the parser reads goes through a visitor with `visit_map`
+  alone. A struct with a derived `Deserialize` also reads a JSON array, with the
+  fields by position.
 - A repeated checked field is refused, also after a null. For a repeated key in
   `Labels`, `Volumes`, or `ExposedPorts`, the last value applies, and the type
   of each value is checked.
@@ -1896,15 +1896,15 @@ off by default. The rules:
 - A null value of a label, a volume, or a port is refused. The JSON decoder of
   Go accepts it.
 - The value of an ignored field can hold a lone surrogate escape, for example
-  `\ud800`. A string that the parser reads cannot, and neither can a field
-  name of an object that the parser reads. The value of a volume or a port is
-  such an object. `serde_json` decodes each of these names.
+  `\ud800`. A string that the parser reads cannot, and neither can a field name
+  of an object that the parser reads. The value of a volume or a port is such an
+  object. `serde_json` decodes each of these names.
 - The parser accepts NUL in a string, and an empty `architecture` or `os`.
 - An error for a value gives the path of the field, for example
   `config: Volumes: /data`. An error of the JSON parse also gives the line and
-  the column. An error for the size or for the UTF-8 of the text gives no
-  path, no line, and no column. An error can contain the value that is
-  refused, with escapes.
+  the column. An error for the size or for the UTF-8 of the text gives no path,
+  no line, and no column. An error can contain the value that is refused, with
+  escapes.
 - An unset string and an empty string give the same value.
 - The types that implement `Deserialize` are private.
 
@@ -1915,8 +1915,45 @@ Rejected alternatives:
 - A parse into `serde_json::Value`. It loses the repeated fields.
 - `#[serde(flatten)]` and an untagged enum, to refuse an array. Both keep each
   unknown value in memory.
-- The crate `serde_path_to_error` for the path of a field. An adapter of the
-  map access gives the path with no dependency.
+- The crate `serde_path_to_error` for the path of a field. An adapter of the map
+  access gives the path with no dependency.
+
+## The OCI config commit
+
+`Transaction::write_oci_config_commit` stages the commit that holds an OCI image
+configuration. The rules:
+
+- The call parses the text with `OciConfig::parse` before it stages an object. A
+  refused text leaves the transaction with no new object.
+- The commit stores the bytes of the text with no change. A field that the
+  parser ignores stays in the file.
+- Each field of the commit, of the root directory, and of the file is fixed: the
+  subject `oci config`, the timestamp 0, the owner `0:0`, the modes `040755` and
+  `0100644`, no parent, no metadata, and no xattrs. The same text gives the same
+  commit in each repository mode.
+- The call does not go through `Transaction::write_commit`. That call adds
+  `ostree.sizes` in an `archive` transaction that generates the sizes.
+  `Transaction::stage_single_file_commit` in `crates/ostrya/src/commit.rs`
+  stages the root directory and the commit. The composefs image commit takes the
+  same function.
+- The call keeps a partial marker of the commit. The caller owns the
+  transaction.
+- In a `bare` repository that does not hold the file object, the write sets the
+  owner `0:0` on the file, and fails if the process cannot set it. A user who is
+  not root gets `EPERM`. The composefs image commit has the same limit.
+- The parse runs on the calling task. The text has at most 1 MiB. The store of
+  the file also hashes the same bytes on that task, and compresses them there in
+  an `archive` repository.
+
+Rejected alternatives:
+
+- A normalized JSON text. It changes the bytes that the operator gives, and the
+  parser does not keep the fields that it ignores.
+- The owner of the process in `bare` mode. The commit then depends on the user
+  who writes it.
+- A check of the mode and the user before the write. The write gives the error
+  of the system, and the composefs image commit has no such check.
+- A parse on the blocking pool. The pool needs a copy of the text.
 
 ## The spki sign engine
 

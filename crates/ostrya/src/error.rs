@@ -848,7 +848,9 @@ pub enum Error {
     /// An OCI image configuration that is not valid. The text names the
     /// defect, and the path of the field if the defect is in a field.
     ///
-    /// [`OciConfig::parse`](crate::OciConfig::parse) gives this error.
+    /// [`OciConfig::parse`](crate::OciConfig::parse) and
+    /// [`Transaction::write_oci_config_commit`](crate::Transaction::write_oci_config_commit)
+    /// give this error.
     #[cfg(feature = "oci")]
     #[cfg_attr(docsrs, doc(cfg(feature = "oci")))]
     #[error("invalid OCI config: {0}")]

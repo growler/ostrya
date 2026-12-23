@@ -18,7 +18,8 @@ use std::io::Write;
 
 use ostrya_core::sizes::SizeEntry;
 use ostrya_core::{
-    Checksum, Commit, DirTree, ObjectType, RepoMode, Type, Value, loose_path, to_bytes,
+    Checksum, Commit, DirMeta, DirTree, ObjectType, RepoMode, Type, Value, Xattrs, loose_path,
+    to_bytes,
 };
 
 use crate::config::repo;
@@ -42,6 +43,9 @@ const SIZES_KEY: &str = "ostree.sizes";
 /// The permission bits of a `.commitmeta` file: the `0644` of each metadata
 /// object.
 const COMMITMETA_MODE: u32 = 0o644;
+/// The mode of the root directory of a commit that
+/// [`Transaction::stage_single_file_commit`] stages.
+pub(crate) const ROOT_DIR_MODE: u32 = 0o040755;
 
 /// The options of [`Transaction::write_commit`] and
 /// [`Transaction::write_commit_checked`].
@@ -448,6 +452,51 @@ impl Transaction {
         };
         let bytes = commit.serialize()?;
         self.write_metadata(ObjectType::Commit, None, &bytes).await
+    }
+
+    /// Stages a commit of a fixed shape whose tree holds the file `name`
+    /// alone, and returns the checksum of the commit.
+    ///
+    /// - The root directory is `0:0` with the mode [`ROOT_DIR_MODE`] and no
+    ///   xattrs. `file` is the checksum of the file object of `name`.
+    /// - The commit has the subject `subject`, an empty body, the timestamp 0,
+    ///   no parent, no metadata key, and no related entry. It gets no
+    ///   `ostree.sizes` key, also if the transaction generates the sizes.
+    ///
+    /// The call keeps a partial marker of the commit.
+    pub(crate) async fn stage_single_file_commit(
+        &self,
+        name: &str,
+        file: Checksum,
+        subject: &str,
+    ) -> Result<Checksum> {
+        let root_dirmeta = self
+            .write_dirmeta(&DirMeta {
+                uid: 0,
+                gid: 0,
+                mode: ROOT_DIR_MODE,
+                xattrs: Xattrs::empty(),
+            })
+            .await?;
+        let tree = DirTree {
+            files: vec![(name.to_owned(), file)],
+            dirs: Vec::new(),
+        };
+        let root_dirtree = self
+            .write_metadata_owned(ObjectType::DirTree, None, tree.serialize()?)
+            .await?;
+        let commit = Commit {
+            metadata: Value::Array(Vec::new()),
+            parent: None,
+            related: Vec::new(),
+            subject: subject.to_owned(),
+            body: String::new(),
+            timestamp: 0,
+            root_dirtree,
+            root_dirmeta,
+        };
+        self.write_metadata_owned(ObjectType::Commit, None, commit.serialize()?)
+            .await
     }
 
     /// Builds the `ostree.sizes` entries for `root`.

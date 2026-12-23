@@ -1,4 +1,5 @@
-//! The parser of an OCI image configuration.
+//! The parser of an OCI image configuration, and the writer of the commit that
+//! holds one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,13 +9,26 @@ use serde::Deserialize;
 use serde::de::value::{MapAccessDeserializer, StrDeserializer};
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use ostrya_core::Checksum;
+
 use crate::error::{Error, Result};
+use crate::transaction::Transaction;
+use crate::write::FileMeta;
 
 /// The name of the attachment that names the OCI config commit of a commit.
 pub const OCI_CONFIG_RELATION: &str = "oci/config";
 
 /// The maximum size of an OCI image configuration, 1 MiB.
 pub const MAX_OCI_CONFIG_SIZE: usize = 1_048_576;
+
+/// The name of the file in the root directory of the OCI config commit.
+const CONFIG_FILE: &str = "oci.json";
+
+/// The subject of the OCI config commit.
+const CONFIG_SUBJECT: &str = "oci config";
+
+/// The permission bits of the file of the OCI config commit.
+const CONFIG_PERM: u32 = 0o644;
 
 /// The fields of an OCI image configuration that start a container.
 ///
@@ -112,6 +126,78 @@ impl OciConfig {
         let Object(image) =
             serde_json::from_str::<Object<RawImage>>(text).map_err(|e| invalid(e.to_string()))?;
         image.check().map_err(invalid)
+    }
+}
+
+/// Methods that write the OCI config commit.
+impl Transaction {
+    /// Stages the OCI config commit of the JSON text `bytes`, and returns its
+    /// checksum.
+    ///
+    /// The call checks the text with [`OciConfig::parse`] before it stages an
+    /// object. It stores the text as given, with its whitespace and the fields
+    /// that the parser ignores.
+    ///
+    /// The commit has a fixed shape:
+    ///
+    /// - The root directory is `0:0` with the mode `040755` and no xattrs.
+    /// - The root directory holds the file `oci.json` alone. The file is the
+    ///   text, `0:0` with the mode `0100644` and no xattrs.
+    /// - The commit has the subject `oci config`, an empty body, the timestamp
+    ///   0, no parent, no metadata key, and no related entry. It has no
+    ///   `ostree.sizes` key, also if the transaction generates the sizes.
+    ///
+    /// So the same text gives the same commit in each repository mode. A
+    /// change of the whitespace gives another commit.
+    ///
+    /// The OCI config commit does not name the commit of the container. The
+    /// caller names it from that commit as the attachment
+    /// [`OCI_CONFIG_RELATION`].
+    ///
+    /// In a `bare` repository, the file object has the owner `0:0` on disk. If
+    /// the repository does not hold the file object, the call sets this owner,
+    /// and fails if the process cannot set it. For a user who is not root, the
+    /// error is `EPERM`.
+    ///
+    /// If the repository already holds the commit and marks it partial, the
+    /// call does not remove the partial marker.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidOciConfig`] if [`OciConfig::parse`] refuses the text.
+    ///   The call then stages no object.
+    /// - The errors of
+    ///   [`write_regfile_inline`](Transaction::write_regfile_inline), of
+    ///   [`write_dirmeta`](Transaction::write_dirmeta), and of
+    ///   [`write_metadata`](Transaction::write_metadata). The transaction can
+    ///   then hold staged objects of the commit.
+    ///
+    /// # Examples
+    ///
+    /// The commit of the tree `root` names the OCI config commit:
+    ///
+    /// ```no_run
+    /// use ostrya::{Checksum, CommitOptions, OCI_CONFIG_RELATION, RepoTree, Transaction};
+    ///
+    /// async fn commit_container(
+    ///     txn: &Transaction,
+    ///     root: &RepoTree,
+    ///     json: &[u8],
+    /// ) -> ostrya::Result<Checksum> {
+    ///     let config = txn.write_oci_config_commit(json).await?;
+    ///     let opts = CommitOptions {
+    ///         attachments: vec![(OCI_CONFIG_RELATION.to_owned(), config)],
+    ///         ..CommitOptions::default()
+    ///     };
+    ///     txn.write_commit(opts, root).await
+    /// }
+    /// ```
+    pub async fn write_oci_config_commit(&self, bytes: &[u8]) -> Result<Checksum> {
+        OciConfig::parse(bytes)?;
+        let meta = FileMeta::regular(0, 0, CONFIG_PERM);
+        let file = self.write_regfile_inline(None, &meta, bytes).await?;
+        self.stage_single_file_commit(CONFIG_FILE, file, CONFIG_SUBJECT)
+            .await
     }
 }
 
@@ -280,6 +366,12 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Named<A> {
             .map_err(|e| de::Error::custom(format_args!("{}: {e}", self.key.escape_debug())))
     }
 }
+
+/// The future of the writer is `Send`, so a caller can spawn it.
+const _: () = {
+    fn assert_send<T: Send>(_: &T) {}
+    let _ = |txn: &Transaction, bytes: &[u8]| assert_send(&txn.write_oci_config_commit(bytes));
+};
 
 #[cfg(test)]
 mod tests {

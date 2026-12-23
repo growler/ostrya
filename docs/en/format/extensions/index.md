@@ -25,6 +25,7 @@ The part holds these items:
 - the ssh transport;
 - the commit of `push-tree`;
 - the composefs image commit;
+- the OCI config commit;
 - the protocol of the composefs mount daemon;
 - the modes `bare-user-shared` and `bare-user-private`;
 - the S3 bucket repository.
@@ -56,6 +57,7 @@ message.
 ## [Stream transports](stream-transports.md)
 ## [The commit of `push-tree`](push-tree-commit.md)
 ## [The composefs image commit](composefs-image-commit.md)
+## [The OCI config commit](oci-config-commit.md)
 ## [The mount daemon protocol](mountd-protocol.md)
 ## [bare-user-shared mode](bare-user-shared.md)
 ## [bare-user-private mode](bare-user-private.md)

@@ -56,7 +56,7 @@
 //! - `receive`: the `receive` module, the receive side of a push.
 //! - `push`: `Repo::push`, `Repo::push_onto`, and `Repo::export_stream`, the push from a repository.
 //! - `s3`: the pull from a bucket repository at an `s3://` address and the pull of collection refs from one, the `bucket` module with the fsck, the prune, and the summary update of a bucket repository, the `s3` module of `ostrya-remote`, and with `push`, the push of commits and of a local directory to a bucket repository.
-//! - `oci`: `OciConfig`, the parser of an OCI image configuration, with `OCI_CONFIG_RELATION`, `MAX_OCI_CONFIG_SIZE`, and `Error::InvalidOciConfig`.
+//! - `oci`: `OciConfig`, the parser of an OCI image configuration, and `Transaction::write_oci_config_commit`, which writes the commit that holds one, with `OCI_CONFIG_RELATION`, `MAX_OCI_CONFIG_SIZE`, and `Error::InvalidOciConfig`.
 //! - `lzma-static`: xz built from source and linked statically, with no runtime liblzma.
 //!
 //! # Platforms

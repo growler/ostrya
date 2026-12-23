@@ -1,10 +1,17 @@
 #![forbid(unsafe_code)]
 
-//! The repository reads that the two programs of `ostrya-mountd` share.
+//! The steps before a mount: the parse of a spec, the resolution of its
+//! revision, and the repository reads. The programs of `ostrya-mountd` use
+//! this library.
 //!
-//! The daemon `ostrya-mountd` and the helper `mount.ostrya` use the module
-//! [`repo`] to check the mode of a repository, to read its verity choice, and
-//! to open or build the image of a commit.
+//! - [`spec`] splits the spec `REPO:REV` into the repository path and the
+//!   revision. The helper `mount.ostrya` uses it.
+//! - [`prepare`] opens a repository, resolves a revision in it, and selects,
+//!   opens, or builds the image of the commit. The helper `mount.ostrya` uses
+//!   it.
+//! - [`repo`] checks the mode of a repository, reads its verity choice, and
+//!   opens or builds the image of a commit. The daemon `ostrya-mountd` and the
+//!   module `prepare` use it.
 //!
 //! The package is not published, and the library has no stable API.
 //!
@@ -13,4 +20,6 @@
 #![cfg_attr(not(target_os = "linux"), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(target_os = "linux")]
 
+pub mod prepare;
 pub mod repo;
+pub mod spec;

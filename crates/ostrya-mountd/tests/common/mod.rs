@@ -99,6 +99,30 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Copies the program `from` to `to` with the mode 0755, so that any user can
+/// run the copy.
+///
+/// The program `cp` makes the copy, so this process never holds a write
+/// descriptor of it. If it did, a child that another thread forks could
+/// inherit the descriptor until its own `exec`, and an `exec` of the copy in
+/// that time fails with `ETXTBSY`.
+pub fn copy_program(from: &Path, to: &Path) {
+    let out = Command::new("cp")
+        .arg("--")
+        .args([from, to])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cp {} {}: {}",
+        from.display(),
+        to.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Returns `true` if a command runs with exit status 0.
 pub fn runs(program: &str, args: &[&str]) -> bool {
     Command::new(program)
@@ -181,12 +205,11 @@ pub struct Fixture {
 }
 
 impl Fixture {
+    /// Makes a fixture whose tree holds `hello.txt`, `sub/nested.txt`, a
+    /// setuid program, and the file `devnode`.
     pub fn new(tag: &str) -> Fixture {
         let scratch = Scratch::new(tag);
-        let src = scratch.path().join("src");
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("hello.txt"), HELLO).unwrap();
-        std::fs::write(src.join("sub/nested.txt"), b"nested\n").unwrap();
+        let src = write_plain_files(scratch.path());
         std::fs::copy("/usr/bin/id", src.join("suid-id")).unwrap();
         std::fs::set_permissions(src.join("suid-id"), std::fs::Permissions::from_mode(0o4755))
             .unwrap();
@@ -196,6 +219,20 @@ impl Fixture {
             std::fs::Permissions::from_mode(u32::from(DEVNODE_MODE) & 0o7777),
         )
         .unwrap();
+        Fixture::commit(scratch)
+    }
+
+    /// Makes a fixture whose tree holds `hello.txt` and `sub/nested.txt`
+    /// alone. It needs no program of the host, and the caller needs no
+    /// privilege.
+    pub fn plain(tag: &str) -> Fixture {
+        let scratch = Scratch::new(tag);
+        write_plain_files(scratch.path());
+        Fixture::commit(scratch)
+    }
+
+    /// Creates the repository in `scratch` and commits the tree `src` to it.
+    fn commit(scratch: Scratch) -> Fixture {
         let repo = scratch.path().join("repo");
         let commit = ostrya_rt::block_on(async {
             let r = Repo::create(&repo, CreateOptions::new(RepoMode::BareUser))
@@ -229,8 +266,7 @@ impl Fixture {
     pub fn client_bin(&self) -> &Path {
         self.client_bin.get_or_init(|| {
             let client_bin = self.scratch.path().join("client");
-            std::fs::copy(std::env::current_exe().unwrap(), &client_bin).unwrap();
-            std::fs::set_permissions(&client_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            copy_program(&std::env::current_exe().unwrap(), &client_bin);
             client_bin
         })
     }
@@ -284,6 +320,16 @@ impl Fixture {
         wait_for_path(sock);
         child
     }
+}
+
+/// Writes `hello.txt` and `sub/nested.txt` to the new directory `base/src`,
+/// and returns the directory.
+fn write_plain_files(base: &Path) -> PathBuf {
+    let src = base.join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("hello.txt"), HELLO).unwrap();
+    std::fs::write(src.join("sub/nested.txt"), b"nested\n").unwrap();
+    src
 }
 
 /// Waits at most 10 seconds until `path` exists.

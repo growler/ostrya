@@ -26,7 +26,8 @@
 //! - With no `-N` in the initial user namespace, a user who is not root gets
 //!   a refusal that names `podman unshare` and `-N`, before a connect.
 //! - `-f` on each path checks the arguments and finds the image, mounts
-//!   nothing, and connects to no daemon.
+//!   nothing, and connects to no daemon. On the daemon path with `-N`, this
+//!   check needs no root.
 //! - `rw` is refused on each path, and `noexec` on the daemon path.
 //! - mount(8) runs the helper from `/sbin`, as root and as user 0 of a user
 //!   namespace. With no `-o`, mount(8) gives `rw`, and the helper refuses it.
@@ -44,7 +45,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
-    ChildGuard, Fixture, HELLO, Named, Scratch, Unmount, commit_named, fixture_root,
+    ChildGuard, Fixture, HELLO, Named, Scratch, Unmount, commit_named, copy_program, fixture_root,
     image_commit_of, loop_device_of, mounts_at, require_root, root_cfs_of, wait_detached,
 };
 use ostrya::{Checksum, Ref};
@@ -256,9 +257,7 @@ fn install_helper() -> &'static Path {
         for path in [&dir, &sbin] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let helper = sbin.join(HELPER_NAME);
-        std::fs::copy(HELPER, &helper).unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        copy_program(Path::new(HELPER), &sbin.join(HELPER_NAME));
         sbin
     })
 }
@@ -643,7 +642,7 @@ fn the_fake_option_mounts_nothing_and_connects_to_no_daemon() {
     // A revision chain through a partial commit selects the commit of the
     // first case.
     cases.push(chain_case(&fx, &cases[0]));
-    for case in [&cases[0], &cases[2], &cases[3]] {
+    for case in &cases {
         let dir = target(&fx, &format!("mnt-{}", case.name));
         let args: [&OsStr; 6] = [
             &spec(&fx, &case.rev),
@@ -678,6 +677,70 @@ fn the_fake_option_mounts_nothing_and_connects_to_no_daemon() {
             stderr(&out)
         );
     }
+    // A failure of the repository has the exit status 32 of a mount failure.
+    let out = helper(&[
+        &spec(&fx, "absent"),
+        "/nonexistent-target".as_ref(),
+        "-f".as_ref(),
+        "-o".as_ref(),
+        "ro".as_ref(),
+    ]);
+    assert_status(&out, 32, "an absent ref");
+    assert!(
+        stderr(&out).starts_with(&format!("{HELPER_NAME}: resolve absent: ")),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// With `-N`, a user who is not root in the initial user namespace gets the
+/// line of `-v` for each source of the image, and the failure of a revision
+/// that names nothing. No daemon listens on the socket.
+#[test]
+fn the_fake_option_reports_through_the_daemon_path_with_a_namespace() {
+    let Some(prefix) = unprivileged_prefix() else {
+        eprintln!("skipped: the test process is not in the initial user namespace");
+        return;
+    };
+    if !prefix.is_empty() && !require_root() {
+        return;
+    }
+    let fx = Fixture::plain("helper-fake-ns");
+    let sbin = install_helper();
+    let absent = fx.scratch.path().join("absent.sock");
+    let run = |rev: &str| {
+        let args: [&OsStr; 8] = [
+            &spec(&fx, rev),
+            "/nonexistent-target".as_ref(),
+            "-f".as_ref(),
+            "-v".as_ref(),
+            "-o".as_ref(),
+            "ro".as_ref(),
+            "-N".as_ref(),
+            "/proc/self/ns/mnt".as_ref(),
+        ];
+        command(prefix, sbin.join(HELPER_NAME), &args)
+            .env("OSTRYA_MOUNTD_SOCKET", &absent)
+            .output()
+            .unwrap()
+    };
+    let mut cases = cases(&fx);
+    cases.push(chain_case(&fx, &cases[0]));
+    for case in &cases {
+        let out = run(&case.rev);
+        assert_status(&out, 0, case.name);
+        assert_eq!(stderr(&out), format!("{}\n", case.verbose("daemon")));
+    }
+    let failure = ostrya_rt::block_on(async {
+        let repo = ostrya::Repo::open(&fx.repo).await.unwrap();
+        repo.resolve_rev("absent", false).await.unwrap_err()
+    });
+    let out = run("absent");
+    assert_status(&out, 32, "an absent ref");
+    assert_eq!(
+        stderr(&out),
+        format!("{HELPER_NAME}: resolve absent: {failure}\n")
+    );
 }
 
 #[test]

@@ -1327,6 +1327,21 @@ Cargo takes no dot in the name of a binary target, so the target is
 `mount-ostrya`. The Debian package installs it as `/usr/sbin/mount.ostrya`, and
 the Nix package as `bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
 
+The library target has three modules:
+
+- `spec` splits the spec `<repo>:<rev>`.
+- `prepare` opens the repository, resolves the revision, and prepares the image.
+  Its type `Resolved` holds the open repository and the resolved commit
+  together. A caller can read the repository through it before it prepares the
+  image, and a ref that moves in this time does not change the commit. The
+  fields are private, so each value comes from the resolution.
+- `repo` holds the reads that the daemon also uses: the check of the mode, the
+  verity choice, and the open or the build of the image.
+
+The errors of `spec` and `prepare` are texts, because each caller prints the
+text and sets one exit status. The helper keeps the parse of its options, the
+line of `-v`, the namespace changes, the mount, and the exit status.
+
 The spec is `<repo>:<rev>`. The helper splits it at the first colon, so a
 revision can hold a colon, as `remote:ref` and `@ID:REF` do. A repository path
 cannot hold a colon. The helper resolves the revision with `Repo::resolve_rev`
@@ -1481,8 +1496,9 @@ the socket of the daemon block the calling thread. A caller on an async runtime
 runs them on the blocking pool of its runtime. The daemon runs
 `sys::mount_composefs` with `ostrya_rt::unblock`.
 
-The package `ostrya-mountd` holds the repository reads of a mount.
-`ostrya-mount` makes the items that the daemon uses public, with documentation:
+The package `ostrya-mountd` holds the resolution of a revision and the
+repository reads of a mount. `ostrya-mount` makes the items that the daemon uses
+public, with documentation:
 
 - `proto`, the wire protocol between the client and the daemon.
 - `sys`, the mount steps. `sys::mount_composefs` mounts an EROFS image and

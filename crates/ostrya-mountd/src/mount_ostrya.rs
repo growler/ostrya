@@ -35,13 +35,15 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 use clap::Parser;
 #[cfg(target_os = "linux")]
-use ostrya::{COMPOSEFS_RELATION, Checksum, ComposefsImageSource, Repo};
+use ostrya::Checksum;
 #[cfg(target_os = "linux")]
 use ostrya_mount::sys::{Plan, mount_composefs, move_onto, open_dir};
 #[cfg(target_os = "linux")]
-use ostrya_mount::{Access, Direct, Helper, MountFlags, MountOptions, Verity};
+use ostrya_mount::{Access, Direct, Helper, MountFlags, MountOptions};
 #[cfg(target_os = "linux")]
-use ostrya_mountd_shared::repo::{self, DEFAULT_MAX_IMAGE_SIZE, RepoPlan, build_image, find_image};
+use ostrya_mountd_shared::prepare::{ImageSource, Resolved};
+#[cfg(target_os = "linux")]
+use ostrya_mountd_shared::spec::parse_spec;
 #[cfg(target_os = "linux")]
 use rustix::fs::{CWD, Mode, OFlags, openat};
 #[cfg(target_os = "linux")]
@@ -245,41 +247,6 @@ impl Args {
     }
 }
 
-/// The image of a mount, and where it comes from.
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImageSource {
-    /// The image of the image commit that a field of the commit names.
-    Named(ComposefsImageSource, Checksum),
-    /// An image that is built in memory.
-    Built,
-}
-
-#[cfg(target_os = "linux")]
-impl std::fmt::Display for ImageSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ImageSource::Named(source, image) => write!(f, "{source} {image}"),
-            ImageSource::Built => f.write_str("built"),
-        }
-    }
-}
-
-/// What the in-process path reads from the repository.
-#[cfg(target_os = "linux")]
-struct Opened {
-    /// The commit of the revision.
-    commit: Checksum,
-    /// The `verity` option of the composefs overlay.
-    verity: Verity,
-    /// The `objects` directory of the repository.
-    objects: OwnedFd,
-    /// The image, or `None` for an image that `-f` does not build.
-    image: Option<OwnedFd>,
-    /// The source of the image.
-    source: ImageSource,
-}
-
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -321,34 +288,6 @@ fn run(cli: &Cli) -> Result<(), Fail> {
         Route::InProcess => in_process(cli, &args),
         Route::Daemon => through_daemon(cli, &args),
     }
-}
-
-/// Splits the spec `REPO:REV` at the first colon.
-#[cfg(target_os = "linux")]
-fn parse_spec(spec: &OsStr) -> Result<(PathBuf, String), String> {
-    let bytes = spec.as_bytes();
-    let Some(at) = bytes.iter().position(|b| *b == b':') else {
-        return Err(format!(
-            "the spec {} has no colon: give REPO:REV",
-            spec.display()
-        ));
-    };
-    let (repo, rev) = (&bytes[..at], &bytes[at + 1..]);
-    if repo.is_empty() {
-        return Err(format!(
-            "the spec {} has no repository path: give REPO:REV",
-            spec.display()
-        ));
-    }
-    if rev.is_empty() {
-        return Err(format!(
-            "the spec {} has no revision: give REPO:REV",
-            spec.display()
-        ));
-    }
-    let rev = std::str::from_utf8(rev)
-        .map_err(|_| format!("the revision of the spec {} is not UTF-8", spec.display()))?;
-    Ok((PathBuf::from(OsStr::from_bytes(repo)), rev.to_owned()))
 }
 
 /// Refuses each file system type other than `ostrya`.
@@ -469,22 +408,6 @@ fn open_mount_namespace(path: &Path) -> Result<OwnedFd, Fail> {
     }
 }
 
-/// Resolves `rev` in `repo` to a commit checksum.
-#[cfg(target_os = "linux")]
-async fn resolve(repo: &Repo, rev: &str) -> Result<Checksum, Fail> {
-    match repo.resolve_rev(rev, false).await {
-        Ok(Some(commit)) => Ok(commit),
-        Ok(None) => Err(Fail::Mount(format!("the revision {rev} names no commit"))),
-        Err(e) => Err(Fail::Mount(format!("resolve {rev}: {e}"))),
-    }
-}
-
-/// Returns the failure of a read of the repository.
-#[cfg(target_os = "linux")]
-fn repo_failure(e: repo::Error) -> Fail {
-    Fail::Mount(e.to_string())
-}
-
 /// Writes the line of `-v`.
 #[cfg(target_os = "linux")]
 fn report(commit: &Checksum, source: ImageSource, route: Route) {
@@ -519,7 +442,13 @@ fn in_process(cli: &Cli, args: &Args) -> Result<(), Fail> {
         .as_deref()
         .map(open_mount_namespace)
         .transpose()?;
-    let opened = ostrya_rt::block_on(open_in_process(&args.repo, &args.rev, cli.fake))?;
+    let opened = ostrya_rt::block_on(async {
+        Resolved::open_strict(&args.repo, &args.rev)
+            .await?
+            .prepare_image(cli.fake)
+            .await
+    })
+    .map_err(Fail::Mount)?;
     if cli.verbose {
         report(&opened.commit, opened.source, Route::InProcess);
     }
@@ -567,49 +496,6 @@ fn in_process(cli: &Cli, args: &Args) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Opens the repository at `path`, resolves `rev`, checks the mode, reads
-/// the verity choice, and finds the image of the commit. With no image
-/// commit, builds the image, except with `fake`.
-#[cfg(target_os = "linux")]
-async fn open_in_process(path: &Path, rev: &str, fake: bool) -> Result<Opened, Fail> {
-    let open_failure = |e: &dyn std::fmt::Display| {
-        Fail::Mount(format!("open the repository {}: {e}", path.display()))
-    };
-    // The strict open takes a directory descriptor and a path below it, and
-    // duplicates the descriptor, so the helper opens the repository
-    // directory first.
-    let dir = open_dir(CWD, path).map_err(|e| open_failure(&e))?;
-    let repo = Repo::open_at_strict(dir.as_fd(), Path::new("."))
-        .await
-        .map_err(|e| open_failure(&e))?;
-    drop(dir);
-    let commit = resolve(&repo, rev).await?;
-    let plan = RepoPlan::new(&repo).map_err(repo_failure)?;
-    let (image, source) = match find_image(&repo, &commit).await.map_err(repo_failure)? {
-        Some((image, source, image_commit)) => {
-            (Some(image), ImageSource::Named(source, image_commit))
-        }
-        None if fake => (None, ImageSource::Built),
-        None => {
-            let image = build_image(&repo, &commit, &plan, DEFAULT_MAX_IMAGE_SIZE)
-                .await
-                .map_err(repo_failure)?;
-            (Some(image), ImageSource::Built)
-        }
-    };
-    let objects = repo
-        .objects_dir()
-        .try_clone_to_owned()
-        .map_err(|e| Fail::Mount(format!("dup objects: {e}")))?;
-    Ok(Opened {
-        commit,
-        verity: plan.verity,
-        objects,
-        image,
-        source,
-    })
-}
-
 /// The daemon path: refuses the initial user namespace with no `-N`,
 /// resolves the revision, selects the op from the relations of the commit,
 /// and asks the daemon for the mount.
@@ -633,7 +519,12 @@ fn through_daemon(cli: &Cli, args: &Args) -> Result<(), Fail> {
     };
     let repo_path = std::path::absolute(&args.repo)
         .map_err(|e| Fail::Mount(format!("the repository path {}: {e}", args.repo.display())))?;
-    let (commit, source) = ostrya_rt::block_on(read_for_daemon(&args.repo, &args.rev))?;
+    let (commit, source) = ostrya_rt::block_on(async {
+        let resolved = Resolved::open(&args.repo, &args.rev).await?;
+        let source = resolved.image_source().await?;
+        Ok::<_, String>((resolved.commit(), source))
+    })
+    .map_err(Fail::Mount)?;
     if cli.verbose {
         report(&commit, source, Route::Daemon);
     }
@@ -650,32 +541,6 @@ fn through_daemon(cli: &Cli, args: &Args) -> Result<(), Fail> {
     .map_err(|e| Fail::Mount(e.to_string()))?;
     drop(root);
     Ok(())
-}
-
-/// Opens the repository at `path` with the credentials of the caller,
-/// resolves `rev`, and reads the relations of the commit. Returns the
-/// commit and the source of its image: the image commit of the first entry
-/// [`COMPOSEFS_RELATION`] of the attachments, else of the supplements, else
-/// a built image.
-#[cfg(target_os = "linux")]
-async fn read_for_daemon(path: &Path, rev: &str) -> Result<(Checksum, ImageSource), Fail> {
-    let repo = Repo::open(path)
-        .await
-        .map_err(|e| Fail::Mount(format!("open the repository {}: {e}", path.display())))?;
-    let commit = resolve(&repo, rev).await?;
-    let relations = repo
-        .read_commit_relations(&commit)
-        .await
-        .map_err(|e| Fail::Mount(format!("read the relations of commit {commit}: {e}")))?;
-    let named = |list: &[(String, Checksum)], source| {
-        list.iter()
-            .find(|(name, _)| name == COMPOSEFS_RELATION)
-            .map(|(_, image)| ImageSource::Named(source, *image))
-    };
-    let source = named(&relations.attachments, ComposefsImageSource::Attachment)
-        .or_else(|| named(&relations.supplements, ComposefsImageSource::Supplement))
-        .unwrap_or(ImageSource::Built);
-    Ok((commit, source))
 }
 
 #[cfg(target_os = "linux")]
@@ -728,61 +593,6 @@ mod tests {
         assert!(cli.options.is_empty() && cli.namespace.is_none() && cli.fs_type.is_none());
         let err = Cli::try_parse_from([NAME, "r:c"]).unwrap_err();
         assert!(err.use_stderr());
-    }
-
-    #[test]
-    fn a_spec_splits_at_the_first_colon() {
-        let split = |spec: &str| parse_spec(OsStr::new(spec)).unwrap();
-        let commit = "a".repeat(64);
-        assert_eq!(
-            split(&format!("/srv/repo:{commit}")),
-            (PathBuf::from("/srv/repo"), commit.clone())
-        );
-        assert_eq!(
-            split("repo:main"),
-            (PathBuf::from("repo"), "main".to_owned())
-        );
-        assert_eq!(
-            split("/srv/repo:origin:os/x86_64"),
-            (PathBuf::from("/srv/repo"), "origin:os/x86_64".to_owned())
-        );
-        assert_eq!(
-            split("/srv/repo:@org.example.Os:os/stable"),
-            (
-                PathBuf::from("/srv/repo"),
-                "@org.example.Os:os/stable".to_owned()
-            )
-        );
-        assert_eq!(
-            split("/srv/repo:a^"),
-            (PathBuf::from("/srv/repo"), "a^".to_owned())
-        );
-        assert_eq!(
-            split("/srv/repo:main#role/mp"),
-            (PathBuf::from("/srv/repo"), "main#role/mp".to_owned())
-        );
-        assert_eq!(
-            split("/srv/repo:origin:main^#role/mp#boot/uki"),
-            (
-                PathBuf::from("/srv/repo"),
-                "origin:main^#role/mp#boot/uki".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn a_spec_with_an_empty_part_or_no_colon_is_refused() {
-        let refuse = |spec: &OsStr, what: &str| {
-            let err = parse_spec(spec).unwrap_err();
-            assert!(err.contains(what), "{err}");
-        };
-        refuse(OsStr::new("/srv/repo"), "has no colon");
-        refuse(OsStr::new(":main"), "has no repository path");
-        refuse(OsStr::new("/srv/repo:"), "has no revision");
-        refuse(OsStr::new(":"), "has no repository path");
-        refuse(OsStr::from_bytes(b"/srv/repo:\xff"), "is not UTF-8");
-        let (repo, _) = parse_spec(OsStr::from_bytes(b"/srv/\xff:main")).unwrap();
-        assert_eq!(repo.as_os_str().as_bytes(), b"/srv/\xff");
     }
 
     fn options(list: &[&str], sloppy: bool, route: Route) -> Result<MountFlags, String> {
@@ -973,17 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn the_verbose_line_names_the_source_and_the_path() {
-        let image: Checksum = "b".repeat(64).parse().unwrap();
-        assert_eq!(
-            ImageSource::Named(ComposefsImageSource::Attachment, image).to_string(),
-            format!("attachment {image}")
-        );
-        assert_eq!(
-            ImageSource::Named(ComposefsImageSource::Supplement, image).to_string(),
-            format!("supplement {image}")
-        );
-        assert_eq!(ImageSource::Built.to_string(), "built");
+    fn the_verbose_line_names_the_path() {
         assert_eq!(Route::InProcess.name(), "in-process");
         assert_eq!(Route::Daemon.name(), "daemon");
     }

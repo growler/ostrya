@@ -43,12 +43,16 @@ user namespaces for an unprivileged user. They run each client as the user
 daemon, and `tests/helper.rs` tests the mount helper `mount.ostrya` on each
 of its paths. Two tests of `tests/helper.rs` run mount(8) in a private mount
 namespace with the helper bound over `/sbin`. They skip on a host with no
-`/sbin`, for example NixOS. The fixtures of the two files are in
-`tests/common/mod.rs`.
+`/sbin`, for example NixOS. `tests/prepare.rs` tests the resolution of a
+revision and the preparation of its image. The fixtures of the three files are
+in `tests/common/mod.rs`.
 
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
-in `ostrya-mountd`. They need no privilege:
+in `ostrya-mountd`. These tests and the tests of `tests/prepare.rs` need no
+privilege. The tests of `tests/helper.rs` that mount nothing and check a
+refusal or the daemon path of `-f` with `-N` also run for a user who is not
+root in the initial user namespace:
 
 ```sh
 cargo test -p ostrya-mount -p ostrya-mountd

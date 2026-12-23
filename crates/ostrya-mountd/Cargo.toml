@@ -8,7 +8,8 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# The repository reads that the two binaries share. The crate name differs from
+# The steps before a mount. The helper uses the spec parse and the preparation,
+# and the two binaries share the repository reads. The crate name differs from
 # that of the binary `ostrya-mountd`, because cargo doc skips a binary that has
 # the crate name of the library of its own package.
 [lib]
@@ -33,9 +34,10 @@ tokio = ["ostrya/tokio", "ostrya-rt/tokio"]
 lzma-static = ["ostrya/lzma-static"]
 
 [dependencies]
-# The repository code: the open of the repository of a request, its mode and
-# its config, the image of an image commit, and the build of an image. The
-# daemon also names it for its `smol`, `tokio`, and `lzma-static` features.
+# The repository code: the open of the repository of a request, the resolution
+# of a revision, the mode and the config, the image of an image commit, and the
+# build of an image. The daemon also names it for its `smol`, `tokio`, and
+# `lzma-static` features.
 ostrya = { workspace = true }
 # The protocol of the daemon and the mount steps.
 ostrya-mount = { workspace = true }

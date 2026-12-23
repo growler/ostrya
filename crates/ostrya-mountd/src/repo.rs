@@ -1,7 +1,7 @@
 //! The reads of a repository that a mount needs: the check of the mode, the
 //! verity choice of the config, the open of the image of an image commit, and
-//! the build of an image in memory. The daemon and the mount helper share
-//! them.
+//! the build of an image in memory. The daemon and the module
+//! [`prepare`](crate::prepare) use them.
 
 use std::os::fd::{AsFd, OwnedFd};
 
@@ -140,7 +140,7 @@ fn check_mode(mode: RepoMode) -> Result<(), Error> {
 /// Returns the descriptor of the image, the field that names the image
 /// commit, and the checksum of the image commit, or `None` if the commit
 /// names no image commit.
-pub async fn find_image(
+pub(crate) async fn find_image(
     repo: &Repo,
     commit: &Checksum,
 ) -> Result<Option<(OwnedFd, ComposefsImageSource, Checksum)>, Error> {
@@ -157,7 +157,7 @@ pub async fn find_image(
 }
 
 /// Opens the image of the image commit that `commit` names, as
-/// [`find_image`] does, and refuses a commit that names no image commit.
+/// `find_image` does, and refuses a commit that names no image commit.
 pub async fn open_named_image(repo: &Repo, commit: &Checksum) -> Result<OwnedFd, Error> {
     match find_image(repo, commit).await? {
         Some((image, _, _)) => Ok(image),

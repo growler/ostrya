@@ -3,8 +3,8 @@
 //! The parts of `ostrya-container`, the launcher of a commit as a container
 //! with `podman run` or `systemd-nspawn`. The package has no program at
 //! present. It holds the parser of the command line, the checks before a mount,
-//! the arguments of Podman, the directories of the launcher, and the mount of a
-//! root caller.
+//! the arguments of Podman, the directories of the launcher, the mount of a
+//! root caller, and the search for the namespaces of rootless Podman.
 //!
 //! - [`args`] parses the command line into the options of the launcher, the
 //!   engine and its options, the spec, and the command of the container.
@@ -13,6 +13,8 @@
 //! - [`argv`] makes the arguments of `podman run` from the command line and the
 //!   OCI image configuration.
 //! - [`dirs`] creates and checks the directories of the launcher.
+//! - [`namespaces`] finds the namespaces that rootless Podman runs a container
+//!   in.
 //! - [`root`] gives the calling thread a private mount namespace, and mounts a
 //!   commit in it.
 //!
@@ -27,4 +29,5 @@ pub mod args;
 pub mod argv;
 pub mod checks;
 pub mod dirs;
+pub mod namespaces;
 pub mod root;

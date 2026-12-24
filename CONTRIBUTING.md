@@ -53,6 +53,20 @@ in `tests/common/mod.rs`.
 for a root caller. It keeps its files in `/var/tmp` on a shared mount of its
 own, which it makes with mount(8), and it does not need fs-verity.
 
+`tests/podman_namespaces.rs` of `ostrya-container` compares the namespaces that
+the launcher finds with those of `podman unshare`. It needs rootless Podman and
+the initial user namespace, so it skips for root, in another user namespace, and
+on a host with no Podman. One test makes private Podman directories in the temp
+directory for a first start of Podman. At its end, it stops the pause process of
+these directories and removes them. The tests also run the Podman of the user.
+If that Podman has no pause process, the tests start one, and it stays. If
+`OSTRYA_REQUIRE_PODMAN` is set, a missing requirement fails the tests:
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container \
+    --test podman_namespaces
+```
+
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
 in `ostrya-mountd`. These tests and the tests of `tests/prepare.rs` need no
@@ -852,7 +866,11 @@ test:
   namespace, and an overlay mount on `/etc` in them, for the CLI test of the
   X.509 anchors of the system key store in `/etc/ostree`. `ostrya-sys` and
   `ostrya-container` each have a test of a new mount namespace that needs
-  `unshare` and a user namespace.
+  `unshare` and a user namespace, and so do two unit tests of the search for the
+  namespaces of Podman in `ostrya-container`.
+- `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
+  initial user namespace, for the tests of the namespaces of rootless Podman
+  (see "Tests").
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").

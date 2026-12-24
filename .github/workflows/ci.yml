@@ -423,7 +423,8 @@ jobs:
       # The AppArmor policy of the Ubuntu runner can refuse a user namespace
       # to a process without privilege. The CLI test of the X.509 anchors of
       # the system key store makes one with `unshare`, and so do the tests of
-      # a new mount namespace in `ostrya-sys` and `ostrya-container`. This step
+      # a new mount namespace in `ostrya-sys` and `ostrya-container`, and two
+      # unit tests of the module `namespaces` of `ostrya-container`. This step
       # lifts the restriction where the kernel has it.
       - name: Allow user namespaces without privilege
         run: |
@@ -442,7 +443,8 @@ jobs:
       # turns their skip into a failure. The CLI test of the X.509 anchors of
       # the system key store needs a user namespace, a mount namespace, and an
       # overlay mount in them. The tests of a new mount namespace in
-      # `ostrya-sys` and `ostrya-container` need a user namespace.
+      # `ostrya-sys` and `ostrya-container`, and two unit tests of the module
+      # `namespaces` of `ostrya-container`, need a user namespace.
       # OSTRYA_REQUIRE_USERNS turns the skip of each of them into a failure.
       # The first command compiles the Rust blocks of the library
       # guide with all features, so on the tokio backend. The second command

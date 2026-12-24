@@ -1497,11 +1497,11 @@ Rejected alternatives:
 `ostrya-container` is the launcher of a commit as a container with `podman run`
 or `systemd-nspawn`. The package has no program at present. It holds the parser
 of the command line, the checks before a mount, the arguments of Podman, the
-directories of the launcher, and the mount of a root caller. The package is not
-published, and its library `ostrya_container_launcher` gives no public API. The
-library name differs from `ostrya_container`, because `cargo doc` skips a binary
-that has the crate name of the library of its own package. The library has
-content on Linux alone.
+directories of the launcher, the mount of a root caller, and the search for the
+namespaces of rootless Podman. The package is not published, and its library
+`ostrya_container_launcher` gives no public API. The library name differs from
+`ostrya_container`, because `cargo doc` skips a binary that has the crate name
+of the library of its own package. The library has content on Linux alone.
 
 The module `args` parses the command line:
 
@@ -1653,6 +1653,50 @@ full checksum. The rules:
   host does not change the copy. A file system that the host unmounts stays in
   use, with its block device, until the last process of the namespace ends.
 
+The module `namespaces` finds the user namespace and the mount namespace that
+rootless Podman runs a container in. A mount for a container of a user who is
+not root must be in that mount namespace. The rules:
+
+- `discover` starts `podman unshare` with a shell that writes its process id and
+  waits for the end of its standard input. It opens the namespaces of the shell
+  and then ends the probe. Podman 5.8.9 enters the namespaces of its pause
+  process for each command that uses containers or storage, `podman run`
+  included. On a first start, such a command makes the namespaces and starts the
+  pause process in them, and a later `podman run` uses the same two. With a
+  pause process, the probe takes about 15 ms.
+- The probe has the environment and the working directory of the launcher, so it
+  uses the directories of the later `podman run`. `podman` comes from `PATH`.
+- The standard error of the probe is that of the launcher. The user sees the
+  reason that Podman gives. A warning of Podman can appear two times, from the
+  probe and from the run.
+- The output must be one positive decimal number and a newline, with at most 32
+  bytes. The read stops at the newline, because a process that keeps the output
+  open delays its end. The probe has about 60 seconds, which is also the time
+  limit of a request to the mount daemon. The standard output is a socket,
+  because the standard library gives a read timeout for a socket and none for a
+  pipe.
+- The launcher opens the directory of the process in `/proc` one time, and opens
+  the two namespaces relative to that descriptor. The descriptor stays bound to
+  the process, so a process id that the kernel uses again cannot give the
+  namespaces of two processes.
+- The user namespace must own the mount namespace, as the mount daemon also
+  requires. The initial user namespace is refused. The namespaces of the
+  launcher are correct if the launcher itself runs in `podman unshare`.
+- Each return of the function closes the standard input of the probe, waits up
+  to 5 seconds, kills the probe if it still runs, and reaps it. At the time
+  limit, the launcher kills the probe with no wait, because a Podman that waits
+  for a lock has no shell that reads the end of the input. The exit status has
+  no meaning after a success, because the shell gets the end of its input.
+- Podman 6 can run with no pause process if `PODMAN_NO_PAUSE_PROCESS` is set.
+  After the probe, the descriptors of the launcher can then be the last
+  reference to the namespaces, and a mount in them goes away when the launcher
+  closes these descriptors. The launcher has no step for this mode, and no test
+  covers it.
+- Podman removes its file `pause.pid` if it runs in another user namespace from
+  which it cannot enter the namespaces of the pause process. The next command of
+  Podman then makes new namespaces, and a container does not see a mount in the
+  old ones. The launcher has no step for this.
+
 The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
 default features, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the features
 `std`, `fs`, and `mount`, `clap`, and `serde_json`. The features `smol`,
@@ -1692,6 +1736,13 @@ Rejected alternatives:
   unmount on the host then changes the tree of a container.
 - A removal of the mount directory after a failure. Another launcher of the same
   commit can lose the directory between its check and its mount.
+- A read of the file `pause.pid` of Podman before the probe. The location is
+  private to Podman and differs between its versions, and a process id that the
+  kernel uses again can name another program with namespaces of its own.
+- A pidfd with a check that the process still runs. It needs more features of
+  `rustix`, and the descriptor of the `/proc` directory gives the same guarantee.
+- A capture of the standard error of the probe. It needs a second reader with a
+  size limit while the probe runs.
 
 ## The split of the mount library
 

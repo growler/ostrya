@@ -2114,6 +2114,7 @@ name = "ostrya-container"
 version = "0.23.0"
 dependencies = [
  "clap",
+ "ostrya",
  "ostrya-mountd",
  "serde_json",
 ]

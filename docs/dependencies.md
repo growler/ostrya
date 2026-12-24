@@ -36,10 +36,11 @@ of the crate. Each term below is measured on the resolved dependency graph.
   `Cargo.lock` when the crate was authorized. Two names appear at two versions,
   `serdect` 0.2.0 and 0.3.0, and `syn` 2.0.119 and 3.0.10. `zerocopy-derive`
   0.8.66 is in the graph because `slh-dsa` turns on the feature `derive` of
-  `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide` and
-  the default feature `oci` of `ostrya-cli` turn on the feature `oci` of
-  `ostrya`. With `--target all` it holds 156 packages under 154 distinct names,
-  adding `fiat-crypto` 0.2.9 and `wasi` 0.11.1+wasi-snapshot-preview1.
+  `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide`,
+  `ostrya-container`, and the default feature `oci` of `ostrya-cli` turn on the
+  feature `oci` of `ostrya`. With `--target all` it holds 156 packages under
+  154 distinct names, adding `fiat-crypto` 0.2.9 and `wasi`
+  0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
 - `pgp` takes the RustCrypto generation of `rsa` 0.9.10, `p256` and `p384` 0.13,
@@ -1115,8 +1116,9 @@ type of the two crates is in the public API.
 
 `serde_json` 1.0.154 is also authorized for `crates/ostrya-container`, as a
 regular dependency with the default feature set. It reads the JSON array of the
-option `--entrypoint` in `crates/ostrya-container/src/args.rs`. That manifest
-does not name `serde`.
+option `--entrypoint` in `crates/ostrya-container/src/args.rs`, and it writes
+the JSON array of the Podman option `--entrypoint` in
+`crates/ostrya-container/src/argv.rs`. That manifest does not name `serde`.
 
 Each term below is measured on the resolved dependency graph.
 
@@ -1181,14 +1183,14 @@ Each term below is measured on the resolved dependency graph.
   A rebuild of the first tree gives the same byte count. The cost covers the
   parser, the writer of the OCI config commit, and the option with its help.
 - `ostrya-guide` also turns on the feature `oci`, for its doctests.
-- `serde_json` adds 4 packages to a build of `ostrya-container` on the host
-  target: `serde_json`, `serde_core`, `memchr`, and `zmij`. The graph of
-  `cargo tree -p ostrya-container -e normal,build` holds 190 packages, and the
-  graph of `ostrya-mountd`, which the launcher takes, holds 185. The fifth
+  `ostrya-container` turns it on for the image configuration of a commit.
+- The feature `oci` and `serde_json` add 6 packages to a build of
+  `ostrya-container`: `serde`, `serde_core`, `serde_derive`, `serde_json`,
+  `memchr`, and `zmij`. The graph of
+  `cargo tree -p ostrya-container -e normal,build` holds 192 packages, and the
+  graph of `ostrya-mountd`, which the launcher takes, holds 185. The seventh
   package is `ostrya-container`. With `tokio` in place of `smol`, the two graphs
-  hold 174 and 169 packages. With `--target all`, the graph also holds `serde`
-  and `serde_derive`, which `serde_json` and `serde_core` name under
-  `cfg(any())`, a condition that no target meets. It goes from 199 to 206
-  packages with `smol`, and from 183 to 190 with `tokio`.
+  hold 176 and 169 packages. With `--target all`, they hold 206 and 199 packages
+  with `smol`, and 190 and 183 with `tokio`.
 - `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
-  list there is `clap`, `ostrya-mountd`, and `serde_json`.
+  list there is `clap`, `ostrya`, `ostrya-mountd`, and `serde_json`.

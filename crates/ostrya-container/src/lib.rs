@@ -2,10 +2,15 @@
 
 //! The parts of `ostrya-container`, the launcher of a commit as a container
 //! with `podman run` or `systemd-nspawn`. The package has no program at
-//! present. It holds the parser of the command line alone.
+//! present. It holds the parser of the command line, the checks before a mount,
+//! and the arguments of Podman.
 //!
 //! - [`args`] parses the command line into the options of the launcher, the
 //!   engine and its options, the spec, and the command of the container.
+//! - [`checks`] refuses an engine that the caller cannot use, and an image for
+//!   another platform.
+//! - [`argv`] makes the arguments of `podman run` from the command line and the
+//!   OCI image configuration.
 //!
 //! The package is not published, and the library has no stable API.
 //!
@@ -15,3 +20,5 @@
 #![cfg(target_os = "linux")]
 
 pub mod args;
+pub mod argv;
+pub mod checks;

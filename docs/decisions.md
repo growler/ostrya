@@ -88,7 +88,7 @@ authorization, and `dependencies.md` holds the record of each one.
 - `indicatif` -- the progress bar of `push` and `push-tree`, in `ostrya-cli`.
 - `serde` and `serde_json` -- the parser of an OCI image configuration, in
   `ostrya` under the feature `oci`. See "The OCI image configuration".
-  `serde_json` also reads the JSON array of `--entrypoint`, in
+  `serde_json` also reads and writes the JSON arrays of the entrypoint, in
   `ostrya-container`. See "The container launcher".
 
 ## The repository lock
@@ -1496,10 +1496,11 @@ Rejected alternatives:
 
 `ostrya-container` is the launcher of a commit as a container with `podman run`
 or `systemd-nspawn`. The package has no program at present. It holds the parser
-of the command line alone. The package is not published, and its library
-`ostrya_container_launcher` gives no public API. The library name differs from
-`ostrya_container`, because `cargo doc` skips a binary that has the crate name
-of the library of its own package. The library has content on Linux alone.
+of the command line, the checks before a mount, and the arguments of Podman. The
+package is not published, and its library `ostrya_container_launcher` gives no
+public API. The library name differs from `ostrya_container`, because
+`cargo doc` skips a binary that has the crate name of the library of its own
+package. The library has content on Linux alone.
 
 The module `args` parses the command line:
 
@@ -1543,11 +1544,67 @@ variants: an error of `clap`, which has its own form and usage lines, and a text
 of the launcher. `ArgsError::status` gives 0 for the help and the version, and
 125 for each refusal.
 
-The manifest names `ostrya-mountd` with no default features, `clap`, and
-`serde_json`. The features `smol`, `tokio`, and `lzma-static` go through
-`ostrya-mountd`. The crates `ostrya`, `ostrya-rt`, `ostrya-mount`, `ostrya-sys`,
-and `rustix` 1 are also authorized for the package. The manifest names one of
-them only when the code of the package uses it.
+The module `checks` holds the checks before a mount:
+
+- `check_privilege` refuses nspawn for a caller that is not root in the initial
+  user namespace. An unprivileged `systemd-nspawn` needs a tree whose files have
+  owners in the foreign UID range, and a mounted commit keeps the owners of its
+  files. Podman runs with and without root.
+- `check_platform` accepts an image if its `os` is `linux` and its
+  `architecture` is the OCI name of the build target. The Rust names and the OCI
+  names are `x86_64` and `amd64`, `aarch64` and `arm64`, `arm` and `arm`, `x86`
+  and `386`, `riscv64` and `riscv64`, `s390x` and `s390x`, little-endian
+  `powerpc64` and `ppc64le`, and `loongarch64` and `loong64`. A build for
+  another target refuses each image. The check ignores the `variant` of an
+  image. A commit with no image configuration has no check.
+- The check of a target takes the architecture and the byte order as arguments,
+  so the tests cover each target on one host.
+
+The module `argv` makes the arguments of `podman run` from the parsed command
+line, the image configuration, and the directory of the mount. The rules:
+
+- The entrypoint is that of the launcher option `--entrypoint`, or else that of
+  the image. The option also clears the `Cmd` of the image. The command is the
+  words after SPEC, or else `Cmd`. The launcher adds no command of its own.
+- An entrypoint that is not empty is one JSON array in `--entrypoint=JSON`. An
+  entrypoint of one empty string is not empty, so it goes to Podman as `[""]`.
+  Podman reads it as no entrypoint.
+- The options of the image come before the options of the operator, in this
+  order: `--entrypoint`, `--user`, `--workdir`, `--env`, `--label`, `--expose`,
+  `--volume`, `--stop-signal`. `Env` keeps its order, and the labels, the ports,
+  and the volumes are in the byte order of their keys. An empty value of a field
+  gives no option. `--no-volumes` removes the volumes of the image alone.
+- An `--entrypoint` option of the operator after `podman run` goes to Podman
+  unchanged. The `Cmd` of the image stays.
+- The mount option of the spec follows the directory after a colon. The caller
+  gives a directory with no colon, because Podman reads a last part such as `:O`
+  as a mount option.
+- Podman checks the values. The launcher does not check a port, a comma in a
+  volume path or in a port, two volumes that differ in a last `/`, or a relative
+  or absent working directory. The `PATH` of the image replaces the default
+  `PATH` of Podman. Podman refuses a bind mount, a tmpfs, or a named volume of
+  the operator at the destination of a volume of the image, and `--no-volumes`
+  removes that volume. An equal `--volume=PATH` option of the operator gives one
+  volume.
+- The image environment goes to Podman as `--env`. The manual of Podman gives
+  `--env` precedence over `--env-file`, `--env-host`, and `--http-proxy`, so a
+  value of the image replaces a value from one of these options. An
+  `--env NAME=VALUE` option of the operator comes later and replaces the value
+  of the image. `--env NAME` gives the value of the host, and keeps the value of
+  the image if the host does not have the variable.
+- One check refuses a NUL character in the elements of the entrypoint and in the
+  finished arguments. JSON escapes the NUL, so a check of the finished arguments
+  alone does not find it in the entrypoint. A value of the image that the
+  arguments do not use has no effect.
+- The launcher does not check the size of the arguments. The kernel refuses
+  arguments that are too large at the start of Podman, which is after the mount.
+
+The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
+default features, `clap`, and `serde_json`. The features `smol`, `tokio`, and
+`lzma-static` go through `ostrya-mountd`, which forwards them to `ostrya`. The
+crates `ostrya-rt`, `ostrya-mount`, `ostrya-sys`, and `rustix` 1 are also
+authorized for the package. The manifest names one of them only when the code of
+the package uses it.
 
 Rejected alternatives:
 
@@ -1560,6 +1617,20 @@ Rejected alternatives:
   such a value. The list follows each release of Podman and systemd.
 - A parser of the launcher itself for the JSON array. It must also decode the
   escapes of a JSON string.
+- An entrypoint `[""]` as an empty entrypoint, or a refusal of it. Podman gives
+  the same run for the first, and the launcher needs one more rule for each.
+- A refusal of a NUL character in each field of the image configuration. The
+  options `--entrypoint` and `--no-volumes` can then not replace a wrong value.
+- The image environment in a file for `--env-file`. The launcher must then write
+  a file, and the file format holds no newline in a value.
+- A refusal of `--env-file`, `--env-host`, and `--http-proxy`. The launcher must
+  then interpret the options of Podman.
+- A check of the argument size before the mount. The limits come from the host,
+  and the limit of the total size includes the environment.
+- A check of the ports or of the mount destinations. It is a second parser of
+  the options of Podman.
+- `cfg` attributes on the rows of the platform table. A host can then test its
+  own row alone.
 
 ## The split of the mount library
 

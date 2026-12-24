@@ -1,0 +1,225 @@
+//! The fixtures of the integration tests of `ostrya-container`: a scratch
+//! directory on a shared mount, a repository with commits, the guard of the
+//! tests that need root, and the reads of the mounts and the loop devices.
+
+use std::collections::BTreeMap;
+use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use ostrya::{
+    COMPOSEFS_RELATION, Checksum, CommitOptions, CreateOptions, MutableTree, Repo, RepoMode,
+    Transaction,
+};
+use rustix::fs::{CWD, Mode, OFlags};
+use rustix::mount::{FsOpenFlags, fsopen};
+
+/// The environment variable that turns the skip of a test into a failure.
+pub const REQUIRE_MOUNT: &str = "OSTRYA_REQUIRE_MOUNT";
+
+/// The content of `hello.txt` in the committed tree.
+pub const HELLO: &str = "hello container";
+
+/// Returns `true` if the process is root in the initial user namespace, and
+/// can attach a loop device and mount EROFS and overlayfs. Without them, the
+/// test skips and prints a message. If [`REQUIRE_MOUNT`] is set, a missing
+/// requirement fails the test.
+pub fn require_root() -> bool {
+    let loop_control = || {
+        let flags = OFlags::RDWR | OFlags::CLOEXEC;
+        rustix::fs::openat(CWD, "/dev/loop-control", flags, Mode::empty())
+    };
+    let capable = ostrya_mount::is_privileged()
+        && loop_control().is_ok()
+        && fsopen("erofs", FsOpenFlags::FSOPEN_CLOEXEC).is_ok()
+        && fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC).is_ok();
+    if !capable {
+        assert!(
+            std::env::var_os(REQUIRE_MOUNT).is_none(),
+            "{REQUIRE_MOUNT} is set and the process cannot mount"
+        );
+        eprintln!("skipped: the tests need root and mounts");
+    }
+    capable
+}
+
+/// Runs mount(8) or umount(8) and expects success.
+fn run(program: &str, args: &[&str], path: &Path) {
+    let out = Command::new(program)
+        .args(args)
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{program} {args:?} {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A scratch directory under `/var/tmp` that is the root of a shared mount.
+///
+/// A mount below it appears in each mount namespace that has a copy of the
+/// shared mount. The drop removes the mount, each mount below it, and the
+/// directory.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new(tag: &str) -> Scratch {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from("/var/tmp")
+            .join(format!("ostrya-container-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let scratch = Scratch(path);
+        let path = scratch.path();
+        run("mount", &["--bind", path.to_str().unwrap()], path);
+        // The bind mount is in the peer group of its source. The private step
+        // takes it out, so the shared mount is in a group of its own.
+        run("mount", &["--make-private"], path);
+        run("mount", &["--make-shared"], path);
+        scratch
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = Command::new("umount")
+            .arg("-l")
+            .arg(&self.0)
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A repository on a shared mount, and the directory that stands for `/run`.
+pub struct Fixture {
+    pub scratch: Scratch,
+    pub repo: PathBuf,
+    pub run: PathBuf,
+    /// A commit whose attachment `composefs` holds its image.
+    pub named: Checksum,
+    /// A commit of the same tree that names no image.
+    pub built: Checksum,
+    /// A commit of the same tree whose attachment `composefs` holds 4096 zero
+    /// bytes, which are no EROFS image.
+    pub broken: Checksum,
+}
+
+impl Fixture {
+    pub fn new(tag: &str) -> Fixture {
+        let scratch = Scratch::new(tag);
+        let base = scratch.path();
+        let run = base.join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(base.join("tree")).unwrap();
+        std::fs::write(base.join("tree/hello.txt"), HELLO).unwrap();
+        std::fs::create_dir(base.join("zeros")).unwrap();
+        std::fs::write(base.join("zeros/root.cfs"), [0; 4096]).unwrap();
+
+        let repo = base.join("repo");
+        let (named, built, broken) = ostrya_rt::block_on(async {
+            let repo = Repo::create(&repo, CreateOptions::new(RepoMode::BareUser))
+                .await
+                .unwrap();
+            let txn = repo.transaction().await.unwrap();
+            let tree = write_tree(&txn, base, "tree").await;
+            let (image, _) = txn.write_composefs_commit(&tree, None).await.unwrap();
+            let named = write_commit(&txn, &tree, Some(image)).await;
+            let built = write_commit(&txn, &tree, None).await;
+            let zeros = write_tree(&txn, base, "zeros").await;
+            let zeros = write_commit(&txn, &zeros, None).await;
+            let broken = write_commit(&txn, &tree, Some(zeros)).await;
+            txn.commit().await.unwrap();
+            (named, built, broken)
+        });
+        Fixture {
+            scratch,
+            repo,
+            run,
+            named,
+            built,
+            broken,
+        }
+    }
+}
+
+/// Writes the directory `base/name` and returns its root tree.
+async fn write_tree(txn: &Transaction, base: &Path, name: &str) -> ostrya::RepoTree {
+    let mut mtree = MutableTree::new();
+    let dfd = std::fs::File::open(base).unwrap();
+    txn.write_dfd_to_mtree(dfd.as_fd(), Path::new(name), &mut mtree, None)
+        .await
+        .unwrap();
+    txn.write_mtree(&mut mtree).await.unwrap()
+}
+
+/// Writes a commit of `root` whose attachment `composefs` is `image`.
+async fn write_commit(
+    txn: &Transaction,
+    root: &ostrya::RepoTree,
+    image: Option<Checksum>,
+) -> Checksum {
+    let opts = CommitOptions {
+        timestamp: Some(1),
+        attachments: image
+            .map(|image| (COMPOSEFS_RELATION.to_owned(), image))
+            .into_iter()
+            .collect(),
+        ..CommitOptions::default()
+    };
+    txn.write_commit(opts, root).await.unwrap()
+}
+
+/// Returns the lines of the mountinfo file `mountinfo` for the mounts at
+/// `target` and below it.
+pub fn mounts_below(mountinfo: &str, target: &Path) -> Vec<String> {
+    std::fs::read_to_string(mountinfo)
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            line.split(' ')
+                .nth(4)
+                .is_some_and(|at| Path::new(at).starts_with(target))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Returns the number and the backing file of each attached loop device.
+pub fn loop_devices() -> BTreeMap<String, String> {
+    std::fs::read_dir("/sys/block")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let file = std::fs::read_to_string(entry.path().join("loop/backing_file")).ok()?;
+            let name = entry.file_name().into_string().unwrap();
+            Some((name, file.trim_end().to_owned()))
+        })
+        .collect()
+}
+
+/// Waits up to 5 seconds until the attached loop devices are `expected`. The
+/// release of a device can finish after the last close returns.
+pub fn wait_loop_devices(expected: &BTreeMap<String, String>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while loop_devices() != *expected {
+        assert!(
+            Instant::now() < deadline,
+            "the loop devices are {:?} and not {expected:?}",
+            loop_devices()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

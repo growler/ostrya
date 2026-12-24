@@ -8,8 +8,8 @@
 //!   revision. The helper `mount.ostrya` and the launcher `ostrya-container`
 //!   use it.
 //! - [`prepare`] opens a repository, resolves a revision in it, and selects,
-//!   opens, or builds the image of the commit. The helper `mount.ostrya` uses
-//!   it.
+//!   opens, or builds the image of the commit. The helper `mount.ostrya` and the
+//!   launcher `ostrya-container` use it.
 //! - [`repo`] checks the mode of a repository, reads its verity choice, and
 //!   opens or builds the image of a commit. The daemon `ostrya-mountd` and the
 //!   module `prepare` use it.

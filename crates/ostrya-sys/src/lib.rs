@@ -12,12 +12,13 @@
 //! Linux, a caller attaches a file to a loop device, and writes bytes to a
 //! memory file that it then seals.
 //! It reads the type and the owner of a namespace, gives a thread its own file
-//! system attributes, sets an ID mapping on a detached mount, reads the groups
-//! of the peer of a Unix socket, and takes the socket that systemd passes. On
-//! macOS, a caller reads the name that the volume stores for a directory
-//! entry. The crate depends on `rustix`. On Linux and on macOS it also depends
-//! on `libc`, for the calls that `rustix` does not give: `mount_setattr` and
-//! `SO_PEERGROUPS` on Linux, and `getattrlistat` on macOS.
+//! system attributes or its own mount namespace, sets an ID mapping on a
+//! detached mount, reads the groups of the peer of a Unix socket, and takes the
+//! socket that systemd passes. On macOS, a caller reads the name that the
+//! volume stores for a directory entry. The crate depends on `rustix`. On Linux
+//! and on macOS it also depends on `libc`, for the calls that `rustix` does not
+//! give: `mount_setattr` and `SO_PEERGROUPS` on Linux, and `getattrlistat` on
+//! macOS.
 //!
 //! # Entry points
 //!
@@ -37,6 +38,8 @@
 //! - [`unshare_fs`] gives the calling thread its own root directory,
 //!   working directory, and umask, so that the thread can enter a mount
 //!   namespace. Linux only.
+//! - [`unshare_mount_ns`] gives the calling thread its own mount namespace, a
+//!   copy of the one that it is in. Linux only.
 //! - [`mount_setattr_idmap`] sets an ID mapping on a detached mount. Linux
 //!   only.
 //! - [`peer_groups`] returns the supplementary groups of the peer of a Unix
@@ -635,7 +638,7 @@ pub use memfd::{seal_contents, sealable_memfd};
 #[cfg(target_os = "macos")]
 pub use name::{NameBuf, stored_name};
 #[cfg(target_os = "linux")]
-pub use ns::{mount_setattr_idmap, ns_owner_userns, ns_type, unshare_fs};
+pub use ns::{mount_setattr_idmap, ns_owner_userns, ns_type, unshare_fs, unshare_mount_ns};
 #[cfg(target_os = "linux")]
 pub use sock::{peer_groups, systemd_listen_fd};
 
@@ -1100,6 +1103,44 @@ mod ns {
         // working directory, and the umask of the thread, and does not change
         // the descriptor table, so each descriptor stays valid in each thread.
         unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::FS) }
+    }
+
+    /// Gives the calling thread its own mount namespace, a copy of the one
+    /// that it is in.
+    ///
+    /// The call is `unshare(CLONE_NEWNS)`. The kernel also gives the thread its
+    /// own copy of the file system attributes, as [`unshare_fs`] does.
+    ///
+    /// The other threads of the process stay in the old namespace. A thread
+    /// that the calling thread starts after the call is in the new one. The
+    /// namespace goes away with its last reference.
+    ///
+    /// Each mount of the copy keeps its propagation type. A new mount below a
+    /// shared mount thus also appears in the old namespace. If the user
+    /// namespace of the thread does not own the old mount namespace, each
+    /// shared mount becomes a slave mount in the copy: a new mount below it
+    /// stays in the new namespace, and a new mount in the old namespace also
+    /// appears in the copy. A caller that wants no propagation in the two
+    /// directions first makes each mount of the copy private.
+    ///
+    /// A descriptor that the process opened before the call stays valid, and
+    /// refers to a mount of the old namespace.
+    ///
+    /// # Errors
+    ///
+    /// - `EPERM` if the thread has no `CAP_SYS_ADMIN` in its user namespace.
+    /// - `ENOSPC` if the user has the number of mount namespaces that
+    ///   `/proc/sys/user/max_mnt_namespaces` permits.
+    /// - Another `Errno` of `unshare`, for example `ENOMEM`.
+    pub fn unshare_mount_ns() -> Result<()> {
+        // SAFETY: rustix makes `unshare_unsafe` unsafe because of
+        // `CLONE_FILES`: a thread with its own descriptor table can hold a
+        // descriptor number that another thread then uses for another file.
+        // The call gives `UnshareFlags::NEWNS` alone, and the kernel adds
+        // `CLONE_FS`. The call copies the mount namespace, the root, the
+        // working directory, and the umask of the thread. It does not change
+        // the descriptor table, so each descriptor stays valid in each thread.
+        unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNS) }
     }
 
     /// Sets an ID mapping on the detached mount `mount`, with the user
@@ -1760,12 +1801,12 @@ mod linux_tests {
 }
 
 /// Tests of the namespace, ID-mapping, and socket helpers. They run as any
-/// user.
+/// user. The test of a new mount namespace runs in a user namespace.
 #[cfg(all(test, target_os = "linux"))]
 mod ns_sock_tests {
     use super::{
         mount_setattr_idmap, ns_owner_userns, ns_type, peer_groups, sock::listen_vars_match,
-        systemd_listen_fd, unshare_fs,
+        systemd_listen_fd, unshare_fs, unshare_mount_ns,
     };
     use std::ffi::OsStr;
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -1778,6 +1819,16 @@ mod ns_sock_tests {
     /// The name of the ignored test that the descriptor test runs in a child
     /// process.
     const LISTEN_CHILD: &str = "ns_sock_tests::listen_fd_child";
+
+    /// The name of the ignored test that runs in a user namespace.
+    const MOUNT_NS_CHILD: &str = "ns_sock_tests::mount_ns_child";
+
+    /// The variable that marks the child process of [`MOUNT_NS_CHILD`].
+    const MOUNT_NS_MARKER: &str = "OSTRYA_SYS_MOUNT_NS_CHILD";
+
+    /// The environment variable that turns the skip of a test that needs a
+    /// user namespace into a failure.
+    const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
 
     /// Opens `/proc/thread-self/ns/<name>`.
     fn own_ns(name: &str) -> OwnedFd {
@@ -1829,6 +1880,88 @@ mod ns_sock_tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A caller with no privilege gets `EPERM`. The privilege of the process
+    /// decides which of the two results the call has.
+    #[test]
+    fn a_new_mount_namespace_needs_the_privilege() {
+        std::thread::spawn(|| {
+            let before = dev_ino(own_ns("mnt"));
+            match unshare_mount_ns() {
+                Ok(()) => assert_ne!(dev_ino(own_ns("mnt")), before),
+                Err(e) => {
+                    assert_eq!(e, Errno::PERM);
+                    assert_eq!(dev_ino(own_ns("mnt")), before);
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Root in a user namespace has the privilege, so the test needs no root
+    /// on the host.
+    #[test]
+    fn a_thread_enters_its_own_mount_namespace_alone() {
+        let out = Command::new("unshare")
+            .arg("-Ur")
+            .arg(std::env::current_exe().unwrap())
+            .args([MOUNT_NS_CHILD, "--exact", "--ignored", "--nocapture"])
+            .env(MOUNT_NS_MARKER, "1")
+            .output();
+        let refused = match &out {
+            Ok(out) => String::from_utf8_lossy(&out.stderr).starts_with("unshare:"),
+            Err(_) => true,
+        };
+        if refused {
+            assert!(
+                std::env::var_os(REQUIRE_USERNS).is_none(),
+                "{REQUIRE_USERNS} is set and the host cannot make a user namespace: {out:?}"
+            );
+            eprintln!("skipped: the test needs unshare and a user namespace");
+            return;
+        }
+        let out = out.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{}\n{stdout}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The body of the child process of
+    /// [`a_thread_enters_its_own_mount_namespace_alone`]. Outside that child,
+    /// the test does nothing.
+    #[test]
+    #[ignore = "runs in a child process with a user namespace"]
+    fn mount_ns_child() {
+        if std::env::var_os(MOUNT_NS_MARKER).is_none() {
+            return;
+        }
+        let old = dev_ino(own_ns("mnt"));
+        let cwd = std::fs::read_link("/proc/thread-self/cwd").unwrap();
+        let (opened, new) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    unshare_mount_ns().unwrap();
+                    let new = dev_ino(own_ns("mnt"));
+                    assert_ne!(new, old);
+                    assert_eq!(std::fs::read_link("/proc/thread-self/cwd").unwrap(), cwd);
+                    // A new thread starts in the namespace of its creator.
+                    let started = std::thread::spawn(|| dev_ino(own_ns("mnt"))).join();
+                    assert_eq!(started.unwrap(), new);
+                    (own_ns("mnt"), new)
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(dev_ino(own_ns("mnt")), old);
+        // The threads still share the descriptor table: the descriptor that the
+        // thread opened after the call refers to the same file in this thread.
+        assert_eq!(dev_ino(opened), new);
     }
 
     /// A directory descriptor is not a detached mount. Without the privilege

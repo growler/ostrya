@@ -18,13 +18,13 @@ give `ENOTSUP` and make no call. A caller can also map a file read-only. On
 Linux, a caller attaches a file to a loop device, and writes bytes to a
 memory file that it then seals.
 It reads the type and the owner of a namespace, gives a thread its own
-file system attributes, sets an ID mapping on a detached mount, reads
-the groups of the peer of a Unix socket, and takes the socket that
-systemd passes. On macOS, a caller reads the name that the volume stores
-for a directory entry. The crate depends on `rustix`. On Linux and on
-macOS it also depends on `libc`, for the calls that `rustix` does not
-give: `mount_setattr` and `SO_PEERGROUPS` on Linux, and `getattrlistat`
-on macOS.
+file system attributes or its own mount namespace, sets an ID mapping on
+a detached mount, reads the groups of the peer of a Unix socket, and
+takes the socket that systemd passes. On macOS, a caller reads the name
+that the volume stores for a directory entry. The crate depends on
+`rustix`. On Linux and on macOS it also depends on `libc`, for the calls
+that `rustix` does not give: `mount_setattr` and `SO_PEERGROUPS` on
+Linux, and `getattrlistat` on macOS.
 
 API documentation: <https://docs.rs/ostrya-sys>
 
@@ -46,6 +46,8 @@ API documentation: <https://docs.rs/ostrya-sys>
 - `unshare_fs` gives the calling thread its own root directory,
   working directory, and umask, so that the thread can enter a mount
   namespace. Linux only.
+- `unshare_mount_ns` gives the calling thread its own mount namespace, a
+  copy of the one that it is in. Linux only.
 - `mount_setattr_idmap` sets an ID mapping on a detached mount. Linux
   only.
 - `peer_groups` returns the supplementary groups of the peer of a Unix

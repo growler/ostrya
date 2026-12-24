@@ -24,8 +24,21 @@ lzma-static = ["ostrya-mountd/lzma-static"]
 [dependencies]
 # The OCI image configuration.
 ostrya = { workspace = true, features = ["oci"] }
-# The parse of a spec.
+# The parse of a spec, and the open repository and the image of a mount.
 ostrya-mountd = { path = "../ostrya-mountd", default-features = false }
+# The mount in the process.
+ostrya-mount = { workspace = true }
+# The mount namespace of the thread.
+ostrya-sys = { workspace = true }
+# The checks of the launcher directories and the propagation of the mounts.
+rustix = { version = "1", default-features = false, features = [
+    "std",
+    "fs",
+    "mount",
+] }
 clap = { version = "4", features = ["derive"] }
 # The JSON arrays of the entrypoint.
 serde_json = "1.0.154"
+
+[dev-dependencies]
+ostrya-rt = { workspace = true }

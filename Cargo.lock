@@ -2115,7 +2115,11 @@ version = "0.23.0"
 dependencies = [
  "clap",
  "ostrya",
+ "ostrya-mount",
  "ostrya-mountd",
+ "ostrya-rt",
+ "ostrya-sys",
+ "rustix",
  "serde_json",
 ]
 

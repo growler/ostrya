@@ -1496,11 +1496,12 @@ Rejected alternatives:
 
 `ostrya-container` is the launcher of a commit as a container with `podman run`
 or `systemd-nspawn`. The package has no program at present. It holds the parser
-of the command line, the checks before a mount, and the arguments of Podman. The
-package is not published, and its library `ostrya_container_launcher` gives no
-public API. The library name differs from `ostrya_container`, because
-`cargo doc` skips a binary that has the crate name of the library of its own
-package. The library has content on Linux alone.
+of the command line, the checks before a mount, the arguments of Podman, the
+directories of the launcher, and the mount of a root caller. The package is not
+published, and its library `ostrya_container_launcher` gives no public API. The
+library name differs from `ostrya_container`, because `cargo doc` skips a binary
+that has the crate name of the library of its own package. The library has
+content on Linux alone.
 
 The module `args` parses the command line:
 
@@ -1599,12 +1600,64 @@ line, the image configuration, and the directory of the mount. The rules:
 - The launcher does not check the size of the arguments. The kernel refuses
   arguments that are too large at the start of Podman, which is after the mount.
 
+The module `dirs` creates and checks the directories of the launcher:
+
+- `ensure` creates each directory with the mode 0700, opens it relative to the
+  directory before it with `O_NOFOLLOW`, and checks the open directory. The
+  owner must be the wanted user, and the mode must be 0700 exactly. The group
+  has no check. A symlink is refused.
+- The function changes no mode and no owner, because a directory that exists can
+  be the root of a mount. The umask applies to a new directory, so a umask that
+  clears a bit of the owner gives a refusal. A new directory also takes the
+  set-group-ID bit of the directory that holds it, so a `/run` with that bit
+  gives a refusal.
+- A directory that exists is not an error of the create, so launchers can run at
+  the same time. No launcher removes a directory, because another launcher of
+  the same commit can use it. `/run` is empty after a boot.
+
+The module `root` mounts a commit for a caller that is root in the initial user
+namespace. The mount directory is `/run/ostrya-container/<commit>`, with the
+full checksum. The rules:
+
+- The launcher gives its thread a mount namespace of its own with
+  `ostrya_sys::unshare_mount_ns`, and makes each mount in it private. It mounts
+  there, and the engine then takes the place of the launcher in that namespace.
+  The host does not see the mount, and the mount goes away with the last process
+  of the namespace.
+- The propagation change is `rustix::mount::mount_change`, which is a safe
+  function, so the launcher calls it directly.
+- The new namespace comes before the open of the repository. On Linux 7.1.8, the
+  overlay refuses an `objects` directory that the process opened in the old
+  namespace: `fsconfig composefs overlay` gives `EINVAL`. A test does the steps
+  in the other order. It accepts both results of the kernel and expects that no
+  mount reaches the host.
+- A mount namespace belongs to a thread. The functions of the module block, and
+  they run in one thread. A thread of the blocking pool can be in the old
+  namespace, and its mount then appears on the host.
+- The mount is read-only, and its source label is the checksum of the commit. It
+  has no `nosuid`, `nodev`, or `noexec`, because the root of a container needs
+  its set-user-ID programs. `mount.ostrya` has the same default.
+- `Direct::mount_image` takes the path of the mount directory after the check.
+  Root owns each directory of the launcher, and no other user can change one.
+- A mount that the copy of the namespace already has at the directory gets no
+  special case. The checks apply to the root of that mount.
+- The mount steps hold descriptors alone until the last one, which puts the
+  mount in place. A failure thus leaves no mount and no loop device, and the
+  launcher has no cleanup step.
+- If the root directory of the process is not a mount point, for example in a
+  chroot, the propagation change fails with `EINVAL`, and the launcher stops.
+- If the repository is below an automount point with no mount, the open of the
+  repository starts the mount after the launcher left the namespace of the host.
+  The launcher has no step for this case.
+- The namespace has a copy of each mount of the host, and a later unmount on the
+  host does not change the copy. A file system that the host unmounts stays in
+  use, with its block device, until the last process of the namespace ends.
+
 The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
-default features, `clap`, and `serde_json`. The features `smol`, `tokio`, and
-`lzma-static` go through `ostrya-mountd`, which forwards them to `ostrya`. The
-crates `ostrya-rt`, `ostrya-mount`, `ostrya-sys`, and `rustix` 1 are also
-authorized for the package. The manifest names one of them only when the code of
-the package uses it.
+default features, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the features
+`std`, `fs`, and `mount`, `clap`, and `serde_json`. The features `smol`,
+`tokio`, and `lzma-static` go through `ostrya-mountd`, which forwards them to
+`ostrya`. `ostrya-rt` is a dev-dependency, because the tests alone run a future.
 
 Rejected alternatives:
 
@@ -1631,6 +1684,14 @@ Rejected alternatives:
   the options of Podman.
 - `cfg` attributes on the rows of the platform table. A host can then test its
   own row alone.
+- The safe function `rustix::thread::unshare`. It is deprecated, because
+  `CLONE_FILES` makes it unsafe.
+- A start of the launcher again through `unshare -m`. It needs a program of the
+  host and a second parse of the command line.
+- A slave propagation of the mounts in place of a private one. A later mount or
+  unmount on the host then changes the tree of a container.
+- A removal of the mount directory after a failure. Another launcher of the same
+  commit can lose the directory between its check and its mount.
 
 ## The split of the mount library
 

@@ -1193,4 +1193,5 @@ Each term below is measured on the resolved dependency graph.
   hold 176 and 169 packages. With `--target all`, they hold 206 and 199 packages
   with `smol`, and 190 and 183 with `tokio`.
 - `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
-  list there is `clap`, `ostrya`, `ostrya-mountd`, and `serde_json`.
+  list there is `clap`, `ostrya`, `ostrya-mount`, `ostrya-mountd`, `ostrya-rt`,
+  `ostrya-sys`, `rustix`, and `serde_json`. `ostrya-rt` is a dev-dependency.

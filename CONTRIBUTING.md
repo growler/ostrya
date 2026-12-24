@@ -27,13 +27,15 @@ cargo test                                        # smol (default)
 cargo test -p ostrya --no-default-features --features tokio
 ```
 
-The mount tests of `ostrya-sys`, `ostrya-mount`, and `ostrya-mountd` need
-`CAP_SYS_ADMIN` in the initial user namespace, so they skip for another user.
-Run them as root on a file system with fs-verity. If `OSTRYA_REQUIRE_MOUNT` is
-set, a missing privilege or a file system without fs-verity fails them:
+The mount tests of `ostrya-sys`, `ostrya-mount`, `ostrya-mountd`, and
+`ostrya-container` need `CAP_SYS_ADMIN` in the initial user namespace, so they
+skip for another user. Run them as root on a file system with fs-verity. If
+`OSTRYA_REQUIRE_MOUNT` is set, a missing privilege or a file system without
+fs-verity fails them:
 
 ```sh
-OSTRYA_REQUIRE_MOUNT=1 cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd
+OSTRYA_REQUIRE_MOUNT=1 cargo test -p ostrya-sys -p ostrya-mount \
+    -p ostrya-mountd -p ostrya-container
 ```
 
 The tests of `ostrya-mountd` also need `setpriv`, `unshare`, `nsenter`, and
@@ -46,6 +48,10 @@ namespace with the helper bound over `/sbin`. They skip on a host with no
 `/sbin`, for example NixOS. `tests/prepare.rs` tests the resolution of a
 revision and the preparation of its image. The fixtures of the three files are
 in `tests/common/mod.rs`.
+
+`tests/root_mount.rs` of `ostrya-container` tests the mount of the launcher
+for a root caller. It keeps its files in `/var/tmp` on a shared mount of its
+own, which it makes with mount(8), and it does not need fs-verity.
 
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
@@ -844,7 +850,9 @@ test:
   tests (see "Tests").
 - `OSTRYA_REQUIRE_USERNS` -- `unshare`, a user namespace, a mount
   namespace, and an overlay mount on `/etc` in them, for the CLI test of the
-  X.509 anchors of the system key store in `/etc/ostree`.
+  X.509 anchors of the system key store in `/etc/ostree`. `ostrya-sys` and
+  `ostrya-container` each have a test of a new mount namespace that needs
+  `unshare` and a user namespace.
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").

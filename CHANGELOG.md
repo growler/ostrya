@@ -39,6 +39,8 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   directory that an earlier committed tree source also holds, if the caller used
   `Transaction::begin_tree_source`. The checksum of such a new commit changes. A
   commit that exists stays valid.
+- `ostrya-sys` gives `unshare_mount_ns` on Linux. It gives the calling thread
+  its own mount namespace, with `unshare(CLONE_NEWNS)`.
 
 ### CLI
 

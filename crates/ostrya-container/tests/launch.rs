@@ -19,7 +19,8 @@ use std::process::{Command, Output, Stdio};
 
 use common::daemon::{Daemon, Launcher, UserScratch, require_socket_variable};
 use common::{
-    HELLO, loop_devices, mounts_below, require_root, wait_loop_devices, write_commit, write_tree,
+    HELLO, architecture, loop_devices, mounts_below, require_root, wait_loop_devices, write_commit,
+    write_tree,
 };
 use ostrya::{
     Checksum, CommitOptions, CreateOptions, OCI_CONFIG_RELATION, Ref, Repo, RepoMode, Transaction,
@@ -55,15 +56,6 @@ echo $$ >"$out/pid"
 find "/proc/$$/fd" -type l -fprintf "$out/descriptors" '%f %l\0'
 exit 7
 "#;
-
-/// Returns the OCI name of the architecture of the build.
-fn architecture() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => other,
-    }
-}
 
 /// Returns an OCI config for the platform of the build with the program `tool`
 /// as its `Entrypoint`.

@@ -1,14 +1,18 @@
 //! The fixtures of the integration tests of `ostrya-container`: a scratch
-//! directory on a shared mount, a repository with commits, the guard of the
-//! tests that need root, and the reads of the mounts and the loop devices.
+//! directory on a shared mount, a repository with commits, an image that an
+//! engine can run, the guards of the tests that need root, and the reads of the
+//! mounts and the loop devices.
 
 // Each test binary uses a part of the module.
 #![allow(dead_code)]
 
 pub mod daemon;
+pub mod image;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,19 +32,33 @@ pub const REQUIRE_MOUNT: &str = "OSTRYA_REQUIRE_MOUNT";
 /// The content of `hello.txt` in the committed tree.
 pub const HELLO: &str = "hello container";
 
+/// Returns the OCI name of the architecture of the build.
+pub fn architecture() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
 /// Returns `true` if the process is root in the initial user namespace, and
-/// can attach a loop device and mount EROFS and overlayfs. Without them, the
-/// test skips and prints a message. If [`REQUIRE_MOUNT`] is set, a missing
-/// requirement fails the test.
-pub fn require_root() -> bool {
+/// can attach a loop device and mount EROFS and overlayfs.
+pub fn can_mount() -> bool {
     let loop_control = || {
         let flags = OFlags::RDWR | OFlags::CLOEXEC;
         rustix::fs::openat(CWD, "/dev/loop-control", flags, Mode::empty())
     };
-    let capable = ostrya_mount::is_privileged()
+    ostrya_mount::is_privileged()
         && loop_control().is_ok()
         && fsopen("erofs", FsOpenFlags::FSOPEN_CLOEXEC).is_ok()
-        && fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC).is_ok();
+        && fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC).is_ok()
+}
+
+/// Returns the result of [`can_mount`]. If it is `false`, the test skips and
+/// prints a message. If [`REQUIRE_MOUNT`] is set, a missing requirement fails
+/// the test.
+pub fn require_root() -> bool {
+    let capable = can_mount();
     if !capable {
         assert!(
             std::env::var_os(REQUIRE_MOUNT).is_none(),
@@ -190,8 +208,8 @@ pub async fn write_commit(
 /// Returns the lines of the mountinfo file `mountinfo` for the mounts at
 /// `target` and below it.
 pub fn mounts_below(mountinfo: impl AsRef<Path>, target: &Path) -> Vec<String> {
-    std::fs::read_to_string(mountinfo)
-        .unwrap()
+    // The path of another mount can be not UTF-8.
+    String::from_utf8_lossy(&std::fs::read(mountinfo).unwrap())
         .lines()
         .filter(|line| {
             line.split(' ')
@@ -202,28 +220,46 @@ pub fn mounts_below(mountinfo: impl AsRef<Path>, target: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Returns the number and the backing file of each attached loop device.
-pub fn loop_devices() -> BTreeMap<String, String> {
+/// Returns the name and the backing file of each attached loop device.
+pub fn loop_devices() -> BTreeMap<String, PathBuf> {
     std::fs::read_dir("/sys/block")
         .unwrap()
         .flatten()
         .filter_map(|entry| {
-            let file = std::fs::read_to_string(entry.path().join("loop/backing_file")).ok()?;
+            // The path can be not UTF-8. The kernel adds one newline.
+            let mut file = std::fs::read(entry.path().join("loop/backing_file")).ok()?;
+            file.pop();
             let name = entry.file_name().into_string().unwrap();
-            Some((name, file.trim_end().to_owned()))
+            Some((name, OsString::from_vec(file).into()))
         })
         .collect()
 }
 
-/// Waits up to 5 seconds until the attached loop devices are `expected`. The
-/// release of a device can finish after the last close returns.
-pub fn wait_loop_devices(expected: &BTreeMap<String, String>) {
+/// Waits up to 5 seconds until the attached loop devices are `expected`.
+pub fn wait_loop_devices(expected: &BTreeMap<String, PathBuf>) {
+    poll_loop_devices(&format!("{expected:?}"), |devices| devices == expected);
+}
+
+/// Waits up to 5 seconds until no loop device has a backing file below `dir`.
+pub fn wait_no_loop_device_below(dir: &Path) {
+    let expected = format!("devices with no file below {dir:?}");
+    poll_loop_devices(&expected, |devices| {
+        !devices.values().any(|file| file.starts_with(dir))
+    });
+}
+
+/// Reads the attached loop devices until `done` accepts them. The release of a
+/// device can finish after the last close returns.
+fn poll_loop_devices(expected: &str, done: impl Fn(&BTreeMap<String, PathBuf>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while loop_devices() != *expected {
+    loop {
+        let devices = loop_devices();
+        if done(&devices) {
+            return;
+        }
         assert!(
             Instant::now() < deadline,
-            "the loop devices are {:?} and not {expected:?}",
-            loop_devices()
+            "the loop devices are {devices:?} and not {expected}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }

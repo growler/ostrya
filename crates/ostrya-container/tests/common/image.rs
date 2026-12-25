@@ -1,0 +1,322 @@
+//! An image that an engine can run: a small tree with a static BusyBox, and a
+//! repository with a commit of it. The guard of the tests that run it with
+//! Podman as root is here too.
+
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ostrya::{
+    COMPOSEFS_RELATION, Checksum, CommitOptions, CreateOptions, DirMeta, FileMeta, MutableTree,
+    OCI_CONFIG_RELATION, Ref, Repo, RepoMode, RepoTree, Transaction, Xattrs,
+};
+use rustix::fs::{Access, access};
+
+use super::daemon::{UserScratch, bounded_output};
+use super::{architecture, can_mount};
+
+/// The environment variable that turns the skip of a test into a failure.
+pub const REQUIRE_PODMAN: &str = "OSTRYA_REQUIRE_PODMAN";
+
+/// The number of bytes at the start of a program that [`is_native_static`]
+/// reads. A linker puts the program headers directly after the ELF header.
+const ELF_START: u64 = 4096;
+
+/// The size of the part of the ELF header with the class, the byte order, and the
+/// machine.
+const ELF_IDENTITY: u64 = 20;
+
+/// The size of a program header of a 64-bit file.
+const PROGRAM_HEADER: usize = 56;
+
+/// The type of the program header that names the program interpreter.
+const PT_INTERP: u32 = 3;
+
+/// The path, the owner, and the mode of each directory. A directory comes after
+/// its parent. The group has the number of the owner.
+///
+/// The root of a container can be read-only, so the tree has each directory and
+/// each file that Podman mounts on in a default run and in a run with
+/// `--read-only`.
+const DIRS: &[(&str, u32, u32)] = &[
+    ("", 0, 0o755),
+    ("dev", 0, 0o755),
+    ("proc", 0, 0o755),
+    ("sys", 0, 0o755),
+    ("run", 0, 0o755),
+    ("etc", 0, 0o755),
+    ("usr", 0, 0o755),
+    ("usr/bin", 0, 0o755),
+    ("var", 0, 0o755),
+    ("var/tmp", 0, 0o1777),
+    ("tmp", 0, 0o1777),
+    ("root", 0, 0o700),
+    ("home", 0, 0o755),
+    ("home/probe", 1234, 0o755),
+    ("home/other", 2345, 0o755),
+    ("work", 0, 0o755),
+    ("work2", 0, 0o755),
+    ("data", 0, 0o755),
+    ("data2", 0, 0o755),
+    ("cache", 0, 0o755),
+    ("owned", 1234, 0o775),
+    ("oth", 2345, 0o750),
+];
+
+/// The path, the owner, and the text of each file. The mode is 0644, and the
+/// group has the number of the owner.
+const FILES: &[(&str, u32, &str)] = &[
+    (
+        "etc/os-release",
+        0,
+        "ID=ostrya-test\nNAME=\"Ostrya test image\"\nVERSION_ID=1\n",
+    ),
+    (
+        "etc/passwd",
+        0,
+        "root:x:0:0:root:/root:/bin/sh\n\
+         probe:x:1234:1234::/home/probe:/bin/sh\n\
+         other:x:2345:2345::/home/other:/bin/sh\n",
+    ),
+    (
+        "etc/group",
+        0,
+        "root:x:0:\nprobegrp:x:1234:\nothergrp:x:2345:\nextra:x:3456:probe\n",
+    ),
+    ("etc/hostname", 0, ""),
+    ("etc/hosts", 0, ""),
+    ("etc/resolv.conf", 0, ""),
+    ("run/.containerenv", 0, ""),
+    ("owned/seed", 1234, "seed\n"),
+    ("oth/seed", 2345, "seed\n"),
+];
+
+/// The path and the target of each symlink.
+const LINKS: &[(&str, &str)] = &[
+    ("bin", "usr/bin"),
+    ("usr/bin/sh", "busybox"),
+    ("etc/mtab", "/proc/mounts"),
+];
+
+/// Returns the first `busybox` in the directories of `PATH` that is a static
+/// program for this host. A `busybox` that needs an interpreter does not end the
+/// search.
+pub fn static_busybox() -> Option<PathBuf> {
+    let own = read_start(Path::new("/proc/self/exe"), ELF_IDENTITY).unwrap();
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join("busybox"))
+        .find(|program| is_native_static(program, &own))
+}
+
+/// Returns `true` if the process can execute the regular file `program`, and the
+/// file is an ELF program for this host with no program interpreter. `own` is
+/// the start of the ELF header of a program for this host.
+///
+/// The tree has no interpreter and no shared library, so a dynamic program
+/// cannot start in it.
+fn is_native_static(program: &Path, own: &[u8]) -> bool {
+    // The open of a FIFO blocks, so the check of the file type comes first.
+    if !std::fs::metadata(program).is_ok_and(|file| file.is_file())
+        || access(program, Access::EXEC_OK).is_err()
+    {
+        return false;
+    }
+    let Ok(elf) = read_start(program, ELF_START) else {
+        return false;
+    };
+    // The class and the byte order, then the machine.
+    let native = elf.starts_with(b"\x7fELF")
+        && [4..6, 18..20]
+            .into_iter()
+            .all(|field| elf.get(field.clone()) == own.get(field));
+    native && has_interpreter(&elf) == Some(false)
+}
+
+/// Returns the first `limit` bytes of `program`, or the full file if it is
+/// smaller.
+fn read_start(program: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(limit as usize);
+    std::fs::File::open(program)?
+        .take(limit)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Returns `true` if a program header of `elf` names a program interpreter. `elf`
+/// is the start of a 64-bit ELF file with the byte order of this host. The result
+/// is `None` if there is no program header, or if a header is not complete in
+/// `elf`.
+fn has_interpreter(elf: &[u8]) -> Option<bool> {
+    let half = |at: usize| {
+        let bytes = elf.get(at..at + 2)?;
+        Some(usize::from(u16::from_ne_bytes(bytes.try_into().unwrap())))
+    };
+    let offset = u64::from_ne_bytes(elf.get(32..40)?.try_into().unwrap());
+    let offset = usize::try_from(offset).ok()?;
+    let (entry, count) = (half(54)?, half(56)?);
+    if entry != PROGRAM_HEADER || count == 0 {
+        return None;
+    }
+    let headers = elf.get(offset..offset.checked_add(count * PROGRAM_HEADER)?)?;
+    // The type is the first field of a header.
+    let interpreter = PT_INTERP.to_ne_bytes();
+    let mut headers = headers.chunks_exact(PROGRAM_HEADER);
+    Some(headers.any(|header| header.starts_with(&interpreter)))
+}
+
+/// Returns the static BusyBox for an [`Image`], if the process can run the image
+/// with Podman as root. If a requirement is missing, the test skips and prints a
+/// message. If [`REQUIRE_PODMAN`] is set, a missing requirement fails the test. A
+/// Podman that does not end always fails the test.
+pub fn require_root_podman() -> Option<PathBuf> {
+    let podman = || match bounded_output(Command::new("podman").arg("--version")) {
+        Err(e) if e.kind() == ErrorKind::TimedOut => panic!("`podman --version` does not end"),
+        out => out.is_ok_and(|out| out.status.success()),
+    };
+    let busybox = if !can_mount() {
+        Err("root in the initial user namespace, loop devices, EROFS, and overlayfs")
+    } else {
+        match static_busybox() {
+            None => Err("a static busybox on PATH"),
+            Some(_) if !podman() => Err("a podman that works"),
+            Some(busybox) => Ok(busybox),
+        }
+    };
+    match busybox {
+        Ok(busybox) => Some(busybox),
+        Err(item) => {
+            assert!(
+                std::env::var_os(REQUIRE_PODMAN).is_none(),
+                "{REQUIRE_PODMAN} is set and the test needs {item}"
+            );
+            eprintln!("skipped: the test needs {item}");
+            None
+        }
+    }
+}
+
+/// Returns a text that no other call returns, also in another process.
+pub fn unique() -> String {
+    let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+    uuid.trim_end().to_owned()
+}
+
+/// A scratch directory with the repository `repo`, whose commits hold the tree
+/// with BusyBox.
+///
+/// The ref `host` is a commit with the attachment `container/web`, which is the
+/// commit `container`. That commit has a composefs image and an OCI config. The
+/// program of the config prints `ready`.
+///
+/// The name of a mount directory comes from the checksum of the commit. The
+/// subject of `container` is thus unique, so each image has its own mount
+/// directory.
+pub struct Image {
+    pub scratch: UserScratch,
+    pub container: Checksum,
+}
+
+impl Image {
+    pub fn new(tag: &str, busybox: &Path) -> Image {
+        let scratch = UserScratch::new(tag);
+        let container = ostrya_rt::block_on(async {
+            let opts = CreateOptions::new(RepoMode::BareUser);
+            let repo = Repo::create(&scratch.0.join("repo"), opts).await.unwrap();
+            let mut txn = repo.transaction().await.unwrap();
+            // The drop of the scratch directory removes the repository.
+            txn.set_fsync(false);
+            let tree = write_image_tree(&txn, busybox).await;
+            let (image, _) = txn.write_composefs_commit(&tree, None).await.unwrap();
+            let config = txn
+                .write_oci_config_commit(config().as_bytes())
+                .await
+                .unwrap();
+            let attachments = [(COMPOSEFS_RELATION, image), (OCI_CONFIG_RELATION, config)];
+            let container = write_attached_commit(&txn, &tree, &unique(), &attachments).await;
+            let attachments = [("container/web", container)];
+            let host = write_attached_commit(&txn, &tree, "host", &attachments).await;
+            txn.set_ref(&Ref::local("host"), Some(&host));
+            txn.commit().await.unwrap();
+            container
+        });
+        Image { scratch, container }
+    }
+}
+
+/// Returns an OCI config for the platform of the build. Its command is
+/// `busybox echo ready`.
+fn config() -> String {
+    let architecture = architecture();
+    format!(
+        r#"{{"architecture":"{architecture}","os":"linux","config":{{"Entrypoint":["/usr/bin/busybox"],"Cmd":["echo","ready"]}},"rootfs":{{"type":"layers","diff_ids":[]}}}}"#
+    )
+}
+
+/// Writes the tree of [`DIRS`], [`FILES`], and [`LINKS`], with the program
+/// `busybox` as `/usr/bin/busybox`. The owners come from the tables, so the
+/// caller does not need root.
+async fn write_image_tree(txn: &Transaction, busybox: &Path) -> RepoTree {
+    let mut root = MutableTree::new();
+    for (path, owner, mode) in DIRS {
+        let meta = DirMeta {
+            uid: *owner,
+            gid: *owner,
+            mode: 0o040000 | mode,
+            xattrs: Xattrs::empty(),
+        };
+        let meta = txn.write_dirmeta(&meta).await.unwrap();
+        dir(&mut root, path).await.set_metadata_checksum(meta);
+    }
+    for (path, owner, text) in FILES {
+        let meta = FileMeta::regular(*owner, *owner, 0o644);
+        let file = txn.write_regfile_inline(None, &meta, text.as_bytes()).await;
+        put(&mut root, path, file.unwrap()).await;
+    }
+    for (path, target) in LINKS {
+        let meta = FileMeta {
+            mode: 0o120777,
+            ..FileMeta::regular(0, 0, 0)
+        };
+        let link = txn.write_symlink(target, &meta, None).await.unwrap();
+        put(&mut root, path, link).await;
+    }
+    let program = ostrya_rt::File::from(std::fs::File::open(busybox).unwrap());
+    let meta = FileMeta::regular(0, 0, 0o755);
+    let program = txn.write_content(None, &meta, program).await.unwrap();
+    put(&mut root, "usr/bin/busybox", program).await;
+    txn.write_mtree(&mut root).await.unwrap()
+}
+
+/// Returns the directory `path` of `root`. The path of the root is empty.
+async fn dir<'a>(root: &'a mut MutableTree, path: &str) -> &'a mut MutableTree {
+    let mut dir = root;
+    for name in path.split('/').filter(|name| !name.is_empty()) {
+        dir = dir.ensure_dir(name).await.unwrap();
+    }
+    dir
+}
+
+/// Puts the content object `file` at `path`.
+async fn put(root: &mut MutableTree, path: &str, file: Checksum) {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = dir(root, parent).await;
+    parent.replace_file(name, file).unwrap();
+}
+
+async fn write_attached_commit(
+    txn: &Transaction,
+    tree: &RepoTree,
+    subject: &str,
+    attachments: &[(&str, Checksum)],
+) -> Checksum {
+    let opts = CommitOptions {
+        subject: Some(subject.to_owned()),
+        timestamp: Some(1),
+        attachments: attachments
+            .iter()
+            .map(|(name, target)| ((*name).to_owned(), *target))
+            .collect(),
+        ..CommitOptions::default()
+    };
+    txn.write_commit(opts, tree).await.unwrap()
+}

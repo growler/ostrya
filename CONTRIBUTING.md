@@ -90,6 +90,32 @@ launcher, and removes the directory of this commit. One test needs a kernel with
 memory pages of 4 KiB, because it passes an argument of 128 KiB. The tests keep
 their files in `/var/tmp`.
 
+`tests/podman_root.rs` of `ostrya-container` runs a container with the program
+and the real Podman, as root. It needs `CAP_SYS_ADMIN` in the initial user
+namespace, loop devices, EROFS, overlayfs, Podman, and a static `busybox` in a
+directory of `PATH`. The search ignores a `busybox` that is dynamic or is for
+another architecture. If a requirement is missing, the test skips. If
+`OSTRYA_REQUIRE_PODMAN` is set, a missing requirement fails it. A
+`podman --version` that does not end in 60 seconds always fails it:
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container --test podman_root
+```
+
+The test keeps its repository in `/var/tmp`, and Podman uses its default storage
+for root. At its end, the test removes its container, the mount directory of its
+commit, and the repository. The directory `/run/ostrya-container` stays. The
+first run of Podman as root makes its storage, its state in `/run`, and its
+firewall chains, and these also stay. Podman can write records of the container
+to the journal, and these records also stay.
+
+If the container still exists at the end of the test, the test kills it and
+waits up to 10 seconds until Podman removes it. If the container then still
+exists, the test removes it with `podman rm -f`, and its network state on the
+host can stay. Each command of Podman in the cleanup has a limit of 60 seconds.
+If the cleanup is not complete, the test writes a message and does not fail. If
+the test passes, the message shows only with `--nocapture`.
+
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
 in `ostrya-mountd`. These tests and the tests of `tests/prepare.rs` need no
@@ -893,8 +919,12 @@ test:
   namespaces of Podman and four tests of `tests/launch.rs` in
   `ostrya-container`.
 - `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
-  initial user namespace, for the tests of the namespaces of rootless Podman
-  (see "Tests").
+  initial user namespace, for the tests of the namespaces of rootless Podman.
+  For `tests/podman_root.rs` of `ostrya-container`, it is root, loop devices,
+  EROFS, overlayfs, Podman, and a static `busybox` on `PATH`. If the variable is
+  set, `podman_root` fails for a user who is not root, and `podman_namespaces`
+  fails for root. Set the variable only for a command that selects one of the two
+  with `--test` (see "Tests").
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").

@@ -1,0 +1,284 @@
+.SH SPEC
+\fISPEC\fR is \fIREPO\fR\fB:\fR\fIREV\fR or
+\fIREPO\fR\fB:\fR\fIREV\fR\fB:\fR\fIOPTION\fR. The launcher splits the value
+at the first colon. \fIREPO\fR is the path of the repository directory, and
+cannot hold a colon.
+.PP
+\fIREV\fR is a commit checksum, a ref, \fIREMOTE\fR\fB:\fR\fIREF\fR, or
+\fB@\fR\fIID\fR\fB:\fR\fIREF\fR, as \fBostrya\-rev\-parse\fR(1) reads it. It
+can also be a revision chain, for example \fBhost/main#container/web\fR, which
+selects the commit of an attachment. The launcher runs the final commit of the
+revision chain. A shell can read \fB#\fR as the start of a comment, so put such
+a \fISPEC\fR in quotes.
+.PP
+The final commit must be complete: the repository must hold the commit object,
+and must have no partial marker of the commit. A commit before the final commit
+of a revision chain can be partial.
+.PP
+\fIOPTION\fR is a mount option of Podman. The text after the last colon is a
+mount option only if it has one of these forms:
+.TP
+\fBO\fR
+Podman puts a writable layer on the mount for the time of the run. See ROOT
+TREE.
+.TP
+\fBidmap\fR, \fBidmap=\fR\fIMAP\fR
+The mapping of the user and group ids. The launcher gives the option to Podman
+unchanged. See \fBpodman\-run\fR(1).
+.PP
+The launcher splits the mount option from \fISPEC\fR before it reads
+\fIREV\fR. A ref with the name of a mount option is therefore ambiguous:
+.IP \(bu 2
+\fBrepo:O\fR names the local ref \fBO\fR, with no mount option.
+.IP \(bu 2
+\fBrepo:origin:O\fR names the local ref \fBorigin\fR with the mount option
+\fBO\fR. To run the commit of the ref \fBO\fR of the remote \fBorigin\fR, give
+the checksum of the commit.
+.IP \(bu 2
+\fBrepo:origin:O#web\fR has no mount option. It names the attachment \fBweb\fR
+of the ref \fBO\fR of the remote \fBorigin\fR.
+.SH PODMAN OPTIONS
+\fBrun\fR must come directly after \fBpodman\fR. The launcher refuses each
+other subcommand, and a global option of Podman before \fBrun\fR.
+.PP
+The first word that is exactly \fB\-\-rootfs\fR ends the options of Podman. A
+joined \fB\-\-rootfs=\fR\fISPEC\fR does not end them, and the launcher refuses
+a command line that has only this form. The launcher does not interpret the
+options of Podman. If the value of a Podman option is \fB\-\-rootfs\fR, use the
+joined form of that option.
+.PP
+Podman gets the options and the words after \fISPEC\fR unchanged and in the
+same order.
+.SH IMAGE CONFIGURATION
+The attachment \fBoci/config\fR of the commit names a commit that holds an OCI
+image configuration. \fBostrya\-commit\fR(1) writes it with the option
+\fB\-\-oci\-config\fR. A commit with no such attachment gives no defaults to
+the container.
+.PP
+The \fBos\fR of the configuration must be \fBlinux\fR, and its
+\fBarchitecture\fR must be the architecture of the launcher. The launcher
+refuses each other platform. It has no platform check for a commit with no
+configuration.
+.PP
+Each field of the configuration that is not empty gives these options to
+\fBpodman run\fR:
+.TP
+\fBEntrypoint\fR
+One option \fB\-\-entrypoint\fR with a JSON array.
+.TP
+\fBCmd\fR
+The words after the mount directory, if the command line has no word after
+\fISPEC\fR.
+.TP
+\fBUser\fR
+\fB\-\-user\fR
+.TP
+\fBWorkingDir\fR
+\fB\-\-workdir\fR
+.TP
+\fBEnv\fR
+One option \fB\-\-env\fR for each entry.
+.TP
+\fBLabels\fR
+One option \fB\-\-label\fR for each label.
+.TP
+\fBExposedPorts\fR
+One option \fB\-\-expose\fR for each port.
+.TP
+\fBVolumes\fR
+One option \fB\-\-volume\fR for each path. Podman makes an anonymous volume at
+the path. With \fB\-\-no\-volumes\fR, the launcher does not give these options.
+.TP
+\fBStopSignal\fR
+\fB\-\-stop\-signal\fR
+.SS Command
+The command of the container is the entrypoint and the arguments after it:
+.IP \(bu 2
+The words after \fISPEC\fR replace the \fBCmd\fR of the image.
+.IP \(bu 2
+The launcher option \fB\-\-entrypoint=\fR\fIVALUE\fR replaces the
+\fBEntrypoint\fR of the image and clears its \fBCmd\fR. A \fIVALUE\fR that
+starts with \fB[\fR is a JSON array of strings. Each other \fIVALUE\fR is the
+name of one program, and the launcher does not split it into words.
+.IP \(bu 2
+The Podman option \fB\-\-entrypoint\fR, after \fBpodman run\fR, replaces the
+\fBEntrypoint\fR of the image and keeps its \fBCmd\fR.
+.SS Options that replace a default
+The options of the image come before the options of the command line. Podman
+uses the last value of \fB\-\-entrypoint\fR, \fB\-\-user\fR,
+\fB\-\-workdir\fR, \fB\-\-stop\-signal\fR, and of each environment name and
+label name. It adds the ports and the volumes together.
+.PP
+The launcher gives the environment of the image as \fB\-\-env\fR, which has
+precedence over \fB\-\-env\-file\fR, \fB\-\-env\-host\fR, and the proxy variables of
+the host. To replace a variable of the image, give
+\fB\-\-env=\fR\fINAME\fR\fB=\fR\fIVALUE\fR. \fB\-\-env=\fR\fINAME\fR gives the
+value of the host. If the host does not have the variable, the value of the
+image stays.
+.PP
+Podman refuses a second mount at the path of a volume of the image, with the
+error \fBduplicate mount destination\fR and the exit status 125. Give
+\fB\-\-no\-volumes\fR to the launcher, and then give each necessary volume to
+\fBpodman run\fR.
+.SH ROOT TREE
+The mount is a read-only composefs tree. Podman cannot add a path to it, so the
+commit must have each path that Podman uses:
+.IP \(bu 2
+The directories \fB/proc\fR, \fB/sys\fR, \fB/dev\fR, and \fB/run\fR.
+.IP \(bu 2
+The files \fB/etc/hostname\fR, \fB/etc/hosts\fR, and \fB/run/.containerenv\fR,
+which can be empty. With the Podman option \fB\-\-read\-only\fR,
+\fB/run/.containerenv\fR is not necessary.
+.IP \(bu 2
+The file \fB/etc/resolv.conf\fR, which can be empty. With the Podman option
+\fB\-\-network=none\fR, the file is not necessary.
+.IP \(bu 2
+\fB/etc/mtab\fR, for example as a symlink to \fB/proc/mounts\fR.
+.IP \(bu 2
+The directories \fB/tmp\fR and \fB/var/tmp\fR, for the Podman option
+\fB\-\-read\-only\fR alone.
+.IP \(bu 2
+The working directory, and the directory of each volume and of each other mount.
+.PP
+If a path is absent, Podman exits with the status 126 or 127. Podman also
+writes an entry to \fB/etc/passwd\fR for a numeric user that the file does not
+have. On the read-only tree, such a run fails with the status 126.
+.PP
+The Podman option \fB\-\-userns=keep\-id\fR also makes Podman write a passwd
+file, with and without the option \fB\-\-user\fR. On the read-only tree, such a
+run fails with the status 126.
+.PP
+For a directory that the container can write, use one of these:
+.IP \(bu 2
+A volume, or the Podman option \fB\-\-tmpfs\fR.
+.IP \(bu 2
+The Podman option \fB\-\-read\-only\fR. Podman then mounts a tmpfs at
+\fB/run\fR, \fB/tmp\fR, and \fB/var/tmp\fR.
+.IP \(bu 2
+The mount option \fB:O\fR of \fISPEC\fR. The container can then write each
+directory, and Podman removes the changes when it removes the container. Of the
+paths above, only the working directory must then be in the commit.
+.PP
+For a user who is not root, \fB:O\fR needs \fBfuse\-overlayfs\fR as the
+\fBmount_program\fR of the overlay options in \fBstorage.conf\fR. With the
+overlay of the kernel, Podman reports \fBinvalid argument\fR and exits with the
+status 126.
+.SH ROOT AND OTHER USERS
+.TP
+\fBRoot in the initial user namespace\fR
+The launcher makes a mount namespace of its own, and mounts the commit in it at
+\fB/run/ostrya\-container/\fR\fICHECKSUM\fR. \fICHECKSUM\fR is the full checksum
+of the commit. The mount is not visible on the host. It goes away with the last
+process of the namespace. If the commit has no composefs image commit, each
+launch by root builds the image again. The time and the memory of the build
+increase with the number of files. The option \fB\-\-generate\-composefs\fR of
+\fBostrya\-commit\fR(1) stores the image.
+.TP
+\fBEach other user\fR
+The launcher finds the namespaces of rootless Podman with
+\fBpodman unshare\fR. Then it asks the mount daemon \fBostrya\-mountd\fR(8) for
+the mount in these namespaces. The user must have access to the socket of the
+daemon. The mount has \fBnosuid\fR and \fBnodev\fR.
+.PP
+The mount of the daemon stays after the container ends, also if the start of
+Podman fails. A later launch of the same commit uses it again. Each mount keeps
+a loop device in use. If the commit has no composefs image commit, the image of
+the mount stays in memory. To remove a mount, run \fBumount\fR in the namespaces
+of rootless Podman:
+.PP
+.nf
+podman unshare umount "$XDG_RUNTIME_DIR"/ostrya\-container/*/*/CHECKSUM
+.fi
+.PP
+The launcher refuses a caller in another user namespace, for example in
+\fBpodman unshare\fR.
+.SH NEW RUNS
+The launcher supports \fBpodman run\fR alone. Podman keeps the path of the mount
+directory in the container, and does not mount the commit. Use the launcher
+again for each new run. Do not use \fBpodman start\fR, \fBpodman restart\fR, or
+a restart policy: when the mount does not exist, the container gets an empty
+root directory and does not start.
+.PP
+Give the option \fB\-\-rm\fR to \fBpodman run\fR. Podman then removes the
+container and its anonymous volumes at the end of the run and after a start that
+fails.
+.SH SECURITY
+The launcher verifies no signature. It trusts the repository and the image
+configuration. The configuration selects the user, the environment, the command,
+and the volumes of the container. Verify the signatures when you pull the
+commit. See \fBostrya\-pull\fR(1).
+.SH ENVIRONMENT
+Podman gets the full environment of the launcher.
+.TP
+\fBPATH\fR
+The launcher finds \fBpodman\fR in these directories.
+.TP
+\fBXDG_RUNTIME_DIR\fR
+The runtime directory of a user who is not root. The value must be the absolute
+path of a directory. The user must own the directory, and the group and the
+others must have no write permission. The launcher does not read the variable for
+root in the initial user namespace.
+.TP
+\fBOSTRYA_MOUNTD_SOCKET\fR
+The path of the socket of the mount daemon. The default is
+\fB/run/ostrya/mountd.sock\fR. The launcher does not read the variable for root
+in the initial user namespace.
+.SH FILES
+.TP
+\fB/run/ostrya\-container/\fR
+The mount directories of root.
+.TP
+\fB$XDG_RUNTIME_DIR/ostrya\-container/\fR
+The mount directories of a user who is not root.
+.PP
+The launcher creates each directory with the mode 0700. It refuses a directory
+that has another mode or another owner, and a symlink. The directories stay after
+a run.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+The launcher printed the help or the version.
+.TP
+\fB125\fR
+The launcher failed, for example on a wrong command line, on a commit that is
+absent, on a refusal of the mount daemon, or on the start of Podman. A failed
+write of the help or of the version to standard output also gives this status.
+\fBostrya\-container podman run \-\-help\fR also gives this status, because it
+has no \fB\-\-rootfs\fR. For the help of Podman, run \fBpodman run \-\-help\fR.
+.PP
+After the start of Podman, the exit status is that of \fBpodman run\fR: the exit
+status of the program in the container, 125 for an error of Podman, and 126 or
+127 if the program does not start.
+.SH EXAMPLES
+Run the commit of the attachment \fBcontainer/web\fR of the ref
+\fBhost/main\fR:
+.PP
+.nf
+ostrya\-container podman run \-\-rm \-\-rootfs '/srv/repo:host/main#container/web'
+.fi
+.PP
+Run the same commit with other arguments:
+.PP
+.nf
+ostrya\-container podman run \-\-rm \-\-rootfs '/srv/repo:host/main#container/web' \-\-verbose
+.fi
+.PP
+Start a shell in place of the entrypoint of the image:
+.PP
+.nf
+ostrya\-container \-\-entrypoint=sh podman run \-\-rm \-it \-\-rootfs /srv/repo:container/web
+.fi
+.PP
+Use a directory of the host at the path of a volume of the image:
+.PP
+.nf
+ostrya\-container \-\-no\-volumes podman run \-\-rm \-\-volume=/srv/data:/data \-\-rootfs /srv/repo:container/web
+.fi
+.SH SEE ALSO
+\fBostrya\fR(1),
+\fBostrya\-commit\fR(1),
+\fBostrya\-rev\-parse\fR(1),
+\fBostrya\-mountd\fR(8),
+\fBmount.ostrya\fR(8),
+\fBpodman\-run\fR(1),
+\fBpodman\-unshare\fR(1)

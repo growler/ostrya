@@ -280,7 +280,9 @@ These environment variables change the work of the commands:
   [Environment](../man/ostrya-config.1.md#ostrya-config-1-environment) in
   `ostrya-config(1)`.
 - `OSTRYA_MOUNTD_SOCKET` names the socket of the mount daemon. See
-  [mount.ostrya(8)](../man/mount.ostrya.8.md#mount-ostrya-8-environment-ostrya-mountd-socket).
+  [mount.ostrya(8)](../man/mount.ostrya.8.md#mount-ostrya-8-environment-ostrya-mountd-socket)
+  and
+  [ostrya-container(1)](../man/ostrya-container.1.md#ostrya-container-1-environment-ostrya-mountd-socket).
 
 ## Reference {#config-reference}
 

@@ -1494,15 +1494,50 @@ Rejected alternatives:
 
 ## The container launcher
 
-`ostrya-container` is the launcher of a commit as a container with `podman run`
-or `systemd-nspawn`. The package has no program at present. It holds the parser
-of the command line, the checks before a mount, the arguments of Podman, the
-directories of the launcher, the mount of a root caller, the search for the
-namespaces of rootless Podman, and the mount of a user who is not root. The
-package is not published, and its library `ostrya_container_launcher` gives no
-public API. The library name differs from `ostrya_container`, because
+`ostrya-container` is the launcher of a commit as a container with `podman run`.
+The package is not published, and its library `ostrya_container_launcher` gives
+no public API. The library name differs from `ostrya_container`, because
 `cargo doc` skips a binary that has the crate name of the library of its own
-package. The library has content on Linux alone.
+package. The library has content on Linux alone. The program parses the command
+line, calls the library, and prints the error with the prefix
+`ostrya-container: `. On another target, it prints that it runs on Linux alone
+and exits with the status 125.
+
+The module `launch` connects the other modules. The rules:
+
+- The revision resolves one time. The image configuration, the mount directory,
+  the image, and the request to the daemon use the commit of that resolution. A
+  ref that moves during a launch cannot give the image configuration of one
+  commit and the tree of another commit.
+- For a caller that is root in the initial user namespace, the order is: the
+  private mount namespace, the open of the repository and the resolution, the
+  image configuration with the platform check, the arguments of Podman, the
+  image, the mount, and the start of Podman. All these steps start in the main
+  thread. The runtime starts its blocking threads after the new namespace, so
+  each thread of the process is in that namespace.
+- For each other caller, the order is: `check_user_namespace`, `runtime_dir`,
+  the open of the repository and the resolution, the mount directory, the image
+  configuration with the platform check, the arguments of Podman, the source of
+  the image, `discover`, the request to the daemon, and the start of Podman. A
+  wrong commit, a wrong configuration, and a wrong argument thus give an error
+  before the first start of Podman.
+- The repository reads run in one `block_on`. The steps that block run outside
+  it.
+- The start of Podman is an `exec`, so Podman has the process id of the
+  launcher, and its exit status and its signals go to the caller directly. The
+  mount namespace of the calling thread stays. Podman gets the environment and
+  the working directory unchanged. Each descriptor of the launcher closes at the
+  `exec`. A descriptor that the caller left open stays open, so `--preserve-fds`
+  of Podman keeps its meaning.
+- If the `exec` fails, the mount of a root caller goes away with the process.
+  The mount of another user stays in the namespaces of Podman, and the next
+  launch of the commit uses it. The launcher has no cleanup step.
+- The module refuses nspawn with an error that names `podman run`. The parser
+  reads the nspawn form, and the usage and the help do not show it.
+- Each failure has the exit status 125, the status that Podman uses for its own
+  errors. A failed write of the help or of the version to standard output is
+  such a failure, and it gives no text. If the write of an error text to
+  standard error fails, the status is also 125.
 
 The module `args` parses the command line:
 
@@ -1544,14 +1579,16 @@ The rules of the parse:
 `parse` returns a value and does not write or exit. `ArgsError` has two
 variants: an error of `clap`, which has its own form and usage lines, and a text
 of the launcher. `ArgsError::status` gives 0 for the help and the version, and
-125 for each refusal.
+125 for each refusal. If the program cannot write the help or the version, it
+exits with 125 in place of 0.
 
 The module `checks` holds the checks before a mount:
 
 - `check_privilege` refuses nspawn for a caller that is not root in the initial
   user namespace. An unprivileged `systemd-nspawn` needs a tree whose files have
   owners in the foreign UID range, and a mounted commit keeps the owners of its
-  files. Podman runs with and without root.
+  files. Podman runs with and without root. The module `launch` does not call
+  the check, because it refuses nspawn for each caller.
 - `check_user_namespace` refuses a caller outside the initial user namespace.
   The check comes before the first start of Podman. In `podman unshare`, the
   mount of an earlier launch hides the directory that the launcher checks. In
@@ -1659,6 +1696,10 @@ full checksum. The rules:
 - The namespace has a copy of each mount of the host, and a later unmount on the
   host does not change the copy. A file system that the host unmounts stays in
   use, with its block device, until the last process of the namespace ends.
+- A detached container of root stays in the namespace of its launcher. A later
+  `podman stop`, `podman exec`, or `podman rm` runs in the namespace of the
+  host. No test covers this case, and the user pages describe a run in the
+  foreground alone.
 
 The module `namespaces` finds the user namespace and the mount namespace that
 rootless Podman runs a container in. A mount for a container of a user who is
@@ -1774,18 +1815,18 @@ The limits of the mount for rootless Podman:
   launcher reads the device and the inode in its own. If the two namespaces have
   different directories at the path, the mount has the state of the directory in
   the namespace of Podman, and later launches use that mount.
-- A built composefs image is a sealed memory file that stays in the memory of the
-  host while its mount exists, and the launcher removes no mount.
+- A built composefs image is a sealed memory file that stays in the memory of
+  the host while its mount exists, and the launcher removes no mount.
 - If Podman makes new namespaces between the probe and its run, the container
   gets the empty mount directory.
 
 The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
-default features, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the features
-`std`, `fs`, `mount`, and `process`, `clap`, and `serde_json`. The features
-`smol`, `tokio`, and `lzma-static` go through `ostrya-mountd`, which forwards
-them to `ostrya`. `ostrya-rt` is a dev-dependency, because the tests alone run a
-future. The dev-dependencies also name `rustix` with the feature `net`, for the
-socket of the daemon that a test plays.
+default features, `ostrya-rt`, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the
+features `std`, `fs`, `mount`, and `process`, `clap`, and `serde_json`. The
+features `smol`, `tokio`, and `lzma-static` go through `ostrya-mountd`, which
+forwards them to `ostrya`. `smol` and `tokio` also go to `ostrya-rt`, which runs
+the repository reads. The dev-dependencies name `rustix` with the feature `net`,
+for the socket of the daemon that a test plays.
 
 Rejected alternatives:
 
@@ -1824,7 +1865,8 @@ Rejected alternatives:
   private to Podman and differs between its versions, and a process id that the
   kernel uses again can name another program with namespaces of its own.
 - A pidfd with a check that the process still runs. It needs more features of
-  `rustix`, and the descriptor of the `/proc` directory gives the same guarantee.
+  `rustix`, and the descriptor of the `/proc` directory gives the same
+  guarantee.
 - A capture of the standard error of the probe. It needs a second reader with a
   size limit while the probe runs.
 - The checksum of the commit alone as the mount directory of rootless Podman.

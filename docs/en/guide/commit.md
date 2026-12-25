@@ -345,7 +345,8 @@ supplements](../transfer/related.md).
 
 The command refuses a file that is not a valid configuration, and then writes no
 object and no ref. The same file gives the same OCI config commit. See [The OCI
-config commit](../format/extensions/oci-config-commit.md).
+config commit](../format/extensions/oci-config-commit.md). To run the tree with
+Podman, see [Run a commit as a container](containers.md).
 
 ## Result {#guide-commit-result}
 

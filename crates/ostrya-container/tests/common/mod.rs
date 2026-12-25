@@ -5,6 +5,8 @@
 // Each test binary uses a part of the module.
 #![allow(dead_code)]
 
+pub mod daemon;
+
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -187,7 +189,7 @@ pub async fn write_commit(
 
 /// Returns the lines of the mountinfo file `mountinfo` for the mounts at
 /// `target` and below it.
-pub fn mounts_below(mountinfo: &str, target: &Path) -> Vec<String> {
+pub fn mounts_below(mountinfo: impl AsRef<Path>, target: &Path) -> Vec<String> {
     std::fs::read_to_string(mountinfo)
         .unwrap()
         .lines()

@@ -119,6 +119,13 @@ impl Private {
             ),
         )
         .unwrap();
+        // The default lock type uses one segment of shared memory for each user
+        // id, also with private directories.
+        fs::write(
+            config.join("containers.conf"),
+            "[engine]\nlock_type = \"file\"\n",
+        )
+        .unwrap();
         private
     }
 

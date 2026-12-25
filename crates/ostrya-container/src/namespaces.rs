@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, Mode, OFlags, fstat, openat};
 
 /// The script of the probe. The shell writes its process id and then waits for
-/// the end of its standard input. `read` gets a name, because POSIX requires
-/// one.
+/// the end of its standard input. `read` gets a name, because some shells
+/// refuse it without one.
 const PROBE: &str = "echo $$ && read _";
 
 /// The largest size of the output of the probe, with its newline.

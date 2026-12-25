@@ -1,6 +1,6 @@
 [package]
 name = "ostrya-container"
-description = "Launcher that runs an ostrya commit as a container with podman or systemd-nspawn"
+description = "Launcher that runs an ostrya commit as a container with podman"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,8 @@ path = "src/lib.rs"
 
 [features]
 default = ["smol", "lzma-static"]
-smol = ["ostrya-mountd/smol"]
-tokio = ["ostrya-mountd/tokio"]
+smol = ["ostrya-mountd/smol", "ostrya-rt/smol"]
+tokio = ["ostrya-mountd/tokio", "ostrya-rt/tokio"]
 # A default build links xz statically, so it needs no runtime liblzma.
 lzma-static = ["ostrya-mountd/lzma-static"]
 
@@ -26,6 +26,8 @@ lzma-static = ["ostrya-mountd/lzma-static"]
 ostrya = { workspace = true, features = ["oci"] }
 # The parse of a spec, and the open repository and the image of a mount.
 ostrya-mountd = { path = "../ostrya-mountd", default-features = false }
+# The run of the async repository reads.
+ostrya-rt = { workspace = true }
 # The mount in the process.
 ostrya-mount = { workspace = true }
 # The mount namespace of the thread.
@@ -43,6 +45,5 @@ clap = { version = "4", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]
-ostrya-rt = { workspace = true }
 # The socket of the mount daemon that a test plays.
 rustix = { version = "1", default-features = false, features = ["net"] }

@@ -38,8 +38,8 @@ of the crate. Each term below is measured on the resolved dependency graph.
   0.8.66 is in the graph because `slh-dsa` turns on the feature `derive` of
   `zerocopy`. `serde_derive` 1.0.230 is in the graph because `ostrya-guide`,
   `ostrya-container`, and the default feature `oci` of `ostrya-cli` turn on the
-  feature `oci` of `ostrya`. With `--target all` it holds 156 packages under
-  154 distinct names, adding `fiat-crypto` 0.2.9 and `wasi`
+  feature `oci` of `ostrya`. With `--target all` it holds 156 packages under 154
+  distinct names, adding `fiat-crypto` 0.2.9 and `wasi`
   0.11.1+wasi-snapshot-preview1.
   `cargo metadata --format-version 1 --all-features` counts the same 156
   packages under 154 distinct names for the closure.
@@ -1194,7 +1194,7 @@ Each term below is measured on the resolved dependency graph.
   with `smol`, and 190 and 183 with `tokio`.
 - `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
   list there is `clap`, `ostrya`, `ostrya-mount`, `ostrya-mountd`, `ostrya-rt`,
-  `ostrya-sys`, `rustix`, and `serde_json`. `ostrya-rt` is a dev-dependency.
+  `ostrya-sys`, `rustix`, and `serde_json`.
 - `ostrya-container` takes `rustix` 1 with the features `std`, `fs`, `mount`,
   and `process`. `process` gives the effective user id. The dev-dependencies
   name `rustix` with the feature `net`, for a socket in the tests.

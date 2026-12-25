@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
 
 //! The parts of `ostrya-container`, the launcher of a commit as a container
-//! with `podman run` or `systemd-nspawn`. The package has no program at
-//! present. It holds the parser of the command line, the checks before a mount,
-//! the arguments of Podman, the directories of the launcher, the mount of a
-//! root caller, the search for the namespaces of rootless Podman, and the mount
-//! of a user who is not root.
+//! with `podman run`. The program parses the command line and calls
+//! [`launch::launch`].
 //!
+//! - [`launch`] does the steps from the parsed command line to the start of
+//!   Podman.
 //! - [`args`] parses the command line into the options of the launcher, the
 //!   engine and its options, the spec, and the command of the container.
 //! - [`checks`] refuses an engine that the caller cannot use, a caller outside
@@ -32,6 +31,10 @@ pub mod args;
 pub mod argv;
 pub mod checks;
 pub mod dirs;
+pub mod launch;
+#[cfg(test)]
+#[path = "../../ostrya-mountd/src/man.rs"]
+mod man;
 pub mod namespaces;
 pub mod root;
 pub mod rootless;

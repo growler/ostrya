@@ -6,8 +6,8 @@ first.
 - Library: the published crates (`ostrya`, `ostrya-core`, `ostrya-gvariant`,
   `ostrya-composefs`, `ostrya-rt`, `ostrya-sign`, `ostrya-fetch`, `ostrya-remote`,
   `ostrya-sys`, `ostrya-mount`, `ostrya-server`).
-- CLI: the `ostrya` command, the `ostrya-mountd` daemon, their man pages, and
-  their packages.
+- CLI: the `ostrya` command, the `ostrya-mountd` daemon, the `ostrya-container`
+  launcher, their man pages, and their packages.
 
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
@@ -52,6 +52,14 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 - `ostrya commit --oci-config=FILE` checks the OCI image configuration in FILE,
   writes it as an OCI config commit, and names that commit as the attachment
   `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.
+- `ostrya-container` is a launcher that runs the tree of a commit as a container
+  on Linux. `ostrya-container podman run [PODMAN OPTIONS] --rootfs REPO:REV
+  [COMMAND...]` mounts the commit read-only and starts Podman on the mount. REV
+  can be a revision chain, for example `host/main#container/web`. The attachment
+  `oci/config` gives the defaults of the container. Root mounts in the process
+  of the launcher, and each other user asks `ostrya-mountd` for the mount. The
+  program is in the source tree, and no package holds it. See
+  `ostrya-container(1)`.
 - Fix: `ostrya commit --generate-sizes --generate-composefs` writes the
   `ostree.sizes` that the command writes without `--generate-composefs`. In an
   `archive` repository, the key could list an object of the composefs image

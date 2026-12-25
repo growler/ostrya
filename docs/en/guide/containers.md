@@ -1,0 +1,347 @@
+# Run a commit as a container {#guide-containers}
+
+This page is for the operator who runs the tree of a commit as a container with
+Podman. The procedure commits a tree with an OCI config, attaches the commit to
+a host commit, and runs it. The page then describes the defaults of the
+container, the read-only tree, and the lifetime of the mount.
+
+## Containers {#guide-containers-concept}
+
+The launcher `ostrya-container` mounts a commit with composefs and starts
+`podman run --rootfs` on the mount. The container reads each file from the
+objects of the repository. The launcher copies no file, and Podman stores no
+image.
+
+The attachment `oci/config` of the commit holds an OCI image configuration. The
+launcher gives the command, the environment, the user, and the other fields of
+the configuration to Podman as options. See [Attach an OCI
+config](commit.md#guide-commit-oci). A commit with no such attachment also runs,
+and the command line then gives the command.
+
+A host commit can name its containers as attachments. The revision chain
+`host/main#container/web` selects the commit of the attachment `container/web`
+of the ref `host/main`. As a result, the checksum of the host commit selects
+each container of the host. See [Revision chains](refs.md#guide-refs-chains).
+
+## Conditions {#guide-containers-conditions}
+
+- A Linux host with the kernel features of a composefs mount. See [Mount a
+  commit](composefs.md#guide-composefs-mount).
+- The command `ostrya` is installed. See [Install](../intro/install.md).
+- The launcher `ostrya-container` is installed. In the root of the source tree,
+  `cargo install --locked --path crates/ostrya-container` builds and installs
+  it.
+- Podman is installed and can run a container for your user. The output on this
+  page is from Podman 5.8.9 for a user who is not root.
+- For a user who is not root, the mount daemon `ostrya-mountd` runs, and the
+  user can use its socket. With the packaged units, each member of the group
+  `ostrya-mount` can use the socket. See [Debian
+  packages](../intro/install.md#intro-install-debian) and [The mount
+  daemon](../intro/install.md#intro-install-nixos-mountd).
+- A BusyBox binary that is linked statically. The variable `BUSYBOX` holds its
+  path. The tree on this page has no shared library.
+- The working directory is empty. Run each command in this directory.
+- The file system of the working directory accepts user extended attributes.
+
+The checksums in your output are different from the checksums on this page.
+
+## Make the tree {#guide-containers-tree}
+
+The mount is read-only, so Podman cannot add a directory or a file to the tree.
+The commit must have each path that Podman uses.
+
+1. Make the directories, and put BusyBox in the tree:
+
+   ```sh
+   mkdir -p rootfs/bin rootfs/etc rootfs/srv/data rootfs/tmp rootfs/var/tmp
+   mkdir -p rootfs/dev rootfs/proc rootfs/run rootfs/sys
+   cp "$BUSYBOX" rootfs/bin/busybox
+   ln -s busybox rootfs/bin/sh
+   ```
+
+2. Make the files that Podman uses:
+
+   ```sh
+   echo 'root:x:0:0:root:/:/bin/sh' > rootfs/etc/passwd
+   echo 'root:x:0:' > rootfs/etc/group
+   touch rootfs/etc/hostname rootfs/etc/hosts rootfs/etc/resolv.conf
+   touch rootfs/run/.containerenv
+   ln -s /proc/mounts rootfs/etc/mtab
+   ```
+
+Podman mounts a file of its own on each of the four empty files. It mounts a
+file system on `/proc`, `/sys`, and `/dev`. `/etc/mtab` must also be in the
+tree. If one of these paths is absent, the container does not start, and Podman
+exits with the status 126 or 127. `/tmp` and `/var/tmp` are necessary only for
+the option `--read-only`. See [Root
+tree](../man/ostrya-container.1.md#ostrya-container-1-root-tree) for the full
+list.
+
+## Commit the tree with its configuration {#guide-containers-commit}
+
+1. Make a repository in the mode `bare-user`. The launcher refuses an `archive`
+   repository:
+
+   ```sh
+   ostrya init --repo=repo --mode=bare-user
+   ```
+
+2. Write the image configuration. The value of `architecture` must be the
+   architecture of the launcher:
+
+   ```sh
+   cat > oci.json <<'EOF'
+   {
+     "architecture": "amd64",
+     "os": "linux",
+     "rootfs": {"type": "layers", "diff_ids": []},
+     "config": {
+       "Entrypoint": ["busybox", "echo"],
+       "Cmd": ["Hello", "from", "the", "image"],
+       "Env": ["PATH=/bin", "GREETING=hello"],
+       "Volumes": {"/srv/data": {}}
+     }
+   }
+   EOF
+   ```
+
+3. Commit the tree. Root of the container owns each file.
+   [`--generate-composefs`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-generate-composefs)
+   stores the composefs image of the tree. Without a stored image, the image of
+   the mount is built in memory:
+
+   ```sh
+   ostrya commit --repo=repo --branch=container/web --subject='Web 1' \
+     --owner-uid=0 --owner-gid=0 --no-xattrs \
+     --generate-composefs --oci-config=oci.json rootfs
+   ```
+
+   ```text
+   a24173c0b57ed1e6db4057045a871d9388d1b5633636172cb163c7cb147f36ed
+   ```
+
+4. Commit a host tree, and attach the container to the host commit:
+
+   ```sh
+   mkdir host && echo host > host/name
+   ostrya commit --repo=repo --branch=host/main --subject='Host 1' \
+     --related=container/web="$(ostrya rev-parse --repo=repo container/web)" host
+   ```
+
+   ```text
+   c74474ae1e264b7bc8e83ea25acc0d51fc80ba5123ec75cdcfd80d0c34a254c5
+   ```
+
+## Run the container {#guide-containers-run}
+
+1. Show the commit that the revision chain selects. Put the revision chain in
+   quotes, because a shell can read `#` as the start of a comment:
+
+   ```sh
+   ostrya rev-parse --repo=repo 'host/main#container/web'
+   ```
+
+   ```text
+   a24173c0b57ed1e6db4057045a871d9388d1b5633636172cb163c7cb147f36ed
+   ```
+
+2. Run the commit. The value of `--rootfs` is the path of the repository, a
+   colon, and the revision. `--rootfs` and its value are two words:
+
+   ```sh
+   ostrya-container podman run --rm --rootfs 'repo:host/main#container/web'
+   ```
+
+   ```text
+   Hello from the image
+   ```
+
+3. Give arguments after the value of `--rootfs`. They replace the `Cmd` of the
+   image:
+
+   ```sh
+   ostrya-container podman run --rm --rootfs 'repo:host/main#container/web' Goodbye
+   ```
+
+   ```text
+   Goodbye
+   ```
+
+4. Start a shell in the tree. The option
+   [`--entrypoint`](../man/ostrya-container.1.md#ostrya-container-1-opt-entrypoint)
+   of the launcher replaces the `Entrypoint` of the image and clears its `Cmd`:
+
+   ```sh
+   ostrya-container --entrypoint=sh podman run --rm \
+     --rootfs 'repo:host/main#container/web' -c 'busybox id'
+   ```
+
+   ```text
+   uid=0(root) gid=0(root)
+   ```
+
+The options of the launcher come before the word `podman`. The words between
+`run` and `--rootfs` are options of Podman, for example `--rm`, `--name`, and
+`--publish`. The exit status is that of `podman run`. If the launcher fails, it
+exits with the status 125.
+
+The launcher refuses a partial commit. The host commit can be partial, for
+example after a pull of `host/main#container/web` alone.
+
+## Change the defaults {#guide-containers-defaults}
+
+The options of the image come before your options, and Podman uses the last
+value of an option such as `--user` or `--env=NAME=VALUE`.
+
+1. Replace a variable of the image:
+
+   ```sh
+   ostrya-container --entrypoint=sh podman run --rm --env=GREETING=bye \
+     --rootfs 'repo:host/main#container/web' -c 'echo $GREETING'
+   ```
+
+   ```text
+   bye
+   ```
+
+   The environment of the image has precedence over the Podman options
+   `--env-file` and `--env-host`.
+
+2. Use a directory of the host at the path of a volume of the image. Podman
+   refuses two mounts at one path. As a result, first remove the volumes of the
+   image with
+   [`--no-volumes`](../man/ostrya-container.1.md#ostrya-container-1-opt-no-volumes):
+
+   ```sh
+   mkdir data && echo 'from the host' > data/file
+   ostrya-container --no-volumes --entrypoint=sh podman run --rm \
+     --volume="$PWD/data:/srv/data" \
+     --rootfs 'repo:host/main#container/web' -c 'busybox cat /srv/data/file'
+   ```
+
+   ```text
+   from the host
+   ```
+
+   Without `--no-volumes`, Podman exits with the status 125 and this error:
+
+   ```text
+   Error: /srv/data: duplicate mount destination
+   ```
+
+See [Image
+configuration](../man/ostrya-container.1.md#ostrya-container-1-image-configuration)
+for the option that each field gives.
+
+## Write files in the container {#guide-containers-write}
+
+The tree of the container is read-only. The container can write to these places:
+
+- A volume, for example `/srv/data` on this page. Podman makes a new anonymous
+  volume for each container, and copies the directory of the tree into it.
+- A tmpfs. The Podman option `--tmpfs=PATH` mounts one at PATH. The Podman
+  option `--read-only` mounts one at each of `/run`, `/tmp`, and `/var/tmp`.
+- The full tree, with the mount option `:O`, for example
+  `--rootfs 'repo:host/main#container/web:O'`. Podman puts a writable layer on
+  the mount, and removes the layer with the container. The commit does not
+  change.
+
+For a user who is not root, `:O` needs `fuse-overlayfs`. Name the program as
+`mount_program` in the part `[storage.options.overlay]` of the file
+`storage.conf` of Podman. With the overlay of the kernel, Podman reports
+`invalid argument` and exits with the status 126.
+
+This run writes a file to a tmpfs:
+
+```sh
+ostrya-container --entrypoint=sh podman run --rm --tmpfs=/tmp \
+  --rootfs 'repo:host/main#container/web' -c 'echo ok > /tmp/f && busybox cat /tmp/f'
+```
+
+```text
+ok
+```
+
+Podman adds an entry to `/etc/passwd` for a numeric user that the file does not
+have. On the read-only tree, such a run fails with the status 126. Put each user
+of the container in `/etc/passwd` of the tree.
+
+The Podman option `--userns=keep-id` also makes Podman write a passwd file, with
+and without the option `--user`. On the read-only tree, such a run fails with
+the status 126.
+
+## The mount and its lifetime {#guide-containers-mount}
+
+The user who runs the launcher selects the mount:
+
+- Root: the launcher mounts the commit in a mount namespace of its own, at a
+  directory below `/run/ostrya-container/`. The host does not see the mount, and
+  the mount goes away with the container. The launcher does not use the mount
+  daemon. For root, this page covers a run in the foreground alone, with no
+  option `-d`. If the commit has no stored image, each launch by root builds the
+  image again. The time and the memory of the build increase with the number of
+  files. The option
+  [`--generate-composefs`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-generate-composefs)
+  of `ostrya commit` stores the image.
+- Each other user: the mount daemon mounts the commit in the namespaces of
+  rootless Podman, at a directory below `$XDG_RUNTIME_DIR/ostrya-container/`.
+  The mount stays after the container ends, and the next run of the commit uses
+  it again. It also stays if Podman fails to start. Each mount keeps a loop
+  device in use, and a mount with no stored image keeps the image in memory.
+
+To remove a mount of a user who is not root, run `umount` in the namespaces of
+Podman. Do this when no container uses the mount:
+
+```sh
+podman unshare umount "$XDG_RUNTIME_DIR"/ostrya-container/*/*/"$(ostrya rev-parse --repo=repo 'host/main#container/web')"
+```
+
+Run the launcher as your user in the initial user namespace. It refuses to run
+in `podman unshare`.
+
+## Start a container again {#guide-containers-again}
+
+Use the launcher for each new run. The launcher supports `podman run` alone:
+
+```sh
+ostrya-container podman start web
+```
+
+```text
+ostrya-container: podman start is not supported: the launcher supports podman run alone, with run directly after podman
+```
+
+A container of Podman holds the path of the mount directory, and Podman does not
+mount the commit. While the mount exists, `podman start` and `podman restart`
+work. After a boot or an unmount, the mount directory is empty, and the
+container does not start. A restart policy of Podman has the same limit.
+
+Give the option `--rm` to each run, as on this page. Podman then removes the
+container and its anonymous volumes when the program ends, and also when the
+container does not start. Without `--rm`, each run leaves a container and its
+volumes.
+
+## Trust {#guide-containers-trust}
+
+The launcher verifies no signature. It trusts the repository and the image
+configuration. The configuration selects the user, the environment, the command,
+and the volumes of the container. Verify the signatures when you pull the
+commit. See [Sign and verify](signing.md).
+
+## Result {#guide-containers-result}
+
+The repository `repo` holds the commit `container/web` with its image commit and
+its OCI config commit. The commit `host/main` names the container as the
+attachment `container/web`. Podman has no container and no volume of this page.
+
+## Reference {#guide-containers-reference}
+
+- [ostrya-container(1)](../man/ostrya-container.1.md): the options, the form of
+  the value of `--rootfs`, the paths of the tree, and the exit status.
+- [ostrya-commit(1)](../man/ostrya-commit.1.md): the options `--oci-config`,
+  `--generate-composefs`, and `--related`.
+- [ostrya-mountd(8)](../man/ostrya-mountd.8.md): the mount daemon.
+- [The OCI config commit](../format/extensions/oci-config-commit.md): the format
+  of the attachment `oci/config`.
+- [Attachments and supplements](../transfer/related.md): the transfer of a host
+  commit and its containers.

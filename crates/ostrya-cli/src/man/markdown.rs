@@ -1,8 +1,9 @@
 //! The Markdown form of the man pages: the pages of the documentation site.
 //!
-//! The man pages of `ostrya` and of `ostrya-mountd` share this file, as they
-//! share `roff.rs`. The writer of each binary chooses the pages and their
-//! sections. The parts of a `clap` command come from `roff.rs`.
+//! The man pages of `ostrya`, of `ostrya-mountd`, and of `ostrya-container`
+//! share this file, as they share `roff.rs`. The writer of each binary chooses
+//! the pages and their sections. The parts of a `clap` command come from
+//! `roff.rs`.
 //!
 //! A page is CommonMark with the extensions of docbake: a heading with an
 //! explicit ID, a definition list, and a span with an ID. A page has no
@@ -157,7 +158,11 @@ pub(crate) fn option_item(arg: &Arg, prefix: &str, text: &str) -> Definition {
         if optional {
             label.push_str(&format!("[={value}]"));
         } else {
-            label.push(' ');
+            label.push(if arg.is_require_equals_set() {
+                '='
+            } else {
+                ' '
+            });
             label.push_str(&value);
         }
     }

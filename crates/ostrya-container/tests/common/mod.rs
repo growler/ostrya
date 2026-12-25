@@ -2,6 +2,9 @@
 //! directory on a shared mount, a repository with commits, the guard of the
 //! tests that need root, and the reads of the mounts and the loop devices.
 
+// Each test binary uses a part of the module.
+#![allow(dead_code)]
+
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -156,7 +159,7 @@ impl Fixture {
 }
 
 /// Writes the directory `base/name` and returns its root tree.
-async fn write_tree(txn: &Transaction, base: &Path, name: &str) -> ostrya::RepoTree {
+pub async fn write_tree(txn: &Transaction, base: &Path, name: &str) -> ostrya::RepoTree {
     let mut mtree = MutableTree::new();
     let dfd = std::fs::File::open(base).unwrap();
     txn.write_dfd_to_mtree(dfd.as_fd(), Path::new(name), &mut mtree, None)
@@ -166,7 +169,7 @@ async fn write_tree(txn: &Transaction, base: &Path, name: &str) -> ostrya::RepoT
 }
 
 /// Writes a commit of `root` whose attachment `composefs` is `image`.
-async fn write_commit(
+pub async fn write_commit(
     txn: &Transaction,
     root: &ostrya::RepoTree,
     image: Option<Checksum>,

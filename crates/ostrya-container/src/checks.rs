@@ -26,6 +26,26 @@ pub fn check_privilege(engine: Engine, privileged: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a caller outside the initial user namespace.
+///
+/// `initial` is the result of `ostrya_mount::in_initial_user_namespace()`. The
+/// check comes before the first start of Podman. In the namespaces of rootless
+/// Podman, a mount of an earlier launch hides the directory that the launcher
+/// checks. In another user namespace, Podman can remove the file that names the
+/// pause process of the user. Root in the initial user namespace passes.
+///
+/// The error is the text for the user.
+pub fn check_user_namespace(initial: bool) -> Result<(), String> {
+    if !initial {
+        return Err(
+            "the launcher starts podman from the initial user namespace alone: run the launcher \
+             outside podman unshare and outside each other user namespace"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// Refuses an image that is not for Linux on the architecture of this build.
 ///
 /// A build for an architecture that has no OCI name here refuses each image. A
@@ -172,6 +192,19 @@ mod tests {
             assert_eq!(check_platform(&config("linux", native)), Ok(()));
         }
         assert!(check_platform(&config("linux", "none")).is_err());
+    }
+
+    #[test]
+    fn a_caller_outside_the_initial_user_namespace_is_refused() {
+        assert_eq!(check_user_namespace(true), Ok(()));
+        assert_eq!(
+            check_user_namespace(false),
+            Err(
+                "the launcher starts podman from the initial user namespace alone: run the \
+                 launcher outside podman unshare and outside each other user namespace"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]

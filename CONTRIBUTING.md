@@ -67,6 +67,13 @@ OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container \
     --test podman_namespaces
 ```
 
+`tests/rootless_mount.rs` of `ostrya-container` tests the mount directory and
+the request of the launcher for rootless Podman. A test that needs the mount
+daemon plays it at a socket of its own, so the tests need no Podman, no daemon,
+and no privilege, and they make no mount. They keep their files in `/var/tmp`.
+The four tests of the request skip for root in the initial user namespace,
+because such a process does not read the variable `OSTRYA_MOUNTD_SOCKET`.
+
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
 in `ostrya-mountd`. These tests and the tests of `tests/prepare.rs` need no

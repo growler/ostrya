@@ -1497,11 +1497,12 @@ Rejected alternatives:
 `ostrya-container` is the launcher of a commit as a container with `podman run`
 or `systemd-nspawn`. The package has no program at present. It holds the parser
 of the command line, the checks before a mount, the arguments of Podman, the
-directories of the launcher, the mount of a root caller, and the search for the
-namespaces of rootless Podman. The package is not published, and its library
-`ostrya_container_launcher` gives no public API. The library name differs from
-`ostrya_container`, because `cargo doc` skips a binary that has the crate name
-of the library of its own package. The library has content on Linux alone.
+directories of the launcher, the mount of a root caller, the search for the
+namespaces of rootless Podman, and the mount of a user who is not root. The
+package is not published, and its library `ostrya_container_launcher` gives no
+public API. The library name differs from `ostrya_container`, because
+`cargo doc` skips a binary that has the crate name of the library of its own
+package. The library has content on Linux alone.
 
 The module `args` parses the command line:
 
@@ -1551,6 +1552,10 @@ The module `checks` holds the checks before a mount:
   user namespace. An unprivileged `systemd-nspawn` needs a tree whose files have
   owners in the foreign UID range, and a mounted commit keeps the owners of its
   files. Podman runs with and without root.
+- `check_user_namespace` refuses a caller outside the initial user namespace.
+  The check comes before the first start of Podman. In `podman unshare`, the
+  mount of an earlier launch hides the directory that the launcher checks. In
+  another user namespace, Podman can remove the file `pause.pid` of the user.
 - `check_platform` accepts an image if its `os` is `linux` and its
   `architecture` is the OCI name of the build target. The Rust names and the OCI
   names are `x86_64` and `amd64`, `aarch64` and `arm64`, `arm` and `arm`, `x86`
@@ -1577,9 +1582,9 @@ line, the image configuration, and the directory of the mount. The rules:
   gives no option. `--no-volumes` removes the volumes of the image alone.
 - An `--entrypoint` option of the operator after `podman run` goes to Podman
   unchanged. The `Cmd` of the image stays.
-- The mount option of the spec follows the directory after a colon. The caller
-  gives a directory with no colon, because Podman reads a last part such as `:O`
-  as a mount option.
+- The mount option of the spec follows the directory after a colon. The last
+  component of the directory has no colon, because Podman reads a last part such
+  as `:O` as a mount option. The mount directories end with a checksum.
 - Podman checks the values. The launcher does not check a port, a comma in a
   volume path or in a port, two volumes that differ in a last `/`, or a relative
   or absent working directory. The `PATH` of the image replaces the default
@@ -1606,6 +1611,8 @@ The module `dirs` creates and checks the directories of the launcher:
   directory before it with `O_NOFOLLOW`, and checks the open directory. The
   owner must be the wanted user, and the mode must be 0700 exactly. The group
   has no check. A symlink is refused.
+- The function returns the descriptor of the last directory. The module
+  `rootless` puts its lock on this descriptor.
 - The function changes no mode and no owner, because a directory that exists can
   be the root of a mount. The umask applies to a new directory, so a umask that
   clears a bit of the owner gives a refusal. A new directory also takes the
@@ -1680,8 +1687,7 @@ not root must be in that mount namespace. The rules:
   the process, so a process id that the kernel uses again cannot give the
   namespaces of two processes.
 - The user namespace must own the mount namespace, as the mount daemon also
-  requires. The initial user namespace is refused. The namespaces of the
-  launcher are correct if the launcher itself runs in `podman unshare`.
+  requires. The initial user namespace is refused.
 - Each return of the function closes the standard input of the probe, waits up
   to 5 seconds, kills the probe if it still runs, and reaps it. At the time
   limit, the launcher kills the probe with no wait, because a Podman that waits
@@ -1695,13 +1701,91 @@ not root must be in that mount namespace. The rules:
 - Podman removes its file `pause.pid` if it runs in another user namespace from
   which it cannot enter the namespaces of the pause process. The next command of
   Podman then makes new namespaces, and a container does not see a mount in the
-  old ones. The launcher has no step for this.
+  old ones. The launcher does not start Podman in such a namespace, and it has
+  no step for a Podman that the user starts there.
+
+The module `rootless` mounts a commit for a user who is not root. The mount
+daemon makes the mount in the namespaces that the module `namespaces` finds. The
+mount stays there after the container ends, and a later launch uses it again.
+The mount directory is:
+
+```text
+$XDG_RUNTIME_DIR/ostrya-container/<device>-<inode>/<mode>-<fsverity>/<commit>
+```
+
+The rules:
+
+- If the mount directory already has a read-only overlay mount with the wanted
+  source label, the daemon returns that mount and does not open the repository.
+  The source label is the checksum of the commit. The path thus holds each other
+  value that selects a mount.
+- `<device>` and `<inode>` are the decimal numbers of the open `objects`
+  directory, so each path to one repository gives one mount directory. A mount
+  keeps the `objects` directory in use, so no other directory gets the same
+  numbers while the mount exists.
+- `<mode>` is the mode of the repository, and `<fsverity>` is the value of
+  `[ex-integrity] fsverity` with its default applied: `yes`, `maybe`, or `no`.
+  The daemon mounts `maybe` and `no` in the same way. The path shows the value
+  of the config, and a change between the two values costs one more mount.
+- The identity, the mode, the verity setting, and the commit come from one open
+  repository. An `archive` repository is refused before a directory is created.
+- `runtime_dir` accepts `XDG_RUNTIME_DIR` if it is the absolute path of a
+  directory, if the effective user owns the directory, and if the group and the
+  others have no write permission. A user who can write the directory can rename
+  the launcher directory after its check. The check follows a symlink. A mode
+  such as 0755 is accepted, because the launcher directories have the mode 0700.
+- A colon in `XDG_RUNTIME_DIR` is accepted. Podman 5.4.2, 5.8.9, and 6.2.1 do
+  not split a path that ends with `/` and a checksum. If the run root of Podman
+  is below a path with a colon, crun 1.21 and 1.27.1 start no container, and the
+  error is `unknown log type`. The storage configuration of Podman can name
+  another run root.
+- `mount` creates and checks the directories in the mount namespace of the
+  launcher. The mount is not visible there, so the check applies to the
+  directory below the mount.
+- `mount` holds an exclusive `flock` on the last directory during the request.
+  Without the lock, six launches of one commit at the same time made four
+  mounts, one on the other, and each mount keeps a loop device. The descriptor
+  closes at the return of the function and at an exec, so the engine does not
+  hold the lock.
+- The launcher sends the canonical path of the repository, because the daemon
+  follows no symlink in the last component of the path. The daemon opens the
+  repository only if the mount is absent, so a symlink in the request works only
+  after a launch that made the mount.
+- The launcher selects `mount_stored` or `mount_built` with a `match` that has
+  no default arm. A new source of an image then stops the build.
+- The request has no time limit in the launcher. A request has 60 seconds in the
+  daemon. The errors of the daemon go to the user unchanged.
+- The launcher removes no mount and no directory.
+
+The limits of the mount for rootless Podman:
+
+- The mount option `:O` of the spec needs `fuse-overlayfs` as the
+  `mount_program` of the Podman storage. The mount of the daemon is an overlay
+  on an overlay, and the kernel stacks two at most. The kernel overlay of `:O`
+  is the third, and Podman reports `invalid argument`.
+- A commit whose root directory the user cannot read, for example the owner 1
+  with the mode 0700, mounts one time. The daemon opens the target of the next
+  request as the user, and refuses it with `open target: Permission denied`
+  until the namespaces of Podman end.
+- The launcher and the daemon each open the repository and read its config. If
+  the path or the verity setting changes between the two, the mount has the new
+  state in the directory of the old one.
+- The daemon opens the repository path in the mount namespace of Podman, and the
+  launcher reads the device and the inode in its own. If the two namespaces have
+  different directories at the path, the mount has the state of the directory in
+  the namespace of Podman, and later launches use that mount.
+- A built composefs image is a sealed memory file that stays in the memory of the
+  host while its mount exists, and the launcher removes no mount.
+- If Podman makes new namespaces between the probe and its run, the container
+  gets the empty mount directory.
 
 The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
 default features, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the features
-`std`, `fs`, and `mount`, `clap`, and `serde_json`. The features `smol`,
-`tokio`, and `lzma-static` go through `ostrya-mountd`, which forwards them to
-`ostrya`. `ostrya-rt` is a dev-dependency, because the tests alone run a future.
+`std`, `fs`, `mount`, and `process`, `clap`, and `serde_json`. The features
+`smol`, `tokio`, and `lzma-static` go through `ostrya-mountd`, which forwards
+them to `ostrya`. `ostrya-rt` is a dev-dependency, because the tests alone run a
+future. The dev-dependencies also name `rustix` with the feature `net`, for the
+socket of the daemon that a test plays.
 
 Rejected alternatives:
 
@@ -1743,6 +1827,22 @@ Rejected alternatives:
   `rustix`, and the descriptor of the `/proc` directory gives the same guarantee.
 - A capture of the standard error of the probe. It needs a second reader with a
   size limit while the probe runs.
+- The checksum of the commit alone as the mount directory of rootless Podman.
+  Two repositories with the same commit, or two verity settings, then get one
+  mount.
+- A mount in the mount namespace of the launcher for rootless Podman. A
+  container does not see it.
+- The absolute path of the repository in the request, with its symlinks. If the
+  last component is a symlink and no mount exists, the daemon refuses it.
+- A refusal of a colon in `XDG_RUNTIME_DIR`. Podman takes the mount directory,
+  and the containers start if the run root of Podman has no colon in its path.
+- A mount root as the last directory, with no check of its owner and its mode,
+  so that the launcher works in `podman unshare`. The launcher cannot check the
+  directory below the mount there.
+- A refusal of `:O` for a user who is not root. It also stops the setup with
+  `fuse-overlayfs`, which works.
+- One preparation step for the launcher and `mount.ostrya`. The common part is a
+  `match` with two arms.
 
 ## The split of the mount library
 

@@ -4,11 +4,14 @@
 //! enter the directories, so no other user can replace a mount directory or
 //! read the mounted tree through it.
 
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{CWD, Mode, OFlags, fstat, mkdirat, openat};
 use rustix::io::Errno;
+
+/// The first directory of the launcher, which holds the other ones.
+pub(crate) const NAME: &str = "ostrya-container";
 
 /// The mode of each directory of the launcher.
 const MODE: u32 = 0o700;
@@ -30,8 +33,11 @@ const MODE: u32 = 0o700;
 /// The function follows a symlink in `base` and does not check `base`, because
 /// `base` does not belong to the launcher.
 ///
+/// Returns the descriptor of the last directory, or of `base` if `names` is
+/// empty. The descriptor closes at an exec.
+///
 /// The error is the text for the user.
-pub fn ensure(base: &Path, names: &[&str], owner: u32) -> Result<(), String> {
+pub fn ensure(base: &Path, names: &[&str], owner: u32) -> Result<OwnedFd, String> {
     let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
     let mut path = base.to_owned();
     let mut dir = openat(CWD, base, flags, Mode::empty()).map_err(|e| open_failure(&path, e))?;
@@ -45,7 +51,7 @@ pub fn ensure(base: &Path, names: &[&str], owner: u32) -> Result<(), String> {
             .map_err(|e| open_failure(&path, e))?;
         check(&path, dir.as_fd(), owner)?;
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// Refuses the directory `dir` at `path` if its owner is not `owner` or its
@@ -83,6 +89,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use rustix::io::{FdFlags, fcntl_getfd};
+
     use super::*;
 
     /// A directory below the temp directory that the drop removes. Its mode is
@@ -107,7 +115,7 @@ mod tests {
         }
 
         fn ensure(&self) -> Result<(), String> {
-            ensure(&self.0, &["outer", "inner"], self.owner())
+            ensure(&self.0, &["outer", "inner"], self.owner()).map(drop)
         }
 
         /// Creates the directory `name` with the mode `mode`.
@@ -138,6 +146,16 @@ mod tests {
             base.ensure().unwrap();
             assert_eq!((mode(&outer), mode(&inner)), (0o700, 0o700));
         }
+    }
+
+    #[test]
+    fn the_result_is_the_last_directory_and_closes_at_an_exec() {
+        let base = Base::new();
+        let dir = ensure(&base.0, &["outer", "inner"], base.owner()).unwrap();
+        let inner = base.0.join("outer/inner").metadata().unwrap();
+        let stat = fstat(&dir).unwrap();
+        assert_eq!((stat.st_dev, stat.st_ino), (inner.dev(), inner.ino()));
+        assert!(fcntl_getfd(&dir).unwrap().contains(FdFlags::CLOEXEC));
     }
 
     /// The kernel gives `ENOTDIR` for a symlink, because the open takes a

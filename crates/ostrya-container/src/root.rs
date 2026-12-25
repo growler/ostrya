@@ -23,13 +23,10 @@ use ostrya_mount::{Direct, MountOptions};
 use ostrya_mountd_shared::prepare::DirectImage;
 use rustix::mount::{MountPropagationFlags, mount_change};
 
-use crate::dirs;
+use crate::dirs::{self, NAME};
 
 /// The directory that holds the directory `ostrya-container` of the launcher.
 pub const RUN_DIR: &str = "/run";
-
-/// The directory of the launcher, which holds one directory for each commit.
-const NAME: &str = "ostrya-container";
 
 /// Returns the directory where [`mount`] mounts `commit`:
 /// `<run>/ostrya-container/<commit>`.

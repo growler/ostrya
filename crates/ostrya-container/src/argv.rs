@@ -19,9 +19,9 @@ use crate::args::LaunchArgs;
 ///
 /// The caller gives a command line of the Podman form in `args`. `config` is
 /// the image configuration of the commit, and `None` if the commit has none.
-/// `dir` is the directory of the mounted commit. The caller gives a directory
-/// with no colon, because Podman reads a last part such as `:O` as a mount
-/// option.
+/// `dir` is the directory of the mounted commit. Its last component has no
+/// colon, because Podman reads a last part such as `:O` as a mount option. The
+/// mount directories of the launcher end with a checksum.
 ///
 /// An empty field of the configuration gives no option. Podman checks the
 /// values of the options: the call passes each path, port, and signal name

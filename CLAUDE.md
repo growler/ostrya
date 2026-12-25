@@ -329,6 +329,10 @@ These paths and crates are outside the scope:
 - the shared library `ostrya_mountd_shared` of `ostrya-mountd`: its open of
   the repository root with `sys::open_dir`, which it gives to
   `Repo::open_at_strict`;
+- the launcher `ostrya-container`, a separate binary: its `fstat` of the
+  descriptor from `Repo::objects_dir()`, which identifies the object store,
+  and its `canonicalize` of the repository path, which it sends to the mount
+  daemon;
 - `ostrya-conformance`, a black-box harness that does not link `ostrya`.
 
 Each change to `repo_fs` needs the explicit confirmation of the maintainer

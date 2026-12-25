@@ -30,11 +30,13 @@ ostrya-mountd = { path = "../ostrya-mountd", default-features = false }
 ostrya-mount = { workspace = true }
 # The mount namespace of the thread.
 ostrya-sys = { workspace = true }
-# The checks of the launcher directories and the propagation of the mounts.
+# The checks of the launcher directories, the propagation of the mounts, the lock
+# of a mount directory, and the user id.
 rustix = { version = "1", default-features = false, features = [
     "std",
     "fs",
     "mount",
+    "process",
 ] }
 clap = { version = "4", features = ["derive"] }
 # The JSON arrays of the entrypoint.
@@ -42,3 +44,5 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 ostrya-rt = { workspace = true }
+# The socket of the mount daemon that a test plays.
+rustix = { version = "1", default-features = false, features = ["net"] }

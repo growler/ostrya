@@ -1195,3 +1195,8 @@ Each term below is measured on the resolved dependency graph.
 - `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
   list there is `clap`, `ostrya`, `ostrya-mount`, `ostrya-mountd`, `ostrya-rt`,
   `ostrya-sys`, `rustix`, and `serde_json`. `ostrya-rt` is a dev-dependency.
+- `ostrya-container` takes `rustix` 1 with the features `std`, `fs`, `mount`,
+  and `process`. `process` gives the effective user id. The dev-dependencies
+  name `rustix` with the feature `net`, for a socket in the tests.
+  `ostrya-mountd` takes `process` and `ostrya-mount` takes `net`, so the two
+  features add no package to the graph.

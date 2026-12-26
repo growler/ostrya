@@ -63,7 +63,8 @@ mount option only if it has one of these forms:
 
 [`idmap`, `idmap=MAP`]{#ostrya-container-1-spec-idmap}
 :   The mapping of the user and group ids. The launcher gives the option to Podman
-    unchanged. See podman-run(1).
+    unchanged. See podman-run(1). For root, the kernel refuses an id mapping
+    of the mount, and Podman exits with the status 126.
 
 The launcher splits the mount option from SPEC before it reads
 REV. A ref with the name of a mount option is therefore ambiguous:
@@ -162,7 +163,9 @@ image stays.
 Podman refuses a second mount at the path of a volume of the image, with the
 error `duplicate mount destination` and the exit status 125. Give
 `--no-volumes` to the launcher, and then give each necessary volume to
-`podman run`.
+`podman run`. The Podman option `--volumes-from` gives no error:
+the volume of the image stays at the path, in place of the volume of the other
+container.
 
 ## Root tree {#ostrya-container-1-root-tree}
 
@@ -202,13 +205,48 @@ For a user who is not root, `:O` needs `fuse-overlayfs` as the
 overlay of the kernel, Podman reports `invalid argument` and exits with the
 status 126.
 
+### SELinux {#ostrya-container-1-selinux}
+
+If the files of the commit have no attribute `security.selinux`, each file of
+the mount has the type `unlabeled_t`. The SELinux policy denies a container
+process the read of such a file. In the permissive mode, the container runs, and
+the audit log records the denials. The launcher is not tested on a host in the
+enforcing mode. These options give a run with no such denial:
+
+- The mount option `:O` of SPEC. Podman gives its layer a type that the
+  container can read.
+- The Podman option `--security-opt label=disable`. The container then runs
+  with no SELinux separation from the host.
+
 ## Root and other users {#ostrya-container-1-root-and-other-users}
 
 [`Root in the initial user namespace`]{#ostrya-container-1-root-and-other-users-root-in-the-initial-user-namespace}
 :   The launcher makes a mount namespace of its own, and mounts the commit in it at
     `/run/ostrya-container/CHECKSUM`. CHECKSUM is the full checksum
     of the commit. The mount is not visible on the host. It goes away with the last
-    process of the namespace. If the commit has no composefs image commit, each
+    process of the namespace. The other mounts of the namespace stay peers of the
+    mounts of the host, so `podman exec`, `podman stop`,
+    `podman kill`, and `podman rm` on the host work on the container. The
+    files of the commit are not on the host: `podman mount` gives an empty
+    directory, and `podman export` gives an archive without these files, with no
+    error. With the mount option `:O`, `podman export` gives the files.
+
+    If `/run` is not a mount point, or if it is a private mount, the launcher
+    makes each mount of its namespace private. `podman stop` and
+    `podman rm -f` on the host then exit with the status 125 and leave network
+    state on the host. They have the same result if the launcher runs in another
+    mount namespace than the host, for example in a systemd(1) unit with
+    `ProtectHome=yes` or `PrivateMounts=yes`. Use `podman kill` to end
+    the container.
+
+    With the mount option `:O`, Podman mounts its writable layer on the host,
+    with the commit below the layer. Podman removes the layer when the container
+    ends. If conmon(8), the monitor process of the container, is killed, the
+    layer and the loop device of the commit stay until `podman rm -f`. The first
+    `podman rm -f` can then exit with the status 125. Run it again to remove the
+    container.
+
+    If the commit has no composefs image commit, each
     launch by root builds the image again. The time and the memory of the build
     increase with the number of files. The option `--generate-composefs` of
     [ostrya-commit(1)](ostrya-commit.1.md) stores the image.
@@ -238,7 +276,10 @@ The launcher supports `podman run` alone. Podman keeps the path of the mount
 directory in the container, and does not mount the commit. Use the launcher
 again for each new run. Do not use `podman start`, `podman restart`, or
 a restart policy: when the mount does not exist, the container gets an empty
-root directory and does not start.
+root directory and does not start. For root, the mount does not exist on the
+host, so `podman start` fails. `podman restart` works only for a running
+container whose SPEC has the mount option `:O`. A restart policy of
+root works until `podman stop` or a boot.
 
 Give the option `--rm` to `podman run`. Podman then removes the
 container and its anonymous volumes at the end of the run and after a start that
@@ -268,6 +309,12 @@ Podman gets the full environment of the launcher.
 :   The path of the socket of the mount daemon. The default is
     `/run/ostrya/mountd.sock`. The launcher does not read the variable for root
     in the initial user namespace.
+
+[`CONTAINER_HOST`, `CONTAINER_CONNECTION`]{#ostrya-container-1-environment-container-host}
+:   Podman uses the Podman service that the variable names. Do not set them for a
+    launch by root. The service does not run in the mount namespace of the launcher,
+    so it finds an empty mount directory. The container does not start, and Podman
+    exits with the status 126 or 127.
 
 ## Files {#ostrya-container-1-files}
 

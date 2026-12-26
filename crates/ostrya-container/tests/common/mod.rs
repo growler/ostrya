@@ -9,10 +9,9 @@
 pub mod daemon;
 pub mod image;
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,7 +23,7 @@ use ostrya::{
     Transaction,
 };
 use rustix::fs::{CWD, Mode, OFlags};
-use rustix::mount::{FsOpenFlags, fsopen};
+use rustix::mount::{FsOpenFlags, MountPropagationFlags, fsopen, mount_bind, mount_change};
 
 /// The environment variable that turns the skip of a test into a failure.
 pub const REQUIRE_MOUNT: &str = "OSTRYA_REQUIRE_MOUNT";
@@ -69,8 +68,8 @@ pub fn require_root() -> bool {
     capable
 }
 
-/// Runs mount(8) or umount(8) and expects success.
-fn run(program: &str, args: &[&str], path: &Path) {
+/// Runs `program` with `args` and `path`, and expects success.
+pub fn run(program: &str, args: &[&str], path: &Path) {
     let out = Command::new(program)
         .args(args)
         .arg(path)
@@ -83,6 +82,15 @@ fn run(program: &str, args: &[&str], path: &Path) {
         path.display(),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Makes the directory `path` the root of a shared mount.
+pub fn make_shared_mount(path: &Path) {
+    mount_bind(path, path).unwrap();
+    // The bind mount is in the peer group of its source. The private step
+    // takes it out, so the shared mount is in a group of its own.
+    mount_change(path, MountPropagationFlags::PRIVATE).unwrap();
+    mount_change(path, MountPropagationFlags::SHARED).unwrap();
 }
 
 /// A scratch directory under `/var/tmp` that is the root of a shared mount.
@@ -100,12 +108,7 @@ impl Scratch {
             .join(format!("ostrya-container-{}-{tag}-{n}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let scratch = Scratch(path);
-        let path = scratch.path();
-        run("mount", &["--bind", path.to_str().unwrap()], path);
-        // The bind mount is in the peer group of its source. The private step
-        // takes it out, so the shared mount is in a group of its own.
-        run("mount", &["--make-private"], path);
-        run("mount", &["--make-shared"], path);
+        make_shared_mount(scratch.path());
         scratch
     }
 
@@ -125,7 +128,8 @@ impl Drop for Scratch {
     }
 }
 
-/// A repository on a shared mount, and the directory that stands for `/run`.
+/// A repository on a shared mount, and the directory that stands for `/run`,
+/// which is a shared mount of its own.
 pub struct Fixture {
     pub scratch: Scratch,
     pub repo: PathBuf,
@@ -146,17 +150,26 @@ impl Fixture {
         let run = base.join("run");
         std::fs::create_dir(&run).unwrap();
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_shared_mount(&run);
         std::fs::create_dir(base.join("tree")).unwrap();
         std::fs::write(base.join("tree/hello.txt"), HELLO).unwrap();
+        // The commits are unique, because the name of a built image has the checksum
+        // of its commit.
+        let name = base.as_os_str().as_bytes();
+        std::fs::write(base.join("tree/name.txt"), name).unwrap();
         std::fs::create_dir(base.join("zeros")).unwrap();
         std::fs::write(base.join("zeros/root.cfs"), [0; 4096]).unwrap();
 
-        let repo = base.join("repo");
+        // The scratch directory is the root of a mount, so a path from that root
+        // does not have its name. The repository thus has the same name.
+        let repo = base.join(base.file_name().unwrap());
         let (named, built, broken) = ostrya_rt::block_on(async {
             let repo = Repo::create(&repo, CreateOptions::new(RepoMode::BareUser))
                 .await
                 .unwrap();
-            let txn = repo.transaction().await.unwrap();
+            let mut txn = repo.transaction().await.unwrap();
+            // The drop of the scratch directory removes the repository.
+            txn.set_fsync(false);
             let tree = write_tree(&txn, base, "tree").await;
             let (image, _) = txn.write_composefs_commit(&tree, None).await.unwrap();
             let named = write_commit(&txn, &tree, Some(image)).await;
@@ -220,8 +233,18 @@ pub fn mounts_below(mountinfo: impl AsRef<Path>, target: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Returns the name and the backing file of each attached loop device.
-pub fn loop_devices() -> BTreeMap<String, PathBuf> {
+/// Returns the name of the image that a launcher builds in memory for `commit`,
+/// as [`loop_devices`] takes it.
+pub fn built_image(commit: &Checksum) -> OsString {
+    format!("memfd:ostrya-cfs-{commit} (deleted)").into()
+}
+
+/// Returns the backing file of each attached loop device whose backing file has
+/// `name` as a part of its path.
+///
+/// After the end of a mount namespace, the kernel gives the path from the root of
+/// the mount that held the file. The start of the path is then absent.
+pub fn loop_devices(name: &OsStr) -> Vec<PathBuf> {
     std::fs::read_dir("/sys/block")
         .unwrap()
         .flatten()
@@ -229,38 +252,23 @@ pub fn loop_devices() -> BTreeMap<String, PathBuf> {
             // The path can be not UTF-8. The kernel adds one newline.
             let mut file = std::fs::read(entry.path().join("loop/backing_file")).ok()?;
             file.pop();
-            let name = entry.file_name().into_string().unwrap();
-            Some((name, OsString::from_vec(file).into()))
+            Some(PathBuf::from(OsString::from_vec(file)))
         })
+        .filter(|file| file.iter().any(|part| part == name))
         .collect()
 }
 
-/// Waits up to 5 seconds until the attached loop devices are `expected`.
-pub fn wait_loop_devices(expected: &BTreeMap<String, PathBuf>) {
-    poll_loop_devices(&format!("{expected:?}"), |devices| devices == expected);
-}
-
-/// Waits up to 5 seconds until no loop device has a backing file below `dir`.
-pub fn wait_no_loop_device_below(dir: &Path) {
-    let expected = format!("devices with no file below {dir:?}");
-    poll_loop_devices(&expected, |devices| {
-        !devices.values().any(|file| file.starts_with(dir))
-    });
-}
-
-/// Reads the attached loop devices until `done` accepts them. The release of a
-/// device can finish after the last close returns.
-fn poll_loop_devices(expected: &str, done: impl Fn(&BTreeMap<String, PathBuf>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+/// Waits up to [`daemon::TIMEOUT`] until [`loop_devices`] gives no device for
+/// `name`. The release of a device can finish after the last close returns, and
+/// the cleanup of a container can finish after `podman run` returns.
+pub fn wait_no_loop_device(name: &OsStr) {
+    let deadline = Instant::now() + daemon::TIMEOUT;
     loop {
-        let devices = loop_devices();
-        if done(&devices) {
+        let devices = loop_devices(name);
+        if devices.is_empty() {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the loop devices are {devices:?} and not {expected}"
-        );
+        assert!(Instant::now() < deadline, "attached: {devices:?}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

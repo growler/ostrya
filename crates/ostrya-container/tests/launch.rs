@@ -19,8 +19,8 @@ use std::process::{Command, Output, Stdio};
 
 use common::daemon::{Daemon, Launcher, UserScratch, require_socket_variable};
 use common::{
-    HELLO, architecture, loop_devices, mounts_below, require_root, wait_loop_devices, write_commit,
-    write_tree,
+    HELLO, architecture, built_image, mounts_below, require_root, wait_no_loop_device,
+    write_commit, write_tree,
 };
 use ostrya::{
     Checksum, CommitOptions, CreateOptions, OCI_CONFIG_RELATION, Ref, Repo, RepoMode, Transaction,
@@ -494,7 +494,6 @@ fn a_root_run_becomes_podman_in_a_private_mount_namespace() {
     if !require_root() {
         return;
     }
-    let before = loop_devices();
     let host = Host::new("root");
     let commit = host.commit(&config("x"));
     let target = Path::new("/run/ostrya-container").join(commit.to_hex());
@@ -512,7 +511,7 @@ fn a_root_run_becomes_podman_in_a_private_mount_namespace() {
         refusal(&output(&mut absent)),
         "start podman: No such file or directory (os error 2)"
     );
-    wait_loop_devices(&before);
+    wait_no_loop_device(&built_image(&commit));
     let own = mounts_below("/proc/self/mountinfo", &target);
     assert!(own.is_empty(), "{own:?}");
     std::fs::remove_dir(&target).unwrap();

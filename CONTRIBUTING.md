@@ -50,8 +50,8 @@ revision and the preparation of its image. The fixtures of the three files are
 in `tests/common/mod.rs`.
 
 `tests/root_mount.rs` of `ostrya-container` tests the mount of the launcher
-for a root caller. It keeps its files in `/var/tmp` on a shared mount of its
-own, which it makes with mount(8), and it does not need fs-verity.
+for a root caller. It keeps its files in `/var/tmp` on shared mounts of its
+own. One test needs `nsenter` and mount(8). The tests do not need fs-verity.
 
 `tests/podman_namespaces.rs` of `ostrya-container` compares the namespaces that
 the launcher finds with those of `podman unshare`. It needs rootless Podman and
@@ -90,29 +90,35 @@ launcher, and removes the directory of this commit. One test needs a kernel with
 memory pages of 4 KiB, because it passes an argument of 128 KiB. The tests keep
 their files in `/var/tmp`.
 
-`tests/podman_root.rs` of `ostrya-container` runs a container with the program
-and the real Podman, as root. It needs `CAP_SYS_ADMIN` in the initial user
-namespace, loop devices, EROFS, overlayfs, Podman, and a static `busybox` in a
-directory of `PATH`. The search ignores a `busybox` that is dynamic or is for
-another architecture. If a requirement is missing, the test skips. If
-`OSTRYA_REQUIRE_PODMAN` is set, a missing requirement fails it. A
-`podman --version` that does not end in 60 seconds always fails it:
+`tests/podman_root.rs` of `ostrya-container` runs containers with the program
+and the real Podman, as root. The tests cover these points:
+
+- each field of the image configuration, and the options that replace it;
+- a second mount at the path of a volume;
+- a commit with no image configuration, with and without `:O`;
+- the exit status of the program;
+- `exec`, `run --replace`, `stop`, and `rm` for a detached container;
+- the refusal of `podman create`.
+
+They need `CAP_SYS_ADMIN` in the initial user namespace, loop devices, EROFS,
+overlayfs, Podman, and a static `busybox` in a directory of `PATH`. The search
+ignores a `busybox` that is dynamic or is for another architecture. If a
+requirement is missing, the tests skip. If `OSTRYA_REQUIRE_PODMAN` is set, a
+missing requirement fails them. A `podman --version` that does not end in 60
+seconds always fails them:
 
 ```sh
 OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container --test podman_root
 ```
 
-The test keeps its repository in `/var/tmp`, and Podman uses its default storage
-for root. At its end, the test removes its container, the mount directory of its
+Each test keeps its repository in `/var/tmp`, and Podman uses its default storage
+for root. At its end, a test removes its container, the mount directory of its
 commit, and the repository. The directory `/run/ostrya-container` stays. The
 first run of Podman as root makes its storage, its state in `/run`, and its
 firewall chains, and these also stay. Podman can write records of the container
 to the journal, and these records also stay.
 
-If the container still exists at the end of the test, the test kills it and
-waits up to 10 seconds until Podman removes it. If the container then still
-exists, the test removes it with `podman rm -f`, and its network state on the
-host can stay. Each command of Podman in the cleanup has a limit of 60 seconds.
+A test removes its container with `podman rm -f`, with a limit of 60 seconds.
 If the cleanup is not complete, the test writes a message and does not fail. If
 the test passes, the message shows only with `--nocapture`.
 

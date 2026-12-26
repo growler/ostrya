@@ -206,20 +206,22 @@ pub fn unique() -> String {
 ///
 /// The ref `host` is a commit with the attachment `container/web`, which is the
 /// commit `container`. That commit has a composefs image and an OCI config. The
-/// program of the config prints `ready`.
+/// ref `plain` is a commit with no attachment.
 ///
 /// The name of a mount directory comes from the checksum of the commit. The
-/// subject of `container` is thus unique, so each image has its own mount
-/// directory.
+/// subjects of `container` and `plain` are thus unique, so each image has its own
+/// mount directories.
 pub struct Image {
     pub scratch: UserScratch,
     pub container: Checksum,
+    pub plain: Checksum,
 }
 
 impl Image {
-    pub fn new(tag: &str, busybox: &Path) -> Image {
+    /// Writes the repository. `config` is the member `config` of the OCI config.
+    pub fn new(tag: &str, busybox: &Path, config: &str) -> Image {
         let scratch = UserScratch::new(tag);
-        let container = ostrya_rt::block_on(async {
+        let (container, plain) = ostrya_rt::block_on(async {
             let opts = CreateOptions::new(RepoMode::BareUser);
             let repo = Repo::create(&scratch.0.join("repo"), opts).await.unwrap();
             let mut txn = repo.transaction().await.unwrap();
@@ -228,7 +230,7 @@ impl Image {
             let tree = write_image_tree(&txn, busybox).await;
             let (image, _) = txn.write_composefs_commit(&tree, None).await.unwrap();
             let config = txn
-                .write_oci_config_commit(config().as_bytes())
+                .write_oci_config_commit(oci_config(config).as_bytes())
                 .await
                 .unwrap();
             let attachments = [(COMPOSEFS_RELATION, image), (OCI_CONFIG_RELATION, config)];
@@ -236,19 +238,24 @@ impl Image {
             let attachments = [("container/web", container)];
             let host = write_attached_commit(&txn, &tree, "host", &attachments).await;
             txn.set_ref(&Ref::local("host"), Some(&host));
+            let plain = write_attached_commit(&txn, &tree, &unique(), &[]).await;
+            txn.set_ref(&Ref::local("plain"), Some(&plain));
             txn.commit().await.unwrap();
-            container
+            (container, plain)
         });
-        Image { scratch, container }
+        Image {
+            scratch,
+            container,
+            plain,
+        }
     }
 }
 
-/// Returns an OCI config for the platform of the build. Its command is
-/// `busybox echo ready`.
-fn config() -> String {
+/// Returns an OCI config for the platform of the build, with the member `config`.
+fn oci_config(config: &str) -> String {
     let architecture = architecture();
     format!(
-        r#"{{"architecture":"{architecture}","os":"linux","config":{{"Entrypoint":["/usr/bin/busybox"],"Cmd":["echo","ready"]}},"rootfs":{{"type":"layers","diff_ids":[]}}}}"#
+        r#"{{"architecture":"{architecture}","os":"linux","config":{config},"rootfs":{{"type":"layers","diff_ids":[]}}}}"#
     )
 }
 

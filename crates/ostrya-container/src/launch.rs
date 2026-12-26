@@ -39,11 +39,11 @@ pub fn launch(args: &LaunchArgs) -> Result<Infallible, String> {
     Err(format!("start podman: {error}"))
 }
 
-/// Mounts the commit in a private mount namespace of the thread, and returns
-/// the arguments of Podman.
+/// Mounts the commit in a mount namespace of the thread, and returns the
+/// arguments of Podman.
 fn mount_as_root(args: &LaunchArgs) -> Result<Vec<OsString>, String> {
     let run = Path::new(root::RUN_DIR);
-    root::enter_private_namespace()?;
+    root::enter_mount_namespace()?;
     let (argv, image) = ostrya_rt::block_on(async {
         let resolved = Resolved::open_strict(&args.repo, &args.rev).await?;
         let dir = root::mount_dir(run, &resolved.commit());

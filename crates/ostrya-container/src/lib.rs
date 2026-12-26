@@ -15,7 +15,7 @@
 //! - [`dirs`] creates and checks the directories of the launcher.
 //! - [`namespaces`] finds the namespaces that rootless Podman runs a container
 //!   in.
-//! - [`root`] gives the calling thread a private mount namespace, and mounts a
+//! - [`root`] gives the calling thread its own mount namespace, and mounts a
 //!   commit in it.
 //! - [`rootless`] selects the mount directory of rootless Podman, and asks the
 //!   mount daemon for the mount.

@@ -24,7 +24,8 @@ TREE.
 .TP
 \fBidmap\fR, \fBidmap=\fR\fIMAP\fR
 The mapping of the user and group ids. The launcher gives the option to Podman
-unchanged. See \fBpodman\-run\fR(1).
+unchanged. See \fBpodman\-run\fR(1). For root, the kernel refuses an id mapping
+of the mount, and Podman exits with the status 126.
 .PP
 The launcher splits the mount option from \fISPEC\fR before it reads
 \fIREV\fR. A ref with the name of a mount option is therefore ambiguous:
@@ -119,7 +120,9 @@ image stays.
 Podman refuses a second mount at the path of a volume of the image, with the
 error \fBduplicate mount destination\fR and the exit status 125. Give
 \fB\-\-no\-volumes\fR to the launcher, and then give each necessary volume to
-\fBpodman run\fR.
+\fBpodman run\fR. The Podman option \fB\-\-volumes\-from\fR gives no error:
+the volume of the image stays at the path, in place of the volume of the other
+container.
 .SH ROOT TREE
 The mount is a read-only composefs tree. Podman cannot add a path to it, so the
 commit must have each path that Podman uses:
@@ -163,13 +166,47 @@ For a user who is not root, \fB:O\fR needs \fBfuse\-overlayfs\fR as the
 \fBmount_program\fR of the overlay options in \fBstorage.conf\fR. With the
 overlay of the kernel, Podman reports \fBinvalid argument\fR and exits with the
 status 126.
+.SS SELinux
+If the files of the commit have no attribute \fBsecurity.selinux\fR, each file of
+the mount has the type \fBunlabeled_t\fR. The SELinux policy denies a container
+process the read of such a file. In the permissive mode, the container runs, and
+the audit log records the denials. The launcher is not tested on a host in the
+enforcing mode. These options give a run with no such denial:
+.IP \(bu 2
+The mount option \fB:O\fR of \fISPEC\fR. Podman gives its layer a type that the
+container can read.
+.IP \(bu 2
+The Podman option \fB\-\-security\-opt label=disable\fR. The container then runs
+with no SELinux separation from the host.
 .SH ROOT AND OTHER USERS
 .TP
 \fBRoot in the initial user namespace\fR
 The launcher makes a mount namespace of its own, and mounts the commit in it at
 \fB/run/ostrya\-container/\fR\fICHECKSUM\fR. \fICHECKSUM\fR is the full checksum
 of the commit. The mount is not visible on the host. It goes away with the last
-process of the namespace. If the commit has no composefs image commit, each
+process of the namespace. The other mounts of the namespace stay peers of the
+mounts of the host, so \fBpodman exec\fR, \fBpodman stop\fR,
+\fBpodman kill\fR, and \fBpodman rm\fR on the host work on the container. The
+files of the commit are not on the host: \fBpodman mount\fR gives an empty
+directory, and \fBpodman export\fR gives an archive without these files, with no
+error. With the mount option \fB:O\fR, \fBpodman export\fR gives the files.
+.IP
+If \fB/run\fR is not a mount point, or if it is a private mount, the launcher
+makes each mount of its namespace private. \fBpodman stop\fR and
+\fBpodman rm \-f\fR on the host then exit with the status 125 and leave network
+state on the host. They have the same result if the launcher runs in another
+mount namespace than the host, for example in a \fBsystemd\fR(1) unit with
+\fBProtectHome=yes\fR or \fBPrivateMounts=yes\fR. Use \fBpodman kill\fR to end
+the container.
+.IP
+With the mount option \fB:O\fR, Podman mounts its writable layer on the host,
+with the commit below the layer. Podman removes the layer when the container
+ends. If \fBconmon\fR(8), the monitor process of the container, is killed, the
+layer and the loop device of the commit stay until \fBpodman rm \-f\fR. The first
+\fBpodman rm \-f\fR can then exit with the status 125. Run it again to remove the
+container.
+.IP
+If the commit has no composefs image commit, each
 launch by root builds the image again. The time and the memory of the build
 increase with the number of files. The option \fB\-\-generate\-composefs\fR of
 \fBostrya\-commit\fR(1) stores the image.
@@ -197,7 +234,10 @@ The launcher supports \fBpodman run\fR alone. Podman keeps the path of the mount
 directory in the container, and does not mount the commit. Use the launcher
 again for each new run. Do not use \fBpodman start\fR, \fBpodman restart\fR, or
 a restart policy: when the mount does not exist, the container gets an empty
-root directory and does not start.
+root directory and does not start. For root, the mount does not exist on the
+host, so \fBpodman start\fR fails. \fBpodman restart\fR works only for a running
+container whose \fISPEC\fR has the mount option \fB:O\fR. A restart policy of
+root works until \fBpodman stop\fR or a boot.
 .PP
 Give the option \fB\-\-rm\fR to \fBpodman run\fR. Podman then removes the
 container and its anonymous volumes at the end of the run and after a start that
@@ -223,6 +263,12 @@ root in the initial user namespace.
 The path of the socket of the mount daemon. The default is
 \fB/run/ostrya/mountd.sock\fR. The launcher does not read the variable for root
 in the initial user namespace.
+.TP
+\fBCONTAINER_HOST\fR, \fBCONTAINER_CONNECTION\fR
+Podman uses the Podman service that the variable names. Do not set them for a
+launch by root. The service does not run in the mount namespace of the launcher,
+so it finds an empty mount directory. The container does not start, and Podman
+exits with the status 126 or 127.
 .SH FILES
 .TP
 \fB/run/ostrya\-container/\fR

@@ -4,10 +4,17 @@
 //! not share, and the engine takes its place in that namespace. The mount goes
 //! away with the last process of the namespace.
 //!
+//! The directory `ostrya-container` is a private mount of the namespace, so the
+//! mount of the commit does not reach the host. Each mount of the host keeps its
+//! peer group. A command of the engine on the host thus sees the mounts that the
+//! engine makes in the namespace, for example the file of the network namespace
+//! of a container. A layer that the engine mounts on the commit is one of these
+//! mounts. It keeps the loop device in use until the engine removes it.
+//!
 //! A mount namespace belongs to a thread. The launcher does these steps in one
 //! thread, in this order:
 //!
-//! 1. [`enter_private_namespace`].
+//! 1. [`enter_mount_namespace`].
 //! 2. The open of the repository and the preparation of the image, with
 //!    `ostrya_mountd_shared::prepare`. The overlay takes a layer only from the
 //!    mount namespace of the process that mounts it, so the open of the
@@ -21,7 +28,12 @@ use std::path::{Path, PathBuf};
 use ostrya::Checksum;
 use ostrya_mount::{Direct, MountOptions};
 use ostrya_mountd_shared::prepare::DirectImage;
-use rustix::mount::{MountPropagationFlags, mount_change};
+use rustix::fs::CWD;
+use rustix::io::Errno;
+use rustix::mount::{
+    MountPropagationFlags, MoveMountFlags, OpenTreeFlags, mount_bind, mount_change, move_mount,
+    open_tree,
+};
 
 use crate::dirs::{self, NAME};
 
@@ -36,11 +48,12 @@ pub fn mount_dir(run: &Path, commit: &Checksum) -> PathBuf {
     run.join(NAME).join(commit.to_hex())
 }
 
-/// Gives the calling thread its own mount namespace, and makes each mount in it
-/// private.
+/// Gives the calling thread its own mount namespace, a copy of the one that it
+/// is in.
 ///
-/// A later mount of the thread then stays in the namespace, and a later mount
-/// or unmount outside the namespace does not change it.
+/// A mount of the copy stays in the peer group of its original. A later mount or
+/// unmount below a shared mount thus occurs in the two namespaces. [`mount`]
+/// makes an exception for the directory of the launcher.
 ///
 /// Call the function before the process starts another thread. A thread that
 /// exists stays in the old namespace, and a mount that it makes appears on the
@@ -48,32 +61,32 @@ pub fn mount_dir(run: &Path, commit: &Checksum) -> PathBuf {
 ///
 /// # Errors
 ///
-/// The text for the user, if the caller is not root, or if the root directory
-/// of the process is not a mount point. If the second step fails, the thread
-/// stays in the new namespace, and its mounts keep their propagation.
-pub fn enter_private_namespace() -> Result<(), String> {
-    ostrya_sys::unshare_mount_ns().map_err(|e| format!("unshare the mount namespace: {e}"))?;
-    mount_change(
-        "/",
-        MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
-    )
-    .map_err(|e| format!("make the mounts of the new mount namespace private: {e}"))
+/// The text for the user, if the caller is not root.
+pub fn enter_mount_namespace() -> Result<(), String> {
+    ostrya_sys::unshare_mount_ns().map_err(|e| format!("unshare the mount namespace: {e}"))
 }
 
-/// Creates and checks the directories of the launcher below `run`, and mounts
-/// `image` read-only on [`mount_dir`]. The source label of the mount is the
-/// checksum of the commit.
+/// Creates and checks the directories of the launcher below `run`, makes the
+/// first of them a private mount of the namespace, and mounts `image` read-only
+/// on [`mount_dir`]. The source label of the mount is the checksum of the
+/// commit.
+///
+/// If `run` is not a mount point or is a private mount, the function makes each
+/// mount of the namespace private. A command of the engine on the host then does
+/// not see the mounts that the engine makes in the namespace. This is also the
+/// result if `run` is a slave of the mount of the host, for example in a systemd
+/// unit with a sandbox.
 ///
 /// The directories must have the owner root and the mode 0700, as
 /// [`dirs::ensure`] describes.
 ///
 /// The function blocks until the mount is in place. It must run in the thread
-/// that called [`enter_private_namespace`]. A thread of a blocking pool can be
+/// that called [`enter_mount_namespace`]. A thread of a blocking pool can be
 /// in another mount namespace, and the mount then appears on the host.
 ///
-/// The function closes each descriptor of `image`. After a failure, no mount
-/// and no loop device stays. The directories stay after a failure and after a
-/// success, because another launcher can use them at the same time.
+/// The function closes each descriptor of `image`. After a failure, no mount of
+/// the commit and no loop device stays. The directories stay after a failure and
+/// after a success, because another launcher can use them at the same time.
 ///
 /// # Errors
 ///
@@ -85,6 +98,7 @@ pub fn mount(image: DirectImage, run: &Path) -> Result<(), String> {
         return Err(format!("the mount of commit {commit} has no image"));
     };
     dirs::ensure(run, &[NAME, &commit], 0)?;
+    isolate(run)?;
     let target = mount_dir(run, &image.commit);
     let mut opts = MountOptions::default();
     opts.source = Some(commit);
@@ -100,21 +114,80 @@ pub fn mount(image: DirectImage, run: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Makes the directory of the launcher below `run` a private mount, which the
+/// host does not have. The mount `run` keeps its peer group.
+///
+/// If the directory is already a mount point, for example of a tmpfs of the
+/// host, the function makes the copy of that mount private, with each mount below
+/// it.
+///
+/// Else the function binds the directory on itself. A new mount below a shared
+/// mount appears in each peer. The function thus makes `run` private for the time
+/// of the bind mount, and then puts it back in its peer group. A detached copy of
+/// `run` keeps the group for this step.
+fn isolate(run: &Path) -> Result<(), String> {
+    let own = run.join(NAME);
+    match mount_change(
+        &own,
+        MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
+    ) {
+        // `own` is not a mount point.
+        Err(Errno::INVAL) => {}
+        result => return result.map_err(|e| format!("make {} private: {e}", own.display())),
+    }
+    let copy = open_tree(
+        CWD,
+        run,
+        OpenTreeFlags::OPEN_TREE_CLONE | OpenTreeFlags::OPEN_TREE_CLOEXEC,
+    )
+    .map_err(|e| format!("copy the mount of {}: {e}", run.display()))?;
+    match mount_change(run, MountPropagationFlags::PRIVATE) {
+        // `run` is not a mount point.
+        Err(Errno::INVAL) => return make_all_private(),
+        result => result.map_err(|e| format!("make {} private: {e}", run.display()))?,
+    }
+    mount_bind(&own, &own).map_err(|e| format!("bind {} on itself: {e}", own.display()))?;
+    match move_mount(
+        &copy,
+        "",
+        CWD,
+        run,
+        MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH | MoveMountFlags::MOVE_MOUNT_SET_GROUP,
+    ) {
+        // `run` was a private mount.
+        Err(Errno::INVAL) => make_all_private(),
+        result => result.map_err(|e| format!("restore the peer group of {}: {e}", run.display())),
+    }
+}
+
+/// Makes each mount of the namespace private. A later mount or unmount then
+/// occurs in one of the two namespaces alone.
+fn make_all_private() -> Result<(), String> {
+    mount_change(
+        "/",
+        MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
+    )
+    .map_err(|e| format!("make the mounts of the new mount namespace private: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::fd::OwnedFd;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     use ostrya_mount::Verity;
     use ostrya_mountd_shared::prepare::ImageSource;
+    use rustix::mount::{UnmountFlags, unmount};
 
     use super::*;
 
     /// The name of the ignored test that runs in a user namespace.
-    const CHILD: &str = "root::tests::private_namespace_child";
+    const CHILD: &str = "root::tests::mount_namespace_child";
 
-    /// The variable that marks the child process of [`CHILD`].
-    const MARKER: &str = "OSTRYA_CONTAINER_NAMESPACE_CHILD";
+    /// The variable of the child process of [`CHILD`]. Its value is the directory
+    /// that stands for `/run`.
+    const CHILD_RUN: &str = "OSTRYA_CONTAINER_NAMESPACE_CHILD_RUN";
 
     /// The environment variable that turns the skip of a test that needs a
     /// user namespace into a failure.
@@ -151,13 +224,18 @@ mod tests {
     /// Root in a user namespace has the privilege, so the test needs no root
     /// on the host.
     #[test]
-    fn the_namespace_of_the_thread_is_new_and_has_private_mounts() {
+    fn the_directory_of_the_launcher_alone_is_a_private_mount() {
+        let run = std::env::temp_dir().join(format!("ostrya-container-run-{}", std::process::id()));
+        std::fs::create_dir(&run).unwrap();
+        // A new directory can have the set-group-ID bit of the temp directory.
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let out = Command::new("unshare")
             .arg("-Ur")
             .arg(std::env::current_exe().unwrap())
             .args([CHILD, "--exact", "--ignored", "--nocapture"])
-            .env(MARKER, "1")
+            .env(CHILD_RUN, &run)
             .output();
+        std::fs::remove_dir_all(&run).unwrap();
         let refused = match &out {
             Ok(out) => String::from_utf8_lossy(&out.stderr).starts_with("unshare:"),
             Err(_) => true,
@@ -180,37 +258,94 @@ mod tests {
         );
     }
 
+    /// Returns the path and the propagation of each mount of the thread, in the
+    /// order of the paths.
+    fn mounts() -> Vec<(PathBuf, String)> {
+        let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+        let mut mounts: Vec<_> = mounts
+            .lines()
+            .map(|line| {
+                // The optional fields end at the field `-`.
+                let (mount, _) = line.split_once(" - ").unwrap();
+                let mut fields = mount.splitn(7, ' ').skip(4);
+                let path = fields.next().unwrap();
+                (path.into(), fields.nth(1).unwrap_or("").to_owned())
+            })
+            .collect();
+        mounts.sort();
+        mounts
+    }
+
     /// The body of the child process of
-    /// [`the_namespace_of_the_thread_is_new_and_has_private_mounts`]. Outside
-    /// that child, the test does nothing.
+    /// [`the_directory_of_the_launcher_alone_is_a_private_mount`]. Outside that
+    /// child, the test does nothing.
     ///
-    /// The thread first makes a namespace where each mount is shared, so the
-    /// result does not depend on the propagation of the mounts of the host.
+    /// The thread first makes a namespace where each mount is shared and has no
+    /// master, so a mount or an unmount on the host does not change the result.
     #[test]
     #[ignore = "runs in a child process with a user namespace"]
-    fn private_namespace_child() {
-        if std::env::var_os(MARKER).is_none() {
+    fn mount_namespace_child() {
+        let Some(run) = std::env::var_os(CHILD_RUN).map(PathBuf::from) else {
             return;
-        }
+        };
         let namespace = || std::fs::read_link("/proc/thread-self/ns/mnt").unwrap();
         let old = namespace();
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
                     ostrya_sys::unshare_mount_ns().unwrap();
+                    make_all_private().unwrap();
+                    dirs::ensure(&run, &[NAME], 0).unwrap();
+                    mount_bind(&run, &run).unwrap();
                     let shared = MountPropagationFlags::REC | MountPropagationFlags::SHARED;
                     mount_change("/", shared).unwrap();
                     let origin = namespace();
+                    let mut expected = mounts();
+                    assert!(expected.iter().all(|(_, group)| !group.is_empty()));
 
-                    enter_private_namespace().unwrap();
+                    enter_mount_namespace().unwrap();
                     assert_ne!(namespace(), origin);
-                    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
-                    assert!(!mounts.is_empty());
-                    for line in mounts.lines() {
-                        // The optional fields end at the field `-`.
-                        let propagation = line.split(' ').skip(6).take_while(|f| *f != "-");
-                        assert_eq!(propagation.count(), 0, "{line}");
+                    isolate(&run).unwrap();
+                    let own = run.join(NAME);
+                    expected.push((own.clone(), String::new()));
+                    expected.sort();
+                    assert_eq!(mounts(), expected);
+
+                    // The directory is a shared mount, with a mount below it.
+                    let below = own.join("below");
+                    std::fs::create_dir(&below).unwrap();
+                    mount_bind(&below, &below).unwrap();
+                    mount_change("/", shared).unwrap();
+                    let mut expected = mounts();
+                    isolate(&run).unwrap();
+                    for (path, group) in &mut expected {
+                        if path.starts_with(&own) {
+                            assert!(!group.is_empty());
+                            group.clear();
+                        }
                     }
+                    assert_eq!(mounts(), expected, "a directory that is a mount point");
+                    unmount(&below, UnmountFlags::empty()).unwrap();
+                    unmount(&own, UnmountFlags::empty()).unwrap();
+
+                    let is_private = |(_, group): &(PathBuf, String)| group.is_empty();
+                    mount_change("/", shared).unwrap();
+                    mount_change(&run, MountPropagationFlags::PRIVATE).unwrap();
+                    isolate(&run).unwrap();
+                    assert!(
+                        mounts().iter().all(is_private),
+                        "a run that is a private mount"
+                    );
+
+                    mount_change("/", shared).unwrap();
+                    let plain = run.join("plain");
+                    std::fs::create_dir(&plain).unwrap();
+                    dirs::ensure(&plain, &[NAME], 0).unwrap();
+                    isolate(&plain).unwrap();
+                    assert!(
+                        mounts().iter().all(is_private),
+                        "a run that is no mount point"
+                    );
                 })
                 .join()
                 .unwrap();

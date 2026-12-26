@@ -11,13 +11,16 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use common::{Fixture, HELLO, loop_devices, mounts_below, require_root, wait_loop_devices};
+use common::{
+    Fixture, HELLO, built_image, loop_devices, make_shared_mount, mounts_below, require_root, run,
+    wait_no_loop_device,
+};
 use ostrya::Checksum;
 use ostrya_container_launcher::root;
 use ostrya_mountd_shared::prepare::{DirectImage, Resolved};
@@ -45,16 +48,11 @@ enum Order {
     OpenFirst,
 }
 
-/// Keeps the tests apart, because each one compares the loop devices of the
-/// host before and after a mount.
-fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// A launcher child that made its mount, or failed, and waits.
 struct Launcher {
     child: Child,
+    /// The `/proc` directory of the thread with the mount namespace.
+    proc: PathBuf,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     /// The result of the steps: the text of the failure, or `None`.
@@ -62,7 +60,7 @@ struct Launcher {
     /// The content of `hello.txt` below the mount directory, if the child can
     /// read it.
     hello: Option<String>,
-    /// The mountinfo lines of the child at and below the directory `run`.
+    /// The mountinfo lines of the child at and below the mount directory.
     mounts: Vec<String>,
     /// The descriptors of the child that refer to a file of the repository or
     /// of the directory `run`, to an image in memory, to a loop device, or to
@@ -95,6 +93,7 @@ impl Launcher {
             hello: None,
             mounts: Vec::new(),
             descriptors: Vec::new(),
+            proc: PathBuf::new(),
             child,
         };
         loop {
@@ -109,6 +108,7 @@ impl Launcher {
             let (key, value) = report.split_once(' ').unwrap_or((report, ""));
             let value = value.to_owned();
             match key {
+                "thread" => launcher.proc = Path::new("/proc").join(value),
                 "failure" => launcher.failure = Some(value),
                 "hello" => launcher.hello = Some(value),
                 "mount" => launcher.mounts.push(value),
@@ -157,17 +157,19 @@ fn launcher_child() {
     };
     let result = if std::env::var(ORDER).unwrap() == "open" {
         prepare().and_then(|image| {
-            root::enter_private_namespace()?;
+            root::enter_mount_namespace()?;
             root::mount(image, &run)
         })
     } else {
-        root::enter_private_namespace()
+        root::enter_mount_namespace()
             .and_then(|()| prepare())
             .and_then(|image| root::mount(image, &run))
     };
 
     // The test harness writes the name of the test with no newline.
     println!();
+    let thread = std::fs::read_link("/proc/thread-self").unwrap();
+    println!("{MARK}thread {}", thread.display());
     if let Err(text) = result {
         println!("{MARK}failure {text}");
     }
@@ -175,7 +177,7 @@ fn launcher_child() {
     if let Ok(hello) = std::fs::read_to_string(target.join("hello.txt")) {
         println!("{MARK}hello {hello}");
     }
-    for line in mounts_below("/proc/thread-self/mountinfo", &run) {
+    for line in mounts_below("/proc/thread-self/mountinfo", &target) {
         println!("{MARK}mount {line}");
     }
     let repo = Path::new(&repo);
@@ -199,11 +201,12 @@ fn launcher_child() {
     std::io::stdin().read_line(&mut String::new()).unwrap();
 }
 
-/// Expects no mount at or below the directory `run` in the namespace of the
-/// test.
+/// Expects no mount at or below the first directory of the launcher in the
+/// namespace of the test.
 fn assert_no_mount(fx: &Fixture) {
+    let target = root::mount_dir(&fx.run, &fx.named);
     assert_eq!(
-        mounts_below("/proc/self/mountinfo", &fx.run),
+        mounts_below("/proc/self/mountinfo", target.parent().unwrap()),
         Vec::<String>::new(),
         "the namespace of the test has a mount of the launcher"
     );
@@ -261,36 +264,110 @@ fn assert_failed(fx: &Fixture, launcher: &Launcher) -> String {
     text
 }
 
-/// Starts two launchers of `commit` at the same mount directory. The end of a
-/// launcher removes its mount and its loop device.
-fn mount_in_two_launchers(tag: &str, commit: impl Fn(&Fixture) -> Checksum) {
-    let _serial = serial();
+/// Returns the name of the repository, as [`loop_devices`] takes it.
+fn repo_name(fx: &Fixture) -> OsString {
+    fx.repo.file_name().unwrap().to_owned()
+}
+
+/// Starts two launchers of a commit at the same mount directory. The end of a
+/// launcher removes its mount and its loop device. `select` returns the commit
+/// and the name of its image, as [`loop_devices`] takes it.
+fn mount_in_two_launchers(tag: &str, select: impl Fn(&Fixture) -> (Checksum, OsString)) {
     if !require_root() {
         return;
     }
-    let before = loop_devices();
     let fx = Fixture::new(tag);
-    let commit = commit(&fx);
+    let (commit, image) = select(&fx);
     let first = Launcher::start(&fx, &commit, Order::NamespaceFirst);
     assert_mounted(&fx, &commit, &first);
-    assert_eq!(loop_devices().len(), before.len() + 1);
+    assert_eq!(loop_devices(&image).len(), 1);
     let second = Launcher::start(&fx, &commit, Order::NamespaceFirst);
     assert_mounted(&fx, &commit, &second);
     first.finish();
     second.finish();
-    wait_loop_devices(&before);
+    wait_no_loop_device(&image);
     assert_no_mount(&fx);
     assert_empty_target(&fx, &commit);
 }
 
 #[test]
 fn a_named_image_is_mounted_in_the_namespace_of_the_launcher_alone() {
-    mount_in_two_launchers("named", |fx| fx.named);
+    mount_in_two_launchers("named", |fx| (fx.named, repo_name(fx)));
 }
 
 #[test]
 fn a_built_image_is_mounted_in_the_namespace_of_the_launcher_alone() {
-    mount_in_two_launchers("built", |fx| fx.built);
+    mount_in_two_launchers("built", |fx| (fx.built, built_image(&fx.built)));
+}
+
+/// The engine makes its mounts in the namespace of the launcher. A command of
+/// the engine on the host must see them, and must be able to remove them.
+#[test]
+fn a_mount_beside_the_launcher_directory_is_in_the_two_namespaces() {
+    if !require_root() {
+        return;
+    }
+    let fx = Fixture::new("beside");
+    let launcher = Launcher::start(&fx, &fx.named, Order::NamespaceFirst);
+    assert_mounted(&fx, &fx.named, &launcher);
+    let beside = fx.run.join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    let count = || {
+        let theirs = launcher.proc.join("mountinfo");
+        [Path::new("/proc/self/mountinfo"), &theirs].map(|info| mounts_below(info, &beside).len())
+    };
+    let namespace = format!("--mount={}", launcher.proc.join("ns/mnt").display());
+    let source = beside.to_str().unwrap();
+    run("nsenter", &[&namespace, "mount", "--bind", source], &beside);
+    assert_eq!(count(), [1, 1]);
+    run("umount", &[], &beside);
+    assert_eq!(count(), [0, 0]);
+    launcher.finish();
+}
+
+/// Such a directory has no peer group that the launcher can keep.
+#[test]
+fn a_run_directory_that_is_no_mount_point_gives_private_mounts() {
+    if !require_root() {
+        return;
+    }
+    let mut fx = Fixture::new("plain");
+    fx.run = fx.scratch.path().join("plain");
+    std::fs::create_dir(&fx.run).unwrap();
+    let launcher = Launcher::start(&fx, &fx.named, Order::NamespaceFirst);
+    assert_mounted(&fx, &fx.named, &launcher);
+    for line in mounts_below(launcher.proc.join("mountinfo"), Path::new("/")) {
+        // The optional fields end at the field `-`.
+        assert_eq!(line.split(' ').nth(6), Some("-"), "{line}");
+    }
+    launcher.finish();
+}
+
+/// The host can have a mount at the directory of the launcher, and a mount at the
+/// directory of the commit below it. The mount of the launcher is not on the host.
+#[test]
+fn a_launcher_directory_that_is_a_mount_gets_no_mount_on_the_host() {
+    if !require_root() {
+        return;
+    }
+    let fx = Fixture::new("own");
+    let target = root::mount_dir(&fx.run, &fx.named);
+    let own = target.parent().unwrap();
+    for dir in [own, &target] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        make_shared_mount(dir);
+    }
+    let host = || mounts_below("/proc/self/mountinfo", own);
+    let before = host();
+    assert_eq!(before.len(), 2);
+    let launcher = Launcher::start(&fx, &fx.named, Order::NamespaceFirst);
+    assert_eq!(launcher.failure, None);
+    assert_eq!(launcher.hello.as_deref(), Some(HELLO));
+    assert_eq!(host(), before);
+    launcher.finish();
+    assert_eq!(host(), before);
+    wait_no_loop_device(&repo_name(&fx));
 }
 
 /// An `objects` directory that the process opened before it entered its
@@ -299,11 +376,9 @@ fn a_built_image_is_mounted_in_the_namespace_of_the_launcher_alone() {
 /// in the new namespace alone.
 #[test]
 fn a_repository_open_before_the_namespace_leaks_no_mount() {
-    let _serial = serial();
     if !require_root() {
         return;
     }
-    let before = loop_devices();
     let fx = Fixture::new("open-first");
     let launcher = Launcher::start(&fx, &fx.named, Order::OpenFirst);
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
@@ -311,13 +386,13 @@ fn a_repository_open_before_the_namespace_leaks_no_mount() {
         let text = assert_failed(&fx, &launcher);
         eprintln!("kernel {}: refused: {text}", kernel.trim_end());
         assert!(text.contains("fsconfig composefs overlay"), "{text}");
-        wait_loop_devices(&before);
+        wait_no_loop_device(&repo_name(&fx));
     } else {
         eprintln!("kernel {}: accepted", kernel.trim_end());
         assert_mounted(&fx, &fx.named, &launcher);
     }
     launcher.finish();
-    wait_loop_devices(&before);
+    wait_no_loop_device(&repo_name(&fx));
 }
 
 /// The EROFS mount fails after the attach of the loop device. The launcher
@@ -325,16 +400,14 @@ fn a_repository_open_before_the_namespace_leaks_no_mount() {
 /// them.
 #[test]
 fn a_failed_mount_leaves_no_mount_and_no_loop_device() {
-    let _serial = serial();
     if !require_root() {
         return;
     }
-    let before = loop_devices();
     let fx = Fixture::new("broken");
     let launcher = Launcher::start(&fx, &fx.broken, Order::NamespaceFirst);
     let text = assert_failed(&fx, &launcher);
     assert!(text.contains("fsconfig erofs"), "{text}");
-    wait_loop_devices(&before);
+    wait_no_loop_device(&repo_name(&fx));
     assert_empty_target(&fx, &fx.broken);
     launcher.finish();
 }
@@ -343,11 +416,9 @@ fn a_failed_mount_leaves_no_mount_and_no_loop_device() {
 /// no mount.
 #[test]
 fn an_unsafe_directory_is_refused() {
-    let _serial = serial();
     if !require_root() {
         return;
     }
-    let before = loop_devices();
     let fx = Fixture::new("unsafe");
     let target = root::mount_dir(&fx.run, &fx.named);
     let outer = target.parent().unwrap();
@@ -357,7 +428,7 @@ fn an_unsafe_directory_is_refused() {
     let refusal = || {
         let launcher = Launcher::start(&fx, &fx.named, Order::NamespaceFirst);
         let text = assert_failed(&fx, &launcher);
-        assert_eq!(loop_devices(), before);
+        assert_eq!(loop_devices(&repo_name(&fx)), Vec::<PathBuf>::new());
         launcher.finish();
         text
     };

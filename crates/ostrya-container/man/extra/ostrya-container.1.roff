@@ -24,8 +24,10 @@ TREE.
 .TP
 \fBidmap\fR, \fBidmap=\fR\fIMAP\fR
 The mapping of the user and group ids. The launcher gives the option to Podman
-unchanged. See \fBpodman\-run\fR(1). For root, the kernel refuses an id mapping
-of the mount, and Podman exits with the status 126.
+unchanged. See \fBpodman\-run\fR(1). A container with this option does not start,
+and Podman exits with the status 126. For root, and for \fBidmap=\fR\fIMAP\fR of
+each other user, the kernel refuses the id mapping of the mount. For \fBidmap\fR
+of each other user, the kernel refuses the id mapping of the container.
 .PP
 The launcher splits the mount option from \fISPEC\fR before it reads
 \fIREV\fR. A ref with the name of a mount option is therefore ambiguous:
@@ -269,6 +271,12 @@ Podman uses the Podman service that the variable names. Do not set them for a
 launch by root. The service does not run in the mount namespace of the launcher,
 so it finds an empty mount directory. The container does not start, and Podman
 exits with the status 126 or 127.
+.TP
+\fBPODMAN_NO_PAUSE_PROCESS\fR
+Podman 6 starts no pause process if the variable is set to a value other than
+\fB0\fR, also to an empty value. Do not set it for a user who is not root. If the
+user has no running container and no pause process, the mount goes away before
+the container starts, and Podman exits with the status 127.
 .SH FILES
 .TP
 \fB/run/ostrya\-container/\fR

@@ -59,7 +59,8 @@ the initial user namespace, so it skips for root, in another user namespace, and
 on a host with no Podman. One test makes private Podman directories in the temp
 directory for a first start of Podman, with a configuration that keeps the locks
 of Podman in files there. At its end, it stops the pause process of these
-directories and removes them. The tests also run the Podman of the user. If that
+directories and removes them. These directories are the type `Private` in
+`tests/common/podman.rs`. The tests also run the Podman of the user. If that
 Podman has no pause process, the tests start one, and it stays. If
 `OSTRYA_REQUIRE_PODMAN` is set, a missing requirement fails the tests:
 
@@ -121,6 +122,53 @@ to the journal, and these records also stay.
 A test removes its container with `podman rm -f`, with a limit of 60 seconds.
 If the cleanup is not complete, the test writes a message and does not fail. If
 the test passes, the message shows only with `--nocapture`.
+
+`tests/podman_rootless.rs` of `ostrya-container` runs containers with the
+program, the real Podman, and a real mount daemon, for a user who is not root.
+The tests cover these points:
+
+- a second launch on the mount of the first, for a stored image that a revision
+  chain selects and for a built image;
+- a launch after the unmount of the commit, and after the end of the pause
+  process of Podman;
+- the mounts of one commit in two repositories and with two verity settings;
+- a run with `:O` and `fuse-overlayfs`;
+- the refusal of `podman create`.
+
+They need rootless Podman in the initial user namespace, a static `busybox` in a
+directory of `PATH`, and a mount daemon whose socket the user can write. The
+test of `:O` also needs `fuse-overlayfs` in a directory of `PATH`. If a
+requirement is missing, each test that needs it skips. If
+`OSTRYA_REQUIRE_PODMAN` is set, the missing requirement fails these tests. A
+`podman unshare` that does not end in 60 seconds always fails the tests. The
+path of the temp directory must be UTF-8:
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container --test podman_rootless
+```
+
+The tests start no daemon. They use the socket `/run/ostrya/mountd.sock` of an
+installed daemon, or the socket of the variable `OSTRYA_MOUNTD_SOCKET`, which
+must be an absolute path. To use the daemon of the source tree, start it as root
+in a shell, and set the variable for the tests in a second shell. Each user of
+the host can connect to this socket. The daemon ends and removes the socket when
+the first shell ends:
+
+```sh
+cargo build -p ostrya-mountd
+sudo target/debug/ostrya-mountd --listen /run/ostrya-test.sock \
+    --parent-pid $$ --idle-timeout 3600
+```
+
+Each test has a Podman with private directories in the temp directory, and a
+repository in `/var/tmp`. The storage, the containers, and the namespaces of the
+user do not change. The `systemd` of the user gets a scope for each pause
+process, and the scope ends with the process. At its end, a test removes its
+container, waits for the cleanup processes of Podman, and ends its pause
+process. The mounts and the loop devices go away with the namespaces of that
+process. If this cleanup is not complete, the test writes a message and does not
+fail. But a loop device of a built image that stays, or a pause process that
+does not end, fails the test that checks it.
 
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
@@ -927,10 +975,13 @@ test:
 - `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
   initial user namespace, for the tests of the namespaces of rootless Podman.
   For `tests/podman_root.rs` of `ostrya-container`, it is root, loop devices,
-  EROFS, overlayfs, Podman, and a static `busybox` on `PATH`. If the variable is
-  set, `podman_root` fails for a user who is not root, and `podman_namespaces`
-  fails for root. Set the variable only for a command that selects one of the two
-  with `--test` (see "Tests").
+  EROFS, overlayfs, Podman, and a static `busybox` on `PATH`. For
+  `tests/podman_rootless.rs`, it is rootless Podman, a static `busybox` and
+  `fuse-overlayfs` on `PATH`, and the socket of `ostrya-mountd`. If the variable
+  is set, `podman_root` fails for a user who is not root, and `podman_namespaces`
+  and `podman_rootless` fail for root. Set the variable only for a command that
+  selects `podman_root` alone, or one or the two of the other targets, with
+  `--test` (see "Tests").
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").

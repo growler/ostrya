@@ -1,13 +1,14 @@
 //! The fixtures of the integration tests of `ostrya-container`: a scratch
 //! directory on a shared mount, a repository with commits, an image that an
-//! engine can run, the guards of the tests that need root, and the reads of the
-//! mounts and the loop devices.
+//! engine can run, a Podman with private directories, the guards of the tests
+//! that need root or Podman, and the reads of the mounts and the loop devices.
 
 // Each test binary uses a part of the module.
 #![allow(dead_code)]
 
 pub mod daemon;
 pub mod image;
+pub mod podman;
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsFd;

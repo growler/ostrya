@@ -33,7 +33,8 @@ each container of the host. See [Revision chains](refs.md#guide-refs-chains).
   it.
 - Podman is installed and can run a container for your user. The output on this
   page is from Podman 5.8.9 for a user who is not root. The output of the
-  container that root starts is from Podman 5.4.2.
+  container that root starts is from Podman 5.4.2. For a user who is not root,
+  the tests of the launcher also pass with Podman 5.4.2 and 6.2.1.
 - For a user who is not root, the mount daemon `ostrya-mountd` runs, and the
   user can use its socket. With the packaged units, each member of the group
   `ostrya-mount` can use the socket. See [Debian
@@ -276,11 +277,11 @@ the status 126.
 The user who runs the launcher selects the mount:
 
 - Root: the launcher mounts the commit in a mount namespace of its own, at a
-  directory below `/run/ostrya-container/`. The host does not see this mount, and
-  the mount goes away with the container. The launcher does not use the mount
-  daemon. If the commit has no stored image, each launch by root builds the
-  image again. The time and the memory of the build increase with the number of
-  files. The option
+  directory below `/run/ostrya-container/`. The host does not see this mount,
+  and the mount goes away with the container. The launcher does not use the
+  mount daemon. If the commit has no stored image, each launch by root builds
+  the image again. The time and the memory of the build increase with the number
+  of files. The option
   [`--generate-composefs`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-generate-composefs)
   of `ostrya commit` stores the image.
 - Each other user: the mount daemon mounts the commit in the namespaces of
@@ -331,17 +332,18 @@ These commands need two conditions:
 
 - `/run` of the host is a shared mount, which is the default of systemd.
 - The launcher runs in the mount namespace of the host. A systemd unit with a
-  sandbox, for example with `ProtectHome=yes` or `PrivateMounts=yes`, has a mount
-  namespace of its own.
+  sandbox, for example with `ProtectHome=yes` or `PrivateMounts=yes`, has a
+  mount namespace of its own.
 
-If a condition is not true, `podman stop` and `podman rm -f` exit with the status
-125 and leave network state on the host. Use `podman kill` to end the container.
+If a condition is not true, `podman stop` and `podman rm -f` exit with the
+status 125 and leave network state on the host. Use `podman kill` to end the
+container.
 
 With the mount option `:O`, Podman mounts its writable layer on the host, with
 the commit below the layer. Podman removes the layer when the container ends. If
-`conmon`, the monitor process of the container, is killed, the layer and the loop
-device of the commit stay until `podman rm -f`. The first `podman rm -f` can then
-exit with the status 125. Run it again to remove the container.
+`conmon`, the monitor process of the container, is killed, the layer and the
+loop device of the commit stay until `podman rm -f`. The first `podman rm -f`
+can then exit with the status 125. Run it again to remove the container.
 
 See [Root and other
 users](../man/ostrya-container.1.md#ostrya-container-1-root-and-other-users).
@@ -362,11 +364,11 @@ A container of Podman holds the path of the mount directory, and Podman does not
 mount the commit:
 
 - For a user who is not root, `podman start` and `podman restart` work while the
-  mount exists. After a boot or an unmount, the mount directory is empty, and the
-  container does not start. A restart policy of Podman has the same limit.
+  mount exists. After a boot or an unmount, the mount directory is empty, and
+  the container does not start. A restart policy of Podman has the same limit.
 - For root, the mount directory is empty on the host. `podman start` thus exits
-  with the status 125, and so does `podman restart` for a root with no `:O`. With
-  `:O`, `podman restart` of a running container works, because the layer of
+  with the status 125, and so does `podman restart` for a root with no `:O`.
+  With `:O`, `podman restart` of a running container works, because the layer of
   Podman is on the host. A restart policy works until `podman stop` or a boot,
   because Podman then restarts the program in the namespace of the mount.
 

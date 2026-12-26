@@ -1,8 +1,9 @@
 //! An image that an engine can run: a small tree with a static BusyBox, and a
-//! repository with a commit of it. The guard of the tests that run it with
-//! Podman as root is here too.
+//! repository with a commit of it. The guards of the tests that run it with
+//! Podman are here too.
 
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,13 +11,18 @@ use ostrya::{
     COMPOSEFS_RELATION, Checksum, CommitOptions, CreateOptions, DirMeta, FileMeta, MutableTree,
     OCI_CONFIG_RELATION, Ref, Repo, RepoMode, RepoTree, Transaction, Xattrs,
 };
+use ostrya_mount::{DEFAULT_SOCKET, SOCKET_ENV};
 use rustix::fs::{Access, access};
 
 use super::daemon::{UserScratch, bounded_output};
+use super::podman::Private;
 use super::{architecture, can_mount};
 
 /// The environment variable that turns the skip of a test into a failure.
 pub const REQUIRE_PODMAN: &str = "OSTRYA_REQUIRE_PODMAN";
+
+/// The requirement of [`static_busybox`].
+const STATIC_BUSYBOX: &str = "a static busybox on PATH";
 
 /// The number of bytes at the start of a program that [`is_native_static`]
 /// reads. A linker puts the program headers directly after the ELF header.
@@ -165,9 +171,8 @@ fn has_interpreter(elf: &[u8]) -> Option<bool> {
 }
 
 /// Returns the static BusyBox for an [`Image`], if the process can run the image
-/// with Podman as root. If a requirement is missing, the test skips and prints a
-/// message. If [`REQUIRE_PODMAN`] is set, a missing requirement fails the test. A
-/// Podman that does not end always fails the test.
+/// with Podman as root. A missing requirement has the result that [`present`]
+/// describes. A Podman that does not end always fails the test.
 pub fn require_root_podman() -> Option<PathBuf> {
     let podman = || match bounded_output(Command::new("podman").arg("--version")) {
         Err(e) if e.kind() == ErrorKind::TimedOut => panic!("`podman --version` does not end"),
@@ -177,22 +182,66 @@ pub fn require_root_podman() -> Option<PathBuf> {
         Err("root in the initial user namespace, loop devices, EROFS, and overlayfs")
     } else {
         match static_busybox() {
-            None => Err("a static busybox on PATH"),
+            None => Err(STATIC_BUSYBOX),
             Some(_) if !podman() => Err("a podman that works"),
             Some(busybox) => Ok(busybox),
         }
     };
-    match busybox {
-        Ok(busybox) => Some(busybox),
-        Err(item) => {
-            assert!(
-                std::env::var_os(REQUIRE_PODMAN).is_none(),
-                "{REQUIRE_PODMAN} is set and the test needs {item}"
-            );
-            eprintln!("skipped: the test needs {item}");
-            None
+    present(busybox)
+}
+
+/// Returns the static BusyBox for an [`Image`], if the process can run the image
+/// with `podman` through the mount daemon. The mount daemon is the one that the
+/// launcher finds. A missing requirement has the result that [`present`]
+/// describes. A Podman that does not end always fails the test.
+///
+/// The check of the user namespace comes before the first command of Podman. The
+/// function makes no connection to the daemon, because an installed daemon starts
+/// one service for each connection.
+pub fn require_rootless_podman(podman: &Private) -> Option<PathBuf> {
+    let unshare = || {
+        let out = bounded_output(podman.command("podman").args(["unshare", "true"]));
+        match out {
+            Err(e) if e.kind() == ErrorKind::TimedOut => panic!("`podman unshare` does not end"),
+            Ok(out) if out.status.success() => true,
+            out => {
+                eprintln!("`podman unshare`: {out:?}");
+                false
+            }
         }
-    }
+    };
+    let socket = std::env::var_os(SOCKET_ENV).filter(|path| !path.is_empty());
+    let socket = socket.map_or_else(|| DEFAULT_SOCKET.into(), PathBuf::from);
+    let daemon = || {
+        std::fs::metadata(&socket).is_ok_and(|file| file.file_type().is_socket())
+            && access(&socket, Access::WRITE_OK).is_ok()
+    };
+    let busybox = if !ostrya_mount::in_initial_user_namespace() || ostrya_mount::is_privileged() {
+        Err("a user who is not root in the initial user namespace")
+    } else if !daemon() {
+        Err("the socket of ostrya-mountd, with write permission")
+    } else {
+        match static_busybox() {
+            None => Err(STATIC_BUSYBOX),
+            Some(_) if !unshare() => Err("a rootless podman that works"),
+            Some(busybox) => Ok(busybox),
+        }
+    };
+    present(busybox)
+}
+
+/// Returns the requirement `item`. If it is missing, the test skips and prints a
+/// message with the text of the error. If [`REQUIRE_PODMAN`] is set, a missing
+/// requirement fails the test.
+pub fn present<T>(item: Result<T, &str>) -> Option<T> {
+    item.map_err(|item| {
+        assert!(
+            std::env::var_os(REQUIRE_PODMAN).is_none(),
+            "{REQUIRE_PODMAN} is set and the test needs {item}"
+        );
+        eprintln!("skipped: the test needs {item}");
+    })
+    .ok()
 }
 
 /// Returns a text that no other call returns, also in another process.

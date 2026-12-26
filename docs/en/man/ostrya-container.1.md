@@ -63,8 +63,10 @@ mount option only if it has one of these forms:
 
 [`idmap`, `idmap=MAP`]{#ostrya-container-1-spec-idmap}
 :   The mapping of the user and group ids. The launcher gives the option to Podman
-    unchanged. See podman-run(1). For root, the kernel refuses an id mapping
-    of the mount, and Podman exits with the status 126.
+    unchanged. See podman-run(1). A container with this option does not start,
+    and Podman exits with the status 126. For root, and for `idmap=MAP` of
+    each other user, the kernel refuses the id mapping of the mount. For `idmap`
+    of each other user, the kernel refuses the id mapping of the container.
 
 The launcher splits the mount option from SPEC before it reads
 REV. A ref with the name of a mount option is therefore ambiguous:
@@ -315,6 +317,12 @@ Podman gets the full environment of the launcher.
     launch by root. The service does not run in the mount namespace of the launcher,
     so it finds an empty mount directory. The container does not start, and Podman
     exits with the status 126 or 127.
+
+[`PODMAN_NO_PAUSE_PROCESS`]{#ostrya-container-1-environment-podman-no-pause-process}
+:   Podman 6 starts no pause process if the variable is set to a value other than
+    `0`, also to an empty value. Do not set it for a user who is not root. If the
+    user has no running container and no pause process, the mount goes away before
+    the container starts, and Podman exits with the status 127.
 
 ## Files {#ostrya-container-1-files}
 

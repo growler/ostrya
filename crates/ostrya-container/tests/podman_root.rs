@@ -16,10 +16,10 @@ mod common;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
-use common::daemon::bounded_output;
 use common::image::{Image, require_root_podman, unique};
+use common::podman::{expect_success, finish, remove_container};
 use common::{Scratch, mounts_below, wait_no_loop_device};
 use ostrya::Checksum;
 use ostrya_container_launcher::root;
@@ -89,12 +89,7 @@ impl Drop for Run {
     /// A second panic during a panic aborts the process, so a failure gives a
     /// message alone.
     fn drop(&mut self) {
-        // The command succeeds if there is no container.
-        let rm = ["rm", "-f", "-v", "-t", "0", &self.name];
-        let rm = bounded_output(Command::new("podman").args(rm));
-        if !rm.as_ref().is_ok_and(|out| out.status.success()) {
-            eprintln!("the container {} can stay: {rm:?}", self.name);
-        }
+        remove_container(Command::new("podman"), &self.name);
         // The mount is in the namespace of the launcher, so the directory is
         // empty here. If it is not empty, the removal fails and deletes nothing.
         match std::fs::remove_dir(&self.target) {
@@ -109,23 +104,7 @@ impl Drop for Run {
 /// Runs `podman` with `args`, expects success, and returns the output with no
 /// newline at its end.
 fn podman(args: &[&str]) -> String {
-    let out = bounded_output(Command::new("podman").args(args)).unwrap();
-    assert_eq!(out.status.code(), Some(0), "podman {args:?}: {out:?}");
-    text(&out.stdout)
-}
-
-/// Runs `command` to its end, and returns its exit status and its output.
-fn finish(command: &mut Command) -> (Option<i32>, String, String) {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = bounded_output(command).unwrap();
-    (status.code(), text(&stdout), text(&stderr))
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim_end().to_owned()
+    expect_success(Command::new("podman"), args)
 }
 
 /// Returns the number of the firewall state files of the container `id`.

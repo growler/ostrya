@@ -1509,12 +1509,12 @@ The module `launch` connects the other modules. The rules:
   the image, and the request to the daemon use the commit of that resolution. A
   ref that moves during a launch cannot give the image configuration of one
   commit and the tree of another commit.
-- For a caller that is root in the initial user namespace, the order is: the
-  new mount namespace, the open of the repository and the resolution, the
-  image configuration with the platform check, the arguments of Podman, the
-  image, the mount, and the start of Podman. All these steps start in the main
-  thread. The runtime starts its blocking threads after the new namespace, so
-  each thread of the process is in that namespace.
+- For a caller that is root in the initial user namespace, the order is: the new
+  mount namespace, the open of the repository and the resolution, the image
+  configuration with the platform check, the arguments of Podman, the image, the
+  mount, and the start of Podman. All these steps start in the main thread. The
+  runtime starts its blocking threads after the new namespace, so each thread of
+  the process is in that namespace.
 - For each other caller, the order is: `check_user_namespace`, `runtime_dir`,
   the open of the repository and the resolution, the mount directory, the image
   configuration with the platform check, the arguments of Podman, the source of
@@ -1667,35 +1667,36 @@ full checksum. The rules:
   `ostrya_sys::unshare_mount_ns`. It mounts there, and the engine then takes the
   place of the launcher in that namespace. The host does not see the mount, and
   the mount goes away with the last process of the namespace.
-- With the mount option `:O`, Podman mounts its writable layer in its storage, and
-  that mount is also on the host. The mount of the commit is its lower layer. A
-  normal end of the container removes the layer. If `conmon` is killed, the layer
-  and the loop device of the commit stay until `podman rm -f`. The cleanup of
-  Podman on the host needs the layer there, so the launcher does not hide it.
+- With the mount option `:O`, Podman mounts its writable layer in its storage,
+  and that mount is also on the host. The mount of the commit is its lower
+  layer. A normal end of the container removes the layer. If `conmon` is killed,
+  the layer and the loop device of the commit stay until `podman rm -f`. The
+  cleanup of Podman on the host needs the layer there, so the launcher does not
+  hide it.
 - Each mount of the namespace stays in the peer group of its original on the
-  host. `/run/ostrya-container` alone is a private mount, which the host does not
-  have. Podman mounts the file of the network namespace of a container in
-  `/run/netns`, and a command of Podman on the host opens this file to remove the
-  network. With a private copy of each mount, the host has an empty file there:
-  `podman stop`, `podman rm -f`, and `podman run --replace` exit with the status
-  125 and leave network state on the host. This also occurs for a run in the
-  foreground, if the cleanup of the host command comes first.
-- The private mount is a bind mount of the directory on itself. A new mount below
-  a shared mount appears in each peer, so `/run` is private for the time of the
-  bind mount. The launcher first makes a detached copy of `/run` with
+  host. `/run/ostrya-container` alone is a private mount, which the host does
+  not have. Podman mounts the file of the network namespace of a container in
+  `/run/netns`, and a command of Podman on the host opens this file to remove
+  the network. With a private copy of each mount, the host has an empty file
+  there: `podman stop`, `podman rm -f`, and `podman run --replace` exit with the
+  status 125 and leave network state on the host. This also occurs for a run in
+  the foreground, if the cleanup of the host command comes first.
+- The private mount is a bind mount of the directory on itself. A new mount
+  below a shared mount appears in each peer, so `/run` is private for the time
+  of the bind mount. The launcher first makes a detached copy of `/run` with
   `open_tree`, which stays in the peer group. After the bind mount, `move_mount`
   with `MOVE_MOUNT_SET_GROUP` puts `/run` back in the group of the copy. A mount
   that the host makes directly below `/run` in this time is absent in the
   namespace.
 - If `/run/ostrya-container` is already a mount point, a bind mount of it goes
   below that mount and not below `/run`, and thus appears in each peer of that
-  mount. The launcher makes this mount and each mount below it private in place of
-  the bind mount.
-- If `/run` is not a mount point, the change to private gives `EINVAL`. If `/run`
-  is a private mount, `move_mount` gives `EINVAL`. The launcher then makes each
-  mount of the namespace private. The container runs, and the host commands have
-  the limit that the copy of each mount gives. Each other error stops the
-  launcher.
+  mount. The launcher makes this mount and each mount below it private in place
+  of the bind mount.
+- If `/run` is not a mount point, the change to private gives `EINVAL`. If
+  `/run` is a private mount, `move_mount` gives `EINVAL`. The launcher then
+  makes each mount of the namespace private. The container runs, and the host
+  commands have the limit that the copy of each mount gives. Each other error
+  stops the launcher.
 - If the launcher runs in another mount namespace than the host, `/run` can be a
   slave of the mount of the host, for example in a systemd unit with
   `ProtectHome=yes` or `PrivateMounts=yes`. `move_mount` then succeeds, but the
@@ -1727,12 +1728,12 @@ full checksum. The rules:
 - An unmount on the host also occurs in the namespace. The overlay of the commit
   keeps the file system of `objects` in use until the last process of the
   namespace ends.
-- `podman start` and `podman restart` run in the namespace of the host, where the
-  mount directory is empty, so they fail with the status 125. With `:O`, a
-  `podman restart` of a running container works, because the layer of Podman is on
-  the host. The container is then in the namespace of the host. A restart policy
-  works while the namespace exists, because Podman restarts the program from its
-  cleanup process in the namespace.
+- `podman start` and `podman restart` run in the namespace of the host, where
+  the mount directory is empty, so they fail with the status 125. With `:O`, a
+  `podman restart` of a running container works, because the layer of Podman is
+  on the host. The container is then in the namespace of the host. A restart
+  policy works while the namespace exists, because Podman restarts the program
+  from its cleanup process in the namespace.
 - For root, a Podman service of `CONTAINER_HOST` or `CONTAINER_CONNECTION` does
   not run in the namespace, and finds an empty mount directory. The man page
   gives the limit, and the launcher does not read the two variables.
@@ -1771,10 +1772,14 @@ not root must be in that mount namespace. The rules:
   for a lock has no shell that reads the end of the input. The exit status has
   no meaning after a success, because the shell gets the end of its input.
 - Podman 6 can run with no pause process if `PODMAN_NO_PAUSE_PROCESS` is set.
-  After the probe, the descriptors of the launcher can then be the last
-  reference to the namespaces, and a mount in them goes away when the launcher
-  closes these descriptors. The launcher has no step for this mode, and no test
-  covers it.
+  With Podman 6.2.1, each value other than `0` selects this mode, also `false`
+  and an empty value. After the probe, the descriptors of the launcher can then
+  be the last reference to the namespaces, and a mount in them goes away when
+  the launcher closes these descriptors. Podman then exits with the status 127,
+  because the program is not in the empty mount directory. If a container or a
+  pause process of the user runs, the launch works. The launcher has no step for
+  this mode, and the manual page gives the limit. Podman 5.4.2 and 5.8.9 start a
+  pause process with each value.
 - Podman removes its file `pause.pid` if it runs in another user namespace from
   which it cannot enter the namespaces of the pause process. The next command of
   Podman then makes new namespaces, and a container does not see a mount in the
@@ -1839,7 +1844,13 @@ The limits of the mount for rootless Podman:
 - The mount option `:O` of the spec needs `fuse-overlayfs` as the
   `mount_program` of the Podman storage. The mount of the daemon is an overlay
   on an overlay, and the kernel stacks two at most. The kernel overlay of `:O`
-  is the third, and Podman reports `invalid argument`.
+  is the third, and Podman reports `invalid argument`. The tests run `:O` with
+  `fuse-overlayfs` 1.17 and with the Debian package 1.14-1+b1.
+- The mount options `:idmap` and `:idmap=MAP` give the status 126 with Podman
+  5.4.2, 5.8.9, and 6.2.1. For `:idmap`, the kernel refuses the id map of the
+  container. For `:idmap=uids=0-0-1;gids=0-0-1`, the kernel refuses
+  `mount_setattr` on the mount. The launcher gives the options to Podman
+  unchanged.
 - A commit whose root directory the user cannot read, for example the owner 1
   with the mode 0700, mounts one time. The daemon opens the target of the next
   request as the user, and refuses it with `open target: Permission denied`
@@ -1894,8 +1905,8 @@ Rejected alternatives:
 - A start of the launcher again through `unshare -m`. It needs a program of the
   host and a second parse of the command line.
 - A private copy of each mount for a root caller on each host, with the limit in
-  the user pages. The operator then must not use `podman stop`, also for a run in
-  the foreground.
+  the user pages. The operator then must not use `podman stop`, also for a run
+  in the foreground.
 - A slave propagation of the mounts of the host. The host then does not get the
   file of the network namespace.
 - `/run/netns` alone as a shared mount. The launcher then depends on an internal
@@ -1905,8 +1916,8 @@ Rejected alternatives:
   commit must accept or replace that mount.
 - A refusal of `-d` for root. The launcher must then interpret the options of
   Podman, and a run in the foreground keeps the limit.
-- A refusal or a removal of `CONTAINER_HOST` and `CONTAINER_CONNECTION` for root.
-  Podman gets the environment of the operator with no change.
+- A refusal or a removal of `CONTAINER_HOST` and `CONTAINER_CONNECTION` for
+  root. Podman gets the environment of the operator with no change.
 - A removal of the mount directory after a failure. Another launcher of the same
   commit can lose the directory between its check and its mount.
 - A read of the file `pause.pid` of Podman before the probe. The location is
@@ -1929,6 +1940,8 @@ Rejected alternatives:
 - A mount root as the last directory, with no check of its owner and its mode,
   so that the launcher works in `podman unshare`. The launcher cannot check the
   directory below the mount there.
+- A refusal of `PODMAN_NO_PAUSE_PROCESS`. It also stops each launch with Podman
+  5, and a launch with a running container.
 - A refusal of `:O` for a user who is not root. It also stops the setup with
   `fuse-overlayfs`, which works.
 - One preparation step for the launcher and `mount.ostrya`. The common part is a

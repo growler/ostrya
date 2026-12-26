@@ -668,7 +668,7 @@ mod loop_dev {
     const LOOP_CTL_GET_FREE: Opcode = 0x4C82;
     /// The number of attempts of [`LoopDevice::attach`] when another process
     /// takes the free device first.
-    const ATTACH_ATTEMPTS: u32 = 10;
+    const ATTACH_ATTEMPTS: u32 = 100;
 
     /// The `loop_info64` struct of the kernel UAPI, 232 bytes.
     #[repr(C)]
@@ -790,7 +790,7 @@ mod loop_dev {
         /// The open is read-only for [`LoopConfig::read_only`], and for
         /// reading and writing otherwise. If another process configures the
         /// same device first, the kernel returns `EBUSY`, and the call tries
-        /// the next free device, up to 10 times.
+        /// the next free device, up to 100 times.
         ///
         /// If the kernel refuses [`LoopConfig::direct_io`] with `EINVAL`, the
         /// call configures the same device again without direct I/O. A
@@ -804,7 +804,7 @@ mod loop_dev {
         ///   `/dev/loopN`, for example `EACCES` or `EPERM` for a process with
         ///   no access to the loop devices.
         /// - An `Errno` from `LOOP_CTL_GET_FREE`.
-        /// - `EBUSY` if 10 attempts find the device taken.
+        /// - `EBUSY` if 100 attempts find the device taken.
         /// - `EINVAL` from `LOOP_CONFIGURE` if the kernel refuses a value of
         ///   `cfg` other than [`LoopConfig::direct_io`].
         /// - Another `Errno` from `LOOP_CONFIGURE`.

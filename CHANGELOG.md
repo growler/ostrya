@@ -41,6 +41,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   commit that exists stays valid.
 - `ostrya-sys` gives `unshare_mount_ns` on Linux. It gives the calling thread
   its own mount namespace, with `unshare(CLONE_NEWNS)`.
+- Fix: `LoopDevice::attach` of `ostrya-sys` makes up to 100 attempts when other
+  processes take the free loop device first. With the limit of 10 attempts, a
+  mount of `ostrya-mount` could fail with `attach loop device: Device or resource
+  busy`, for example when 28 mounts started at the same time.
 
 ### CLI
 

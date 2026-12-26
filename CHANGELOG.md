@@ -58,10 +58,12 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.
 - `ostrya-container` is a launcher that runs the tree of a commit as a container
   on Linux. `ostrya-container podman run [PODMAN OPTIONS] --rootfs REPO:REV
-  [COMMAND...]` mounts the commit read-only and starts Podman on the mount. REV
-  can be a revision chain, for example `host/main#container/web`. The attachment
-  `oci/config` gives the defaults of the container. Root mounts in the process
-  of the launcher, and each other user asks `ostrya-mountd` for the mount. The
+  [COMMAND...]` mounts the commit read-only and starts Podman on the mount.
+  `ostrya-container nspawn [NSPAWN OPTIONS] -D REPO:REV [COMMAND...]` starts
+  `systemd-nspawn` on the mount, for root alone. REV can be a revision chain,
+  for example `host/main#container/web`. The attachment `oci/config` gives the
+  defaults of the container. Root mounts in the process of the launcher, and
+  each other user asks `ostrya-mountd` for the mount of a Podman run. The
   program is in the source tree, and no package holds it. See
   `ostrya-container(1)`.
 - Fix: `ostrya commit --generate-sizes --generate-composefs` writes the

@@ -1494,14 +1494,14 @@ Rejected alternatives:
 
 ## The container launcher
 
-`ostrya-container` is the launcher of a commit as a container with `podman run`.
-The package is not published, and its library `ostrya_container_launcher` gives
-no public API. The library name differs from `ostrya_container`, because
-`cargo doc` skips a binary that has the crate name of the library of its own
-package. The library has content on Linux alone. The program parses the command
-line, calls the library, and prints the error with the prefix
-`ostrya-container: `. On another target, it prints that it runs on Linux alone
-and exits with the status 125.
+`ostrya-container` is the launcher of a commit as a container with `podman run`
+or with `systemd-nspawn`. The package is not published, and its library
+`ostrya_container_launcher` gives no public API. The library name differs from
+`ostrya_container`, because `cargo doc` skips a binary that has the crate name
+of the library of its own package. The library has content on Linux alone. The
+program parses the command line, calls the library, and prints the error with
+the prefix `ostrya-container: `. On another target, it prints that it runs on
+Linux alone and exits with the status 125.
 
 The module `launch` connects the other modules. The rules:
 
@@ -1509,31 +1509,38 @@ The module `launch` connects the other modules. The rules:
   the image, and the request to the daemon use the commit of that resolution. A
   ref that moves during a launch cannot give the image configuration of one
   commit and the tree of another commit.
+- `check_privilege` is the first step, for each caller. A launch of nspawn by a
+  caller that is not root in the initial user namespace thus opens no
+  repository, creates no directory, and starts no program.
 - For a caller that is root in the initial user namespace, the order is: the new
   mount namespace, the open of the repository and the resolution, the image
-  configuration with the platform check, the arguments of Podman, the image, the
-  mount, and the start of Podman. All these steps start in the main thread. The
-  runtime starts its blocking threads after the new namespace, so each thread of
-  the process is in that namespace.
-- For each other caller, the order is: `check_user_namespace`, `runtime_dir`,
-  the open of the repository and the resolution, the mount directory, the image
-  configuration with the platform check, the arguments of Podman, the source of
-  the image, `discover`, the request to the daemon, and the start of Podman. A
-  wrong commit, a wrong configuration, and a wrong argument thus give an error
-  before the first start of Podman.
+  configuration with the platform check, the arguments of the engine, the image,
+  the mount, and the start of the engine. All these steps start in the main
+  thread. The runtime starts its blocking threads after the new namespace, so
+  each thread of the process is in that namespace.
+- For each other caller, the engine is Podman, and the order is:
+  `check_user_namespace`, `runtime_dir`, the open of the repository and the
+  resolution, the mount directory, the image configuration with the platform
+  check, the arguments of Podman, the source of the image, `discover`, the
+  request to the daemon, and the start of Podman. A wrong commit, a wrong
+  configuration, and a wrong argument thus give an error before the first start
+  of Podman.
 - The repository reads run in one `block_on`. The steps that block run outside
   it.
-- The start of Podman is an `exec`, so Podman has the process id of the
-  launcher, and its exit status and its signals go to the caller directly. The
-  mount namespace of the calling thread stays. Podman gets the environment and
-  the working directory unchanged. Each descriptor of the launcher closes at the
-  `exec`. A descriptor that the caller left open stays open, so `--preserve-fds`
-  of Podman keeps its meaning.
+- The start of the engine is an `exec` of the program `podman` or
+  `systemd-nspawn`, which `PATH` finds. The engine thus has the process id of
+  the launcher, and its exit status and its signals go to the caller directly.
+  The mount namespace of the calling thread stays. The engine gets the
+  environment and the working directory unchanged. Each descriptor of the
+  launcher closes at the `exec`. A descriptor that the caller left open stays
+  open, so `--preserve-fds` of Podman keeps its meaning. The error of a failed
+  `exec` starts with `start podman: ` or `start systemd-nspawn: `.
 - If the `exec` fails, the mount of a root caller goes away with the process.
   The mount of another user stays in the namespaces of Podman, and the next
   launch of the commit uses it. The launcher has no cleanup step.
-- The module refuses nspawn with an error that names `podman run`. The parser
-  reads the nspawn form, and the usage and the help do not show it.
+- `systemd-nspawn` gives 1 for a program that exits with the status 133, 1 or
+  255 for a program that a signal ends, and 1 for its own errors. Each other
+  exit status of the program goes to the caller unchanged.
 - Each failure has the exit status 125, the status that Podman uses for its own
   errors. A failed write of the help or of the version to standard output is
   such a failure, and it gives no text. If the write of an error text to
@@ -1574,7 +1581,8 @@ The rules of the parse:
   option if it is `O` or `idmap`, or if it starts with `idmap=`. The split comes
   before the parse of the revision, because a mapping can hold a `#`. Podman
   checks the mapping. `repo:O` names the ref `O`, and `repo:origin:O` names the
-  ref `origin` with the option `O`. nspawn has no such option.
+  ref `origin` with the option `O`. nspawn has no such option: the text after
+  the first colon is the revision in full.
 
 `parse` returns a value and does not write or exit. `ArgsError` has two
 variants: an error of `clap`, which has its own form and usage lines, and a text
@@ -1585,10 +1593,14 @@ exits with 125 in place of 0.
 The module `checks` holds the checks before a mount:
 
 - `check_privilege` refuses nspawn for a caller that is not root in the initial
-  user namespace. An unprivileged `systemd-nspawn` needs a tree whose files have
-  owners in the foreign UID range, and a mounted commit keeps the owners of its
-  files. Podman runs with and without root. The module `launch` does not call
-  the check, because it refuses nspawn for each caller.
+  user namespace. Without root, `systemd-nspawn -D` of systemd 257 runs no
+  directory tree: it exits with the status 1 and the text
+  `Invoking container from plain directory tree is currently not supported if called without privileges.`
+  The text of the refusal also names a `systemd-nspawn` that runs a tree whose
+  files have owners in the foreign UID range. A mounted commit keeps the owners
+  of its files, so the refusal is correct for the two. No test ran such a
+  `systemd-nspawn`. Podman runs with and without root. The module `launch` calls
+  the check first.
 - `check_user_namespace` refuses a caller outside the initial user namespace.
   The check comes before the first start of Podman. In `podman unshare`, the
   mount of an earlier launch hides the directory that the launcher checks. In
@@ -1603,8 +1615,9 @@ The module `checks` holds the checks before a mount:
 - The check of a target takes the architecture and the byte order as arguments,
   so the tests cover each target on one host.
 
-The module `argv` makes the arguments of `podman run` from the parsed command
-line, the image configuration, and the directory of the mount. The rules:
+The module `argv` makes the arguments of the engine from the parsed command
+line, the image configuration, and the directory of the mount. The rules of
+`podman`, which makes the arguments of `podman run`:
 
 - The entrypoint is that of the launcher option `--entrypoint`, or else that of
   the image. The option also clears the `Cmd` of the image. The command is the
@@ -1641,6 +1654,82 @@ line, the image configuration, and the directory of the mount. The rules:
   arguments do not use has no effect.
 - The launcher does not check the size of the arguments. The kernel refuses
   arguments that are too large at the start of Podman, which is after the mount.
+
+The rules of `nspawn`, which makes the arguments of `systemd-nspawn`:
+
+- The vector is `--read-only`, the options of the image, the options of the
+  operator, `-D`, the directory, and then `--` with the entrypoint and the
+  command. The name of the program is not in the vector. The function does not
+  read the mount option of a spec, which the parser gives for Podman alone.
+- `--read-only` is in each vector, also for a commit with no image
+  configuration. The mount is read-only without the option, but `systemd-nspawn`
+  then acts as on a tree that it can write. It locks the tree, so a second run
+  of one commit fails with `Directory tree DIR is currently busy.`, also with a
+  machine name of its own. `/etc/resolv.conf` of the container is then the file
+  of the commit, and the container has no name server of the host. With the
+  option, a second run with a `--machine` name of its own works, and
+  `systemd-nspawn` mounts the `resolv.conf` file of the host on the file of the
+  tree. The cost is that mount, and one warning for a tree with no
+  `/etc/resolv.conf`. The option works with `--bind`, `--tmpfs`, and
+  `--volatile`, and the operator can give it a second time.
+- The options of the image come before the options of the operator, in this
+  order: `-u USER`, `--chdir=PATH`, `-E NAME=VALUE` for each `Env` entry in its
+  order, `--bind=:PATH` for each volume in the byte order of the paths, and
+  `--kill-signal=SIGNAL`. `-u` and `-E` have their value in the next word, and
+  the other options are one word each. An empty value of a field gives no
+  option. `--no-volumes` removes the binds of the image alone. `Labels` and
+  `ExposedPorts` give no option.
+- The empty source of `--bind=:PATH` makes `systemd-nspawn` mount a new
+  temporary directory at the path. `systemd-nspawn` reads a backslash in the
+  path as an escape: `--bind=:/a\b` names the path `/ab`. The launcher thus
+  doubles each backslash. A space, `"`, a comma, and `$` pass with no escape.
+  `OciConfig::parse` refuses a volume path with a colon, so a colon needs no
+  escape. No test covers a tab, a newline, `'`, `%`, a byte outside ASCII, and a
+  backslash at the end of a path.
+- The entrypoint and the command are one vector after `--`, so the name of the
+  program and each argument can start with `-`. With an empty vector, the
+  launcher gives no `--`, and `systemd-nspawn` starts a login shell.
+- The launcher refuses a vector whose first word is empty, before the mount. One
+  check covers an `Entrypoint` of `[""]`, a `Cmd` of `[""]` with no entrypoint,
+  and an empty first word after SPEC. For such a command, `systemd-nspawn` exits
+  with the status 1 and the text `execv() failed: No such file or directory`,
+  which names no cause. An empty word after the first word is an argument of the
+  program, and passes. The refusal is for nspawn alone. Podman gets `[""]`
+  unchanged.
+- The launcher refuses a `User` with a colon. `systemd-nspawn` resolves a user
+  name or a user id, and no group: `-u 1234:1234` gives the status 1 and
+  `Failed to resolve user 1234:1234.` The launcher does not interpret the
+  options of the engine, so no option removes the user of the image.
+- The checks have this order: the empty first word, the user with a group, and
+  the NUL character in a finished argument. The two functions share the NUL
+  check. Each element of the entrypoint is an argument of `systemd-nspawn`, so
+  the check of the finished arguments is sufficient.
+- `systemd-nspawn` checks the other values, and the launcher passes them
+  unchanged. It refuses a `WorkingDir` that is relative or has a `..` component,
+  and an `Env` name that has a character other than an ASCII letter, a digit,
+  and `_`, or that starts with a digit. For a user other than root, it runs
+  `getent` in the tree, and needs the home directory of the user there.
+- The options of the operator come last. `systemd-nspawn` uses the last value of
+  `-u`, `--chdir`, `--kill-signal`, `--machine`, and of an `-E` name, and an
+  empty value of one of the first four is an error. A mount of the operator at
+  the path of a volume of the image is on top of the volume, so the launcher has
+  no check for two mounts at one path.
+- The image environment has no entry without `=`, because `OciConfig::parse`
+  refuses one. `-E NAME` of the operator gives the value of the host. If the
+  host does not have the variable, the variable is empty in the container, and
+  the value of the image is lost. Podman keeps the value of the image.
+- With no `StopSignal`, the launcher gives no `--kill-signal`. A SIGTERM to
+  `systemd-nspawn` then ends the program with SIGKILL.
+
+The rules of `nspawn` come from runs with systemd 257 (`257.13-1~deb13u1`) on
+Debian 13, on amd64 with the kernel 7.1.8 and SELinux in the permissive mode. No
+test covers these points:
+
+- SELinux in the enforcing mode, another version of systemd, and arm64.
+- The `getent` of glibc. The tree of the tests has a script in its place.
+- A run with an id mapping and a volume, the `--network-*` options, and
+  `machinectl shell`, `bind`, and `copy-to`.
+- A program that is process 1 and ends by a signal of its own.
 
 The module `dirs` creates and checks the directories of the launcher:
 
@@ -1737,6 +1826,19 @@ full checksum. The rules:
 - For root, a Podman service of `CONTAINER_HOST` or `CONTAINER_CONNECTION` does
   not run in the namespace, and finds an empty mount directory. The man page
   gives the limit, and the launcher does not read the two variables.
+- `/run` stays in the peer group of the host, so one mount of `systemd-nspawn`
+  reaches the host while a container runs: a tmpfs at
+  `/run/systemd/nspawn/unix-export/NAME`, where NAME is the machine name.
+  `systemd-nspawn` removes it at a clean end. The mount of the commit, the
+  volumes, and the tmpfs mounts of the container are not on the host.
+- After a SIGKILL of `systemd-nspawn`, the container continues. The mount on the
+  host, the loop device, the machine, and the directory of each volume in
+  `/var/tmp` stay. No process of the launcher exists after the `exec`, so it has
+  no cleanup step, and the man page gives the recovery steps.
+- The default machine name is the name of the mount directory, which is the full
+  checksum. `systemd-nspawn` accepts the 64 characters and does not cut them.
+  The launcher gives no `--machine` option, and a second container of one commit
+  needs one from the operator.
 
 The module `namespaces` finds the user namespace and the mount namespace that
 rootless Podman runs a container in. A mount for a container of a user who is
@@ -1886,12 +1988,35 @@ Rejected alternatives:
   such a value. The list follows each release of Podman and systemd.
 - A parser of the launcher itself for the JSON array. It must also decode the
   escapes of a JSON string.
-- An entrypoint `[""]` as an empty entrypoint, or a refusal of it. Podman gives
-  the same run for the first, and the launcher needs one more rule for each.
+- For Podman, an entrypoint `[""]` as an empty entrypoint, or a refusal of it.
+  Podman gives the same run for the first, and the launcher needs one more rule
+  for each.
 - A refusal of a NUL character in each field of the image configuration. The
   options `--entrypoint` and `--no-volumes` can then not replace a wrong value.
 - The image environment in a file for `--env-file`. The launcher must then write
   a file, and the file format holds no newline in a value.
+- `SYSTEMD_NSPAWN_LOCK=0` in place of `--read-only`. The variable changes the
+  lock of the tree alone: with it, a second run of a commit fails with one
+  machine name and works with two machine names. The bind mount of
+  `/etc/resolv.conf` of the host comes with `--read-only`, which was measured
+  without the variable.
+- No `--read-only` from the launcher, and a text in the man page that tells the
+  operator to give it. Each second run of a commit and each container that needs
+  a name server then needs the option from the operator.
+- A generated `--tmpfs` for each volume of the image, with the ids of the image
+  user. The data of the volume is then in memory, and the launcher must resolve
+  the user of the image to its ids. The launcher keeps `--bind=:PATH`, and the
+  guide gives the options for an image user.
+- A generated `--kill-signal=SIGTERM` for an image with no `StopSignal`. A
+  program that is process 1 and has no handler ignores the signal, and the stop
+  then needs a second SIGTERM.
+- A generated `--console=autopipe` for a standard input that is no terminal. The
+  manual of `systemd-nspawn` tells the caller to use the pipe mode only if the
+  program is trusted or the descriptors are safe, so the operator selects it
+  with `--pipe`.
+- A check for two mounts at one destination. `systemd-nspawn` stacks the mounts
+  with no error, and the launcher has no parser for the mount options of the
+  engine.
 - A refusal of `--env-file`, `--env-host`, and `--http-proxy`. The launcher must
   then interpret the options of Podman.
 - A check of the argument size before the mount. The limits come from the host,

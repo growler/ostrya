@@ -1,6 +1,6 @@
 [package]
 name = "ostrya-container"
-description = "Launcher that runs an ostrya commit as a container with podman"
+description = "Launcher that runs an ostrya commit as a container with podman or systemd-nspawn"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 .SH SPEC
-\fISPEC\fR is \fIREPO\fR\fB:\fR\fIREV\fR or
-\fIREPO\fR\fB:\fR\fIREV\fR\fB:\fR\fIOPTION\fR. The launcher splits the value
+\fISPEC\fR is \fIREPO\fR\fB:\fR\fIREV\fR. For \fBpodman run\fR, it can also
+be \fIREPO\fR\fB:\fR\fIREV\fR\fB:\fR\fIOPTION\fR. The launcher splits the value
 at the first colon. \fIREPO\fR is the path of the repository directory, and
 cannot hold a colon.
 .PP
@@ -15,8 +15,11 @@ The final commit must be complete: the repository must hold the commit object,
 and must have no partial marker of the commit. A commit before the final commit
 of a revision chain can be partial.
 .PP
-\fIOPTION\fR is a mount option of Podman. The text after the last colon is a
-mount option only if it has one of these forms:
+\fIOPTION\fR is a mount option of Podman, and \fBpodman run\fR alone has it. For
+\fBnspawn\fR, the text after the first colon is \fIREV\fR in full, so
+\fBrepo:main:O\fR names the ref \fBO\fR of the remote \fBmain\fR. For
+\fBpodman run\fR, the text after the last colon is a mount option only if it has
+one of these forms:
 .TP
 \fBO\fR
 Podman puts a writable layer on the mount for the time of the run. See ROOT
@@ -29,8 +32,9 @@ and Podman exits with the status 126. For root, and for \fBidmap=\fR\fIMAP\fR of
 each other user, the kernel refuses the id mapping of the mount. For \fBidmap\fR
 of each other user, the kernel refuses the id mapping of the container.
 .PP
-The launcher splits the mount option from \fISPEC\fR before it reads
-\fIREV\fR. A ref with the name of a mount option is therefore ambiguous:
+For \fBpodman run\fR, the launcher splits the mount option from \fISPEC\fR
+before it reads \fIREV\fR. A ref with the name of a mount option is therefore
+ambiguous:
 .IP \(bu 2
 \fBrepo:O\fR names the local ref \fBO\fR, with no mount option.
 .IP \(bu 2
@@ -52,6 +56,104 @@ joined form of that option.
 .PP
 Podman gets the options and the words after \fISPEC\fR unchanged and in the
 same order.
+.SH NSPAWN OPTIONS
+The words between \fBnspawn\fR and \fB\-D\fR are options of
+\fBsystemd\-nspawn\fR(1). The first word that is exactly \fB\-D\fR ends these
+options. The forms \fB\-D\fR\fISPEC\fR, \fB\-\-directory=\fR\fISPEC\fR, and
+\fB\-\-directory\fR \fISPEC\fR do not end them, and the launcher refuses a
+command line that has only such a form. The launcher does not interpret the
+options of \fBsystemd\-nspawn\fR. If the value of an option is \fB\-D\fR, use
+the joined form of that option.
+.PP
+The options of \fBsystemd\-nspawn\fR end at the first word that is no option.
+A word before \fB\-D\fR that is no option and no value of an option thus makes
+\fB\-D\fR and the directory a part of the command. Give the value of an option
+in the joined form, for example \fB\-\-volatile=overlay\fR, or as the separate
+value of an option that takes one.
+.PP
+The launcher starts \fBsystemd\-nspawn\fR with these words, in this order:
+.IP 1. 4
+\fB\-\-read\-only\fR
+.IP 2. 4
+The options of the image. See IMAGE CONFIGURATION.
+.IP 3. 4
+The options of the command line, unchanged and in the same order.
+.IP 4. 4
+\fB\-D\fR and the mount directory.
+.IP 5. 4
+\fB\-\-\fR and the command of the container, if there is a command.
+.PP
+Each run has \fB\-\-read\-only\fR, also a run of a commit with no image
+configuration. The mount of the commit is read-only with and without the
+option. The option has these effects:
+.IP \(bu 2
+A second container of the same commit can run while the first one runs.
+.IP \(bu 2
+\fBsystemd\-nspawn\fR mounts the \fBresolv.conf\fR file of the host on
+\fB/etc/resolv.conf\fR of the container, so the container has the name servers
+of the host.
+.PP
+These options of \fBsystemd\-nspawn\fR have special results with the mount of a
+commit:
+.TP
+\fB\-\-machine=\fR\fINAME\fR
+The default machine name is the full checksum of the commit, which is the name
+of the mount directory. Each container that runs needs a machine name of its
+own. For a second container of a commit, give \fB\-\-machine=\fR\fINAME\fR.
+Without it, the second run fails with the text
+\fBMount point '/run/systemd/nspawn/unix\-export/\fR\fICHECKSUM\fR\fB' exists already, refusing.\fR
+The first container continues. The refused run removes the mount and the two
+directories of the first container below \fB/run/systemd/nspawn\fR on the host.
+.TP
+\fB\-\-pipe\fR
+Give this option if standard input is no terminal. Without it,
+\fBsystemd\-nspawn\fR gives the program a pseudo terminal. The program then
+gets no data and no end of file from a pipe or from a file. Its standard output
+and its standard error go to standard output together, and each line ends with
+a carriage return and a line feed. With \fB\-\-pipe\fR, the three standard
+streams of the program are the streams of the launcher, with no pseudo terminal
+between them, and the container has no \fB/dev/console\fR.
+\fBsystemd\-nspawn\fR(1) gives a caution on this mode.
+.TP
+\fB\-\-timezone=off\fR
+\fBsystemd\-nspawn\fR mounts the time zone file of the host on
+\fB/etc/localtime\fR of the container. If the tree does not have this file,
+\fBsystemd\-nspawn\fR prints a warning and starts the container. With
+\fB\-\-timezone=off\fR, the container keeps the time zone of the image, and
+\fBsystemd\-nspawn\fR prints no such warning.
+.TP
+\fB\-\-volatile=overlay\fR
+The container can write each directory of its root. \fBsystemd\-nspawn\fR keeps
+the changes in memory and removes them at the end of the container. The commit
+does not change.
+.TP
+\fB\-U\fR
+The option alone fails with the error
+\fBFailed to adjust UID/GID shift of OS tree: Read\-only file system\fR. With
+\fB\-\-volatile=overlay\fR, the container starts. In a test with a tree of
+1.4 MB, the layer in memory then held 1428 KiB at the start, and 4 KiB without
+\fB\-U\fR.
+.TP
+\fB\-\-ephemeral\fR
+The option fails with the error \fBRead\-only file system\fR.
+.TP
+\fB\-\-as\-pid2\fR
+The program is not process 1 of the container, and does not get the signal of
+\fB\-\-kill\-signal\fR. Give \fB\-\-kill\-signal=SIGRTMIN+3\fR together with
+\fB\-\-as\-pid2\fR. A SIGTERM to \fBsystemd\-nspawn\fR then ends the container,
+and the program does not get the stop signal of the image. With
+\fB\-\-as\-pid2\fR and the signal SIGINT, each SIGTERM to \fBsystemd\-nspawn\fR
+starts the container again.
+.PP
+For a container with the default machine name, \fBsystemd\-nspawn\fR reads the
+settings files \fB/run/systemd/nspawn/\fR\fICHECKSUM\fR\fB.nspawn\fR and
+\fB/run/ostrya\-container/\fR\fICHECKSUM\fR\fB.nspawn\fR, if they exist. See
+\fBsystemd.nspawn\fR(5). \fBEnvironment=\fR of each of the two files sets
+variables of the container. One \fB\-E\fR option on the command line of
+\fBsystemd\-nspawn\fR removes all variables of the file, and the launcher gives
+one \fB\-E\fR option for each \fBEnv\fR entry of the image. In the file in
+\fB/run/ostrya\-container\fR, \fBsystemd\-nspawn\fR uses \fBKillSignal=\fR, and
+it ignores \fBBind=\fR with a warning.
 .SH IMAGE CONFIGURATION
 The attachment \fBoci/config\fR of the commit names a commit that holds an OCI
 image configuration. \fBostrya\-commit\fR(1) writes it with the option
@@ -63,37 +165,72 @@ The \fBos\fR of the configuration must be \fBlinux\fR, and its
 refuses each other platform. It has no platform check for a commit with no
 configuration.
 .PP
-Each field of the configuration that is not empty gives these options to
-\fBpodman run\fR:
+Each field of the configuration that is not empty gives these options to the
+engine:
 .TP
 \fBEntrypoint\fR
-One option \fB\-\-entrypoint\fR with a JSON array.
+For Podman, one option \fB\-\-entrypoint\fR with a JSON array. For
+\fBsystemd\-nspawn\fR, the first words of the command.
 .TP
 \fBCmd\fR
-The words after the mount directory, if the command line has no word after
+The words after the entrypoint, if the command line has no word after
 \fISPEC\fR.
 .TP
 \fBUser\fR
-\fB\-\-user\fR
+For Podman, \fB\-\-user\fR. For \fBsystemd\-nspawn\fR, \fB\-u\fR.
+.IP
+\fBsystemd\-nspawn\fR accepts a user name or a user id with no group. For
+\fBnspawn\fR, the launcher refuses a user with a group, for example
+\fBweb:www\fR, and no option of the launcher removes the user of the image.
+\fBsystemd\-nspawn\fR finds a user other than root with the program
+\fBgetent\fR of the tree, in \fB/usr/bin\fR or in \fB/bin\fR. The tree must also
+have the home directory of the user.
 .TP
 \fBWorkingDir\fR
-\fB\-\-workdir\fR
+For Podman, \fB\-\-workdir\fR. For \fBsystemd\-nspawn\fR, \fB\-\-chdir\fR.
+.IP
+\fBsystemd\-nspawn\fR accepts an absolute path with no \fB..\fR component. The
+path must name a directory of the tree that the user of the container can
+enter.
 .TP
 \fBEnv\fR
-One option \fB\-\-env\fR for each entry.
+For Podman, one option \fB\-\-env\fR for each entry. For
+\fBsystemd\-nspawn\fR, one option \fB\-E\fR for each entry.
+.IP
+\fBsystemd\-nspawn\fR accepts a name of ASCII letters, digits, and \fB_\fR
+that does not start with a digit. If one entry has another name,
+\fBsystemd\-nspawn\fR does not start the container, and its error names the
+entry.
 .TP
 \fBLabels\fR
-One option \fB\-\-label\fR for each label.
+For Podman, one option \fB\-\-label\fR for each label. For
+\fBsystemd\-nspawn\fR, no option.
 .TP
 \fBExposedPorts\fR
-One option \fB\-\-expose\fR for each port.
+For Podman, one option \fB\-\-expose\fR for each port. For
+\fBsystemd\-nspawn\fR, no option.
 .TP
 \fBVolumes\fR
-One option \fB\-\-volume\fR for each path. Podman makes an anonymous volume at
-the path. With \fB\-\-no\-volumes\fR, the launcher does not give these options.
+For Podman, one option \fB\-\-volume\fR for each path. Podman makes an anonymous
+volume at the path. For \fBsystemd\-nspawn\fR, one option
+\fB\-\-bind=:\fR\fIPATH\fR for each path. With \fB\-\-no\-volumes\fR, the
+launcher does not give these options.
+.IP
+For \fB\-\-bind=:\fR\fIPATH\fR, \fBsystemd\-nspawn\fR makes a new empty
+directory below \fB/var/tmp\fR on the host and mounts it at the path. The owner
+of the directory is root, and its mode is 0755, so only root of the container
+can write to it. \fBsystemd\-nspawn\fR copies no owner, no mode, and no content
+from the directory of the tree. The directory has no size limit.
+\fBsystemd\-nspawn\fR removes it at a clean end of the container.
 .TP
 \fBStopSignal\fR
-\fB\-\-stop\-signal\fR
+For Podman, \fB\-\-stop\-signal\fR. For \fBsystemd\-nspawn\fR,
+\fB\-\-kill\-signal\fR.
+.IP
+A SIGTERM to \fBsystemd\-nspawn\fR sends the signal of \fB\-\-kill\-signal\fR to
+the program. If the program ignores the signal, a second SIGTERM ends the
+container with SIGKILL. With no \fB\-\-kill\-signal\fR, the first SIGTERM to
+\fBsystemd\-nspawn\fR ends the program with SIGKILL.
 .SS Command
 The command of the container is the entrypoint and the arguments after it:
 .IP \(bu 2
@@ -106,13 +243,22 @@ name of one program, and the launcher does not split it into words.
 .IP \(bu 2
 The Podman option \fB\-\-entrypoint\fR, after \fBpodman run\fR, replaces the
 \fBEntrypoint\fR of the image and keeps its \fBCmd\fR.
+.PP
+\fBsystemd\-nspawn\fR gets the word \fB\-\-\fR, and then the entrypoint and the
+arguments as one command. A program name or an argument can thus start with
+\fB\-\fR. With no command, \fBsystemd\-nspawn\fR gets no \fB\-\-\fR, and it
+starts a login shell in the container.
+.PP
+For \fBnspawn\fR, the launcher refuses a command whose first word is empty,
+because an empty word names no program. It exits with the status 125 and mounts
+nothing.
 .SS Options that replace a default
 The options of the image come before the options of the command line. Podman
 uses the last value of \fB\-\-entrypoint\fR, \fB\-\-user\fR,
 \fB\-\-workdir\fR, \fB\-\-stop\-signal\fR, and of each environment name and
 label name. It adds the ports and the volumes together.
 .PP
-The launcher gives the environment of the image as \fB\-\-env\fR, which has
+For Podman, the launcher gives the environment of the image as \fB\-\-env\fR, which has
 precedence over \fB\-\-env\-file\fR, \fB\-\-env\-host\fR, and the proxy variables of
 the host. To replace a variable of the image, give
 \fB\-\-env=\fR\fINAME\fR\fB=\fR\fIVALUE\fR. \fB\-\-env=\fR\fINAME\fR gives the
@@ -125,9 +271,26 @@ error \fBduplicate mount destination\fR and the exit status 125. Give
 \fBpodman run\fR. The Podman option \fB\-\-volumes\-from\fR gives no error:
 the volume of the image stays at the path, in place of the volume of the other
 container.
+.PP
+\fBsystemd\-nspawn\fR uses the last value of \fB\-u\fR, \fB\-\-chdir\fR,
+\fB\-\-kill\-signal\fR, \fB\-\-machine\fR, and of each environment name. An
+empty value of one of the first four options is an error, and does not remove
+the value of the image.
+.PP
+To replace a variable of the image for \fBsystemd\-nspawn\fR, give
+\fB\-E\fR \fINAME\fR\fB=\fR\fIVALUE\fR. \fB\-E\fR \fINAME\fR gives the value of
+the host. If the host does not have the variable, the variable is empty in the
+container, and the value of the image is lost.
+.PP
+\fBsystemd\-nspawn\fR accepts a second mount at the path of a volume of the
+image. The mount of the command line is on top of the volume, so the container
+uses the mount of the command line. A bind mount of the command line at the
+directory above a volume of the image has one more effect:
+\fBsystemd\-nspawn\fR makes the directory of the volume in the source directory
+on the host, and the directory stays there. \fB\-\-no\-volumes\fR prevents this.
 .SH ROOT TREE
-The mount is a read-only composefs tree. Podman cannot add a path to it, so the
-commit must have each path that Podman uses:
+The mount is a read-only composefs tree. The engine cannot add a path to it, so
+the commit must have each path that the engine uses. For Podman, these are:
 .IP \(bu 2
 The directories \fB/proc\fR, \fB/sys\fR, \fB/dev\fR, and \fB/run\fR.
 .IP \(bu 2
@@ -168,12 +331,32 @@ For a user who is not root, \fB:O\fR needs \fBfuse\-overlayfs\fR as the
 \fBmount_program\fR of the overlay options in \fBstorage.conf\fR. With the
 overlay of the kernel, Podman reports \fBinvalid argument\fR and exits with the
 status 126.
+.PP
+For \fBsystemd\-nspawn\fR, the commit must have these paths:
+.IP \(bu 2
+The directories \fB/proc\fR, \fB/sys\fR, \fB/dev\fR, \fB/run\fR, and
+\fB/tmp\fR.
+.IP \(bu 2
+The working directory, and the directory of each volume and of each other
+mount. A mount at a path below \fB/tmp\fR, \fB/run\fR, or \fB/dev\fR needs no
+directory in the commit.
+.IP \(bu 2
+For a user other than root, the program \fBgetent\fR and the home directory of
+the user.
+.PP
+If one of these paths is absent, \fBsystemd\-nspawn\fR exits with the status 1.
+A start on a tree with no \fB/proc\fR also leaves a machine with no process. See
+NSPAWN RECOVERY.
+Without \fB/etc/resolv.conf\fR in the commit, \fBsystemd\-nspawn\fR prints a
+warning and starts the container. With the \fBsystemd\-nspawn\fR option
+\fB\-\-volatile=overlay\fR, \fBsystemd\-nspawn\fR makes each absent directory in
+memory, and the container can write each directory.
 .SS SELinux
 If the files of the commit have no attribute \fBsecurity.selinux\fR, each file of
 the mount has the type \fBunlabeled_t\fR. The SELinux policy denies a container
 process the read of such a file. In the permissive mode, the container runs, and
 the audit log records the denials. The launcher is not tested on a host in the
-enforcing mode. These options give a run with no such denial:
+enforcing mode. These options give a run of Podman with no such denial:
 .IP \(bu 2
 The mount option \fB:O\fR of \fISPEC\fR. Podman gives its layer a type that the
 container can read.
@@ -208,13 +391,24 @@ layer and the loop device of the commit stay until \fBpodman rm \-f\fR. The firs
 \fBpodman rm \-f\fR can then exit with the status 125. Run it again to remove the
 container.
 .IP
+For each container, \fBsystemd\-nspawn\fR makes one mount on the host, at
+\fB/run/systemd/nspawn/unix\-export/\fR\fINAME\fR. \fINAME\fR is the machine
+name. \fBsystemd\-nspawn\fR removes the mount at a clean end of the container.
+A refused second run with the same machine name also removes it. See NSPAWN
+OPTIONS. See NSPAWN RECOVERY for an end that is not clean.
+.IP
 If the commit has no composefs image commit, each
 launch by root builds the image again. The time and the memory of the build
 increase with the number of files. The option \fB\-\-generate\-composefs\fR of
 \fBostrya\-commit\fR(1) stores the image.
 .TP
 \fBEach other user\fR
-The launcher finds the namespaces of rootless Podman with
+The launcher refuses \fBnspawn\fR for each other user, before it opens the
+repository. Without root, \fBsystemd\-nspawn\fR runs no directory tree, or only
+a tree whose files have owners in the foreign UID range, and a mounted commit
+keeps the owners of its files.
+.IP
+For Podman, the launcher finds the namespaces of rootless Podman with
 \fBpodman unshare\fR. Then it asks the mount daemon \fBostrya\-mountd\fR(8) for
 the mount in these namespaces. The user must have access to the socket of the
 daemon. The mount has \fBnosuid\fR and \fBnodev\fR.
@@ -231,8 +425,69 @@ podman unshare umount "$XDG_RUNTIME_DIR"/ostrya\-container/*/*/CHECKSUM
 .PP
 The launcher refuses a caller in another user namespace, for example in
 \fBpodman unshare\fR.
+.SH NSPAWN RECOVERY
+Do not end \fBsystemd\-nspawn\fR with SIGKILL. After a SIGKILL, the container
+continues with no \fBsystemd\-nspawn\fR. The mount on the host, the loop device
+of the commit, the machine, and the directories of the volumes stay. SIGHUP and
+SIGQUIT to \fBsystemd\-nspawn\fR have the same result. The next start of the
+commit with the same machine name fails with this text:
+.PP
+.nf
+Mount point '/run/systemd/nspawn/unix\-export/NAME' exists already, refusing.
+.fi
+.PP
+The start after it fails with this text:
+.PP
+.nf
+Failed to register machine: Machine 'NAME' already exists
+.fi
+.PP
+A second run with the machine name of a container that runs gives the same two
+texts. The procedure below ends the program of the container. Before the
+procedure, make sure that no \fBsystemd\-nspawn\fR process runs the machine
+\fINAME\fR. Then do these steps as root:
+.IP 1. 4
+Record the names of the volume directories while the program runs:
+.IP
+.nf
+L=$(machinectl show NAME \-p Leader \-\-value)
+grep \-o 'nspawn\-temp\-[^/]*' "/proc/$L/mountinfo"
+.fi
+.IP 2. 4
+End the program. The machine and the loop device then go away:
+.IP
+.nf
+machinectl kill \-s KILL NAME
+.fi
+.IP 3. 4
+Remove the mount that stays on the host. Without this step, the next start
+fails with the first text and removes the mount, and the start after it works:
+.IP
+.nf
+umount /run/systemd/nspawn/unix\-export/NAME
+.fi
+.IP
+If a start of the commit failed with the first text after the SIGKILL, the
+mount is absent. Then omit this step.
+.IP 4. 4
+Remove each directory that you recorded. It holds the data of a volume, and no
+later run removes it:
+.IP
+.nf
+rm \-r /var/tmp/nspawn\-temp\-XXXXXX
+.fi
+.PP
+If a start of \fBsystemd\-nspawn\fR fails on a tree with no \fB/proc\fR, the
+machine stays with no process. Each later start then fails with the second
+text. \fBmachinectl terminate\fR \fINAME\fR removes the machine.
+.PP
+If the terminal of \fBsystemd\-nspawn\fR goes away, \fBsystemd\-nspawn\fR ends,
+and the program gets SIGHUP. If the program ends on this signal, the machine
+and the loop device go away, and the mount stays on the host. One start then
+fails with the first text, and the next start works. A program that ignores
+SIGHUP continues, as after a SIGKILL of \fBsystemd\-nspawn\fR.
 .SH NEW RUNS
-The launcher supports \fBpodman run\fR alone. Podman keeps the path of the mount
+For Podman, the launcher supports \fBpodman run\fR alone. Podman keeps the path of the mount
 directory in the container, and does not mount the commit. Use the launcher
 again for each new run. Do not use \fBpodman start\fR, \fBpodman restart\fR, or
 a restart policy: when the mount does not exist, the container gets an empty
@@ -244,16 +499,21 @@ root works until \fBpodman stop\fR or a boot.
 Give the option \fB\-\-rm\fR to \fBpodman run\fR. Podman then removes the
 container and its anonymous volumes at the end of the run and after a start that
 fails.
+.PP
+\fBsystemd\-nspawn\fR keeps no container after a clean end. Use the launcher
+for each run. The mount of the commit is not on the host.
 .SH SECURITY
 The launcher verifies no signature. It trusts the repository and the image
 configuration. The configuration selects the user, the environment, the command,
 and the volumes of the container. Verify the signatures when you pull the
 commit. See \fBostrya\-pull\fR(1).
 .SH ENVIRONMENT
-Podman gets the full environment of the launcher.
+The engine gets the full environment of the launcher. \fBsystemd\-nspawn\fR
+gives the container the variable \fBTERM\fR of this environment and no other
+variable.
 .TP
 \fBPATH\fR
-The launcher finds \fBpodman\fR in these directories.
+The launcher finds \fBpodman\fR or \fBsystemd\-nspawn\fR in these directories.
 .TP
 \fBXDG_RUNTIME_DIR\fR
 The runtime directory of a user who is not root. The value must be the absolute
@@ -282,6 +542,10 @@ the container starts, and Podman exits with the status 127.
 \fB/run/ostrya\-container/\fR
 The mount directories of root.
 .TP
+\fB/run/ostrya\-container/\fR\fICHECKSUM\fR\fB.nspawn\fR
+A settings file that \fBsystemd\-nspawn\fR reads for a container of the commit
+\fICHECKSUM\fR. The launcher does not write it. See NSPAWN OPTIONS.
+.TP
 \fB$XDG_RUNTIME_DIR/ostrya\-container/\fR
 The mount directories of a user who is not root.
 .PP
@@ -295,14 +559,28 @@ The launcher printed the help or the version.
 .TP
 \fB125\fR
 The launcher failed, for example on a wrong command line, on a commit that is
-absent, on a refusal of the mount daemon, or on the start of Podman. A failed
-write of the help or of the version to standard output also gives this status.
-\fBostrya\-container podman run \-\-help\fR also gives this status, because it
-has no \fB\-\-rootfs\fR. For the help of Podman, run \fBpodman run \-\-help\fR.
+absent, on a refusal of the mount daemon, or on the start of the engine. A
+failed write of the help or of the version to standard output also gives this
+status. \fBostrya\-container podman run \-\-help\fR also gives this status,
+because it has no \fB\-\-rootfs\fR. For the help of Podman, run
+\fBpodman run \-\-help\fR. \fBostrya\-container nspawn \-\-help\fR also gives
+this status, because it has no \fB\-D\fR. For the help of
+\fBsystemd\-nspawn\fR, run \fBsystemd\-nspawn \-\-help\fR.
 .PP
 After the start of Podman, the exit status is that of \fBpodman run\fR: the exit
 status of the program in the container, 125 for an error of Podman, and 126 or
 127 if the program does not start.
+.PP
+After the start of \fBsystemd\-nspawn\fR, the exit status is that of
+\fBsystemd\-nspawn\fR. It is the exit status of the program in the container,
+with these exceptions:
+.IP \(bu 2
+1, if the program exits with the status 133.
+.IP \(bu 2
+1 or 255, if a signal ends the program.
+.IP \(bu 2
+1 for an error of \fBsystemd\-nspawn\fR, for example a wrong option, a path
+that is absent in the tree, or a program that does not start.
 .SH EXAMPLES
 Run the commit of the attachment \fBcontainer/web\fR of the ref
 \fBhost/main\fR:
@@ -328,6 +606,31 @@ Use a directory of the host at the path of a volume of the image:
 .nf
 ostrya\-container \-\-no\-volumes podman run \-\-rm \-\-volume=/srv/data:/data \-\-rootfs /srv/repo:container/web
 .fi
+.PP
+Run the commit with \fBsystemd\-nspawn\fR, as root:
+.PP
+.nf
+ostrya\-container nspawn \-D '/srv/repo:host/main#container/web'
+.fi
+.PP
+Give a file to the standard input of the program:
+.PP
+.nf
+ostrya\-container \-\-entrypoint=cat nspawn \-\-pipe \-D /srv/repo:container/web < /etc/hostname
+.fi
+.PP
+Run a second container of the same commit while the first one runs:
+.PP
+.nf
+ostrya\-container nspawn \-\-machine=web\-2 \-D '/srv/repo:host/main#container/web'
+.fi
+.PP
+Use a directory of the host at the path of a volume of the image, with
+\fBsystemd\-nspawn\fR:
+.PP
+.nf
+ostrya\-container \-\-no\-volumes nspawn \-\-bind=/srv/data:/data \-D /srv/repo:container/web
+.fi
 .SH SEE ALSO
 \fBostrya\fR(1),
 \fBostrya\-commit\fR(1),
@@ -335,4 +638,7 @@ ostrya\-container \-\-no\-volumes podman run \-\-rm \-\-volume=/srv/data:/data \
 \fBostrya\-mountd\fR(8),
 \fBmount.ostrya\fR(8),
 \fBpodman\-run\fR(1),
-\fBpodman\-unshare\fR(1)
+\fBpodman\-unshare\fR(1),
+\fBsystemd\-nspawn\fR(1),
+\fBmachinectl\fR(1),
+\fBsystemd.nspawn\fR(5)

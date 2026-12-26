@@ -16,7 +16,8 @@ directory. As a result, you can use each page alone.
 - [composefs images and mounts](composefs.md): write the composefs image of a
   commit, seal objects with fs-verity, and mount a commit.
 - [Run a commit as a container](containers.md): commit a tree with an OCI
-  config, attach it to a host commit, and run it with Podman.
+  config, attach it to a host commit, and run it with Podman or with
+  systemd-nspawn.
 
 The part [Push and pull](../transfer/index.md) has these pages:
 

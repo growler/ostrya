@@ -83,15 +83,18 @@ impl ArgsError {
 /// Run a commit of an ostree repository as a container.
 ///
 /// The launcher mounts the commit as a read-only composefs tree, and then
-/// starts `podman run` with the mount as the root of the container. The
-/// attachment `oci/config` of the commit gives the defaults of the container.
+/// starts `podman run` or `systemd-nspawn` with the mount as the root of the
+/// container. The attachment `oci/config` of the commit gives the defaults of
+/// the container.
 ///
-/// Podman takes the place of the launcher. The exit status is that of Podman.
+/// The engine takes the place of the launcher. The exit status is that of the
+/// engine.
 #[derive(Debug, Parser)]
 #[command(
     name = "ostrya-container",
     version,
-    override_usage = "ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COMMAND...]"
+    override_usage = "ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COMMAND...]\n       \
+                      ostrya-container [OPTIONS] nspawn [NSPAWN OPTIONS] -D SPEC [COMMAND...]"
 )]
 struct Cli {
     /// Replace the entrypoint of the image and clear its default arguments.
@@ -102,12 +105,13 @@ struct Cli {
     /// Do not make the volumes of the image.
     #[arg(long)]
     no_volumes: bool,
-    /// The engine, which is `podman run`, and its arguments.
+    /// The engine, which is `podman run` or `nspawn`, and its arguments.
     ///
-    /// The words between `run` and `--rootfs` are options of `podman run`. The
-    /// word after `--rootfs` is SPEC, in the form REPO:REV or
-    /// REPO:REV:OPTION. The words after SPEC are the command and the arguments
-    /// of the container.
+    /// For `podman run`, the words between `run` and `--rootfs` are options of
+    /// `podman run`. The word after `--rootfs` is SPEC, in the form REPO:REV or
+    /// REPO:REV:OPTION. For `nspawn`, the words before `-D` are options of
+    /// `systemd-nspawn`. The word after `-D` is SPEC, in the form REPO:REV. The
+    /// words after SPEC are the command and the arguments of the container.
     // The first word of a trailing argument ends the options of the launcher.
     #[arg(value_name = "ENGINE", required = true, trailing_var_arg = true)]
     command: Vec<OsString>,
@@ -142,7 +146,7 @@ fn launch_args(cli: Cli) -> Result<LaunchArgs, String> {
         (Engine::Nspawn, "nspawn", "-D")
     } else {
         return Err(format!(
-            "the engine {} is not supported: give podman run",
+            "the engine {} is not supported: give podman run or nspawn",
             name.display()
         ));
     };
@@ -231,6 +235,7 @@ mod tests {
 
     const USAGE: &str = "\
 Usage: ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COMMAND...]
+       ostrya-container [OPTIONS] nspawn [NSPAWN OPTIONS] -D SPEC [COMMAND...]
 ";
     const NO_ROOTFS: &str =
         "podman run has no --rootfs SPEC: give --rootfs and SPEC as two arguments";
@@ -377,7 +382,7 @@ Usage: ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COM
         assert_eq!(parsed.engine, Engine::Podman);
         refuse(
             &[&["--", "--no-volumes"], &run[..]].concat(),
-            "the engine --no-volumes is not supported: give podman run",
+            "the engine --no-volumes is not supported: give podman run or nspawn",
         );
     }
 
@@ -458,12 +463,12 @@ Usage: ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COM
         ] {
             refuse(
                 &[name, "run", "--rootfs", "repo:main"],
-                &format!("the engine {name} is not supported: give podman run"),
+                &format!("the engine {name} is not supported: give podman run or nspawn"),
             );
         }
         assert_eq!(
             usage(bytes(&[b"\xff"])),
-            "the engine \u{fffd} is not supported: give podman run"
+            "the engine \u{fffd} is not supported: give podman run or nspawn"
         );
     }
 

@@ -120,9 +120,9 @@ Ostrya adds these functions, which the `ostree` command does not have:
 - composefs mounts: `mount.ostrya` and the daemon `ostrya-mountd` mount a commit
   as a read-only tree. See [Mount a
   commit](../guide/composefs.md#guide-composefs-mount).
-- Containers: `ostrya-container` runs the tree of a commit with Podman, and
-  reads the defaults of the container from the attachment `oci/config`. See [Run
-  a commit as a container](../guide/containers.md).
+- Containers: `ostrya-container` runs the tree of a commit with Podman or with
+  systemd-nspawn, and reads the defaults of the container from the attachment
+  `oci/config`. See [Run a commit as a container](../guide/containers.md).
 - Removable media: `ostrya media export` copies commits onto a volume for a host
   with no network. `ostrya media import` pulls the commits from the volume. See
   [Copy commits to removable

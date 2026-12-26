@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! podman run [IMAGE OPTIONS] [PODMAN OPTIONS] --rootfs DIR[:SUFFIX] [COMMAND...]
+//! systemd-nspawn --read-only [IMAGE OPTIONS] [NSPAWN OPTIONS] -D DIR [-- COMMAND...]
 //! ```
 //!
-//! The options of the image come before the options of the operator. Podman
+//! The options of the image come before the options of the operator. The engine
 //! decides the effect of an option that occurs more than once.
 
 use std::ffi::{OsStr, OsString};
@@ -82,17 +83,98 @@ pub fn podman(
 
     // The JSON text escapes a NUL, so the finished arguments do not show the
     // NUL of an entrypoint element.
-    let nul = entrypoint
-        .iter()
-        .map(OsStr::new)
-        .chain(argv.iter().map(OsString::as_os_str))
-        .find(|arg| arg.as_encoded_bytes().contains(&0));
-    match nul {
+    let elements = entrypoint.iter().map(OsStr::new);
+    refuse_nul(elements.chain(argv.iter().map(OsString::as_os_str)))?;
+    Ok(argv)
+}
+
+/// Returns the arguments of `systemd-nspawn`. The name of the program is not in
+/// the vector.
+///
+/// The caller gives a command line of the nspawn form in `args`. `config` is
+/// the image configuration of the commit, and `None` if the commit has none.
+/// `dir` is the directory of the mounted commit.
+///
+/// The first argument is `--read-only`, also for a commit with no
+/// configuration. Without it, `systemd-nspawn` locks the tree for one container,
+/// and does not give the container the name servers of the host. The command
+/// follows one `--`. With no command, the vector ends with the directory.
+///
+/// An empty field of the configuration gives no option, and the labels and the
+/// ports give none. A volume is a bind mount of a new directory, and each
+/// backslash in its path is doubled, because `systemd-nspawn` reads a backslash
+/// as an escape. `systemd-nspawn` checks the other values. The function opens
+/// nothing, mounts nothing, and starts nothing.
+///
+/// # Errors
+///
+/// The text for the user, in this order: if the first word of the command is
+/// empty, if the user of the image has a group, and if an argument contains a
+/// NUL character. A value of the configuration that the arguments do not use
+/// has no effect.
+pub fn nspawn(
+    args: &LaunchArgs,
+    config: Option<&OciConfig>,
+    dir: &Path,
+) -> Result<Vec<OsString>, String> {
+    let (entrypoint, command) = command(args, config);
+    let first = entrypoint.first().map(OsStr::new);
+    if first.or(command.first().map(OsString::as_os_str)) == Some(OsStr::new("")) {
+        return Err(
+            "the first word of the command is empty, and an empty word names no program: give \
+             --entrypoint=VALUE or a command after SPEC"
+                .to_owned(),
+        );
+    }
+
+    let mut argv = vec![OsString::from("--read-only")];
+    if let Some(config) = config {
+        if !config.user.is_empty() {
+            if config.user.contains(':') {
+                return Err(format!(
+                    "the user {:?} of the image has a group, and systemd-nspawn accepts a user \
+                     with no group alone",
+                    config.user
+                ));
+            }
+            argv.extend(["-u".into(), (&config.user).into()]);
+        }
+        if !config.working_dir.is_empty() {
+            argv.push(format!("--chdir={}", config.working_dir).into());
+        }
+        for entry in &config.env {
+            argv.extend(["-E".into(), entry.into()]);
+        }
+        if !args.no_volumes {
+            for path in &config.volumes {
+                argv.push(format!("--bind=:{}", path.replace('\\', r"\\")).into());
+            }
+        }
+        if !config.stop_signal.is_empty() {
+            argv.push(format!("--kill-signal={}", config.stop_signal).into());
+        }
+    }
+    argv.extend_from_slice(&args.options);
+    argv.extend(["-D".into(), dir.into()]);
+    if !entrypoint.is_empty() || !command.is_empty() {
+        argv.push("--".into());
+        argv.extend(entrypoint.iter().map(OsString::from));
+        argv.extend(command);
+    }
+
+    refuse_nul(argv.iter().map(OsString::as_os_str))?;
+    Ok(argv)
+}
+
+/// Refuses an argument that contains a NUL character. The error is the text for
+/// the user, and names the first such argument.
+fn refuse_nul<'a>(mut args: impl Iterator<Item = &'a OsStr>) -> Result<(), String> {
+    match args.find(|arg| arg.as_encoded_bytes().contains(&0)) {
         Some(arg) => Err(format!(
             "the argument {arg:?} contains a NUL character, which no program accepts in an \
              argument"
         )),
-        None => Ok(argv),
+        None => Ok(()),
     }
 }
 
@@ -165,6 +247,36 @@ mod tests {
     fn check(args: &LaunchArgs, config: Option<&OciConfig>, options: &[&str], command: &[&str]) {
         let expected = [&["run"], options, &["--rootfs", DIR], command].concat();
         assert_eq!(accept(args, config), words(&expected));
+    }
+
+    /// Parses an nspawn line from the options of the launcher, the options of
+    /// nspawn, and the words after the spec.
+    fn nspawn_line(launcher: &[&str], options: &[&str], args: &[&str]) -> LaunchArgs {
+        let line = [
+            &["ostrya-container"],
+            launcher,
+            &["nspawn"],
+            options,
+            &["-D", "repo:main"],
+            args,
+        ]
+        .concat();
+        parse(words(&line)).unwrap_or_else(|e| panic!("{line:?}: {e:?}"))
+    }
+
+    /// Checks the full vector of nspawn: `--read-only`, `options`, the
+    /// directory, `tail`.
+    fn check_nspawn(
+        args: &LaunchArgs,
+        config: Option<&OciConfig>,
+        options: &[&str],
+        tail: &[&str],
+    ) {
+        let expected = [&["--read-only"], options, &["-D", DIR], tail].concat();
+        assert_eq!(
+            nspawn(args, config, Path::new(DIR)).unwrap(),
+            words(&expected)
+        );
     }
 
     #[test]
@@ -522,5 +634,348 @@ mod tests {
         );
         let config = image(r#"{"Cmd":["b\u0000"]}"#);
         check(&line(&[], &[], &["ls"]), Some(&config), &[], &["ls"]);
+    }
+
+    #[test]
+    fn the_nspawn_command_is_the_entrypoint_and_the_arguments() {
+        let config = image(r#"{"Entrypoint":["tool"],"Cmd":["default"]}"#);
+        for (launcher, args, tail) in [
+            (&[][..], &[][..], &["--", "tool", "default"][..]),
+            (&[], &["--flag"], &["--", "tool", "--flag"]),
+            (&["--entrypoint=other"], &[], &["--", "other"]),
+            (
+                &[r#"--entrypoint=["other","-v"]"#],
+                &["file"],
+                &["--", "other", "-v", "file"],
+            ),
+            (&["--entrypoint="], &["other"], &["--", "other"]),
+        ] {
+            check_nspawn(&nspawn_line(launcher, &[], args), Some(&config), &[], tail);
+        }
+    }
+
+    #[test]
+    fn an_nspawn_word_with_a_leading_dash_follows_the_separator() {
+        check_nspawn(
+            &nspawn_line(&[], &[], &["--flag"]),
+            None,
+            &[],
+            &["--", "--flag"],
+        );
+        check_nspawn(
+            &nspawn_line(&[], &[], &["--", "tool"]),
+            None,
+            &[],
+            &["--", "--", "tool"],
+        );
+        check_nspawn(
+            &nspawn_line(&["--entrypoint=-x"], &[], &[]),
+            None,
+            &[],
+            &["--", "-x"],
+        );
+        check_nspawn(
+            &nspawn_line(&[], &[], &[]),
+            Some(&image(r#"{"Cmd":["-c","x"]}"#)),
+            &[],
+            &["--", "-c", "x"],
+        );
+    }
+
+    #[test]
+    fn an_nspawn_line_with_no_command_has_no_separator() {
+        let both = image(r#"{"Entrypoint":["tool"],"Cmd":["default"]}"#);
+        let plain = nspawn_line(&[], &[], &[]);
+        check_nspawn(&plain, Some(&image("{}")), &[], &[]);
+        for launcher in ["--entrypoint=", "--entrypoint=[]"] {
+            check_nspawn(&nspawn_line(&[launcher], &[], &[]), Some(&both), &[], &[]);
+        }
+        check_nspawn(&plain, None, &[], &[]);
+    }
+
+    #[test]
+    fn an_empty_first_word_of_an_nspawn_command_is_refused() {
+        let refuse = |args: &LaunchArgs, config: &str| {
+            assert_eq!(
+                nspawn(args, Some(&image(config)), Path::new(DIR)),
+                Err(
+                    "the first word of the command is empty, and an empty word names no program: \
+                     give --entrypoint=VALUE or a command after SPEC"
+                        .to_owned()
+                ),
+                "{args:?} {config}"
+            );
+        };
+        let plain = nspawn_line(&[], &[], &[]);
+        refuse(&plain, r#"{"Entrypoint":[""]}"#);
+        refuse(&plain, r#"{"Entrypoint":["","x"]}"#);
+        refuse(&nspawn_line(&[r#"--entrypoint=[""]"#], &[], &[]), "{}");
+        refuse(&plain, r#"{"Cmd":[""]}"#);
+        refuse(&nspawn_line(&[], &[], &[""]), "{}");
+        refuse(&nspawn_line(&[], &[], &["", "tool"]), "{}");
+        // The words after the spec replace the default arguments, and the
+        // entrypoint of the image stays.
+        refuse(&nspawn_line(&[], &[], &["sh"]), r#"{"Entrypoint":[""]}"#);
+        // The refusal of an empty first word comes before each other refusal.
+        refuse(&plain, r#"{"User":"web:www","Entrypoint":[""]}"#);
+        refuse(&plain, r#"{"Entrypoint":["","a\u0000"]}"#);
+
+        // An empty word after the first word is an argument of the program.
+        check_nspawn(
+            &nspawn_line(&["--entrypoint=tool"], &[], &[""]),
+            None,
+            &[],
+            &["--", "tool", ""],
+        );
+        check_nspawn(
+            &plain,
+            Some(&image(r#"{"Entrypoint":["tool",""]}"#)),
+            &[],
+            &["--", "tool", ""],
+        );
+    }
+
+    #[test]
+    fn a_backslash_in_an_nspawn_volume_is_doubled() {
+        let config = image(
+            r#"{"Volumes":{"/n,c":{},"/end\\":{},"/a\\b":{},"/$h":{},"/a\\\\b":{},
+                "/\"q\"":{},"/a b":{}}}"#,
+        );
+        // The order is the byte order of the paths of the image.
+        check_nspawn(
+            &nspawn_line(&[], &[], &[]),
+            Some(&config),
+            &[
+                r#"--bind=:/"q""#,
+                "--bind=:/$h",
+                "--bind=:/a b",
+                r"--bind=:/a\\\\b",
+                r"--bind=:/a\\b",
+                r"--bind=:/end\\",
+                "--bind=:/n,c",
+            ],
+            &[],
+        );
+    }
+
+    #[test]
+    fn no_volumes_removes_the_binds_of_the_image_alone() {
+        let config = image(r#"{"User":"web","Volumes":{"/data":{}},"StopSignal":"SIGINT"}"#);
+        let operator = ["--bind=/srv:/data", "--tmpfs=/tmp"];
+        check_nspawn(
+            &nspawn_line(&["--no-volumes"], &operator, &[]),
+            Some(&config),
+            &[&["-u", "web", "--kill-signal=SIGINT"], &operator[..]].concat(),
+            &[],
+        );
+        check_nspawn(
+            &nspawn_line(&[], &operator, &[]),
+            Some(&config),
+            &[
+                &["-u", "web", "--bind=:/data", "--kill-signal=SIGINT"],
+                &operator[..],
+            ]
+            .concat(),
+            &[],
+        );
+    }
+
+    #[test]
+    fn labels_and_ports_give_no_nspawn_option() {
+        let config = image(
+            r#"{"Labels":{"a":"1","b\u0000":"\u0000"},
+                "ExposedPorts":{"80/tcp":{},"53/udp":{}},"WorkingDir":"/srv"}"#,
+        );
+        check_nspawn(
+            &nspawn_line(&[], &[], &[]),
+            Some(&config),
+            &["--chdir=/srv"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn an_nspawn_user_with_a_group_is_refused() {
+        let plain = nspawn_line(&[], &[], &[]);
+        for (user, shown) in [
+            ("web:www", r#""web:www""#),
+            ("1234:1234", r#""1234:1234""#),
+            ("web:", r#""web:""#),
+            (":www", r#"":www""#),
+        ] {
+            assert_eq!(
+                nspawn(
+                    &plain,
+                    Some(&image(&format!(r#"{{"User":"{user}"}}"#))),
+                    Path::new(DIR)
+                ),
+                Err(format!(
+                    "the user {shown} of the image has a group, and systemd-nspawn accepts a \
+                     user with no group alone"
+                ))
+            );
+        }
+        // The refusal of a group comes before the refusal of a NUL character.
+        assert_eq!(
+            nspawn(
+                &plain,
+                Some(&image(r#"{"User":"web:www","Cmd":["x\u0000"]}"#)),
+                Path::new(DIR)
+            ),
+            Err(
+                "the user \"web:www\" of the image has a group, and systemd-nspawn accepts a \
+                 user with no group alone"
+                    .to_owned()
+            )
+        );
+        // No option of the launcher removes the user of the image.
+        let replaced = nspawn_line(&["--no-volumes", "--entrypoint=sh"], &["-u", "root"], &[]);
+        assert!(
+            nspawn(
+                &replaced,
+                Some(&image(r#"{"User":"web:www"}"#)),
+                Path::new(DIR)
+            )
+            .is_err()
+        );
+
+        check_nspawn(
+            &plain,
+            Some(&image(r#"{"User":"web"}"#)),
+            &["-u", "web"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn no_config_gives_read_only_and_the_words_of_the_operator() {
+        let operator = ["-q", "--bind=:/data"];
+        check_nspawn(&nspawn_line(&[], &[], &[]), None, &[], &[]);
+        check_nspawn(
+            &nspawn_line(&[], &operator, &["ls"]),
+            None,
+            &operator,
+            &["--", "ls"],
+        );
+        check_nspawn(
+            &nspawn_line(&["--no-volumes", "--entrypoint=sh"], &operator, &["-l"]),
+            None,
+            &operator,
+            &["--", "sh", "-l"],
+        );
+
+        let bytes = |words: &[&[u8]]| -> Vec<OsString> {
+            words
+                .iter()
+                .map(|word| OsStr::from_bytes(word).to_owned())
+                .collect()
+        };
+        let args = LaunchArgs {
+            options: bytes(&[b"-E", b"", b"--machine=\xff", b"a b"]),
+            args: bytes(&[b"tool", b"", b"--", b"\xff"]),
+            ..nspawn_line(&[], &[], &[])
+        };
+        let expected: &[&[u8]] = &[
+            b"--read-only",
+            b"-E",
+            b"",
+            b"--machine=\xff",
+            b"a b",
+            b"-D",
+            DIR.as_bytes(),
+            b"--",
+            b"tool",
+            b"",
+            b"--",
+            b"\xff",
+        ];
+        assert_eq!(nspawn(&args, None, Path::new(DIR)), Ok(bytes(expected)));
+    }
+
+    #[test]
+    fn the_last_part_of_an_nspawn_spec_stays_in_the_revision() {
+        for rev in ["main:O", "main:idmap=x"] {
+            let spec = format!("repo:{rev}");
+            let args = parse(words(&["x", "nspawn", "-D", &spec, "ls"])).unwrap();
+            assert_eq!(args.rev, rev);
+            assert_eq!(args.suffix, None);
+            assert_eq!(
+                nspawn(&args, None, Path::new(DIR)),
+                Ok(words(&["--read-only", "-D", DIR, "--", "ls"]))
+            );
+        }
+    }
+
+    #[test]
+    fn the_nspawn_options_of_the_image_come_before_those_of_the_operator() {
+        let config = image(
+            r#"{"StopSignal":"SIGUSR1","Volumes":{"/data2":{},"/data":{}},
+                "Env":["N=image","M=1"],"WorkingDir":"/work","User":"probe"}"#,
+        );
+        let operator = [
+            "-u",
+            "other",
+            "--chdir=/work2",
+            "-E",
+            "N=operator",
+            "-E",
+            "PROBE_HOST_SET",
+            "--bind=/host:/cache",
+            "--kill-signal=SIGUSR2",
+        ];
+        let defaults = [
+            "-u",
+            "probe",
+            "--chdir=/work",
+            "-E",
+            "N=image",
+            "-E",
+            "M=1",
+            "--bind=:/data",
+            "--bind=:/data2",
+            "--kill-signal=SIGUSR1",
+        ];
+        check_nspawn(
+            &nspawn_line(&[], &operator, &[]),
+            Some(&config),
+            &[&defaults[..], &operator[..]].concat(),
+            &[],
+        );
+    }
+
+    #[test]
+    fn a_nul_in_an_nspawn_argument_is_refused() {
+        let refuse = |args: &LaunchArgs, config: &str, dir: &str, shown: &str| {
+            assert_eq!(
+                nspawn(args, Some(&image(config)), Path::new(dir)),
+                Err(format!(
+                    "the argument {shown} contains a NUL character, which no program accepts in \
+                     an argument"
+                ))
+            );
+        };
+
+        let plain = nspawn_line(&[], &[], &[]);
+        for (config, shown) in [
+            (r#"{"Entrypoint":["tool","a\u0000b"]}"#, r#""a\0b""#),
+            (r#"{"Cmd":["x","a\u0000b"]}"#, r#""a\0b""#),
+            (r#"{"User":"a\u0000"}"#, r#""a\0""#),
+            (r#"{"WorkingDir":"/\u0000"}"#, r#""--chdir=/\0""#),
+            (r#"{"Env":["A=\u0000"]}"#, r#""A=\0""#),
+            (r#"{"Volumes":{"/a\u0000":{}}}"#, r#""--bind=:/a\0""#),
+            (r#"{"StopSignal":"\u0000"}"#, r#""--kill-signal=\0""#),
+            // The error names the first argument of the vector.
+            (r#"{"User":"a\u0000","Entrypoint":["b\u0000"]}"#, r#""a\0""#),
+        ] {
+            refuse(&plain, config, DIR, shown);
+        }
+        refuse(
+            &nspawn_line(&[], &["--machine=a\0"], &[]),
+            "{}",
+            DIR,
+            r#""--machine=a\0""#,
+        );
+        refuse(&nspawn_line(&[], &[], &["a\0"]), "{}", DIR, r#""a\0""#);
+        refuse(&plain, "{}", "/run/\0", r#""/run/\0""#);
     }
 }

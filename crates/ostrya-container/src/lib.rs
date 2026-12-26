@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
 //! The parts of `ostrya-container`, the launcher of a commit as a container
-//! with `podman run`. The program parses the command line and calls
-//! [`launch::launch`].
+//! with `podman run` or `systemd-nspawn`. The program parses the command line
+//! and calls [`launch::launch`].
 //!
 //! - [`launch`] does the steps from the parsed command line to the start of
-//!   Podman.
+//!   the engine.
 //! - [`args`] parses the command line into the options of the launcher, the
 //!   engine and its options, the spec, and the command of the container.
 //! - [`checks`] refuses an engine that the caller cannot use, a caller outside
 //!   the initial user namespace, and an image for another platform.
-//! - [`argv`] makes the arguments of `podman run` from the command line and the
-//!   OCI image configuration.
+//! - [`argv`] makes the arguments of `podman run` and of `systemd-nspawn` from
+//!   the command line and the OCI image configuration.
 //! - [`dirs`] creates and checks the directories of the launcher.
 //! - [`namespaces`] finds the namespaces that rootless Podman runs a container
 //!   in.

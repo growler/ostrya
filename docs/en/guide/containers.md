@@ -1,20 +1,20 @@
 # Run a commit as a container {#guide-containers}
 
 This page is for the operator who runs the tree of a commit as a container with
-Podman. The procedure commits a tree with an OCI config, attaches the commit to
-a host commit, and runs it. The page then describes the defaults of the
-container, the read-only tree, and the lifetime of the mount.
+Podman or with systemd-nspawn. The procedure commits a tree with an OCI config,
+attaches the commit to a host commit, and runs it. The page then describes the
+defaults of the container, the read-only tree, and the lifetime of the mount.
 
 ## Containers {#guide-containers-concept}
 
-The launcher `ostrya-container` mounts a commit with composefs and starts
-`podman run --rootfs` on the mount. The container reads each file from the
-objects of the repository. The launcher copies no file, and Podman stores no
-image.
+The launcher `ostrya-container` mounts a commit with composefs and starts an
+engine on the mount. The engine is `podman run --rootfs` or `systemd-nspawn`.
+The container reads each file from the objects of the repository. The launcher
+copies no file, and the engine stores no image.
 
 The attachment `oci/config` of the commit holds an OCI image configuration. The
 launcher gives the command, the environment, the user, and the other fields of
-the configuration to Podman as options. See [Attach an OCI
+the configuration to the engine as options. See [Attach an OCI
 config](commit.md#guide-commit-oci). A commit with no such attachment also runs,
 and the command line then gives the command.
 
@@ -35,6 +35,10 @@ each container of the host. See [Revision chains](refs.md#guide-refs-chains).
   page is from Podman 5.8.9 for a user who is not root. The output of the
   container that root starts is from Podman 5.4.2. For a user who is not root,
   the tests of the launcher also pass with Podman 5.4.2 and 6.2.1.
+- For the section [Run the container with
+  systemd-nspawn](#guide-containers-nspawn), you are root, and `systemd-nspawn`
+  is installed. On Debian, the package `systemd-container` holds it. The output
+  of that section is from systemd 257 on Debian 13.
 - For a user who is not root, the mount daemon `ostrya-mountd` runs, and the
   user can use its socket. With the packaged units, each member of the group
   `ostrya-mount` can use the socket. See [Debian
@@ -49,8 +53,8 @@ The checksums in your output are different from the checksums on this page.
 
 ## Make the tree {#guide-containers-tree}
 
-The mount is read-only, so Podman cannot add a directory or a file to the tree.
-The commit must have each path that Podman uses.
+The mount is read-only, so the engine cannot add a directory or a file to the
+tree. The commit must have each path that the engine uses.
 
 1. Make the directories, and put BusyBox in the tree:
 
@@ -74,8 +78,9 @@ The commit must have each path that Podman uses.
 Podman mounts a file of its own on each of the four empty files. It mounts a
 file system on `/proc`, `/sys`, and `/dev`. `/etc/mtab` must also be in the
 tree. If one of these paths is absent, the container does not start, and Podman
-exits with the status 126 or 127. `/tmp` and `/var/tmp` are necessary only for
-the option `--read-only`. See [Root
+exits with the status 126 or 127. For Podman, `/tmp` and `/var/tmp` are
+necessary only for the Podman option `--read-only`. `systemd-nspawn` needs
+`/tmp`. See [Root
 tree](../man/ostrya-container.1.md#ostrya-container-1-root-tree) for the full
 list.
 
@@ -377,6 +382,151 @@ container and its anonymous volumes when the program ends, and also when the
 container does not start. Without `--rm`, each run leaves a container and its
 volumes.
 
+`systemd-nspawn` keeps no container after a clean end, so each run is a new
+start of the launcher. See [New
+runs](../man/ostrya-container.1.md#ostrya-container-1-new-runs).
+
+## Run the container with systemd-nspawn {#guide-containers-nspawn}
+
+Root can run the commit with `systemd-nspawn` in place of Podman. The launcher
+refuses `nspawn` for each other user. The tree of this page has each directory
+that `systemd-nspawn` uses: `/proc`, `/sys`, `/dev`, `/run`, and `/tmp`. As
+root, do these steps:
+
+1. Run the commit. The value of `-D` is the path of the repository, a colon, and
+   the revision. `-D` and its value are two words:
+
+   ```sh
+   ostrya-container nspawn -q --timezone=off -D 'repo:host/main#container/web'
+   ```
+
+   ```text
+   Hello from the image
+   ```
+
+   The options of the launcher come before the word `nspawn`. The words between
+   `nspawn` and `-D` are options of `systemd-nspawn`. `-q` removes the status
+   messages of `systemd-nspawn`. The tree has no `/etc/localtime`, and
+   `--timezone=off` removes the warning that `systemd-nspawn` prints for such a
+   tree.
+
+2. Give the option `--pipe` when standard input is a pipe or a file. Without it,
+   the program gets no data from standard input:
+
+   ```sh
+   echo 'from a pipe' | ostrya-container --entrypoint=busybox nspawn -q --pipe \
+     --timezone=off -D 'repo:host/main#container/web' cat
+   ```
+
+   ```text
+   from a pipe
+   ```
+
+3. Start a container that runs until a signal stops it. The image has no
+   `StopSignal`, so the command line gives the signal with `--kill-signal`:
+
+   ```sh
+   ostrya-container --entrypoint=sh nspawn -q --pipe --timezone=off \
+     --kill-signal=SIGTERM -D 'repo:host/main#container/web' \
+     -c 'trap "exit 0" TERM; while :; do busybox sleep 1; done' &
+   ```
+
+4. Show the machine of the container. The machine name is the checksum of the
+   commit:
+
+   ```sh
+   machinectl show "$(ostrya rev-parse --repo=repo 'host/main#container/web')" \
+     -p Class -p State
+   ```
+
+   ```text
+   Class=container
+   State=running
+   ```
+
+5. Run a second container of the same commit while the first one runs. Give it a
+   machine name of its own:
+
+   ```sh
+   ostrya-container nspawn -q --timezone=off --machine=web-2 \
+     -D 'repo:host/main#container/web' Second container
+   ```
+
+   ```text
+   Second container
+   ```
+
+6. Stop the first container. `machinectl terminate` has the effect of a SIGTERM
+   to `systemd-nspawn`, which then sends the signal of `--kill-signal` to the
+   program:
+
+   ```sh
+   machinectl terminate "$(ostrya rev-parse --repo=repo 'host/main#container/web')"
+   wait
+   ```
+
+   ```text
+   Container termination requested. Attempting to halt container.
+   ```
+
+The exit status is that of `systemd-nspawn`. If the launcher fails, it exits
+with the status 125.
+
+With no `StopSignal` in the image and no `--kill-signal` on the command line, a
+SIGTERM to `systemd-nspawn` ends the program with SIGKILL. Do not send SIGKILL
+to `systemd-nspawn`: the container then continues with no `systemd-nspawn`. See
+[Nspawn
+recovery](../man/ostrya-container.1.md#ostrya-container-1-nspawn-recovery) for
+the steps after such an end.
+
+In a systemd service, give the option `--keep-unit` to `systemd-nspawn`. The
+program of the container is then in the control group of the service. Without
+the option, the program is in a control group outside the service.
+
+`systemd-nspawn` makes each volume of the image as a new empty directory below
+`/var/tmp` on the host, and removes it at a clean end of the container. Root
+owns the directory, and its mode is 0755, so a user of the image who is not root
+cannot write to it. For such a user, use one of these:
+
+- A directory of the host. Remove the volumes of the image with
+  [`--no-volumes`](../man/ostrya-container.1.md#ostrya-container-1-opt-no-volumes),
+  and give the directory with `--bind`:
+
+  ```sh
+  mkdir -p data && echo 'from the host' > data/file
+  ostrya-container --no-volumes --entrypoint=sh nspawn -q --pipe --timezone=off \
+    --bind="$PWD/data:/srv/data" \
+    -D 'repo:host/main#container/web' -c 'busybox cat /srv/data/file'
+  ```
+
+  ```text
+  from the host
+  ```
+
+- A tmpfs with the owner and the mode that the user needs. The tmpfs is on top
+  of the volume of the image:
+
+  ```sh
+  ostrya-container --entrypoint=sh nspawn -q --pipe --timezone=off \
+    --tmpfs=/srv/data:size=16M,uid=1000,gid=1000,mode=0750 \
+    -D 'repo:host/main#container/web' -c 'busybox stat -c "%u:%g %a" /srv/data'
+  ```
+
+  ```text
+  1000:1000 750
+  ```
+
+If the image has a `User` other than root, the tree must have the program
+`getent` in `/usr/bin` or in `/bin`, and the home directory of the user.
+`systemd-nspawn` finds the user with `getent` in the container. The tree of this
+page has the user root alone, and needs no `getent`.
+
+The option `--volatile=overlay` of `systemd-nspawn` gives the container a root
+that it can write. The changes are in memory, and they go away at the end of the
+container. See [Nspawn
+options](../man/ostrya-container.1.md#ostrya-container-1-nspawn-options) for the
+other options that have special results with the mount of a commit.
+
 ## Trust {#guide-containers-trust}
 
 The launcher verifies no signature. It trusts the repository and the image
@@ -388,12 +538,18 @@ commit. See [Sign and verify](signing.md).
 
 The repository `repo` holds the commit `container/web` with its image commit and
 its OCI config commit. The commit `host/main` names the container as the
-attachment `container/web`. Podman has no container and no volume of this page.
+attachment `container/web`. Podman has no container and no volume of this page,
+and no container of `systemd-nspawn` runs.
 
 ## Reference {#guide-containers-reference}
 
 - [ostrya-container(1)](../man/ostrya-container.1.md): the options, the form of
-  the value of `--rootfs`, the paths of the tree, and the exit status.
+  the value of `--rootfs` and of `-D`, the paths of the tree, and the exit
+  status.
+- [Nspawn
+  options](../man/ostrya-container.1.md#ostrya-container-1-nspawn-options): the
+  words that the launcher gives to `systemd-nspawn`, and the options of
+  `systemd-nspawn` that have special results with the mount of a commit.
 - [ostrya-commit(1)](../man/ostrya-commit.1.md): the options `--oci-config`,
   `--generate-composefs`, and `--related`.
 - [ostrya-mountd(8)](../man/ostrya-mountd.8.md): the mount daemon.

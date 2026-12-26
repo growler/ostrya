@@ -12,7 +12,8 @@ use ostrya_mountd_shared::prepare::Resolved;
 use crate::args::{Engine, LaunchArgs};
 use crate::{argv, checks, namespaces, root, rootless};
 
-/// Mounts the commit of `args`, and starts Podman in place of the process.
+/// Mounts the commit of `args`, and starts the engine in place of the process.
+/// The engine is the program `podman` or the program `systemd-nspawn`.
 ///
 /// The function returns only if a step fails. The error is the text for the
 /// user.
@@ -22,25 +23,28 @@ use crate::{argv, checks, namespaces, root, rootless};
 /// a ref that moves later has no effect.
 ///
 /// Call the function in the main thread, before the process starts another
-/// thread. Podman runs in the mount namespace of the calling thread. It gets
-/// the environment, the working directory, and the open standard streams of
-/// the process, and each descriptor that the caller of the launcher left open
-/// for it. Each descriptor of the launcher closes at the start.
+/// thread. The engine runs in the mount namespace of the calling thread. It
+/// gets the environment, the working directory, and the open standard streams
+/// of the process, and each descriptor that the caller of the launcher left
+/// open for it. Each descriptor of the launcher closes at the start.
 pub fn launch(args: &LaunchArgs) -> Result<Infallible, String> {
-    if args.engine == Engine::Nspawn {
-        return Err("the engine nspawn is not supported: give podman run".to_owned());
-    }
-    let argv = if ostrya_mount::is_privileged() {
+    let privileged = ostrya_mount::is_privileged();
+    checks::check_privilege(args.engine, privileged)?;
+    let argv = if privileged {
         mount_as_root(args)?
     } else {
         mount_as_user(args)?
     };
-    let error = Command::new("podman").args(argv).exec();
-    Err(format!("start podman: {error}"))
+    let program = match args.engine {
+        Engine::Podman => "podman",
+        Engine::Nspawn => "systemd-nspawn",
+    };
+    let error = Command::new(program).args(argv).exec();
+    Err(format!("start {program}: {error}"))
 }
 
 /// Mounts the commit in a mount namespace of the thread, and returns the
-/// arguments of Podman.
+/// arguments of the engine.
 fn mount_as_root(args: &LaunchArgs) -> Result<Vec<OsString>, String> {
     let run = Path::new(root::RUN_DIR);
     root::enter_mount_namespace()?;
@@ -72,7 +76,7 @@ fn mount_as_user(args: &LaunchArgs) -> Result<Vec<OsString>, String> {
 }
 
 /// Reads and checks the image configuration of the commit of `resolved`, and
-/// returns the arguments of Podman for the mount directory `dir`.
+/// returns the arguments of the engine for the mount directory `dir`.
 async fn engine_arguments(
     args: &LaunchArgs,
     resolved: &Resolved,
@@ -86,5 +90,8 @@ async fn engine_arguments(
     if let Some(config) = &config {
         checks::check_platform(config)?;
     }
-    argv::podman(args, config.as_ref(), dir)
+    match args.engine {
+        Engine::Podman => argv::podman(args, config.as_ref(), dir),
+        Engine::Nspawn => argv::nspawn(args, config.as_ref(), dir),
+    }
 }

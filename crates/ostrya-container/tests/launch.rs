@@ -1,21 +1,22 @@
 #![forbid(unsafe_code)]
 
-//! Tests of the program `ostrya-container` with a script in place of Podman.
+//! Tests of the program `ostrya-container` with a script in place of each
+//! engine.
 //!
-//! The script is the only `podman` on the `PATH` of the program. For `podman
-//! unshare` it makes a user namespace and a mount namespace, and for `podman run`
-//! it records its arguments and its descriptors. A test of a complete run plays
-//! the mount daemon, and makes no mount.
+//! The scripts are the first `podman` and the first `systemd-nspawn` on the
+//! `PATH` of the program. For `podman unshare`, the script makes a user namespace
+//! and a mount namespace. For `podman run` and for `systemd-nspawn`, the script
+//! records its arguments and its descriptors. A test of a complete run without
+//! root plays the mount daemon, and makes no mount.
 
 #![cfg(target_os = "linux")]
 
 mod common;
 
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use common::daemon::{Daemon, Launcher, UserScratch, require_socket_variable};
 use common::{
@@ -39,7 +40,7 @@ const OUT: &str = "OSTRYA_CONTAINER_TEST_OUT";
 /// arguments.
 const HOOK: &str = "OSTRYA_CONTAINER_TEST_HOOK";
 
-/// The script. The exit status of `podman run` is 7.
+/// The script of Podman. The exit status of `podman run` is 7.
 ///
 /// `find` writes the number and the file of each descriptor of the shell. It
 /// opens the record itself, because a redirection adds a descriptor to some
@@ -57,6 +58,24 @@ find "/proc/$$/fd" -type l -fprintf "$out/descriptors" '%f %l\0'
 exit 7
 "#;
 
+/// The script of `systemd-nspawn`, with the records of `podman run`. Its
+/// arguments start with no subcommand, so their record has the name `nspawn`.
+/// The exit status is 7.
+const NSPAWN: &str = r#"#!/bin/sh
+out=$OSTRYA_CONTAINER_TEST_OUT
+printf '%s\0' "$@" >"$out/nspawn"
+eval "$OSTRYA_CONTAINER_TEST_HOOK"
+echo $$ >"$out/pid"
+find "/proc/$$/fd" -type l -fprintf "$out/descriptors" '%f %l\0'
+exit 7
+"#;
+
+/// The text of the launcher for a caller of nspawn who is not root in the
+/// initial user namespace.
+const NSPAWN_NEEDS_ROOT: &str = "nspawn needs root in the initial user namespace: without root, \
+    systemd-nspawn runs no directory tree, or only a tree whose files have owners in the foreign \
+    UID range, and a mounted commit keeps the owners of its files";
+
 /// Returns an OCI config for the platform of the build with the program `tool`
 /// as its `Entrypoint`.
 fn config(tool: &str) -> String {
@@ -66,7 +85,7 @@ fn config(tool: &str) -> String {
     )
 }
 
-/// A repository, a runtime directory, and a directory with the script.
+/// A repository, a runtime directory, and a directory with the scripts.
 struct Host {
     scratch: UserScratch,
     repo: PathBuf,
@@ -80,19 +99,18 @@ impl Host {
         for name in ["bin", "out", "empty"] {
             std::fs::create_dir(scratch.0.join(name)).unwrap();
         }
-        // Another process writes the script. If this process had a write
-        // descriptor of it, a child of another test could inherit the descriptor
-        // until its own exec, and the start of the script would fail.
-        let mut cat = Command::new("/bin/sh")
-            .args(["-c", "cat >\"$0\" && chmod 755 \"$0\""])
-            .arg(scratch.0.join("bin/podman"))
-            .stdin(Stdio::piped())
-            .spawn()
+        // Another process writes the two scripts. If this process had a write
+        // descriptor of one, a child of another test could inherit the
+        // descriptor until its own exec, and the start of the script would fail.
+        let bin = scratch.0.join("bin");
+        let write = r#"printf %s "$2" >"$0" && printf %s "$3" >"$1" && chmod 755 "$0" "$1""#;
+        let status = Command::new("/bin/sh")
+            .args(["-c", write])
+            .args([bin.join("podman"), bin.join("systemd-nspawn")])
+            .args([PODMAN, NSPAWN])
+            .status()
             .unwrap();
-        let mut stdin = cat.stdin.take().unwrap();
-        stdin.write_all(PODMAN.as_bytes()).unwrap();
-        drop(stdin);
-        assert!(cat.wait().unwrap().success());
+        assert!(status.success());
         Host { scratch, repo }
     }
 
@@ -109,7 +127,8 @@ impl Host {
     fn write(&self, body: impl AsyncFnOnce(&Transaction) -> Checksum) -> Checksum {
         ostrya_rt::block_on(async {
             let repo = Repo::open(&self.repo).await.unwrap();
-            let txn = repo.transaction().await.unwrap();
+            let mut txn = repo.transaction().await.unwrap();
+            txn.set_fsync(false);
             let commit = body(&txn).await;
             txn.commit().await.unwrap();
             commit
@@ -141,16 +160,33 @@ impl Host {
         command
     }
 
-    /// Returns the record `name` of the script, or `None` if there is none.
+    /// Returns the command of `command` in a new user namespace, where the user
+    /// is root.
+    fn in_user_namespace(&self, command: &Command) -> Command {
+        let mut unshare = Command::new("unshare");
+        unshare
+            .args(["-Ur", PROGRAM])
+            .args(command.get_args())
+            .current_dir(&self.scratch.0)
+            .envs(
+                command
+                    .get_envs()
+                    .filter_map(|(key, value)| Some((key, value?))),
+            );
+        unshare
+    }
+
+    /// Returns the record `name` of a script, or `None` if there is none.
     fn record(&self, name: &str) -> Option<Vec<u8>> {
         std::fs::read(self.scratch.0.join("out").join(name)).ok()
     }
 
-    /// Expects that `podman run` got no descriptor of the launcher. The shell has
-    /// the standard streams, the script, and each descriptor that this process
-    /// gives to its children.
-    fn assert_no_launcher_descriptor(&self) {
-        let script = self.scratch.0.join("bin/podman").canonicalize().unwrap();
+    /// Expects that the script `name` got no descriptor of the launcher. The
+    /// shell has the standard streams, the script, and each descriptor that this
+    /// process gives to its children.
+    fn assert_no_launcher_descriptor(&self, name: &str) {
+        let script = self.scratch.0.join("bin").join(name);
+        let script = script.canonicalize().unwrap();
         let descriptors = self.record("descriptors").unwrap();
         let mut standard = 0;
         let records = descriptors.strip_suffix(b"\0").unwrap();
@@ -169,8 +205,8 @@ impl Host {
         assert_eq!(standard, 3);
     }
 
-    /// Expects that the script did not start.
-    fn assert_no_podman(&self) {
+    /// Expects that no script started.
+    fn assert_no_engine(&self) {
         let out = self.scratch.0.join("out");
         assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
     }
@@ -299,7 +335,7 @@ fn a_run_becomes_podman_with_the_commit_of_one_resolution() {
     }
     assert_eq!(host.record("run").unwrap(), argv);
     assert_eq!(host.record("pid").unwrap(), format!("{pid}\n").as_bytes());
-    host.assert_no_launcher_descriptor();
+    host.assert_no_launcher_descriptor("podman");
 }
 
 /// One argument of 128 KiB is larger than the kernel accepts with pages of 4
@@ -347,7 +383,7 @@ fn a_wrong_commit_or_config_is_refused_before_podman_starts() {
     let host = Host::new("refused");
     let refused = |rev: &str| {
         let text = refusal(&output(&mut host.run(rev)));
-        host.assert_no_podman();
+        host.assert_no_engine();
         assert!(!Path::new("/run/ostrya-container").join(rev).exists());
         text
     };
@@ -412,26 +448,49 @@ fn a_run_in_another_user_namespace_is_refused_before_podman_starts() {
     }
     let host = Host::new("userns");
     let commit = host.commit(&config("x"));
-    let run = host.run(&commit.to_hex());
-    let mut command = Command::new("unshare");
-    command
-        .args(["-Ur", PROGRAM])
-        .args(run.get_args())
-        .current_dir(&host.scratch.0)
-        .envs(
-            run.get_envs()
-                .filter_map(|(key, value)| Some((key, value?))),
-        );
+    let mut command = host.in_user_namespace(&host.run(&commit.to_hex()));
     let text = refusal(&output(&mut command));
     assert!(
         text.starts_with("the launcher starts podman from the initial user namespace alone"),
         "{text}"
     );
-    host.assert_no_podman();
+    host.assert_no_engine();
+}
+
+/// The refusal comes before the open of the repository, so the launcher makes no
+/// directory and starts no program.
+#[test]
+fn nspawn_without_root_is_refused_before_a_mount() {
+    if ostrya_mount::is_privileged() {
+        eprintln!("skipped: the test needs a user who is not root in the initial user namespace");
+        return;
+    }
+    let host = Host::new("unprivileged");
+    let commit = host.commit(&config("x"));
+    let mut command = host.command(&["nspawn", "-D", &format!("repo:{commit}")]);
+    assert_eq!(refusal(&output(&mut command)), NSPAWN_NEEDS_ROOT);
+    host.assert_no_engine();
+    assert!(!host.scratch.run().join("ostrya-container").exists());
+}
+
+/// A user who is root in another user namespace gets the refusal of a user who
+/// is not root.
+#[test]
+fn nspawn_in_another_user_namespace_is_refused_before_a_mount() {
+    if !require_userns() {
+        return;
+    }
+    let host = Host::new("nspawn-userns");
+    let commit = host.commit(&config("x"));
+    let command = host.command(&["nspawn", "-D", &format!("repo:{commit}")]);
+    let mut command = host.in_user_namespace(&command);
+    assert_eq!(refusal(&output(&mut command)), NSPAWN_NEEDS_ROOT);
+    host.assert_no_engine();
+    assert!(!host.scratch.run().join("ostrya-container").exists());
 }
 
 /// The program runs with no environment and in the root directory, so it finds no
-/// repository, no Podman, and no daemon.
+/// repository, no engine, and no daemon.
 #[test]
 fn the_command_line_alone_decides_a_wrong_command() {
     let run = |args: &[&str]| {
@@ -451,10 +510,14 @@ fn the_command_line_alone_decides_a_wrong_command() {
             )
         );
     }
-    assert_eq!(
-        refusal(&run(&["nspawn", "-D", "absent:main"])),
-        "the engine nspawn is not supported: give podman run"
-    );
+    // Root in the initial user namespace gets the error of the absent
+    // repository.
+    let text = refusal(&run(&["nspawn", "-D", "absent:main"]));
+    if ostrya_mount::is_privileged() {
+        assert!(text.starts_with("open the repository absent: "), "{text}");
+    } else {
+        assert_eq!(text, NSPAWN_NEEDS_ROOT);
+    }
     let out = run(&["--bogus"]);
     assert_eq!(out.status.code(), Some(125));
     assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{out:?}");
@@ -503,13 +566,69 @@ fn a_root_run_becomes_podman_in_a_private_mount_namespace() {
     assert_eq!(host.record("hello").unwrap(), HELLO.as_bytes());
     let mounts = host.scratch.0.join("out/mounts");
     assert_eq!(mounts_below(mounts, &target).len(), 1);
-    host.assert_no_launcher_descriptor();
+    host.assert_no_launcher_descriptor("podman");
 
     let mut absent = host.run(&commit.to_hex());
     absent.env("PATH", host.scratch.0.join("empty"));
     assert_eq!(
         refusal(&output(&mut absent)),
         "start podman: No such file or directory (os error 2)"
+    );
+    wait_no_loop_device(&built_image(&commit));
+    let own = mounts_below("/proc/self/mountinfo", &target);
+    assert!(own.is_empty(), "{own:?}");
+    std::fs::remove_dir(&target).unwrap();
+}
+
+/// The spec of nspawn has no mount option, so `:O` is a part of the revision. The
+/// launcher mounts in `/run/ostrya-container`, and the directory stays there. The
+/// test removes the directory of its commit.
+#[test]
+fn a_root_run_becomes_nspawn_in_a_private_mount_namespace() {
+    if !require_root() {
+        return;
+    }
+    let host = Host::new("nspawn");
+    // The root test of Podman has the directory of its own commit in `/run`.
+    let commit = host.commit(&config("tool"));
+    let target = Path::new("/run/ostrya-container").join(commit.to_hex());
+
+    let spec = format!("repo:{commit}:O");
+    let text = refusal(&output(&mut host.command(&["nspawn", "-D", &spec])));
+    assert!(text.contains(&format!("{commit}:O")), "{text}");
+    host.assert_no_engine();
+
+    let spec = format!("repo:{commit}");
+    let line = ["nspawn", "-q", "-D", &spec, "-l", ""];
+    let hook = r#"cat "$4/hello.txt" >"$out/hello"; cat /proc/self/mountinfo >"$out/mounts""#;
+    let out = output(host.command(&line).env(HOOK, hook));
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    let words: [&OsStr; 8] = [
+        "--read-only".as_ref(),
+        "-q".as_ref(),
+        "-D".as_ref(),
+        target.as_ref(),
+        "--".as_ref(),
+        "tool".as_ref(),
+        "-l".as_ref(),
+        "".as_ref(),
+    ];
+    let mut argv = Vec::new();
+    for word in words {
+        argv.extend_from_slice(word.as_bytes());
+        argv.push(0);
+    }
+    assert_eq!(host.record("nspawn").unwrap(), argv);
+    assert_eq!(host.record("hello").unwrap(), HELLO.as_bytes());
+    let mounts = host.scratch.0.join("out/mounts");
+    assert_eq!(mounts_below(mounts, &target).len(), 1);
+    host.assert_no_launcher_descriptor("systemd-nspawn");
+
+    let mut absent = host.command(&line);
+    absent.env("PATH", host.scratch.0.join("empty"));
+    assert_eq!(
+        refusal(&output(&mut absent)),
+        "start systemd-nspawn: No such file or directory (os error 2)"
     );
     wait_no_loop_device(&built_image(&commit));
     let own = mounts_below("/proc/self/mountinfo", &target);

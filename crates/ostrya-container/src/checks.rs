@@ -11,15 +11,18 @@ use crate::args::Engine;
 ///
 /// `privileged` is the result of `ostrya_mount::is_privileged()`: the caller is
 /// root in the initial user namespace. The launcher runs Podman with and without
-/// this root, and `systemd-nspawn` with this root alone.
+/// this root, and `systemd-nspawn` with this root alone. Without root,
+/// `systemd-nspawn` runs no directory tree, or only a tree whose files have
+/// owners in the foreign UID range. The mount of a commit is read-only and keeps
+/// the owners of its files.
 ///
 /// The error is the text for the user.
 pub fn check_privilege(engine: Engine, privileged: bool) -> Result<(), String> {
     if engine == Engine::Nspawn && !privileged {
         return Err(
-            "nspawn needs root in the initial user namespace: without root, systemd-nspawn \
-             needs a tree whose files have owners in the foreign UID range, and a mounted \
-             commit keeps the owners of its files"
+            "nspawn needs root in the initial user namespace: without root, systemd-nspawn runs \
+             no directory tree, or only a tree whose files have owners in the foreign UID \
+             range, and a mounted commit keeps the owners of its files"
                 .to_owned(),
         );
     }
@@ -216,8 +219,8 @@ mod tests {
             check_privilege(Engine::Nspawn, false),
             Err(
                 "nspawn needs root in the initial user namespace: without root, systemd-nspawn \
-                 needs a tree whose files have owners in the foreign UID range, and a mounted \
-                 commit keeps the owners of its files"
+                 runs no directory tree, or only a tree whose files have owners in the foreign \
+                 UID range, and a mounted commit keeps the owners of its files"
                     .to_owned()
             )
         );

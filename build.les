@@ -5,8 +5,13 @@
 #                                    captured under /root/packages.
 #   packages.ostrya-mountd_<distr>   the ostrya-mountd .deb for one release,
 #                                    captured under /root/packages.
+#   packages.ostrya-container_<distr>
+#                                    the ostrya-container .deb for one release,
+#                                    captured under /root/packages.
+#   repo                             an apt repository that holds each package,
+#                                    under /repo.
 #
-# The packages are the only buildable exports. test.les loads the function
+# The packages and repo are the buildable exports. test.les loads the function
 # build_env and the constant RUST_VERSION.
 #
 # Run:  debles check build.les   (then: debles lock / fetch / build / cp)
@@ -177,6 +182,7 @@ def _build(version, crate):
 _sources = {
     "ostrya": "ostrya-cli",
     "ostrya-mountd": "ostrya-mountd",
+    "ostrya-container": "ostrya-container",
 }
 
 packages = {

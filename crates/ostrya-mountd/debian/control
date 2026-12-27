@@ -1,8 +1,8 @@
 # The build dependencies do not include cargo and rustc. The build
 # environment installs a pinned Rust toolchain into /usr/opt. The default
-# features of ostrya-mountd compile liblzma from its vendored source, and the
-# binary links it statically. So the build needs a C compiler from
-# build-essential and no -dev package.
+# features of ostrya-mountd compile liblzma from its vendored source, so the
+# build needs a C compiler from build-essential and no -dev package. The
+# programs of the package do not contain liblzma, because they do not use it.
 Source: ostrya-mountd
 Section: utils
 Priority: optional

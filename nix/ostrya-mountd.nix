@@ -35,8 +35,8 @@ rustPlatform.buildRustPackage {
   ];
 
   # The default feature set of `ostrya-mountd` carries `lzma-static`, so
-  # `liblzma-sys` compiles the vendored xz sources and links them statically.
-  # The build links no system library.
+  # `liblzma-sys` compiles the vendored xz sources. The programs do not contain
+  # xz, because they do not use it. The build links no system library.
 
   nativeBuildInputs = [ installShellFiles ];
 

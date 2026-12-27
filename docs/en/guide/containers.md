@@ -28,9 +28,11 @@ each container of the host. See [Revision chains](refs.md#guide-refs-chains).
 - A Linux host with the kernel features of a composefs mount. See [Mount a
   commit](composefs.md#guide-composefs-mount).
 - The command `ostrya` is installed. See [Install](../intro/install.md).
-- The launcher `ostrya-container` is installed. In the root of the source tree,
-  `cargo install --locked --path crates/ostrya-container` builds and installs
-  it.
+- The launcher `ostrya-container` is installed. The Debian package
+  `ostrya-container` holds it. See [Debian
+  packages](../intro/install.md#intro-install-debian). In the root of the source
+  tree, `cargo install --locked --path crates/ostrya-container` also builds and
+  installs it.
 - Podman is installed and can run a container for your user. The output on this
   page is from Podman 5.8.9 for a user who is not root. The output of the
   container that root starts is from Podman 5.4.2. For a user who is not root,

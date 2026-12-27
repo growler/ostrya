@@ -14,7 +14,7 @@
 //!   opens or builds the image of a commit. The daemon `ostrya-mountd` and the
 //!   module `prepare` use it.
 //!
-//! The package is not published, and the library has no stable API.
+//! The crate is not published to crates.io, and the library has no stable API.
 //!
 //! The crate has content on Linux alone. On other targets it is empty.
 

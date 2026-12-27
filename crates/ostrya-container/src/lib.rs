@@ -20,7 +20,7 @@
 //! - [`rootless`] selects the mount directory of rootless Podman, and asks the
 //!   mount daemon for the mount.
 //!
-//! The package is not published, and the library has no stable API.
+//! The crate is not published to crates.io, and the library has no stable API.
 //!
 //! The crate has content on Linux alone. On other targets it is empty.
 

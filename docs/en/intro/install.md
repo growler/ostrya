@@ -1,20 +1,32 @@
 # Install {#intro-install}
 
-This page is for the operator who installs the `ostrya` command and the mount
-daemon `ostrya-mountd`. It gives the Homebrew formula, the files of a GitHub
-release, the build with Cargo, the features of the command, the Nix packages and
-the NixOS modules, the Debian packages, and the man pages.
+This page is for the operator who installs the `ostrya` command, the mount
+daemon `ostrya-mountd`, and the container launcher `ostrya-container`. It gives
+the Homebrew formula, the files of a GitHub release, the build with Cargo, the
+features of the command, the Nix packages and the NixOS modules, the Debian
+packages, and the man pages.
 
 ## Conditions {#intro-install-conditions}
 
 - A Linux host, or a macOS host with macOS 15.4 or later. On macOS, the tests
-  run on Apple silicon. On macOS, `ostrya-mountd` and `mount.ostrya` build.
-  `ostrya-mountd` writes `ostrya-mountd: this program runs on Linux alone` to
-  standard error and exits with the status 1. `mount.ostrya` writes
+  run on Apple silicon. On macOS, `ostrya-mountd`, `mount.ostrya`, and
+  `ostrya-container` build. `ostrya-mountd` writes
+  `ostrya-mountd: this program runs on Linux alone` to standard error and exits
+  with the status 1. `mount.ostrya` writes
   `mount.ostrya: this program runs on Linux alone` to standard error and exits
-  with the status 1. The Debian packages cover Linux on `x86_64` and `aarch64`
-  alone. The Nix flake covers Linux on `x86_64` and `aarch64`, and macOS on
-  Apple silicon. On macOS, the flake gives the package `ostrya` alone.
+  with the status 1. `ostrya-container` writes `ostrya-container: this program
+  runs on Linux alone` to standard error and exits with the status 125. The
+  Debian packages cover Linux on `x86_64` and `aarch64` alone. The Nix flake
+  covers Linux on `x86_64` and `aarch64`, and macOS on Apple silicon. On macOS,
+  the flake gives the package `ostrya` alone.
+- For a mount with `mount.ostrya`, `ostrya-mountd`, or `ostrya-container`, Linux
+  6.15 or later. The overlayfs of an earlier mainline kernel refuses the mount.
+  - Debian 12: no kernel of Debian 12 is sufficient. The default kernel is 6.1,
+    and `bookworm-backports` holds 6.12.
+  - Debian 13: the default kernel, 6.12, is not sufficient. Install the kernel
+    from `trixie-backports`.
+  - Ubuntu 24.04: the default kernel, 6.8, is not sufficient. Install the HWE
+    kernel, 6.17.
 - For a build from source:
   - Rust 1.97.1 or later, from the stable channel.
   - A C compiler. A build with the default features compiles liblzma and PCRE2
@@ -51,6 +63,9 @@ Each [release](https://github.com/growler/ostrya/releases) has these files:
 
 `ostrya-mountd_VERSION~ubuntu24.04_amd64.deb`
 :  The Debian package `ostrya-mountd` for Ubuntu 24.04 on `x86_64`.
+
+`ostrya-container_VERSION~ubuntu24.04_amd64.deb`
+:  The Debian package `ostrya-container` for Ubuntu 24.04 on `x86_64`.
 
 `SHA256SUMS`
 :  The SHA-256 checksum of each file.
@@ -213,10 +228,11 @@ users.users.alice.extraGroups = [ "ostrya-mount" ];
 
 ## Debian packages {#intro-install-debian}
 
-The source tree has two Debian source packages, in `crates/ostrya-cli/debian`
-and `crates/ostrya-mountd/debian`. Build each package in the directory that
-holds its `debian` directory: `crates/ostrya-cli` or `crates/ostrya-mountd`. The
-build uses the default features, so it needs a C compiler and a Rust toolchain.
+The source tree has three Debian source packages, in `crates/ostrya-cli/debian`,
+`crates/ostrya-mountd/debian`, and `crates/ostrya-container/debian`. Build each
+package in the directory that holds its `debian` directory, for example
+`crates/ostrya-container`. The build uses the default features, so it needs a C
+compiler and a Rust toolchain.
 
 The unit of `ostrya serve` is in `crates/ostrya-cli/systemd`, and the units of
 the mount daemon are in `crates/ostrya-mountd/systemd`.
@@ -250,14 +266,45 @@ The package `ostrya-mountd` holds:
 
 The package does not enable the socket unit.
 
+The package `ostrya-container` holds:
+
+- the launcher `/usr/bin/ostrya-container`;
+- the man page `ostrya-container(1)`.
+
+The package recommends `ostrya-mountd`, which makes the mount for a user who is
+not root. The package suggests `podman` and `systemd-container`, which hold the
+engines. Install the engine that you use. The Debian archive does not hold
+`ostrya-mountd`, so give apt the files of the two packages. For the files of a
+GitHub release, on Ubuntu 24.04:
+
+```sh
+sudo apt install ./ostrya-container_VERSION~ubuntu24.04_amd64.deb \
+  ./ostrya-mountd_VERSION~ubuntu24.04_amd64.deb podman
+```
+
+A package that you build has a different file name.
+
+If a user who is not root starts containers, enable the socket unit of the mount
+daemon, and add the user to the group `ostrya-mount`:
+
+```sh
+sudo systemctl enable --now ostrya-mountd.socket
+sudo usermod -aG ostrya-mount alice
+```
+
+The user must log in again before the group applies.
+
 ## Man pages {#intro-install-man}
 
 The Homebrew formula, the Nix packages, and the Debian packages install the man
-pages. The archive of a GitHub release holds them in `man/`. A build with Cargo
-does not install them. The source tree holds them as roff files in
-`crates/ostrya-cli/man/` and `crates/ostrya-mountd/man/`. After a build with
-Cargo, copy them into a directory of the man path, for example
-`/usr/local/share/man/man1` for the pages of section 1.
+pages. Only the Debian package `ostrya-container` installs
+`ostrya-container(1)`. The archive of a GitHub release holds the pages of
+sections 1 and 5 of the command `ostrya` in `man/`. A build with Cargo does not
+install the man pages. The source tree holds them as roff files in
+`crates/ostrya-cli/man/`, `crates/ostrya-mountd/man/`, and
+`crates/ostrya-container/man/`. After a build with Cargo, copy them into a
+directory of the man path, for example `/usr/local/share/man/man1` for the pages
+of section 1.
 
 ## Result {#intro-install-result}
 
@@ -272,5 +319,6 @@ repository, see [Quick start](quick-start.md).
 - [ostrya-mountd(8)](../man/ostrya-mountd.8.md) and
   [mount.ostrya(8)](../man/mount.ostrya.8.md): the mount daemon and the mount
   helper.
+- [ostrya-container(1)](../man/ostrya-container.1.md): the container launcher.
 - [Server keys](../man/ostrya-config.1.md#ostrya-config-1-server-keys) in
   `ostrya-config(1)`: the keys of `[ex-ostrya server]`.

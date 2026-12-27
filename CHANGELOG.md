@@ -63,9 +63,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   `systemd-nspawn` on the mount, for root alone. REV can be a revision chain,
   for example `host/main#container/web`. The attachment `oci/config` gives the
   defaults of the container. Root mounts in the process of the launcher, and
-  each other user asks `ostrya-mountd` for the mount of a Podman run. The
-  program is in the source tree, and no package holds it. See
-  `ostrya-container(1)`.
+  each other user asks `ostrya-mountd` for the mount of a Podman run. The new
+  Debian package `ostrya-container`, from its own source package, holds the
+  program and its man page. Each GitHub release holds the package for Ubuntu
+  24.04 on `amd64`. See `ostrya-container(1)`.
 - Fix: `ostrya commit --generate-sizes --generate-composefs` writes the
   `ostree.sizes` that the command writes without `--generate-composefs`. In an
   `archive` repository, the key could list an object of the composefs image

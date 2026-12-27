@@ -1327,8 +1327,8 @@ image whose digest is not the key, the reply is `composefs image of commit
 <repo>:<rev> <dir>`. It is a second binary of `ostrya-mountd`, which already
 links `ostrya` and `clap` and holds the repository reads of a mount. The two
 binaries share these reads through the library target `ostrya_mountd_shared` of
-the package. The package is not published, so the library gives no public API.
-Cargo takes no dot in the name of a binary target, so the target is
+the package. The crate is not published to crates.io, so the library gives no
+public API. Cargo takes no dot in the name of a binary target, so the target is
 `mount-ostrya`. The Debian package installs it as `/usr/sbin/mount.ostrya`, and
 the Nix package as `bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
 
@@ -1495,13 +1495,18 @@ Rejected alternatives:
 ## The container launcher
 
 `ostrya-container` is the launcher of a commit as a container with `podman run`
-or with `systemd-nspawn`. The package is not published, and its library
-`ostrya_container_launcher` gives no public API. The library name differs from
-`ostrya_container`, because `cargo doc` skips a binary that has the crate name
-of the library of its own package. The library has content on Linux alone. The
-program parses the command line, calls the library, and prints the error with
-the prefix `ostrya-container: `. On another target, it prints that it runs on
-Linux alone and exits with the status 125.
+or with `systemd-nspawn`. The crate is not published to crates.io, and its
+library `ostrya_container_launcher` gives no public API. The library name
+differs from `ostrya_container`, because `cargo doc` skips a binary that has the
+crate name of the library of its own package. The library has content on Linux
+alone. The program parses the command line, calls the library, and prints the
+error with the prefix `ostrya-container: `. On another target, it prints that it
+runs on Linux alone and exits with the status 125.
+
+The Debian package `ostrya-container` has a source package of its own. It
+recommends `ostrya-mountd`, because only a user who is not root needs the
+daemon. It suggests `podman` and `systemd-container`, because a run needs only
+one of the two engines.
 
 The module `launch` connects the other modules. The rules:
 

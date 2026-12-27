@@ -30,7 +30,8 @@ path = "src/mount_ostrya.rs"
 default = ["smol", "lzma-static"]
 smol = ["ostrya/smol", "ostrya-rt/smol"]
 tokio = ["ostrya/tokio", "ostrya-rt/tokio"]
-# The shipped binary links xz statically, so it needs no runtime liblzma.
+# The shipped build compiles xz from its vendored source, so it needs no liblzma
+# of the system. The programs do not contain xz, because they do not use it.
 lzma-static = ["ostrya/lzma-static"]
 
 [dependencies]

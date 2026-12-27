@@ -9,6 +9,10 @@ jobs:
   check:
     name: fmt / clippy / test
     runs-on: ubuntu-latest
+    env:
+      # Each step has its own feature set or profile, and the source does not
+      # change in a run, so no step reads the incremental data of another step.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -73,19 +77,18 @@ jobs:
           cargo build -p ostrya-cli
           ! readelf -d target/debug/ostrya | grep -qi pcre2
 
-      # `ostrya-cli` and `ostrya-mountd` carry `lzma-static` in their default
-      # sets, so the shipped binaries need no runtime liblzma (`CLAUDE.md`,
-      # goal 1). The library's own default set leaves the feature off, so the
-      # default build of each binary is the one configuration that holds the
-      # invariant, and dropping the feature from that set is what this step
-      # catches. The assertion reads
-      # the resolved feature list rather than the linked binary, because
-      # `liblzma-sys` builds the vendored xz sources wherever `pkg-config`
-      # reports a system liblzma older than 5.8.0, which makes a `readelf`
-      # check pass on such a runner with the feature off.
+      # `ostrya-cli`, `ostrya-mountd`, and `ostrya-container` carry
+      # `lzma-static` in their default sets, so the shipped binaries need no
+      # runtime liblzma. The library's own default set leaves the feature off,
+      # so the default build of each binary is the one configuration that holds
+      # the invariant, and dropping the feature from that set is what this step
+      # catches. The assertion reads the resolved feature list rather than the
+      # linked binary, because `liblzma-sys` builds the vendored xz sources
+      # wherever `pkg-config` reports a system liblzma older than 5.8.0, which
+      # makes a `readelf` check pass on such a runner with the feature off.
       - name: The shipped binaries link xz statically
         run: |
-          for package in ostrya-cli ostrya-mountd; do
+          for package in ostrya-cli ostrya-mountd ostrya-container; do
             cargo tree -p "$package" -e normal,build -f "{p} {f}" \
               | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
           done
@@ -201,6 +204,13 @@ jobs:
       - name: The s3 feature without other features compiles
         run: cargo check -p ostrya --no-default-features --features smol,s3
 
+      # The parser, the writer, and the reader of an OCI image configuration
+      # compile without a signing feature and without the push, receive, and
+      # s3 features. The step "A build without a GPG feature compiles"
+      # compiles `ostrya` without `oci`.
+      - name: The oci feature without other features compiles
+        run: cargo check -p ostrya --no-default-features --features smol,oci
+
       # A build without the s3 feature refuses an `s3://` address, and the
       # refusal shows no userinfo of the address. The tests of these arms
       # compile only without the feature.
@@ -213,6 +223,16 @@ jobs:
       # the feature.
       - name: ostrya-cli without the s3 feature refuses an s3 address
         run: cargo test -p ostrya-cli --no-default-features --features smol,push --test s3_absent
+
+      # In a build without the oci feature, `ostrya commit` has no option
+      # `--oci-config`, and its long help names neither the option nor the
+      # attachment `oci/config`. The step before this one has the same
+      # features, so this step uses the library `ostrya` that it built. The
+      # clippy steps of the `spki` and the `gpg` feature below also compile
+      # `ostrya-cli` without the oci feature and run no test. The step "Test"
+      # runs this unit test in a build with the feature.
+      - name: ostrya-cli without the oci feature has no --oci-config
+        run: cargo test -p ostrya-cli --no-default-features --features smol,push --bin ostrya the_oci_config_option_follows_the_feature
 
       # `receive --one-way` with an input that stays open after the stream.
       # The smol backend reads standard input ahead on a pool thread, and the
@@ -233,11 +253,12 @@ jobs:
       # The composefs mount library has no feature and links no runtime. The
       # first command builds it and its tests, which make repositories with
       # `ostrya` on the `smol` backend. The second builds the mount daemon on
-      # the smol backend.
-      - name: ostrya-mount and ostrya-mountd on the smol backend compile
+      # the smol backend, and the third builds the container launcher on it.
+      - name: ostrya-mount, ostrya-mountd, and ostrya-container on the smol backend compile
         run: |
           cargo check -p ostrya-mount --all-targets
           cargo check -p ostrya-mountd --no-default-features --features smol
+          cargo check -p ostrya-container --no-default-features --features smol
 
       # The in-process mount and the client of the mount daemon are in
       # `ostrya-mount`. They link no repository code, no async runtime, no
@@ -382,14 +403,15 @@ jobs:
       # `default-features = false`, and each dependent forwards `smol` and
       # `tokio` itself. So a tokio build of `ostrya` holds no `smol`, with and
       # without the `receive`, the `push`, and the `s3` features, and so does
-      # a tokio build of `ostrya-server` and of `ostrya-mountd`.
+      # a tokio build of `ostrya-server`, of `ostrya-mountd`, and of
+      # `ostrya-container`, which holds `ostrya` with the `oci` feature.
       # `ostrya-remote` is a regular dependency of `ostrya`, so each of these
       # builds holds it. This fails when one path turns the smol backend on.
       # `cargo tree -i` exits non-zero both when the package is absent and on
       # any other failure, so the step also reads the error text.
       - name: A tokio build holds no smol
         run: |
-          for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio; do
+          for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio ostrya-container:tokio; do
             package=${build%%:*}
             features=${build#*:}
             if out=$(cargo tree -p "$package" --no-default-features --features "$features" -i smol 2>&1); then
@@ -543,7 +565,7 @@ jobs:
       # `target/debug/ostrya` again with all features.
       - name: The shipped binaries link xz and PCRE2 statically
         run: |
-          for package in ostrya-cli ostrya-mountd; do
+          for package in ostrya-cli ostrya-mountd ostrya-container; do
             cargo tree -p "$package" -e normal,build -f "{p} {f}" \
               | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
           done

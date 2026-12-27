@@ -38,7 +38,8 @@ each container of the host. See [Revision chains](refs.md#guide-refs-chains).
 - For the section [Run the container with
   systemd-nspawn](#guide-containers-nspawn), you are root, and `systemd-nspawn`
   is installed. On Debian, the package `systemd-container` holds it. The output
-  of that section is from systemd 257 on Debian 13.
+  of that section is from systemd 257 on Debian 13, and the test of the launcher
+  with `systemd-nspawn` passes with that version.
 - For a user who is not root, the mount daemon `ostrya-mountd` runs, and the
   user can use its socket. With the packaged units, each member of the group
   `ostrya-mount` can use the socket. See [Debian

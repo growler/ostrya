@@ -126,6 +126,57 @@ A test removes its container with `podman rm -f`, with a limit of 60 seconds.
 If the cleanup is not complete, the test writes a message and does not fail. If
 the test passes, the message shows only with `--nocapture`.
 
+`tests/nspawn.rs` of `ostrya-container` runs two containers of one commit at the
+same time with the program and the real `systemd-nspawn`, as root. The test
+covers these points:
+
+- each field of the image configuration that the launcher uses for
+  `systemd-nspawn`, and the options and the command that replace the user, the
+  working directory, the environment variables, the entrypoint, and the command
+  of the image, and `--no-volumes`, which removes its volumes;
+- the machine name that is the checksum of the commit, and the option
+  `--machine`;
+- a volume of the image on the read-only root;
+- the stop signal of the image, and the exit status of the program;
+- the host while the first container runs: a loop device of the repository of
+  the test, and a directory in `/var/tmp` for each of the two volumes;
+- the host after the end of the containers: no mount whose path has the checksum
+  of the commit or the name of the second machine, no directory of the two
+  volumes, and no loop device of the repository of the test.
+
+It needs root in the initial user namespace, loop devices, EROFS, overlayfs,
+`systemd-nspawn`, and a static `busybox` in a directory of `PATH`. On Debian,
+the package `systemd-container` holds `systemd-nspawn`. If a requirement is
+missing, the test skips. If `OSTRYA_REQUIRE_NSPAWN` is set, a missing
+requirement fails it. The check for `systemd-nspawn` is the success of the
+command `systemd-nspawn --version` alone. A `systemd-nspawn --version` that does
+not end in 60 seconds always fails the test:
+
+```sh
+OSTRYA_REQUIRE_NSPAWN=1 cargo test -p ostrya-container --test nspawn
+```
+
+The test keeps its repository and the output of its containers in `/var/tmp`.
+At its end, it removes them and the mount directory of its commit. The
+directory `/run/ostrya-container` stays. `systemd-nspawn` makes the directory
+`/run/systemd/nspawn` with three empty directories, and they stay until the
+next boot. `systemd-nspawn` registers each container with `systemd-machined`,
+and that service is active after a run.
+
+The test stops `systemd-nspawn` with SIGTERM alone, also at its limit of 60
+seconds. Each launcher of the test runs in a process group of its own, so a
+signal from the terminal to the process group of the test does not go to
+`systemd-nspawn`. If the test process ends with no cleanup, the first container
+continues. Its program ends 300 seconds after its start, and `systemd-nspawn`
+then ends: the machine, the loop device, and the directories of the volumes go
+away. The files of the test in `/var/tmp` and the mount directory of the commit
+in `/run/ostrya-container` stay.
+
+After a SIGKILL of `systemd-nspawn`, its container continues with a mount on
+the host, a loop device, and the directories of its volumes in `/var/tmp`. If
+`systemd-nspawn` of a test gets a SIGKILL, do the procedure of the section
+NSPAWN RECOVERY of the man page `ostrya-container(1)`.
+
 `tests/podman_rootless.rs` of `ostrya-container` runs containers with the
 program, the real Podman, and a real mount daemon, for a user who is not root.
 The tests cover these points:
@@ -985,6 +1036,11 @@ test:
   and `podman_rootless` fail for root. Set the variable only for a command that
   selects `podman_root` alone, or one or the two of the other targets, with
   `--test` (see "Tests").
+- `OSTRYA_REQUIRE_NSPAWN` -- root, loop devices, EROFS, overlayfs,
+  `systemd-nspawn`, and a static `busybox` on `PATH`, for `tests/nspawn.rs` of
+  `ostrya-container`. If the variable is set, the test fails for a user who is
+  not root. Set the variable only for a command that selects the target with
+  `--test nspawn` (see "Tests").
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").

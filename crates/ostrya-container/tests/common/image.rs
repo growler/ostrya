@@ -1,6 +1,8 @@
 //! An image that an engine can run: a small tree with a static BusyBox, and a
 //! repository with a commit of it. The guards of the tests that run it with
-//! Podman are here too.
+//! Podman or with `systemd-nspawn` are here too, the shell texts that these
+//! tests run in it, the check of their output, and the mount directory of a
+//! launch as root.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::FileTypeExt;
@@ -11,6 +13,7 @@ use ostrya::{
     COMPOSEFS_RELATION, Checksum, CommitOptions, CreateOptions, DirMeta, FileMeta, MutableTree,
     OCI_CONFIG_RELATION, Ref, Repo, RepoMode, RepoTree, Transaction, Xattrs,
 };
+use ostrya_container_launcher::root;
 use ostrya_mount::{DEFAULT_SOCKET, SOCKET_ENV};
 use rustix::fs::{Access, access};
 
@@ -18,8 +21,13 @@ use super::daemon::{UserScratch, bounded_output};
 use super::podman::Private;
 use super::{architecture, can_mount};
 
-/// The environment variable that turns the skip of a test into a failure.
+/// The environment variable that turns the skip of a test with Podman into a
+/// failure.
 pub const REQUIRE_PODMAN: &str = "OSTRYA_REQUIRE_PODMAN";
+
+/// The environment variable that turns the skip of a test with `systemd-nspawn`
+/// into a failure.
+pub const REQUIRE_NSPAWN: &str = "OSTRYA_REQUIRE_NSPAWN";
 
 /// The requirement of [`static_busybox`].
 const STATIC_BUSYBOX: &str = "a static busybox on PATH";
@@ -43,7 +51,10 @@ const PT_INTERP: u32 = 3;
 ///
 /// The root of a container can be read-only, so the tree has each directory and
 /// each file that Podman mounts on in a default run and in a run with
-/// `--read-only`.
+/// `--read-only`. It also has each directory that `systemd-nspawn` mounts on:
+/// `/proc`, `/sys`, `/dev`, `/run`, and `/tmp`. For a user of the image,
+/// `systemd-nspawn` needs the home directory of the user, and the program
+/// [`GETENT`].
 const DIRS: &[(&str, u32, u32)] = &[
     ("", 0, 0o755),
     ("dev", 0, 0o755),
@@ -97,6 +108,35 @@ const FILES: &[(&str, u32, &str)] = &[
     ("oth/seed", 2345, "seed\n"),
 ];
 
+/// The program `/usr/bin/getent`, with the databases `passwd` and `initgroups`.
+/// `systemd-nspawn` runs it in the tree to find a user. The tree has no applet
+/// link for `awk`, so the program calls `busybox awk`.
+const GETENT: &str = r#"#!/bin/sh
+case $1 in
+passwd) l=$(busybox awk -F: -v k="$2" '$1==k||$3==k{print;exit}' /etc/passwd) ;;
+initgroups) l=$(busybox awk -F: -v k="$2" 'BEGIN{printf "%-21s",k} {n=split($4,m,","); for(i=1;i<=n;i++) if(m[i]==k) printf " %s",$3}' /etc/group) ;;
+*) exit 1 ;;
+esac
+[ -n "$l" ] || exit 2
+printf '%s\n' "$l"
+"#;
+
+/// A shell program that writes one line for its name, its arguments, its user, its
+/// directory, each mount, and each variable.
+pub const REPORT: &str = r#"echo "name=$0"
+printf args=; printf '[%s]' "$@"; echo
+echo "user=$(busybox id)"
+echo "pwd=$(busybox pwd)"
+busybox awk '{ print "mount=" $4 " " $5 }' /proc/self/mountinfo
+busybox env | busybox sed 's/^/env:/'"#;
+
+/// Expects each line of `lines` in `report`.
+pub fn assert_lines(report: &str, lines: &[&str]) {
+    for line in lines {
+        assert!(report.lines().any(|l| l == *line), "{line}: {report}");
+    }
+}
+
 /// The path and the target of each symlink.
 const LINKS: &[(&str, &str)] = &[
     ("bin", "usr/bin"),
@@ -140,7 +180,7 @@ fn is_native_static(program: &Path, own: &[u8]) -> bool {
 
 /// Returns the first `limit` bytes of `program`, or the full file if it is
 /// smaller.
-fn read_start(program: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+pub fn read_start(program: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(limit as usize);
     std::fs::File::open(program)?
         .take(limit)
@@ -172,28 +212,46 @@ fn has_interpreter(elf: &[u8]) -> Option<bool> {
 
 /// Returns the static BusyBox for an [`Image`], if the process can run the image
 /// with Podman as root. A missing requirement has the result that [`present`]
-/// describes. A Podman that does not end always fails the test.
+/// describes for [`REQUIRE_PODMAN`]. A Podman that does not end always fails the
+/// test.
 pub fn require_root_podman() -> Option<PathBuf> {
-    let podman = || match bounded_output(Command::new("podman").arg("--version")) {
-        Err(e) if e.kind() == ErrorKind::TimedOut => panic!("`podman --version` does not end"),
+    require_root_engine(REQUIRE_PODMAN, "podman")
+}
+
+/// Returns the static BusyBox for an [`Image`], if the process can run the image
+/// with `systemd-nspawn` as root. A missing requirement has the result that
+/// [`present`] describes for [`REQUIRE_NSPAWN`]. A `systemd-nspawn` that does not
+/// end always fails the test.
+pub fn require_root_nspawn() -> Option<PathBuf> {
+    require_root_engine(REQUIRE_NSPAWN, "systemd-nspawn")
+}
+
+/// Returns the static BusyBox for an [`Image`], if the process is root and can
+/// mount a commit, and if `program --version` succeeds. A missing requirement has
+/// the result that [`present`] describes for `variable`.
+fn require_root_engine(variable: &str, program: &str) -> Option<PathBuf> {
+    let engine = || match bounded_output(Command::new(program).arg("--version")) {
+        Err(e) if e.kind() == ErrorKind::TimedOut => panic!("`{program} --version` does not end"),
         out => out.is_ok_and(|out| out.status.success()),
     };
+    let works = format!("a {program} that works");
     let busybox = if !can_mount() {
         Err("root in the initial user namespace, loop devices, EROFS, and overlayfs")
     } else {
         match static_busybox() {
             None => Err(STATIC_BUSYBOX),
-            Some(_) if !podman() => Err("a podman that works"),
+            Some(_) if !engine() => Err(&*works),
             Some(busybox) => Ok(busybox),
         }
     };
-    present(busybox)
+    present(variable, busybox)
 }
 
 /// Returns the static BusyBox for an [`Image`], if the process can run the image
 /// with `podman` through the mount daemon. The mount daemon is the one that the
 /// launcher finds. A missing requirement has the result that [`present`]
-/// describes. A Podman that does not end always fails the test.
+/// describes for [`REQUIRE_PODMAN`]. A Podman that does not end always fails the
+/// test.
 ///
 /// The check of the user namespace comes before the first command of Podman. The
 /// function makes no connection to the daemon, because an installed daemon starts
@@ -227,21 +285,29 @@ pub fn require_rootless_podman(podman: &Private) -> Option<PathBuf> {
             Some(busybox) => Ok(busybox),
         }
     };
-    present(busybox)
+    present(REQUIRE_PODMAN, busybox)
 }
 
 /// Returns the requirement `item`. If it is missing, the test skips and prints a
-/// message with the text of the error. If [`REQUIRE_PODMAN`] is set, a missing
-/// requirement fails the test.
-pub fn present<T>(item: Result<T, &str>) -> Option<T> {
+/// message with the text of the error. If the environment variable `variable` is
+/// set, a missing requirement fails the test.
+pub fn present<T>(variable: &str, item: Result<T, &str>) -> Option<T> {
     item.map_err(|item| {
         assert!(
-            std::env::var_os(REQUIRE_PODMAN).is_none(),
-            "{REQUIRE_PODMAN} is set and the test needs {item}"
+            std::env::var_os(variable).is_none(),
+            "{variable} is set and the test needs {item}"
         );
         eprintln!("skipped: the test needs {item}");
     })
     .ok()
+}
+
+/// Returns the JSON array of a shell that runs `script` with the name `name`.
+///
+/// The debug form of a text is a JSON string if the text has printable ASCII
+/// characters and newlines alone.
+pub fn shell_array(script: &str, name: &str) -> String {
+    format!(r#"["sh", "-c", {script:?}, "{name}"]"#)
 }
 
 /// Returns a text that no other call returns, also in another process.
@@ -300,6 +366,30 @@ impl Image {
     }
 }
 
+/// The directory where a launcher of root mounts a commit. The drop removes it.
+pub struct MountDir(pub PathBuf);
+
+impl MountDir {
+    pub fn new(commit: &Checksum) -> MountDir {
+        MountDir(root::mount_dir(Path::new(root::RUN_DIR), commit))
+    }
+}
+
+impl Drop for MountDir {
+    /// A second panic during a panic aborts the process, so a failure gives a
+    /// message alone.
+    fn drop(&mut self) {
+        // The mount is in the namespace of the launcher, so the directory is
+        // empty here. If it is not empty, the removal fails and deletes nothing.
+        match std::fs::remove_dir(&self.0) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                eprintln!("the directory {} stays: {e}", self.0.display());
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Returns an OCI config for the platform of the build, with the member `config`.
 fn oci_config(config: &str) -> String {
     let architecture = architecture();
@@ -308,9 +398,9 @@ fn oci_config(config: &str) -> String {
     )
 }
 
-/// Writes the tree of [`DIRS`], [`FILES`], and [`LINKS`], with the program
-/// `busybox` as `/usr/bin/busybox`. The owners come from the tables, so the
-/// caller does not need root.
+/// Writes the tree of [`DIRS`], [`FILES`], and [`LINKS`], with [`GETENT`] and
+/// with the program `busybox` as `/usr/bin/busybox`. The owners come from the
+/// tables, so the caller does not need root.
 async fn write_image_tree(txn: &Transaction, busybox: &Path) -> RepoTree {
     let mut root = MutableTree::new();
     for (path, owner, mode) in DIRS {
@@ -328,6 +418,11 @@ async fn write_image_tree(txn: &Transaction, busybox: &Path) -> RepoTree {
         let file = txn.write_regfile_inline(None, &meta, text.as_bytes()).await;
         put(&mut root, path, file.unwrap()).await;
     }
+    let meta = FileMeta::regular(0, 0, 0o755);
+    let getent = txn
+        .write_regfile_inline(None, &meta, GETENT.as_bytes())
+        .await;
+    put(&mut root, "usr/bin/getent", getent.unwrap()).await;
     for (path, target) in LINKS {
         let meta = FileMeta {
             mode: 0o120777,

@@ -1,7 +1,8 @@
 //! The fixtures of the integration tests of `ostrya-container`: a scratch
 //! directory on a shared mount, a repository with commits, an image that an
 //! engine can run, a Podman with private directories, the guards of the tests
-//! that need root or Podman, and the reads of the mounts and the loop devices.
+//! that need root, Podman, or `systemd-nspawn`, and the reads of the mounts and
+//! the loop devices.
 
 // Each test binary uses a part of the module.
 #![allow(dead_code)]
@@ -221,6 +222,9 @@ pub async fn write_commit(
 
 /// Returns the lines of the mountinfo file `mountinfo` for the mounts at
 /// `target` and below it.
+///
+/// The function reads the full file. The kernel limits the number of mounts of
+/// a mount namespace (`fs.mount-max`), so the file has a bounded size.
 pub fn mounts_below(mountinfo: impl AsRef<Path>, target: &Path) -> Vec<String> {
     // The path of another mount can be not UTF-8.
     String::from_utf8_lossy(&std::fs::read(mountinfo).unwrap())

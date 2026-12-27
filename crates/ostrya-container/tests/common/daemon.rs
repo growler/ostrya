@@ -33,6 +33,10 @@ use super::{HELLO, write_commit, write_tree};
 /// is also the limit of [`bounded_output`], of
 /// [`wait_no_loop_device`](super::wait_no_loop_device), and of each wait of
 /// [`Private::end_pause`](super::podman::Private::end_pause).
+///
+/// The test with `systemd-nspawn` uses it for the line `ready` of a container
+/// and for the end of a container. At the limit, that test fails, and the drop
+/// of its container sends `SIGTERM` to the process.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A launcher that runs in a child process. If the process still runs at the

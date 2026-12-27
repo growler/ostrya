@@ -14,15 +14,14 @@
 
 mod common;
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::image::{Image, require_root_podman, unique};
+use common::image::{
+    Image, MountDir, REPORT, assert_lines, require_root_podman, shell_array, unique,
+};
 use common::podman::{expect_success, finish, remove_container};
 use common::{Scratch, mounts_below, wait_no_loop_device};
 use ostrya::Checksum;
-use ostrya_container_launcher::root;
 
 /// The program.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ostrya-container");
@@ -34,15 +33,6 @@ const FIREWALL_STATE: &str = "/run/containers/networks/firewall/ports";
 /// The revision of [`Image::container`].
 const WEB: &str = "repo:host#container/web";
 
-/// A shell program that writes one line for its name, its arguments, its user, its
-/// directory, each mount, and each variable.
-const REPORT: &str = r#"echo "name=$0"
-printf args=; printf '[%s]' "$@"; echo
-echo "user=$(busybox id)"
-echo "pwd=$(busybox pwd)"
-busybox awk '{ print "mount=" $4 " " $5 }' /proc/self/mountinfo
-busybox env | busybox sed 's/^/env:/'"#;
-
 /// A shell program that makes the file `/tmp/ready` and waits for `SIGUSR1`. Its
 /// exit status is then 41.
 const WAIT: &str = "trap 'exit 41' USR1; >/tmp/ready; while :; do busybox sleep 0.1; done";
@@ -51,14 +41,14 @@ const WAIT: &str = "trap 'exit 41' USR1; >/tmp/ready; while :; do busybox sleep 
 /// removes the two.
 struct Run {
     name: String,
-    target: PathBuf,
+    target: MountDir,
 }
 
 impl Run {
     fn new(commit: &Checksum) -> Run {
         Run {
             name: format!("ostrya-container-{}", unique()),
-            target: root::mount_dir(Path::new(root::RUN_DIR), commit),
+            target: MountDir::new(commit),
         }
     }
 
@@ -89,15 +79,9 @@ impl Drop for Run {
     /// A second panic during a panic aborts the process, so a failure gives a
     /// message alone.
     fn drop(&mut self) {
+        // The drop of `target` comes after this function, so the container goes
+        // before the directory.
         remove_container(Command::new("podman"), &self.name);
-        // The mount is in the namespace of the launcher, so the directory is
-        // empty here. If it is not empty, the removal fails and deletes nothing.
-        match std::fs::remove_dir(&self.target) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                eprintln!("the directory {} stays: {e}", self.target.display());
-            }
-            _ => {}
-        }
     }
 }
 
@@ -116,14 +100,6 @@ fn firewall_files(id: &str) -> usize {
             name.to_string_lossy().ends_with(id)
         })
         .count()
-}
-
-/// Returns the JSON array of a shell that runs `script` with the name `name`.
-///
-/// The debug form of a text is a JSON string if the text has printable ASCII
-/// characters and newlines alone.
-fn shell_array(script: &str, name: &str) -> String {
-    format!(r#"["sh", "-c", {script:?}, "{name}"]"#)
 }
 
 /// Returns an OCI config that sets each field that the launcher reads. Its
@@ -148,9 +124,7 @@ fn report_config() -> String {
 /// Expects each line of `lines` in `report`, and an anonymous volume at each path
 /// of `volumes`.
 fn assert_report(report: &str, lines: &[&str], volumes: &[&str]) {
-    for line in lines {
-        assert!(report.lines().any(|l| l == *line), "{line}: {report}");
-    }
+    assert_lines(report, lines);
     for path in volumes {
         let end = format!("/_data {path}");
         let volume = |l: &str| l.starts_with("mount=") && l.ends_with(&end);
@@ -169,7 +143,7 @@ fn the_default_command_of_the_image_runs() {
     let run = Run::new(&image.container);
     let out = finish(run.command(&image, &[]).args(["--rm", "--rootfs", WEB]));
     assert_eq!((out.0, &*out.1), (Some(0), "ready"), "{out:?}");
-    let mounts = mounts_below("/proc/self/mountinfo", &run.target);
+    let mounts = mounts_below("/proc/self/mountinfo", &run.target.0);
     assert!(mounts.is_empty(), "{mounts:?}");
     wait_no_loop_device(image.scratch.0.file_name().unwrap());
 }
@@ -315,7 +289,7 @@ fn the_host_stops_and_removes_a_detached_container() {
         assert_eq!(out.0, Some(0), "{out:?}");
         let ready = "until [ -e /tmp/ready ]; do busybox sleep 0.1; done; echo up";
         assert_eq!(podman(&["exec", &run.name, "sh", "-c", ready]), "up");
-        let mounts = mounts_below("/proc/self/mountinfo", &run.target);
+        let mounts = mounts_below("/proc/self/mountinfo", &run.target.0);
         assert!(mounts.is_empty(), "{mounts:?}");
         assert_eq!(firewall_files(&out.1), 1, "{out:?}");
         out.1
@@ -348,7 +322,7 @@ fn podman_create_makes_no_container() {
     let out = finish(&mut command);
     assert_eq!((out.0, &*out.1), (Some(125), ""), "{out:?}");
     assert!(out.2.contains("podman create is not supported"), "{out:?}");
-    assert!(!run.target.exists());
+    assert!(!run.target.0.exists());
     let exists = ["container", "exists", &run.name];
     let exists = finish(Command::new("podman").args(exists));
     assert_eq!(exists.0, Some(1), "{exists:?}");

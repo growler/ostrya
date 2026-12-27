@@ -19,7 +19,7 @@ mod common;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use common::image::{Image, present, require_rootless_podman, unique};
+use common::image::{Image, REQUIRE_PODMAN, present, require_rootless_podman, unique};
 use common::podman::{Private, expect_success, finish, process, remove_container};
 use common::{built_image, loop_devices, mounts_below, wait_no_loop_device};
 use ostrya::config::repo::Fsync;
@@ -223,7 +223,7 @@ fn a_writable_root_works_with_fuse_overlayfs() {
     let program = std::env::split_paths(&path)
         .map(|dir| dir.join("fuse-overlayfs"))
         .find(|program| program.is_file());
-    let Some(program) = present(program.ok_or("fuse-overlayfs on PATH")) else {
+    let Some(program) = present(REQUIRE_PODMAN, program.ok_or("fuse-overlayfs on PATH")) else {
         return;
     };
     let Some(host) = Host::new("writable", Some(&program)) else {

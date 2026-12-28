@@ -1111,6 +1111,10 @@ section "Tests", with `verity` on the root file system. For the two engines, it
 installs `podman`, `systemd-container`, and `busybox-static`. A failed assertion
 is a defect.
 
+The runner supports all three suites. They pass on the runner image
+20261214.36.1, which has the kernel 7.0.0-1024-azure, an ext4 root file system,
+Podman 5.7.0, systemd 259.9, and BusyBox 1.37.0.
+
 No CI job sets `OSTRYA_REQUIRE_PODMAN` for `podman_namespaces` and
 `podman_rootless`. Each release needs a run of the two on a development host, as
 a user who is not root, with the requirements of the section "Tests":

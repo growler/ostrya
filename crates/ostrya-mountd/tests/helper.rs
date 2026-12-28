@@ -2,7 +2,8 @@
 
 //! Tests of the mount helper `mount.ostrya` with real mounts. Most of them
 //! need root in the initial user namespace, `setpriv`, `unshare`, `nsenter`,
-//! and user namespaces for an unprivileged user, so they skip elsewhere. If
+//! and user namespaces for an unprivileged user, and the tests through
+//! mount(8) need the directory `/sbin`, so they skip elsewhere. If
 //! `OSTRYA_REQUIRE_MOUNT` is set, a missing requirement fails them.
 //!
 //! The tests run the helper with the arguments in the form that mount(8)
@@ -49,9 +50,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
-    ChildGuard, Fixture, HELLO, Named, Scratch, Unmount, commit_named, commit_over, copy_program,
-    fixture_root, image_commit_of, loop_device_of, mark_partial, mounts_at, partial_text,
-    require_root, root_cfs_of, wait_detached,
+    ChildGuard, Fixture, HELLO, Named, REQUIRE_MOUNT, Scratch, Unmount, commit_named, commit_over,
+    copy_program, fixture_root, image_commit_of, loop_device_of, mark_partial, mounts_at,
+    partial_text, require_root, root_cfs_of, wait_detached,
 };
 use ostrya::{Checksum, Ref};
 
@@ -891,8 +892,9 @@ fn rw_is_refused_on_each_path_and_noexec_on_the_daemon_path() {
 }
 
 /// Runs [`MOUNT_SCRIPT`] after the commands of `prefix`, with the helper
-/// directory `bin`, and returns its lines. Returns `None` if the host has
-/// no `/sbin`.
+/// directory `bin`, and returns its lines. Returns `None` and prints a
+/// message if the host has no `/sbin`. If [`REQUIRE_MOUNT`] is set, a host
+/// with no `/sbin` fails the test.
 fn through_mount(
     prefix: &[&str],
     bin: &Path,
@@ -901,6 +903,10 @@ fn through_mount(
     sock: Option<&Path>,
 ) -> Option<Vec<String>> {
     if !Path::new("/sbin").is_dir() {
+        assert!(
+            std::env::var_os(REQUIRE_MOUNT).is_none(),
+            "{REQUIRE_MOUNT} is set and the host has no /sbin, where mount(8) looks for the helper"
+        );
         eprintln!("skipped: the host has no /sbin, where mount(8) looks for the helper");
         return None;
     }

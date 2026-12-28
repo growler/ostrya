@@ -20,7 +20,7 @@ use std::process::{Command, Output};
 
 use common::daemon::{Daemon, Launcher, UserScratch, require_socket_variable};
 use common::{
-    HELLO, architecture, built_image, mounts_below, require_root, wait_no_loop_device,
+    HELLO, architecture, built_image, mounts_below, require_root, run, wait_no_loop_device,
     write_commit, write_tree,
 };
 use ostrya::{
@@ -162,10 +162,20 @@ impl Host {
 
     /// Returns the command of `command` in a new user namespace, where the user
     /// is root.
+    ///
+    /// The command runs a copy of the program in the directory of the test. Root
+    /// of the new namespace has no privilege over the files of another user, so
+    /// it cannot reach the program below a private home directory. The program
+    /// `cp` makes the copy, so this process never holds a write descriptor of the
+    /// copy. A child of another thread could inherit such a descriptor, and an
+    /// `exec` of the copy in that time fails with `ETXTBSY`.
     fn in_user_namespace(&self, command: &Command) -> Command {
+        let program = self.scratch.0.join("ostrya-container");
+        run("cp", &["--", PROGRAM], &program);
         let mut unshare = Command::new("unshare");
         unshare
-            .args(["-Ur", PROGRAM])
+            .arg("-Ur")
+            .arg(program)
             .args(command.get_args())
             .current_dir(&self.scratch.0)
             .envs(

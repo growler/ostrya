@@ -223,18 +223,33 @@ mod tests {
 
     /// Root in a user namespace has the privilege, so the test needs no root
     /// on the host.
+    ///
+    /// The child process runs a copy of the test binary in `/var/tmp`. Root of
+    /// the new namespace has no privilege over the files of another user, so it
+    /// cannot reach the binary below a private home directory. The program `cp`
+    /// makes the copy, so this process never holds a write descriptor of the
+    /// copy. A child of another thread could inherit such a descriptor, and an
+    /// `exec` of the copy in that time fails with `ETXTBSY`.
     #[test]
     fn the_directory_of_the_launcher_alone_is_a_private_mount() {
         let run = std::env::temp_dir().join(format!("ostrya-container-run-{}", std::process::id()));
         std::fs::create_dir(&run).unwrap();
         // A new directory can have the set-group-ID bit of the temp directory.
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let out = Command::new("unshare")
-            .arg("-Ur")
+        let copy = format!("/var/tmp/ostrya-container-test-{}", std::process::id());
+        let cp = Command::new("cp")
+            .arg("--")
             .arg(std::env::current_exe().unwrap())
+            .arg(&copy)
+            .status()
+            .unwrap();
+        assert!(cp.success(), "cp to {copy}: {cp}");
+        let out = Command::new("unshare")
+            .args(["-Ur", &copy])
             .args([CHILD, "--exact", "--ignored", "--nocapture"])
             .env(CHILD_RUN, &run)
             .output();
+        std::fs::remove_file(&copy).unwrap();
         std::fs::remove_dir_all(&run).unwrap();
         let refused = match &out {
             Ok(out) => String::from_utf8_lossy(&out.stderr).starts_with("unshare:"),

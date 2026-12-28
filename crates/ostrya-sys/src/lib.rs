@@ -1469,6 +1469,9 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::io::Write;
     use std::os::fd::AsFd;
+    use std::time::Duration;
+
+    use rustix::io::Errno;
 
     /// A map of the whole file gives its bytes back. `Mmap::read_only` refuses
     /// a map longer than the file, because a read past the last file page
@@ -1504,10 +1507,42 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The environment variable that turns the skip of a test on a file system
+    /// with no fs-verity into a failure.
+    const REQUIRE_MOUNT: &str = "OSTRYA_REQUIRE_MOUNT";
+
+    /// Runs `enable` until it does not fail with `ETXTBSY`, 50 times at most. A
+    /// child process of another test can hold the write descriptor of the new
+    /// file until its `exec`.
+    fn enable(enable: impl Fn() -> Result<(), Errno>) -> Result<(), Errno> {
+        for _ in 1..50 {
+            match enable() {
+                Err(Errno::TXTBSY) => std::thread::sleep(Duration::from_millis(1)),
+                result => return result,
+            }
+        }
+        enable()
+    }
+
+    /// Seals `ro` with fs-verity. Returns `false` and prints a message if the
+    /// file system has no fs-verity support. If [`REQUIRE_MOUNT`] is set, such a
+    /// file system fails the test.
+    fn seal_or_skip(ro: &File) -> bool {
+        let Err(e) = enable(|| enable_verity(ro.as_fd())) else {
+            return true;
+        };
+        assert!(
+            std::env::var_os(REQUIRE_MOUNT).is_none(),
+            "{REQUIRE_MOUNT} is set and the file system of the temp directory has no fs-verity \
+             ({e})"
+        );
+        eprintln!("skipped: the file system of the temp directory has no fs-verity ({e})");
+        false
+    }
+
     /// On a file system with fs-verity support, `enable_verity` seals the file,
     /// and a later open for writing fails. The measured digest is nonzero and
-    /// stable. If the file system has no fs-verity support, the enable fails
-    /// and the test skips.
+    /// stable. If the file system has no fs-verity support, the test skips.
     #[test]
     fn enable_then_measure_roundtrips() {
         let path = std::env::temp_dir().join(format!("ostrya-sys-verity-{}", std::process::id()));
@@ -1519,7 +1554,7 @@ mod tests {
         }
         // The enable ioctl needs a read-only descriptor and no writable one.
         let ro = File::open(&path).unwrap();
-        if enable_verity(ro.as_fd()).is_err() {
+        if !seal_or_skip(&ro) {
             let _ = std::fs::remove_file(&path);
             return;
         }
@@ -1559,8 +1594,7 @@ mod tests {
     fn descriptor_reports_the_ostree_parameters() {
         let body = b"ostrya verity descriptor".repeat(300);
         let (path, ro) = read_only_file("verity-descriptor", &body);
-        if let Err(e) = enable_verity(ro.as_fd()) {
-            eprintln!("skipping descriptor check: filesystem lacks fs-verity ({e})");
+        if !seal_or_skip(&ro) {
             let _ = std::fs::remove_file(&path);
             return;
         }
@@ -1581,13 +1615,12 @@ mod tests {
     fn descriptor_reports_a_salt() {
         let body = b"ostrya salted verity";
         let (plain_path, plain) = read_only_file("verity-unsalted", body);
-        if let Err(e) = enable_verity(plain.as_fd()) {
-            eprintln!("skipping salt check: filesystem lacks fs-verity ({e})");
+        if !seal_or_skip(&plain) {
             let _ = std::fs::remove_file(&plain_path);
             return;
         }
         let (path, ro) = read_only_file("verity-salted", body);
-        enable_verity_with_salt(ro.as_fd(), &[0x5a; 8]).unwrap();
+        enable(|| enable_verity_with_salt(ro.as_fd(), &[0x5a; 8])).unwrap();
 
         let desc = read_verity_descriptor(ro.as_fd()).unwrap();
         assert_eq!(desc.hash_algorithm, 1);
@@ -1616,8 +1649,6 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn verity_functions_give_enotsup() {
-        use rustix::io::Errno;
-
         let (path, ro) = read_only_file("verity-enotsup", b"no fs-verity");
         assert_eq!(enable_verity(ro.as_fd()), Err(Errno::NOTSUP));
         assert_eq!(
@@ -1902,14 +1933,29 @@ mod ns_sock_tests {
 
     /// Root in a user namespace has the privilege, so the test needs no root
     /// on the host.
+    ///
+    /// The child process runs a copy of the test binary in `/var/tmp`. Root of
+    /// the new namespace has no privilege over the files of another user, so it
+    /// cannot reach the binary below a private home directory. The program `cp`
+    /// makes the copy, so this process never holds a write descriptor of the
+    /// copy. A child of another thread could inherit such a descriptor, and an
+    /// `exec` of the copy in that time fails with `ETXTBSY`.
     #[test]
     fn a_thread_enters_its_own_mount_namespace_alone() {
-        let out = Command::new("unshare")
-            .arg("-Ur")
+        let copy = format!("/var/tmp/ostrya-sys-test-{}", std::process::id());
+        let cp = Command::new("cp")
+            .arg("--")
             .arg(std::env::current_exe().unwrap())
+            .arg(&copy)
+            .status()
+            .unwrap();
+        assert!(cp.success(), "cp to {copy}: {cp}");
+        let out = Command::new("unshare")
+            .args(["-Ur", &copy])
             .args([MOUNT_NS_CHILD, "--exact", "--ignored", "--nocapture"])
             .env(MOUNT_NS_MARKER, "1")
             .output();
+        std::fs::remove_file(&copy).unwrap();
         let refused = match &out {
             Ok(out) => String::from_utf8_lossy(&out.stderr).starts_with("unshare:"),
             Err(_) => true,

@@ -446,7 +446,7 @@ jobs:
       # to a process without privilege. The CLI test of the X.509 anchors of
       # the system key store makes one with `unshare`, and so do the tests of
       # a new mount namespace in `ostrya-sys` and `ostrya-container`, two unit
-      # tests of the module `namespaces` of `ostrya-container`, and four tests
+      # tests of the module `namespaces` of `ostrya-container`, and five tests
       # of its program. This step lifts the restriction where the kernel has
       # it.
       - name: Allow user namespaces without privilege
@@ -467,7 +467,7 @@ jobs:
       # the system key store needs a user namespace, a mount namespace, and an
       # overlay mount in them. The tests of a new mount namespace in
       # `ostrya-sys` and `ostrya-container`, two unit tests of the module
-      # `namespaces` of `ostrya-container`, and four tests of its program need
+      # `namespaces` of `ostrya-container`, and five tests of its program need
       # a user namespace.
       # OSTRYA_REQUIRE_USERNS turns the skip of each of them into a failure.
       # The first command compiles the Rust blocks of the library
@@ -489,6 +489,82 @@ jobs:
       # against `cargo test -- --list`, which the step above already built.
       - name: Conformance evidence check
         run: cargo run -p ostrya-conformance -- check --verify-evidence
+
+  # The tests that mount a commit, and the tests that run one with Podman and
+  # with `systemd-nspawn`, need root. Cargo builds each test binary as the user
+  # of the runner. The variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER
+  # makes Cargo start the binary with `sudo env`, in the directory of its
+  # crate. The variable of a suite turns a missing requirement into a failure.
+  # If a suite fails, the suites after it also run. If the build fails, no suite
+  # runs.
+  # `--lib --bins --tests` leaves out the doctests, which need no root.
+  root:
+    name: Linux / tests as root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      # The tests copy their programs, and debug info makes the copies large.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      # The clients of the mount daemon run as the user 65534 in a user
+      # namespace, which the AppArmor policy of Ubuntu can refuse. The tests
+      # with fs-verity need the feature `verity` of ext4, on the file system of
+      # `target` and of `/var/tmp`. The step writes the kernel and the file
+      # systems into the log. If this step fails, the tests name the missing
+      # requirement.
+      - name: Prepare the host for the mounts
+        run: |
+          uname -r
+          df -T "$PWD" /var/tmp
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          sudo tune2fs -O verity "$(findmnt -vno SOURCE /)"
+
+      - name: Build the tests
+        id: build
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd \
+            -p ostrya-container --lib --bins --tests --no-run
+
+      # `/tmp` can be a tmpfs, which has no fs-verity, so TMPDIR names `/var/tmp`.
+      - name: The mount tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env TMPDIR=/var/tmp OSTRYA_REQUIRE_MOUNT=1
+        run: |
+          cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd \
+            -p ostrya-container --lib --bins --tests --no-fail-fast
+
+      # If this step fails, the tests name the missing program.
+      - name: Install the container engines
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman systemd-container busybox-static
+          podman --version
+          systemd-nspawn --version
+
+      - name: The Podman tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env OSTRYA_REQUIRE_PODMAN=1
+        run: cargo test -p ostrya-container --test podman_root
+
+      - name: The systemd-nspawn tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env OSTRYA_REQUIRE_NSPAWN=1
+        run: cargo test -p ostrya-container --test nspawn
 
   # The Linux job runs the license guard and the native-link guard. These
   # two steps read `cargo metadata`, which gives the same graph on each host,

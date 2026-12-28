@@ -24,6 +24,13 @@ so cookie-jar support needs a design of its own.
 Verification: the basic form of each command agrees with the `ostree` command
 for a case that no conformance test covers.
 
+### OCI registry import
+
+The import of an image from an OCI registry. The command reads the manifest, the
+configuration, and the layers of an image, and writes a commit with the
+attachment `oci/config`. Today, `ostrya commit --oci-config` takes the
+configuration from a file, and the caller supplies the tree.
+
 ### Sysroot and deployments (optional)
 
 The sysroot layout, deployments, boot config parsing, bootloader integration,
@@ -302,9 +309,8 @@ each one is made.
   input at once on a port whose host side is not connected is not probed. No CI
   job on Linux runs the test of `--allow-privileged` as root. The CI job on
   macOS runs it as root.
-- `cargo clippy -p ostrya-cli --all-targets` with a feature set other than the
-  default set fails in `crates/ostrya-cli/src/man.rs` on items with no use. CI
-  does not run it.
+- No CI job requires `podman_namespaces` and `podman_rootless` of
+  `ostrya-container`. Each release needs a run on a development host.
 - Eight of the 12 SLH-DSA sets have no committed fixture that the `ostree`
   command signs: SLH-DSA-SHA2-192s, SLH-DSA-SHA2-192f, SLH-DSA-SHA2-256s,
   SLH-DSA-SHA2-256f, SLH-DSA-SHAKE-192s, SLH-DSA-SHAKE-192f, SLH-DSA-SHAKE-256s,

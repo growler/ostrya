@@ -107,7 +107,8 @@ reference, or reading material.
    gpgme linkage), GPG signature verification and key management in the
    process over the `pgp` crate (rPGP), which is permissively licensed and
    links no C library, composefs/EROFS export, tar import/export, AWS S3
-   push/pull, and ssh git-style push/pull.
+   push/pull, ssh git-style push/pull, and a launcher that runs a commit as a
+   container with Podman or systemd-nspawn.
 6. Two repository modes of Ostrya alone, as optional add-ons.
    `bare-user-shared` is for development only: a group of users share one
    repository. `bare-user-private` is the host repository of a host that
@@ -266,6 +267,16 @@ OSTRYA_BLESS_MAN=1 cargo test -p ostrya-cli --bin ostrya man_pages
 The test writes each page in two forms: the roff page in
 `crates/ostrya-cli/man/` and the Markdown page of the site in
 `docs/en/man/`.
+
+A change to the options, the checks, or the paths of `ostrya-container` changes
+its page `ostrya-container(1)` in the same commit. The sections before SPEC, such
+as SYNOPSIS, ARGUMENTS, and OPTIONS, come from the help text of the program. The
+other text is in `crates/ostrya-container/man/extra/ostrya-container.1.roff`.
+Write the page again after the change:
+
+```sh
+OSTRYA_BLESS_MAN=1 cargo test -p ostrya-container man_page
+```
 
 ## Requirement: guide pages follow the behavior
 
@@ -518,11 +529,11 @@ by hand before it is accepted.
 
 A push of a `v*` tag runs `.github/workflows/release.yml`. The workflow
 builds the macOS arm64 archive of `ostrya` and the Ubuntu 24.04 amd64
-packages `ostrya` and `ostrya-mountd`. When the two builds pass, it publishes
-the workspace to crates.io and makes the GitHub release of the tag. The notes
-of the release are the section of the version in `CHANGELOG.md`. Then it
-writes `Formula/ostrya.rb` of `growler/homebrew-tap` with the secret
-`HOMEBREW_TAP_KEY`. The workflow depends on no CI job, and
+packages `ostrya`, `ostrya-mountd`, and `ostrya-container`. When the two builds
+pass, it publishes the workspace to crates.io and makes the GitHub release of
+the tag. The notes of the release are the section of the version in
+`CHANGELOG.md`. Then it writes `Formula/ostrya.rb` of `growler/homebrew-tap`
+with the secret `HOMEBREW_TAP_KEY`. The workflow depends on no CI job, and
 `cargo publish --workspace` cannot roll back. All steps below are local. Do
 not push the tag and do not run `cargo publish` without the dry-run flag
 until the maintainer asks for that step in words.
@@ -533,36 +544,40 @@ until the maintainer asks for that step in words.
    <version>." of `docs/en/index.md`.
 2. Run `cargo update --workspace`, so that `Cargo.lock` has the new version
    of each member.
-3. Write the man pages of the `ostrya` command and of `ostrya-mountd` again:
+3. Write the man pages of the `ostrya` command, of `ostrya-mountd`, and of
+   `ostrya-container` again:
 
    ```sh
    OSTRYA_BLESS_MAN=1 cargo test -p ostrya-cli --bin ostrya man_pages
    OSTRYA_BLESS_MAN=1 cargo test -p ostrya-mountd man_page
+   OSTRYA_BLESS_MAN=1 cargo test -p ostrya-container man_page
    ```
 
    Read the diff of `crates/ostrya-cli/man/`, of `crates/ostrya-mountd/man/`,
-   and of `docs/en/man/`. Each change must come from a change to the help text
-   or to a file in `crates/ostrya-cli/man/extra/` or
-   `crates/ostrya-mountd/man/extra/`.
+   of `crates/ostrya-container/man/`, and of `docs/en/man/`. Each change must
+   come from a change to the help text or to a file in
+   `crates/ostrya-cli/man/extra/`, `crates/ostrya-mountd/man/extra/`, or
+   `crates/ostrya-container/man/extra/`.
 4. Add an entry for the new version at the top of
-   `crates/ostrya-cli/debian/changelog` and of
-   `crates/ostrya-mountd/debian/changelog`. Each Debian package takes its
+   `crates/ostrya-cli/debian/changelog`, of
+   `crates/ostrya-mountd/debian/changelog`, and of
+   `crates/ostrya-container/debian/changelog`. Each Debian package takes its
    version from its entry, so each release needs one in each file, and its
    version is the workspace version. Use the form of the entries in the
    file: the line `<source> (<version>) unstable; urgency=medium`, where
-   `<source>` is `ostrya` or `ostrya-mountd`, one `*` item for each change
-   to the command or its package, and the line of the maintainer with the
-   date in the `date -R` format. If the command and the package do not
-   change, the one item is `New upstream release.`
+   `<source>` is `ostrya`, `ostrya-mountd`, or `ostrya-container`, one `*`
+   item for each change to the program or its package, and the line of the
+   maintainer with the date in the `date -R` format. If the program and its
+   package do not change, the one item is `New upstream release.`
 5. Add a section `## [<version>] - <date>` at the top of the release list
    of `CHANGELOG.md`, in the form of the section before it. The date is the
    date of the release commit in the `YYYY-MM-DD` format. The section has a
    part `### Library` for the published crates and a part `### CLI` for the
-   `ostrya` command, `ostrya-mountd`, and their packages. List each change
-   since the release before it. Start an item with `Breaking:` if code or
-   config that uses the release before it needs a change. Each change to
-   the public Rust API that breaks a caller has such an item. Start an item
-   with `Fix:` if it corrects a defect.
+   `ostrya` command, `ostrya-mountd`, `ostrya-container`, and their packages.
+   List each change since the release before it. Start an item with
+   `Breaking:` if code or config that uses the release before it needs a
+   change. Each change to the public Rust API that breaks a caller has such an
+   item. Start an item with `Fix:` if it corrects a defect.
 6. Lock `build.les` and `test.les` again for amd64 and arm64. A lock records
    the content of the source tree, so each change to the tree needs new
    locks.
@@ -575,7 +590,20 @@ until the maintainer asks for that step in words.
 
 7. Run the gates of `.github/workflows/ci.yml`. Run the tests with
    `OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1
-   OSTRYA_REQUIRE_USERNS=1`, as CI does.
+   OSTRYA_REQUIRE_USERNS=1`, as CI does. Then run the suites that need a host
+   with root, Podman, or `systemd-nspawn`. The commands and the requirements
+   are in `CONTRIBUTING.md`, "Tests":
+
+   - as root: the mount tests with `OSTRYA_REQUIRE_MOUNT=1`, `podman_root` with
+     `OSTRYA_REQUIRE_PODMAN=1`, and `nspawn` with `OSTRYA_REQUIRE_NSPAWN=1`.
+     The CI job "Linux / tests as root" runs the same suites. A pass of the
+     job on the release commit replaces this run. The job runs on a push to
+     `main` and on a pull request, so its result comes after step 8. To use it
+     in place of the run, read its result for the release commit before the push
+     of the tag;
+   - as a user who is not root, on a development host: `podman_namespaces` and
+     `podman_rootless` with `OSTRYA_REQUIRE_PODMAN=1`. No CI job requires these
+     two.
 8. Commit as `chore(release): bump the workspace version to <version>`. The
    commit includes the man pages of step 3, the changelog entries of step 4,
    the section of `CHANGELOG.md` of step 5, and the four lock files of step
@@ -596,12 +624,13 @@ cycle builds and is packaged as the next version. All steps are local.
 2. Run `cargo update --workspace`, so that `Cargo.lock` has the new version
    of each member.
 3. Add an entry for the new version at the top of
-   `crates/ostrya-cli/debian/changelog` and of
-   `crates/ostrya-mountd/debian/changelog`. The first line is
+   `crates/ostrya-cli/debian/changelog`, of
+   `crates/ostrya-mountd/debian/changelog`, and of
+   `crates/ostrya-container/debian/changelog`. The first line is
    `<source> (<version>) UNRELEASED; urgency=medium`, where `<source>` is
-   `ostrya` or `ostrya-mountd`. The one item is `New upstream release.` The
-   last line is the line of the maintainer with the date in the `date -R`
-   format.
+   `ostrya`, `ostrya-mountd`, or `ostrya-container`. The one item is
+   `New upstream release.` The last line is the line of the maintainer with
+   the date in the `date -R` format.
 4. Add a section `## [<version>] - unreleased` at the top of the release
    list of `CHANGELOG.md`, with an empty part `### Library` and an empty part
    `### CLI`.
@@ -614,7 +643,7 @@ cycle builds and is packaged as the next version. All steps are local.
    ```
 
 6. Commit as `chore(release): new release started`. The commit includes
-   `Cargo.toml`, `Cargo.lock`, the two Debian changelogs, `CHANGELOG.md`,
+   `Cargo.toml`, `Cargo.lock`, the three Debian changelogs, `CHANGELOG.md`,
    and the four lock files.
 
 The steps of "Release sequence" then complete these entries: the Debian

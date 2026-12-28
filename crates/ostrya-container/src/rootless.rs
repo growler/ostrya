@@ -127,9 +127,9 @@ fn names(resolved: &Resolved) -> Result<[String; 4], String> {
 ///
 /// The function holds a lock on the mount directory during the request. Without
 /// it, the daemon can make two mounts, one on the other, for two launchers that
-/// start at the same time. The function blocks until the daemon replies, and has
-/// no time limit of its own. It closes each descriptor that it opens, and the
-/// descriptors of `namespaces`.
+/// start at the same time. The function blocks until the daemon replies and ends
+/// the connection, and has no time limit of its own. It closes each descriptor
+/// that it opens, and the descriptors of `namespaces`.
 ///
 /// # Errors
 ///

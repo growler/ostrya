@@ -14,7 +14,11 @@
 //!    message: the user namespace, then the mount namespace.
 //! 4. The daemon sends `Mounted`, `[0x04]`, with the descriptor of the
 //!    mounted root, or an `Error`.
-//! 5. The client closes the connection.
+//! 5. The daemon closes its own descriptor of the root, and then ends the
+//!    connection with a shutdown or a close. After `Mounted`, the client waits
+//!    for this end. The mount is then not in use by the daemon, and the client
+//!    can unmount it at once.
+//! 6. The client closes the connection.
 //!
 //! `Error` is `[0x05][code][errno: i32 big-endian][text]`. The text is UTF-8
 //! and at most [`MAX_STRING`] bytes.

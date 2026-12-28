@@ -6,6 +6,9 @@ ostrya-mountd (0.23.0) UNRELEASED; urgency=medium
   * mount.ostrya and the daemon make up to 100 attempts to attach a free
     loop device. Many mounts at the same time thus do not fail with
     'attach loop device: Device or resource busy'.
+  * The daemon closes its descriptor of the root of the mount before it
+    ends the connection. An unmount directly after a mount thus does not
+    fail with 'Device or resource busy' because of the daemon.
 
  -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 21:43:06 +0100
 

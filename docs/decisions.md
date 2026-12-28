@@ -1321,6 +1321,27 @@ image whose digest is not the key, the reply is `composefs image of commit
 <commit>: the built image does not match the key of the commit`, with the code
 `repository`, and holds neither digest.
 
+After the reply `Mounted`, the daemon closes its descriptor of the root, and then
+ends the connection with `shutdown`. The client waits for this end before it
+returns the root. The two descriptors are one open file description, which keeps
+the mount in use until the last close, so an unmount directly after the reply
+can fail with `EBUSY` while the daemon has its descriptor. The daemon cannot
+close the descriptor before the send. The shutdown ends the connection also if
+another process has a copy of the socket. The messages are the same, so the
+version of the protocol stays 1. A client without the wait, or a daemon that
+closes the connection first, gives a correct mount, and an unmount at once can
+fail. The wait has no time limit of its own, as the wait for the reply has none.
+A message or an error in place of the end does not turn the result into an
+error, because the mount exists.
+
+Rejected alternatives:
+
+- An acknowledgement message from the client. The client still has to wait for
+  the close in the daemon, so the exchange needs a second message and a new
+  version of the protocol.
+- A new attempt of the unmount after `EBUSY`. The caller cannot know if the
+  daemon or another process uses the mount.
+
 ### The mount helper
 
 `mount.ostrya` is the helper that mount(8) runs for `mount -t ostrya -o ro

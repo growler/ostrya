@@ -45,6 +45,15 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   processes take the free loop device first. With the limit of 10 attempts, a
   mount of `ostrya-mount` could fail with `attach loop device: Device or resource
   busy`, for example when 28 mounts started at the same time.
+- Breaking: `Helper::exchange` of `ostrya-mount` waits, after the reply
+  `Mounted`, until the peer ends the connection. A program that serves this
+  protocol must close its descriptor of the root and then shut down or close the
+  connection after the reply. The messages and the version of the protocol do
+  not change.
+- Fix: An unmount directly after `Helper::mount_stored` or `Helper::mount_built`
+  of `ostrya-mount` does not fail with `EBUSY` because of the daemon. The daemon
+  could hold its descriptor of the root for a short time after the reply. The fix
+  needs `ostrya-mountd` 0.23.0.
 
 ### CLI
 
@@ -53,6 +62,9 @@ the release before it. An item that starts with `Fix:` corrects a defect.
   complete commit before the mount. For a revision chain, the rule applies to
   the final commit alone. An absent commit gives the error
   `resolve REV: object not found: Commit CHECKSUM` on each path.
+- Fix: `ostrya-mountd` closes its descriptor of the root of the mount and then
+  ends the connection after each reply. A `umount` directly after a mount could
+  fail with `EBUSY`.
 - `ostrya commit --oci-config=FILE` checks the OCI image configuration in FILE,
   writes it as an OCI config commit, and names that commit as the attachment
   `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.

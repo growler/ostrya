@@ -47,7 +47,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 use rustix::mount::{MountAttrFlags, OpenTreeFlags, open_tree};
 use rustix::net::sockopt::{Timeout, set_socket_timeout, socket_peercred};
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
+use rustix::net::{AddressFamily, Shutdown, SocketFlags, SocketType, shutdown, socketpair};
 use rustix::thread::{
     Gid, LinkNameSpaceType, Uid, move_into_link_name_space, set_thread_groups, set_thread_res_gid,
     set_thread_res_uid,
@@ -155,8 +155,9 @@ impl Server {
     /// Serves the one request of the connection `conn` and replies to it.
     ///
     /// The request and the reply must complete in 60 seconds. At that time
-    /// the call kills the worker process and replies with an error. The call
-    /// does not wait for the client to close the connection.
+    /// the call kills the worker process and replies with an error. After the
+    /// reply, the call closes its descriptor of the root of the mount, and then
+    /// ends the connection. It does not wait for the client to close its end.
     ///
     /// # Errors
     ///
@@ -166,11 +167,7 @@ impl Server {
         let conn = Arc::new(conn);
         let result = self.handle(conn.clone(), deadline).await;
         let failure = result.as_ref().err().map(ToString::to_string);
-        let sent = ostrya_rt::unblock(move || match &result {
-            Ok(root) => proto::send(conn.as_fd(), &[KIND_MOUNTED], &[root.as_fd()]),
-            Err(failure) => proto::send(conn.as_fd(), &failure.encode(), &[]),
-        })
-        .await;
+        let sent = ostrya_rt::unblock(move || reply(conn.as_fd(), result)).await;
         match (failure, sent) {
             (Some(text), _) => Err(text),
             (None, Err(e)) => Err(format!("reply: {}", e.into_failure())),
@@ -252,6 +249,23 @@ impl Server {
         }
         Ok(())
     }
+}
+
+/// Sends the reply for `result` on `conn`, closes the root of the mount, and
+/// ends the connection.
+fn reply(conn: BorrowedFd<'_>, result: Result<impl AsFd, Failure>) -> Result<(), WireError> {
+    let sent = match &result {
+        Ok(root) => proto::send(conn, &[KIND_MOUNTED], &[root.as_fd()]),
+        Err(failure) => proto::send(conn, &failure.encode(), &[]),
+    };
+    // The descriptor of the root keeps the mount in use. The client waits for
+    // the end of the connection before it can unmount, so the close of the root
+    // comes first. The shutdown ends the connection also if another process has
+    // a copy of the socket. A failure has no effect on the result, because the
+    // close of the socket also ends the connection.
+    drop(result);
+    let _ = shutdown(conn, Shutdown::Write);
+    sent
 }
 
 /// Runs `future` until it completes or until `deadline`. Returns `None` at
@@ -1117,6 +1131,9 @@ fn protocol_failure() -> Failure {
 mod tests {
     use super::*;
 
+    use std::cell::Cell;
+
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::fs::{CWD, Mode, OFlags, openat};
 
     use ostrya_mount::Helper;
@@ -1239,6 +1256,54 @@ mod tests {
             Failure::decode(&reply.bytes).unwrap()
         });
         assert_eq!(failure.code, HelperCode::Protocol);
+    }
+
+    /// A descriptor that stands for the root of a mount. Its drop puts `true`
+    /// into `open_at_drop` if the connection of `client` has no end at that time.
+    struct Root<'a> {
+        fd: OwnedFd,
+        client: &'a OwnedFd,
+        open_at_drop: &'a Cell<bool>,
+    }
+
+    impl AsFd for Root<'_> {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.fd.as_fd()
+        }
+    }
+
+    impl Drop for Root<'_> {
+        fn drop(&mut self) {
+            let mut fds = [PollFd::new(self.client, PollFlags::RDHUP)];
+            self.open_at_drop
+                .set(poll(&mut fds, Some(&Timespec::default())) == Ok(0));
+        }
+    }
+
+    /// The write end of a pipe stands for the root of the mount. The read end
+    /// gives an end of file when no process has the write end. The test keeps
+    /// the socket open after the reply, as another process with a copy can do.
+    #[test]
+    fn a_reply_closes_the_root_and_then_ends_the_connection() {
+        let (client, conn) = pair();
+        set_socket_timeout(&client, Timeout::Recv, Some(Duration::from_secs(5))).unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let open_at_drop = Cell::new(false);
+        let root = Root {
+            fd: writer.into(),
+            client: &client,
+            open_at_drop: &open_at_drop,
+        };
+        reply(conn.as_fd(), Ok(root)).unwrap();
+        assert!(open_at_drop.get(), "the connection ended before the close");
+        let message = proto::recv(client.as_fd(), MAX_ERROR, 1).unwrap();
+        assert_eq!(message.bytes, [KIND_MOUNTED]);
+        assert_eq!(message.fds.len(), 1);
+        drop(message);
+        let end = proto::recv(client.as_fd(), MAX_ERROR, 1).unwrap_err();
+        assert_eq!(end, WireError::Closed);
+        rustix::io::ioctl_fionbio(&reader, true).unwrap();
+        assert_eq!(rustix::io::read(&reader, &mut [0u8; 1]), Ok(0));
     }
 
     #[test]

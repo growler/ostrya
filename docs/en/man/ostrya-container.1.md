@@ -94,6 +94,11 @@ a command line that has only this form. The launcher does not interpret the
 options of Podman. If the value of a Podman option is `--rootfs`, use the
 joined form of that option.
 
+Podman itself ends its options at the first word that is no option and no value
+of an option. Such a word before `--rootfs` is thus the name of an image
+for Podman. `--rootfs` and the directory then become a part of the
+command.
+
 Podman gets the options and the words after SPEC unchanged and in the
 same order.
 

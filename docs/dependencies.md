@@ -1195,8 +1195,11 @@ Each term below is measured on the resolved dependency graph.
 - `ostrya-container` adds no external package to `Cargo.lock`. Its dependency
   list there is `clap`, `ostrya`, `ostrya-mount`, `ostrya-mountd`, `ostrya-rt`,
   `ostrya-sys`, `rustix`, and `serde_json`.
-- `ostrya-container` takes `rustix` 1 with the features `std`, `fs`, `mount`,
-  and `process`. `process` gives the effective user id. The dev-dependencies
-  name `rustix` with the feature `net`, for a socket in the tests.
-  `ostrya-mountd` takes `process` and `ostrya-mount` takes `net`, so the two
-  features add no package to the graph.
+- `ostrya-container` takes `rustix` 1 with the features `std`, `event`, `fs`,
+  `mount`, and `process`. `event` gives the poll of standard error before the
+  launcher writes an error text, and the poll that waits for the end of the
+  probe of Podman. `process` gives the effective user id, and the pidfd and the
+  signal of the probe. The dev-dependencies name `rustix` with the feature
+  `net`, for a socket in the tests. `ostrya-mountd` takes `event` and `process`,
+  and `ostrya-mount` takes `net`, so the three features add no package to the
+  graph.

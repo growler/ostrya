@@ -14,6 +14,8 @@
 mod common;
 
 use std::ffi::{OsStr, OsString};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -366,6 +368,33 @@ fn arguments_that_are_too_large_give_an_error_after_the_mount() {
         "start podman: Argument list too long (os error 7)"
     );
     assert_eq!(host.record("run"), None);
+}
+
+/// The start of Podman fails as in the test above. The failed `exec` sets SIGPIPE
+/// to its default action, so a write that gets EPIPE ends the launcher with that
+/// signal. The pipe has no reader, and each write to it gets EPIPE. The peer of
+/// the TCP socket is closed, and each write after the first one gets EPIPE.
+#[test]
+fn a_failed_start_with_no_reader_of_standard_error_gives_the_exit_status_125() {
+    if !require_user() || !require_userns() {
+        return;
+    }
+    let host = Host::new("unread");
+    let commit = host.commit(&config(&"x".repeat(128 * 1024)));
+    let daemon = Daemon::new(&host.scratch);
+    let (reader, pipe) = std::io::pipe().unwrap();
+    drop(reader);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    drop(listener.accept().unwrap());
+    for (name, stderr) in [("pipe", OwnedFd::from(pipe)), ("socket", socket.into())] {
+        let launcher = Launcher::start_with_stderr(&mut host.run(&commit.to_hex()), stderr);
+        let (request, _) = daemon.serve(|_| Ok(()));
+        assert_eq!(request.commit, commit);
+        let out = launcher.wait();
+        assert_eq!(out.status.code(), Some(125), "{name}: {out:?}");
+        assert_eq!(host.record("run"), None);
+    }
 }
 
 #[test]

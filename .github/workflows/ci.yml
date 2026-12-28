@@ -446,7 +446,7 @@ jobs:
       # to a process without privilege. The CLI test of the X.509 anchors of
       # the system key store makes one with `unshare`, and so do the tests of
       # a new mount namespace in `ostrya-sys` and `ostrya-container`, two unit
-      # tests of the module `namespaces` of `ostrya-container`, and five tests
+      # tests of the module `namespaces` of `ostrya-container`, and six tests
       # of its program. This step lifts the restriction where the kernel has
       # it.
       - name: Allow user namespaces without privilege
@@ -467,7 +467,7 @@ jobs:
       # the system key store needs a user namespace, a mount namespace, and an
       # overlay mount in them. The tests of a new mount namespace in
       # `ostrya-sys` and `ostrya-container`, two unit tests of the module
-      # `namespaces` of `ostrya-container`, and five tests of its program need
+      # `namespaces` of `ostrya-container`, and six tests of its program need
       # a user namespace.
       # OSTRYA_REQUIRE_USERNS turns the skip of each of them into a failure.
       # The first command compiles the Rust blocks of the library

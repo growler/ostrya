@@ -9,10 +9,12 @@ use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, fstat, openat};
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process, pidfd_open};
 
 /// The script of the probe. The shell writes its process id and then waits for
 /// the end of its standard input. `read` gets a name, because some shells
@@ -27,8 +29,9 @@ const MAX_OUTPUT: usize = 32;
 /// of its storage.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The time that the probe has to exit after its standard input ends. After it,
-/// the launcher kills the probe. The unit tests use a shorter time.
+/// The time that the probe has to exit after its standard input ends, and again
+/// after the SIGTERM that follows. After the second time, the launcher sends
+/// SIGKILL. The unit tests use a shorter time.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 /// The user namespace and the mount namespace of rootless Podman. The user
@@ -51,8 +54,16 @@ pub struct Namespaces {
 /// standard error of the launcher.
 ///
 /// The function blocks until the probe exits. It gives the probe about 60
-/// seconds to write the process id, and kills it at that limit. No process of
-/// the probe stays, and the pause process of Podman stays.
+/// seconds to write the process id, and sends SIGTERM at that limit. In each
+/// other case, the probe has 5 seconds to exit after its standard input ends,
+/// and then gets the SIGTERM. If the probe still runs 5 seconds after the
+/// SIGTERM, it gets SIGKILL. The function thus blocks for about 70 seconds at
+/// most.
+///
+/// The process that the function starts does not stay. If no pause process
+/// exists, that Podman starts a second one, and ends it at a SIGTERM. A Podman
+/// that ignores SIGTERM can leave the second process. The pause process of
+/// Podman stays.
 ///
 /// # Errors
 ///
@@ -208,21 +219,42 @@ fn namespaces_of(process: BorrowedFd<'_>, pid: i32) -> Result<Namespaces, String
 struct Running(Child);
 
 impl Running {
-    /// Closes the standard input of the child and waits for its exit. After
-    /// `grace`, kills the child.
+    /// Closes the standard input of the child, waits for its exit, and reaps it.
+    /// After `grace`, the child gets SIGTERM, and [`EXIT_TIMEOUT`] later SIGKILL.
+    ///
+    /// The signals go to the child alone. A child that gets SIGKILL cannot end
+    /// its own children, so they can stay.
     fn end(&mut self, grace: Duration) -> std::io::Result<ExitStatus> {
         drop(self.0.stdin.take());
-        let deadline = Instant::now() + grace;
-        let mut pause = Duration::from_micros(200);
-        while Instant::now() < deadline {
-            if let Some(status) = self.0.try_wait()? {
-                return Ok(status);
-            }
-            thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(50));
+        if let Some(status) = self.wait(grace)? {
+            return Ok(status);
+        }
+        // The child is not reaped, so its process id is still its own. If the
+        // signal fails, the SIGKILL follows.
+        let _ = kill_process(Pid::from_child(&self.0), Signal::TERM);
+        if let Some(status) = self.wait(EXIT_TIMEOUT)? {
+            return Ok(status);
         }
         self.0.kill()?;
         self.0.wait()
+    }
+
+    /// Waits up to `timeout` for the exit of the child, and reaps it. Returns
+    /// `None` if the child still runs. If the open or the poll of the pidfd
+    /// fails, the wait ends early, and the next signal follows. An interrupted
+    /// poll continues with the time that is left.
+    fn wait(&mut self, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+        let deadline = Instant::now() + timeout;
+        let status = self.0.try_wait()?;
+        if status.is_some() {
+            return Ok(status);
+        }
+        if let Ok(pidfd) = pidfd_open(Pid::from_child(&self.0), PidfdFlags::empty()) {
+            let left = || Timespec::try_from(deadline.saturating_duration_since(Instant::now()));
+            let mut fds = [PollFd::new(&pidfd, PollFlags::IN)];
+            while poll(&mut fds, Some(&left().unwrap_or_default())) == Err(Errno::INTR) {}
+        }
+        self.0.try_wait()
     }
 }
 
@@ -234,8 +266,12 @@ impl Drop for Running {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+
+    use rustix::process::pidfd_send_signal;
 
     use super::*;
 
@@ -373,7 +409,7 @@ mod tests {
     }
 
     /// The second script writes a byte before each read reaches the time limit.
-    /// Each script ignores the end of its input, so only a kill ends it.
+    /// Each script ignores the end of its input, so only a signal ends it.
     #[test]
     fn a_probe_with_no_line_is_killed_at_the_time_limit() {
         let timeout = Duration::from_secs(1);
@@ -399,6 +435,47 @@ mod tests {
             error,
             "podman unshare gave an unexpected output: \"podman\\n\""
         );
+        let time = start.elapsed();
+        assert!((EXIT_TIMEOUT..LONG).contains(&time), "{time:?}");
+    }
+
+    /// Starts `script`, waits for its first line, and returns the process and the
+    /// line with no newline.
+    fn started(script: &str) -> (Running, String) {
+        let (mut output, stdout) = UnixStream::pair().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(OwnedFd::from(stdout))
+            .spawn()
+            .unwrap();
+        let child = Running(child);
+        let line = read_line(&mut output, LONG).unwrap();
+        let line = String::from_utf8(line).unwrap().trim_end().to_owned();
+        (child, line)
+    }
+
+    /// Podman without a pause process is two processes, and the first one waits
+    /// for the second one. SIGTERM lets the first one end the second one.
+    #[test]
+    fn a_probe_ends_its_child_at_the_time_limit() {
+        let script = "sleep 60 & trap 'kill $!; wait; exit' TERM; echo $!; wait";
+        let (mut probe, child) = started(script);
+        let child = Pid::from_raw(child.parse().unwrap()).unwrap();
+        let child = pidfd_open(child, PidfdFlags::empty()).unwrap();
+        probe.end(Duration::ZERO).unwrap();
+        // If the child still runs, the signal ends it, and the test fails.
+        let sent = pidfd_send_signal(&child, Signal::KILL);
+        assert_eq!(sent, Err(Errno::SRCH), "the child of the probe stayed");
+    }
+
+    /// The process keeps the ignored signal through its `exec`.
+    #[test]
+    fn a_probe_that_ignores_sigterm_is_killed() {
+        let (mut probe, _) = started("trap '' TERM; echo; exec sleep 60");
+        let start = Instant::now();
+        let status = probe.end(Duration::ZERO).unwrap();
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
         let time = start.elapsed();
         assert!((EXIT_TIMEOUT..LONG).contains(&time), "{time:?}");
     }

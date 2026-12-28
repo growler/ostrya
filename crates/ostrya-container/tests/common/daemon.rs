@@ -52,14 +52,20 @@ pub struct Launcher {
 impl Launcher {
     /// Starts `command` with no input and with its output in pipes.
     pub fn start(command: &mut Command) -> Launcher {
-        Launcher::spawn(command).unwrap()
+        Launcher::spawn(command, Stdio::piped()).unwrap()
     }
 
-    fn spawn(command: &mut Command) -> std::io::Result<Launcher> {
+    /// Starts `command` with no input, with its standard output in a pipe, and
+    /// with the standard error `stderr`.
+    pub fn start_with_stderr(command: &mut Command, stderr: impl Into<Stdio>) -> Launcher {
+        Launcher::spawn(command, stderr.into()).unwrap()
+    }
+
+    fn spawn(command: &mut Command, stderr: Stdio) -> std::io::Result<Launcher> {
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(stderr)
             .spawn()?;
         let id = child.id();
         let (sender, output) = channel();
@@ -88,7 +94,7 @@ impl Launcher {
 /// after [`TIMEOUT`], the function kills it, and the error is
 /// [`ErrorKind::TimedOut`].
 pub fn bounded_output(command: &mut Command) -> std::io::Result<Output> {
-    let mut process = Launcher::spawn(command)?;
+    let mut process = Launcher::spawn(command, Stdio::piped())?;
     process
         .end()
         .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))

@@ -54,6 +54,11 @@ a command line that has only this form. The launcher does not interpret the
 options of Podman. If the value of a Podman option is \fB\-\-rootfs\fR, use the
 joined form of that option.
 .PP
+Podman itself ends its options at the first word that is no option and no value
+of an option. Such a word before \fB\-\-rootfs\fR is thus the name of an image
+for Podman. \fB\-\-rootfs\fR and the directory then become a part of the
+command.
+.PP
 Podman gets the options and the words after \fISPEC\fR unchanged and in the
 same order.
 .SH NSPAWN OPTIONS

@@ -34,9 +34,11 @@ ostrya-mount = { workspace = true }
 # The mount namespace of the thread.
 ostrya-sys = { workspace = true }
 # The checks of the launcher directories, the propagation of the mounts, the lock
-# of a mount directory, and the user id.
+# of a mount directory, the user id, the wait for the probe of Podman and the
+# signal that ends it, and the check for a reader of standard error.
 rustix = { version = "1", default-features = false, features = [
     "std",
+    "event",
     "fs",
     "mount",
     "process",

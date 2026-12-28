@@ -98,11 +98,11 @@ because such a process does not read the variable `OSTRYA_MOUNTD_SOCKET`.
 
 `tests/launch.rs` of `ostrya-container` tests the program with two shell
 scripts, one in place of Podman and one in place of `systemd-nspawn`. No test of
-this file starts the real `systemd-nspawn`. The three tests that reach the mount
+this file starts the real `systemd-nspawn`. The four tests that reach the mount
 of a user who is not root play the daemon. They need `unshare`, a user
 namespace, and a user who is not root in the initial user namespace. The test of
 an absent Podman needs such a user, and no user namespace. So does the test of
-the refusal of nspawn without root. These five tests skip for root, also with a
+the refusal of nspawn without root. These six tests skip for root, also with a
 variable set. The two tests of a run in another user namespace, one for each
 engine, need `unshare` and a user namespace. If `OSTRYA_REQUIRE_USERNS` is set,
 a missing user namespace fails the tests that need one. The test of a wrong
@@ -110,8 +110,8 @@ commit and a wrong configuration needs the initial user namespace alone, and
 also runs for root. The two tests of a root run, one for each script, need
 `CAP_SYS_ADMIN`, and are tests of `OSTRYA_REQUIRE_MOUNT`. Each one mounts a
 commit of its own below `/run/ostrya-container`, in the mount namespace of the
-launcher, and removes the directory of this commit. One test needs a kernel with
-memory pages of 4 KiB, because it passes an argument of 128 KiB. The tests keep
+launcher, and removes the directory of this commit. Two tests need a kernel with
+memory pages of 4 KiB, because they pass an argument of 128 KiB. The tests keep
 their files in `/var/tmp`.
 
 `tests/podman_root.rs` of `ostrya-container` runs containers with the program
@@ -1053,7 +1053,7 @@ test:
   X.509 anchors of the system key store in `/etc/ostree`. `ostrya-sys` and
   `ostrya-container` each have a test of a new mount namespace that needs
   `unshare` and a user namespace, and so do two unit tests of the search for the
-  namespaces of Podman and five tests of `tests/launch.rs` in
+  namespaces of Podman and six tests of `tests/launch.rs` in
   `ostrya-container`.
 - `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
   initial user namespace, for the tests of the namespaces of rootless Podman.

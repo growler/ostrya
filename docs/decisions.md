@@ -1571,6 +1571,21 @@ The module `launch` connects the other modules. The rules:
   errors. A failed write of the help or of the version to standard output is
   such a failure, and it gives no text. If the write of an error text to
   standard error fails, the status is also 125.
+- A failed `exec` of the standard library sets SIGPIPE to its default action. A
+  write to a pipe or a socket that gets `EPIPE` then ends the launcher with this
+  signal, and the status is not 125. If standard error is a pipe or a socket,
+  the launcher thus polls it with no wait before it writes an error text, and
+  writes nothing if the result has `POLLERR` or `POLLHUP`. The poll shows a pipe
+  with no reader, a Unix socket whose peer is closed, and a TCP connection that
+  is reset. It does not show a TCP peer that is closed with no reset. The first
+  data to such a peer gets no error, and the reset is the answer to it. The
+  launcher thus writes the text with one call.
+- After a failed `exec`, SIGPIPE can still end the launcher in three cases:
+  - the reader goes away between the poll and the end of the write;
+  - the peer of a Unix socket closed its read side alone;
+  - the reset of a TCP connection arrives between the poll and the end of the
+    write. It is the answer to an earlier message, or to the first part of a
+    text that is too large for one write.
 
 The module `args` parses the command line:
 
@@ -1895,10 +1910,21 @@ not root must be in that mount namespace. The rules:
 - The user namespace must own the mount namespace, as the mount daemon also
   requires. The initial user namespace is refused.
 - Each return of the function closes the standard input of the probe, waits up
-  to 5 seconds, kills the probe if it still runs, and reaps it. At the time
-  limit, the launcher kills the probe with no wait, because a Podman that waits
-  for a lock has no shell that reads the end of the input. The exit status has
-  no meaning after a success, because the shell gets the end of its input.
+  to 5 seconds, and sends SIGTERM if the probe still runs. If the probe runs 5
+  seconds after the SIGTERM, it gets SIGKILL. The launcher then reaps the probe.
+  Each wait polls a pidfd of the probe. If the open or the poll of the pidfd
+  fails, the wait ends early, and the next signal follows. At the time limit,
+  the launcher sends SIGTERM with no wait, because a Podman that waits for a
+  lock has no shell that reads the end of the input. The function then returns
+  after about 60 seconds if the probe ends at the SIGTERM, and after about 65
+  seconds if it does not. In total, the function takes about 70 seconds at most.
+  The exit status has no meaning after a success, because the shell gets the end
+  of its input.
+- With no pause process, `podman unshare` is two processes, and the outer one
+  waits for the inner one. SIGTERM to the outer process ends the two with Podman
+  5.8.9 and 6.2.1. After a SIGKILL of the outer process, the inner one stays
+  until it gets the lock. A Podman that ignores SIGTERM can thus leave its inner
+  process. The pause process of Podman stays in each case.
 - Podman 6 can run with no pause process if `PODMAN_NO_PAUSE_PROCESS` is set.
   With Podman 6.2.1, each value other than `0` selects this mode, also `false`
   and an empty value. After the probe, the descriptors of the launcher can then
@@ -2074,9 +2100,8 @@ Rejected alternatives:
 - A read of the file `pause.pid` of Podman before the probe. The location is
   private to Podman and differs between its versions, and a process id that the
   kernel uses again can name another program with namespaces of its own.
-- A pidfd with a check that the process still runs. It needs more features of
-  `rustix`, and the descriptor of the `/proc` directory gives the same
-  guarantee.
+- A pidfd with a check that the process still runs, for the open of the
+  namespaces. The descriptor of the `/proc` directory gives the same guarantee.
 - A capture of the standard error of the probe. It needs a second reader with a
   size limit while the probe runs.
 - The checksum of the commit alone as the mount directory of rootless Podman.

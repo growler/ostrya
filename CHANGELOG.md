@@ -65,6 +65,10 @@ the release before it. An item that starts with `Fix:` corrects a defect.
 - Fix: `ostrya-mountd` closes its descriptor of the root of the mount and then
   ends the connection after each reply. A `umount` directly after a mount could
   fail with `EBUSY`.
+- Fix: An upgrade of the Debian package `ostrya-mountd` restarts
+  `ostrya-mountd.socket` and `ostrya-mountd.service` if they are active. The
+  upgrade could stop the units and not start them again. A removal of the package
+  stops the two units also on Debian 12 and Ubuntu 24.04.
 - `ostrya commit --oci-config=FILE` checks the OCI image configuration in FILE,
   writes it as an OCI config commit, and names that commit as the attachment
   `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.

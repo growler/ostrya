@@ -13,6 +13,9 @@ jobs:
       # Each step has its own feature set or profile, and the source does not
       # change in a run, so no step reads the incremental data of another step.
       CARGO_INCREMENTAL: "0"
+      # No step reads debug info, which is most of the disk use of a test
+      # build. A panic message keeps its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -443,8 +446,9 @@ jobs:
           rclone version
 
       # The AppArmor policy of the Ubuntu runner can refuse a user namespace
-      # to a process without privilege. The CLI test of the X.509 anchors of
-      # the system key store makes one with `unshare`, and so do the tests of
+      # to a process without privilege. Each test that reads
+      # OSTRYA_REQUIRE_USERNS makes one with `unshare`: four CLI tests of the
+      # system key store, the CLI test of `fsck` with no `/proc`, the tests of
       # a new mount namespace in `ostrya-sys` and `ostrya-container`, two unit
       # tests of the module `namespaces` of `ostrya-container`, and six tests
       # of its program. This step lifts the restriction where the kernel has
@@ -463,9 +467,10 @@ jobs:
       # coverage rather than accepting a silent skip: OSTRYA_REQUIRE_MULTIGROUP
       # and OSTRYA_REQUIRE_GNUPG turn those skips into a failure. The S3 tests
       # need `rclone`, which the step above installs, and OSTRYA_REQUIRE_S3
-      # turns their skip into a failure. The CLI test of the X.509 anchors of
-      # the system key store needs a user namespace, a mount namespace, and an
-      # overlay mount in them. The tests of a new mount namespace in
+      # turns their skip into a failure. Four CLI tests of the system key
+      # store need a user namespace, a mount namespace, and an overlay mount on
+      # `/etc` in them. The CLI test of `fsck` with no `/proc` needs the two
+      # namespaces and a tmpfs mount. The tests of a new mount namespace in
       # `ostrya-sys` and `ostrya-container`, two unit tests of the module
       # `namespaces` of `ostrya-container`, and six tests of its program need
       # a user namespace.

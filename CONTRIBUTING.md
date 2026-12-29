@@ -1049,12 +1049,13 @@ test:
   set. The variable does not require Podman, `systemd-nspawn`, and `busybox` (see
   "Tests").
 - `OSTRYA_REQUIRE_USERNS` -- `unshare`, a user namespace, a mount
-  namespace, and an overlay mount on `/etc` in them, for the CLI test of the
-  X.509 anchors of the system key store in `/etc/ostree`. `ostrya-sys` and
-  `ostrya-container` each have a test of a new mount namespace that needs
-  `unshare` and a user namespace, and so do two unit tests of the search for the
-  namespaces of Podman and six tests of `tests/launch.rs` in
-  `ostrya-container`.
+  namespace, and an overlay mount on `/etc` in them, for four CLI tests of the
+  system key store in `/etc/ostree`. The CLI test of `fsck` with no `/proc`
+  needs `unshare`, the two namespaces, and a tmpfs mount on `/proc`.
+  `ostrya-sys` and `ostrya-container` each have a test of a new mount
+  namespace that needs `unshare` and a user namespace, and so do two unit tests
+  of the search for the namespaces of Podman and six tests of
+  `tests/launch.rs` in `ostrya-container`.
 - `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
   initial user namespace, for the tests of the namespaces of rootless Podman.
   For `tests/podman_root.rs` of `ostrya-container`, it is root, loop devices,

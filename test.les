@@ -12,6 +12,11 @@
 #           exits 0 also when a step fails. Read verdict and summary.tsv for
 #           the result.
 #
+#           The CI step "Allow user namespaces without privilege" is also left
+#           out: it sets a sysctl of the host kernel. If a user who is not root
+#           runs debles, the sandbox is not in the initial user namespace, and
+#           the tests that need that namespace skip.
+#
 # Run:  debles check test.les   (then: debles lock / fetch / build / cp)
 
 load("./build.les", "RUST_VERSION", "build_env")
@@ -81,6 +86,9 @@ def _rust_extras(version, date):
 # the results to $TARGET. The sandbox has no /dev/shm, so the script makes it.
 # The tests make their scratch directories in /tmp, and on the overlay of the
 # sandbox a `mknod` of a whiteout device fails with EPERM, so /tmp is a tmpfs.
+# Four CLI tests mount an overlay on /etc. The kernel permits two levels of
+# overlay, and the root of the sandbox uses both. So /etc is a tmpfs that holds
+# a copy of the files.
 # The verdict is pass only when the steps script exits 0, summary.tsv has one
 # row for each `step` call of the steps script, and each row has the exit
 # status 0.
@@ -100,6 +108,9 @@ _GATES_RUN = r"""
         printf '\n[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor/"\n' \
             >>/home/ci/ostrya/.cargo/config.toml
         chown -R ci:ci /home/ci
+        mount -t tmpfs -o nosuid,nodev tmpfs /mnt
+        cp -a /etc/. /mnt/
+        mount --move /mnt /etc
     ) >"$TARGET/setup.log" 2>&1
     setup=$?
     steps=/usr/local/libexec/ostrya-gates/steps
@@ -135,8 +146,9 @@ _GATES_RUN = r"""
 # `shell:` key, with standard input from /dev/null. A failed step does not
 # stop the run. Each step has its own feature set or profile, and the source
 # does not change in a run, so no step reads the incremental data of another
-# step. The script sets CARGO_INCREMENTAL=0 for all steps, as the job `check`
-# of the CI workflow does.
+# step. No step reads debug info, which is most of the disk use of a test build.
+# The script sets CARGO_INCREMENTAL=0 and CARGO_PROFILE_DEV_DEBUG=0 for all
+# steps, as the job `check` of the CI workflow does.
 _GATES_STEPS = r"""
     #!/bin/bash
     set -u
@@ -144,6 +156,7 @@ _GATES_STEPS = r"""
     mkdir -p "$out/logs" "$out/steps"
     cd /home/ci/ostrya || exit 1
     export CARGO_INCREMENTAL=0
+    export CARGO_PROFILE_DEV_DEBUG=0
     n=0
     step() {
         local name=$1; shift
@@ -388,7 +401,7 @@ _GATES_STEPS = r"""
       fi
     done
     STEP
-    step "Test" OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1 <<'STEP'
+    step "Test" OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1 OSTRYA_REQUIRE_USERNS=1 <<'STEP'
     cargo test --workspace --all-features
     cargo test --doc -p ostrya-guide
     STEP

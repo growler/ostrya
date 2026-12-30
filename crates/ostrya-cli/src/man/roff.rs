@@ -1,8 +1,9 @@
 //! The generic part of the man page renderer: roff text from a `clap`
 //! command.
 //!
-//! The man pages of `ostrya` and of `ostrya-mountd` share this file. The
-//! renderer of each binary chooses the pages and their sections.
+//! The man pages of `ostrya`, of `ostrya-mountd`, and of `ostrya-container`
+//! share this file. The renderer of each binary chooses the pages and their
+//! sections.
 
 use std::collections::HashSet;
 
@@ -134,8 +135,8 @@ pub(crate) fn long_about(cmd: &Command) -> String {
 
 /// Returns the roff tag of an option: its names and its value.
 ///
-/// A value that `--name=VALUE` alone can give, because the option also
-/// works without a value, is shown as `[=VALUE]`.
+/// A value that `--name=VALUE` alone can give is shown as `=VALUE`, or as
+/// `[=VALUE]` if the option also works without a value.
 pub(crate) fn option_label(arg: &Arg) -> String {
     let mut names = Vec::new();
     if let Some(short) = arg.get_short() {
@@ -153,7 +154,11 @@ pub(crate) fn option_label(arg: &Arg) -> String {
         if optional {
             label.push_str(&format!("[={value}]"));
         } else {
-            label.push(' ');
+            label.push(if arg.is_require_equals_set() {
+                '='
+            } else {
+                ' '
+            });
             label.push_str(&value);
         }
     }

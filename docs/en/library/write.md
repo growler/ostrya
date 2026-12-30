@@ -2,8 +2,8 @@
 
 This page is for the developer who writes commits into an ostree repository from
 Rust code. The examples create a repository and commit a directory in a
-transaction. Then they build a tree by path, run two transactions at the same
-time, and write a ref with the update guard.
+transaction. Then they build a tree by path, attach an OCI config, run two
+transactions at the same time, and write a ref with the update guard.
 
 ## Conditions {#library-write-conditions}
 
@@ -20,6 +20,8 @@ time, and write a ref with the update guard.
   [Make a repository with a collection
   id](../guide/refs.md#guide-refs-repository) shows the same step with the
   `ostrya` command.
+- For the section [Attach an OCI config](#library-write-oci), the package takes
+  the feature `oci` of `ostrya`.
 
 Each example is a complete program. It runs its future with `smol::block_on`.
 Two examples open the working directory with `std::fs::File::open`, because the
@@ -228,6 +230,69 @@ fn main() -> ostrya::Result<()> {
 
 `StagingTree::write_file` gives a writer that streams the content of a large
 file into the tree. `StagedFileWriter::finish` of that writer adds the file.
+
+## Attach an OCI config {#library-write-oci}
+
+An OCI image configuration gives the command, the environment, and the user of a
+container that runs the tree of a commit. `Transaction::write_oci_config_commit`
+checks the JSON text of a configuration and stages a commit that holds it. The
+commit of the tree names that commit as the attachment `oci/config`. The calls
+need the feature `oci`:
+
+```sh
+cargo add ostrya --features oci
+```
+
+This program writes the next commit of `exampleos/stable` with a configuration:
+
+```rust no_run
+use std::path::Path;
+
+use ostrya::{CommitOptions, DictBuilder, Error, OCI_CONFIG_RELATION, Ref, Repo};
+
+const CONFIG: &[u8] = br#"{
+  "architecture": "amd64",
+  "os": "linux",
+  "rootfs": {"type": "layers", "diff_ids": []},
+  "config": {"Entrypoint": ["/usr/bin/busybox"], "Cmd": ["echo", "ready"]}
+}"#;
+
+fn main() -> ostrya::Result<()> {
+    smol::block_on(async {
+        let repo = Repo::open(Path::new("repo")).await?;
+        let collection = repo
+            .config()
+            .collection_id()
+            .ok_or_else(|| Error::InvalidInput("the repository has no collection id".into()))?;
+        let (root, parent) = repo.read_commit("exampleos/stable").await?;
+
+        let txn = repo.transaction().await?;
+        let config = txn.write_oci_config_commit(CONFIG).await?;
+        let mut metadata = DictBuilder::new();
+        metadata
+            .insert_strv("ostree.ref-binding", &["exampleos/stable".to_owned()])
+            .insert_str("ostree.collection-binding", collection);
+        let opts = CommitOptions {
+            parent: Some(parent),
+            subject: Some("Add the OCI config".into()),
+            metadata: Some(metadata.build()),
+            attachments: vec![(OCI_CONFIG_RELATION.to_owned(), config)],
+            ..CommitOptions::default()
+        };
+        let commit = txn.write_commit(opts, &root).await?;
+        txn.set_ref(&Ref::local("exampleos/stable"), Some(&commit));
+        txn.commit().await?;
+        println!("{commit} names the OCI config {config}");
+        Ok(())
+    })
+}
+```
+
+The new commit has the tree of its parent. `CommitOptions::attachments` holds
+the full set of attachments, so the new commit does not take an attachment of
+the parent. The same text gives the same OCI config commit. In a `bare`
+repository, the write needs root. The section [Read the OCI config of a
+commit](read.md#library-read-oci) reads the configuration.
 
 ## Run more than one transaction {#library-write-concurrent}
 

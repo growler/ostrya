@@ -258,9 +258,16 @@ in this order:
 
 REV can be a revision chain, for example `os/stable#role/mp`. The helper then
 mounts the final commit of the revision chain, and selects the image of that
-commit. A commit before the final commit can be partial. Put such a spec in
-quotes, because a shell can read `#` as the start of a comment. See [Revision
-chains](refs.md#guide-refs-chains).
+commit. Put such a spec in quotes, because a shell can read `#` as the start of
+a comment. See [Revision chains](refs.md#guide-refs-chains).
+
+The commit of the mount must be complete. The helper refuses an absent commit
+and a partial commit before it selects the image, also with the option
+[`-f`](../man/mount.ostrya.8.md#mount-ostrya-8-opt-f). For example, a pull with
+`--subpath` or with `--commit-metadata-only` leaves a commit partial.
+`ostrya fsck` also marks a commit as partial if an attachment of the commit is
+absent or partial. Pull the complete commit, and then mount it. A commit before
+the final commit of a revision chain can be partial.
 
 The helper refuses an `archive` repository. With `fsverity=yes`, the mount makes
 the kernel check the fs-verity digest of each object. The kernel must have

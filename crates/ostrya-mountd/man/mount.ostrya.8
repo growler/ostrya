@@ -70,13 +70,13 @@ larger than 100 MiB is refused before the helper writes it.
 .TP
 \fBDaemon\fR
 Each other caller. The helper opens the repository with the credentials
-of the caller, resolves the revision, and reads the relations of the
-commit. It then asks the mount daemon \fBostrya\-mountd\fR(8) for the mount,
-and sends the absolute path of the repository, the commit checksum, the
-absolute path of the target, a user namespace, and a mount namespace. The
-daemon opens the repository again with the credentials of the caller,
-checks the image, and mounts the tree. Each mount of the daemon has
-\fBnosuid\fR and \fBnodev\fR.
+of the caller, resolves the revision, checks that the commit is complete,
+and reads the relations of the commit. It then asks the mount daemon
+\fBostrya\-mountd\fR(8) for the mount, and sends the absolute path of the
+repository, the commit checksum, the absolute path of the target, a user
+namespace, and a mount namespace. The daemon opens the repository again
+with the credentials of the caller, checks the image, and mounts the tree.
+Each mount of the daemon has \fBnosuid\fR and \fBnodev\fR.
 .PP
 The source label of the mount, which \fB/proc/self/mountinfo\fR shows, is
 the commit checksum on each path.
@@ -117,8 +117,14 @@ namespace. The daemon opens the repository and the target in the target
 namespace, so the repository path must name the same repository there.
 .SH IMAGE
 If REV is a revision chain, the commit is the final commit of the
-revision chain. A commit before it can be partial. The rules of this
-section apply to the final commit.
+revision chain. The rules of this section apply to the final commit.
+.PP
+The commit must be complete: the repository must hold the commit object,
+and must have no partial marker of the commit. On each path, also with
+\fB\-f\fR, the helper checks this before it selects the image and before it
+connects to the daemon. The error for a partial commit gives the commit
+checksum. Pull the complete commit, and then run the mount again. A commit
+before the final commit of a revision chain can be partial.
 .PP
 The helper mounts the image of the image commit that the commit names as
 the attachment \fBcomposefs\fR. If the commit has no such attachment, the
@@ -268,8 +274,9 @@ that the helper does not know, a spec with no colon, or a mount with no
 .TP
 \fB32\fR
 The mount failed after the check of the arguments, for example on the
-open of the repository, the resolve of the revision, the lookup of the
-image, a mount step, or a refusal of the daemon.
+open of the repository, the resolve of the revision, an absent or a
+partial commit, the lookup of the image, a mount step, or a refusal of the
+daemon.
 .SH SEE ALSO
 \fBmount\fR(8),
 \fBumount\fR(8),

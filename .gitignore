@@ -1,2 +1,17 @@
 /target
 /result
+
+# The output of a Debian package build.
+/crates/*.deb
+/crates/*.ddeb
+/crates/*.buildinfo
+/crates/*.changes
+/crates/*/debian/.debhelper/
+/crates/*/debian/debhelper-build-stamp
+/crates/*/debian/files
+/crates/*/debian/*.debhelper
+/crates/*/debian/*.debhelper.log
+/crates/*/debian/*.substvars
+/crates/ostrya-cli/debian/ostrya/
+/crates/ostrya-mountd/debian/ostrya-mountd/
+/crates/ostrya-container/debian/ostrya-container/

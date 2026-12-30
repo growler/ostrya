@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	cargo fetch --locked
+
+override_dh_auto_build:
+	cargo build --release --locked -p ostrya-container --bin ostrya-container
+
+# The suite mounts as root, starts container engines, and reads the Markdown
+# man page in docs/, so a package build passes nocheck.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test --locked -p ostrya-container --all-targets -- --nocapture
+endif
+
+override_dh_auto_install:
+	install -Dm755 $(CURDIR)/../../target/release/ostrya-container \
+		$(CURDIR)/debian/ostrya-container/usr/bin/ostrya-container
+
+override_dh_auto_clean:

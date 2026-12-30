@@ -13,6 +13,8 @@ these parts:
   serves them over HTTP.
 - The mount daemon `ostrya-mountd` and the mount helper `mount.ostrya` mount a
   commit as a read-only tree.
+- The launcher `ostrya-container` runs the tree of a commit as a container with
+  Podman or with systemd-nspawn.
 
 The library and the command write the same bytes on disk that the `ostree`
 command writes.

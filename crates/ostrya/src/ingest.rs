@@ -282,6 +282,11 @@ impl Transaction {
 ///
 /// The commit limits the scope to the objects that its root reaches. A part
 /// of the tree that a later source replaces leaves the key again.
+///
+/// The walk goes into each dirtree one time, also into a dirtree that the
+/// scope holds. An earlier source can have recorded the dirtree, and its files
+/// then left the scope. A generated commit can have recorded it, and its file
+/// then leaves the scope with the records of that commit.
 async fn note_tree_scope(
     txn: &Transaction,
     dirtree: ostrya_core::Checksum,
@@ -290,10 +295,12 @@ async fn note_tree_scope(
     let repo = txn.repo().clone();
     txn.note_size_scope(dirmeta, ostrya_core::ObjectType::DirMeta);
     let mut stack = vec![dirtree];
+    let mut visited = HashSet::new();
     while let Some(checksum) = stack.pop() {
-        if !txn.note_size_scope(checksum, ostrya_core::ObjectType::DirTree) {
+        if !visited.insert(checksum) {
             continue;
         }
+        txn.note_size_scope(checksum, ostrya_core::ObjectType::DirTree);
         let loaded = repo.load_dirtree(&checksum).await?;
         for (_, file) in loaded.files {
             txn.note_size_scope(file, ostrya_core::ObjectType::File);
@@ -1441,6 +1448,57 @@ mod tests {
                 !txn.generate_sizes(),
                 "GENERATE_SIZES is a no-op outside archive mode"
             );
+            txn.abort().await.unwrap();
+        });
+    }
+
+    /// A committed tree source keeps each of its objects in the `ostree.sizes`
+    /// scope if the writer of a generated commit records the same objects
+    /// before the walk of the source and takes them back after it.
+    #[test]
+    fn a_source_stays_sized_when_a_generated_commit_takes_its_records_back() {
+        let scratch = Scratch::new("scope");
+        block_on(async {
+            let options = CreateOptions::new(RepoMode::Archive);
+            let repo = Repo::create(&scratch.0.join("repo"), options)
+                .await
+                .unwrap();
+            let txn = repo.transaction().await.unwrap();
+            let meta = FileMeta::regular(0, 0, 0o644);
+            let file = txn.write_regfile_inline(None, &meta, b"file\n");
+            let file = file.await.unwrap();
+            let dirmeta = DirMeta {
+                uid: 0,
+                gid: 0,
+                mode: 0o040755,
+                xattrs: Xattrs::empty(),
+            };
+            let dirmeta = txn.write_dirmeta(&dirmeta).await.unwrap();
+            let mut mtree = MutableTree::new();
+            mtree.set_metadata_checksum(dirmeta);
+            mtree.replace_file("file", file).unwrap();
+            let root = txn.write_mtree(&mut mtree).await.unwrap();
+            txn.commit().await.unwrap();
+
+            let dirtree = *root.dirtree_checksum();
+            let objects = [
+                (file, ostrya_core::ObjectType::File),
+                (dirmeta, ostrya_core::ObjectType::DirMeta),
+                (dirtree, ostrya_core::ObjectType::DirTree),
+            ];
+            let mut txn = repo.transaction().await.unwrap();
+            txn.set_generate_sizes(true);
+            txn.begin_tree_source();
+            for (checksum, ty) in objects {
+                txn.note_size_scope(checksum, ty);
+            }
+            txn.overlay_tree_to_mtree(&dirtree, &dirmeta, &mut MutableTree::new(), None)
+                .await
+                .unwrap();
+            txn.leave_size_scope(&objects.map(|(checksum, _)| checksum));
+            for (checksum, ty) in objects {
+                assert!(txn.in_size_scope(&checksum), "{ty:?}");
+            }
             txn.abort().await.unwrap();
         });
     }

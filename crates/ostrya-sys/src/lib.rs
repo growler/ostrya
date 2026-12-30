@@ -12,12 +12,13 @@
 //! Linux, a caller attaches a file to a loop device, and writes bytes to a
 //! memory file that it then seals.
 //! It reads the type and the owner of a namespace, gives a thread its own file
-//! system attributes, sets an ID mapping on a detached mount, reads the groups
-//! of the peer of a Unix socket, and takes the socket that systemd passes. On
-//! macOS, a caller reads the name that the volume stores for a directory
-//! entry. The crate depends on `rustix`. On Linux and on macOS it also depends
-//! on `libc`, for the calls that `rustix` does not give: `mount_setattr` and
-//! `SO_PEERGROUPS` on Linux, and `getattrlistat` on macOS.
+//! system attributes or its own mount namespace, sets an ID mapping on a
+//! detached mount, reads the groups of the peer of a Unix socket, and takes the
+//! socket that systemd passes. On macOS, a caller reads the name that the
+//! volume stores for a directory entry. The crate depends on `rustix`. On Linux
+//! and on macOS it also depends on `libc`, for the calls that `rustix` does not
+//! give: `mount_setattr` and `SO_PEERGROUPS` on Linux, and `getattrlistat` on
+//! macOS.
 //!
 //! # Entry points
 //!
@@ -37,6 +38,8 @@
 //! - [`unshare_fs`] gives the calling thread its own root directory,
 //!   working directory, and umask, so that the thread can enter a mount
 //!   namespace. Linux only.
+//! - [`unshare_mount_ns`] gives the calling thread its own mount namespace, a
+//!   copy of the one that it is in. Linux only.
 //! - [`mount_setattr_idmap`] sets an ID mapping on a detached mount. Linux
 //!   only.
 //! - [`peer_groups`] returns the supplementary groups of the peer of a Unix
@@ -635,7 +638,7 @@ pub use memfd::{seal_contents, sealable_memfd};
 #[cfg(target_os = "macos")]
 pub use name::{NameBuf, stored_name};
 #[cfg(target_os = "linux")]
-pub use ns::{mount_setattr_idmap, ns_owner_userns, ns_type, unshare_fs};
+pub use ns::{mount_setattr_idmap, ns_owner_userns, ns_type, unshare_fs, unshare_mount_ns};
 #[cfg(target_os = "linux")]
 pub use sock::{peer_groups, systemd_listen_fd};
 
@@ -665,7 +668,7 @@ mod loop_dev {
     const LOOP_CTL_GET_FREE: Opcode = 0x4C82;
     /// The number of attempts of [`LoopDevice::attach`] when another process
     /// takes the free device first.
-    const ATTACH_ATTEMPTS: u32 = 10;
+    const ATTACH_ATTEMPTS: u32 = 100;
 
     /// The `loop_info64` struct of the kernel UAPI, 232 bytes.
     #[repr(C)]
@@ -787,7 +790,7 @@ mod loop_dev {
         /// The open is read-only for [`LoopConfig::read_only`], and for
         /// reading and writing otherwise. If another process configures the
         /// same device first, the kernel returns `EBUSY`, and the call tries
-        /// the next free device, up to 10 times.
+        /// the next free device, up to 100 times.
         ///
         /// If the kernel refuses [`LoopConfig::direct_io`] with `EINVAL`, the
         /// call configures the same device again without direct I/O. A
@@ -801,7 +804,7 @@ mod loop_dev {
         ///   `/dev/loopN`, for example `EACCES` or `EPERM` for a process with
         ///   no access to the loop devices.
         /// - An `Errno` from `LOOP_CTL_GET_FREE`.
-        /// - `EBUSY` if 10 attempts find the device taken.
+        /// - `EBUSY` if 100 attempts find the device taken.
         /// - `EINVAL` from `LOOP_CONFIGURE` if the kernel refuses a value of
         ///   `cfg` other than [`LoopConfig::direct_io`].
         /// - Another `Errno` from `LOOP_CONFIGURE`.
@@ -1100,6 +1103,44 @@ mod ns {
         // working directory, and the umask of the thread, and does not change
         // the descriptor table, so each descriptor stays valid in each thread.
         unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::FS) }
+    }
+
+    /// Gives the calling thread its own mount namespace, a copy of the one
+    /// that it is in.
+    ///
+    /// The call is `unshare(CLONE_NEWNS)`. The kernel also gives the thread its
+    /// own copy of the file system attributes, as [`unshare_fs`] does.
+    ///
+    /// The other threads of the process stay in the old namespace. A thread
+    /// that the calling thread starts after the call is in the new one. The
+    /// namespace goes away with its last reference.
+    ///
+    /// Each mount of the copy keeps its propagation type. A new mount below a
+    /// shared mount thus also appears in the old namespace. If the user
+    /// namespace of the thread does not own the old mount namespace, each
+    /// shared mount becomes a slave mount in the copy: a new mount below it
+    /// stays in the new namespace, and a new mount in the old namespace also
+    /// appears in the copy. A caller that wants no propagation in the two
+    /// directions first makes each mount of the copy private.
+    ///
+    /// A descriptor that the process opened before the call stays valid, and
+    /// refers to a mount of the old namespace.
+    ///
+    /// # Errors
+    ///
+    /// - `EPERM` if the thread has no `CAP_SYS_ADMIN` in its user namespace.
+    /// - `ENOSPC` if the user has the number of mount namespaces that
+    ///   `/proc/sys/user/max_mnt_namespaces` permits.
+    /// - Another `Errno` of `unshare`, for example `ENOMEM`.
+    pub fn unshare_mount_ns() -> Result<()> {
+        // SAFETY: rustix makes `unshare_unsafe` unsafe because of
+        // `CLONE_FILES`: a thread with its own descriptor table can hold a
+        // descriptor number that another thread then uses for another file.
+        // The call gives `UnshareFlags::NEWNS` alone, and the kernel adds
+        // `CLONE_FS`. The call copies the mount namespace, the root, the
+        // working directory, and the umask of the thread. It does not change
+        // the descriptor table, so each descriptor stays valid in each thread.
+        unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNS) }
     }
 
     /// Sets an ID mapping on the detached mount `mount`, with the user
@@ -1428,6 +1469,9 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::io::Write;
     use std::os::fd::AsFd;
+    use std::time::Duration;
+
+    use rustix::io::Errno;
 
     /// A map of the whole file gives its bytes back. `Mmap::read_only` refuses
     /// a map longer than the file, because a read past the last file page
@@ -1463,10 +1507,42 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The environment variable that turns the skip of a test on a file system
+    /// with no fs-verity into a failure.
+    const REQUIRE_MOUNT: &str = "OSTRYA_REQUIRE_MOUNT";
+
+    /// Runs `enable` until it does not fail with `ETXTBSY`, 50 times at most. A
+    /// child process of another test can hold the write descriptor of the new
+    /// file until its `exec`.
+    fn enable(enable: impl Fn() -> Result<(), Errno>) -> Result<(), Errno> {
+        for _ in 1..50 {
+            match enable() {
+                Err(Errno::TXTBSY) => std::thread::sleep(Duration::from_millis(1)),
+                result => return result,
+            }
+        }
+        enable()
+    }
+
+    /// Seals `ro` with fs-verity. Returns `false` and prints a message if the
+    /// file system has no fs-verity support. If [`REQUIRE_MOUNT`] is set, such a
+    /// file system fails the test.
+    fn seal_or_skip(ro: &File) -> bool {
+        let Err(e) = enable(|| enable_verity(ro.as_fd())) else {
+            return true;
+        };
+        assert!(
+            std::env::var_os(REQUIRE_MOUNT).is_none(),
+            "{REQUIRE_MOUNT} is set and the file system of the temp directory has no fs-verity \
+             ({e})"
+        );
+        eprintln!("skipped: the file system of the temp directory has no fs-verity ({e})");
+        false
+    }
+
     /// On a file system with fs-verity support, `enable_verity` seals the file,
     /// and a later open for writing fails. The measured digest is nonzero and
-    /// stable. If the file system has no fs-verity support, the enable fails
-    /// and the test skips.
+    /// stable. If the file system has no fs-verity support, the test skips.
     #[test]
     fn enable_then_measure_roundtrips() {
         let path = std::env::temp_dir().join(format!("ostrya-sys-verity-{}", std::process::id()));
@@ -1478,7 +1554,7 @@ mod tests {
         }
         // The enable ioctl needs a read-only descriptor and no writable one.
         let ro = File::open(&path).unwrap();
-        if enable_verity(ro.as_fd()).is_err() {
+        if !seal_or_skip(&ro) {
             let _ = std::fs::remove_file(&path);
             return;
         }
@@ -1518,8 +1594,7 @@ mod tests {
     fn descriptor_reports_the_ostree_parameters() {
         let body = b"ostrya verity descriptor".repeat(300);
         let (path, ro) = read_only_file("verity-descriptor", &body);
-        if let Err(e) = enable_verity(ro.as_fd()) {
-            eprintln!("skipping descriptor check: filesystem lacks fs-verity ({e})");
+        if !seal_or_skip(&ro) {
             let _ = std::fs::remove_file(&path);
             return;
         }
@@ -1540,13 +1615,12 @@ mod tests {
     fn descriptor_reports_a_salt() {
         let body = b"ostrya salted verity";
         let (plain_path, plain) = read_only_file("verity-unsalted", body);
-        if let Err(e) = enable_verity(plain.as_fd()) {
-            eprintln!("skipping salt check: filesystem lacks fs-verity ({e})");
+        if !seal_or_skip(&plain) {
             let _ = std::fs::remove_file(&plain_path);
             return;
         }
         let (path, ro) = read_only_file("verity-salted", body);
-        enable_verity_with_salt(ro.as_fd(), &[0x5a; 8]).unwrap();
+        enable(|| enable_verity_with_salt(ro.as_fd(), &[0x5a; 8])).unwrap();
 
         let desc = read_verity_descriptor(ro.as_fd()).unwrap();
         assert_eq!(desc.hash_algorithm, 1);
@@ -1575,8 +1649,6 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn verity_functions_give_enotsup() {
-        use rustix::io::Errno;
-
         let (path, ro) = read_only_file("verity-enotsup", b"no fs-verity");
         assert_eq!(enable_verity(ro.as_fd()), Err(Errno::NOTSUP));
         assert_eq!(
@@ -1760,12 +1832,12 @@ mod linux_tests {
 }
 
 /// Tests of the namespace, ID-mapping, and socket helpers. They run as any
-/// user.
+/// user. The test of a new mount namespace runs in a user namespace.
 #[cfg(all(test, target_os = "linux"))]
 mod ns_sock_tests {
     use super::{
         mount_setattr_idmap, ns_owner_userns, ns_type, peer_groups, sock::listen_vars_match,
-        systemd_listen_fd, unshare_fs,
+        systemd_listen_fd, unshare_fs, unshare_mount_ns,
     };
     use std::ffi::OsStr;
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -1778,6 +1850,16 @@ mod ns_sock_tests {
     /// The name of the ignored test that the descriptor test runs in a child
     /// process.
     const LISTEN_CHILD: &str = "ns_sock_tests::listen_fd_child";
+
+    /// The name of the ignored test that runs in a user namespace.
+    const MOUNT_NS_CHILD: &str = "ns_sock_tests::mount_ns_child";
+
+    /// The variable that marks the child process of [`MOUNT_NS_CHILD`].
+    const MOUNT_NS_MARKER: &str = "OSTRYA_SYS_MOUNT_NS_CHILD";
+
+    /// The environment variable that turns the skip of a test that needs a
+    /// user namespace into a failure.
+    const REQUIRE_USERNS: &str = "OSTRYA_REQUIRE_USERNS";
 
     /// Opens `/proc/thread-self/ns/<name>`.
     fn own_ns(name: &str) -> OwnedFd {
@@ -1829,6 +1911,103 @@ mod ns_sock_tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A caller with no privilege gets `EPERM`. The privilege of the process
+    /// decides which of the two results the call has.
+    #[test]
+    fn a_new_mount_namespace_needs_the_privilege() {
+        std::thread::spawn(|| {
+            let before = dev_ino(own_ns("mnt"));
+            match unshare_mount_ns() {
+                Ok(()) => assert_ne!(dev_ino(own_ns("mnt")), before),
+                Err(e) => {
+                    assert_eq!(e, Errno::PERM);
+                    assert_eq!(dev_ino(own_ns("mnt")), before);
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Root in a user namespace has the privilege, so the test needs no root
+    /// on the host.
+    ///
+    /// The child process runs a copy of the test binary in `/var/tmp`. Root of
+    /// the new namespace has no privilege over the files of another user, so it
+    /// cannot reach the binary below a private home directory. The program `cp`
+    /// makes the copy, so this process never holds a write descriptor of the
+    /// copy. A child of another thread could inherit such a descriptor, and an
+    /// `exec` of the copy in that time fails with `ETXTBSY`.
+    #[test]
+    fn a_thread_enters_its_own_mount_namespace_alone() {
+        let copy = format!("/var/tmp/ostrya-sys-test-{}", std::process::id());
+        let cp = Command::new("cp")
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .arg(&copy)
+            .status()
+            .unwrap();
+        assert!(cp.success(), "cp to {copy}: {cp}");
+        let out = Command::new("unshare")
+            .args(["-Ur", &copy])
+            .args([MOUNT_NS_CHILD, "--exact", "--ignored", "--nocapture"])
+            .env(MOUNT_NS_MARKER, "1")
+            .output();
+        std::fs::remove_file(&copy).unwrap();
+        let refused = match &out {
+            Ok(out) => String::from_utf8_lossy(&out.stderr).starts_with("unshare:"),
+            Err(_) => true,
+        };
+        if refused {
+            assert!(
+                std::env::var_os(REQUIRE_USERNS).is_none(),
+                "{REQUIRE_USERNS} is set and the host cannot make a user namespace: {out:?}"
+            );
+            eprintln!("skipped: the test needs unshare and a user namespace");
+            return;
+        }
+        let out = out.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{}\n{stdout}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The body of the child process of
+    /// [`a_thread_enters_its_own_mount_namespace_alone`]. Outside that child,
+    /// the test does nothing.
+    #[test]
+    #[ignore = "runs in a child process with a user namespace"]
+    fn mount_ns_child() {
+        if std::env::var_os(MOUNT_NS_MARKER).is_none() {
+            return;
+        }
+        let old = dev_ino(own_ns("mnt"));
+        let cwd = std::fs::read_link("/proc/thread-self/cwd").unwrap();
+        let (opened, new) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    unshare_mount_ns().unwrap();
+                    let new = dev_ino(own_ns("mnt"));
+                    assert_ne!(new, old);
+                    assert_eq!(std::fs::read_link("/proc/thread-self/cwd").unwrap(), cwd);
+                    // A new thread starts in the namespace of its creator.
+                    let started = std::thread::spawn(|| dev_ino(own_ns("mnt"))).join();
+                    assert_eq!(started.unwrap(), new);
+                    (own_ns("mnt"), new)
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(dev_ino(own_ns("mnt")), old);
+        // The threads still share the descriptor table: the descriptor that the
+        // thread opened after the call refers to the same file in this thread.
+        assert_eq!(dev_ino(opened), new);
     }
 
     /// A directory descriptor is not a detached mount. Without the privilege

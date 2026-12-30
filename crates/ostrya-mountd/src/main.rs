@@ -41,6 +41,8 @@ use clap::Parser;
 #[cfg(target_os = "linux")]
 use ostrya_mount::is_privileged;
 #[cfg(target_os = "linux")]
+use ostrya_mountd_shared::repo::DEFAULT_MAX_IMAGE_SIZE;
+#[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 #[cfg(target_os = "linux")]
 use rustix::fs::{AtFlags, CWD, FileType, Mode, chmodat, statat, unlinkat};
@@ -59,12 +61,8 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 #[cfg(test)]
 mod man;
 #[cfg(target_os = "linux")]
-mod repo;
-#[cfg(target_os = "linux")]
 mod server;
 
-#[cfg(target_os = "linux")]
-use repo::DEFAULT_MAX_IMAGE_SIZE;
 #[cfg(target_os = "linux")]
 use server::{Server, worker_main};
 

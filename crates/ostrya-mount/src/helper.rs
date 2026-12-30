@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ostrya_core::Checksum;
 use rustix::fs::{CWD, Mode, OFlags, openat};
+use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 
 use crate::error::{Error, HelperCode, Result};
@@ -48,7 +49,8 @@ pub const SOCKET_ENV: &str = "OSTRYA_MOUNTD_SOCKET";
 /// the root of that mount.
 ///
 /// The client opens no repository. A mount call blocks the calling thread
-/// until the daemon replies, and the unmount blocks the calling thread too.
+/// until the daemon replies and ends the connection, and the unmount blocks the
+/// calling thread too.
 /// A caller on an async runtime runs these calls on the blocking pool of the
 /// runtime.
 ///
@@ -212,12 +214,22 @@ impl Helper {
     }
 
     /// Runs the exchange of `request` on the connected socket `sock`: the
-    /// hello, the request with the namespaces of the client, and the reply.
+    /// hello, the request with the namespaces of the client, the reply, and the
+    /// end of the connection.
     ///
     /// `sock` is a `SOCK_SEQPACKET` socket whose peer speaks the protocol of
     /// the daemon. The call blocks the calling thread, and it does not close
     /// the socket. The mount calls of the client connect to [`Helper::socket`]
     /// and run this exchange.
+    ///
+    /// After the reply `Mounted`, the peer closes its descriptor of the root and
+    /// then ends the connection with a shutdown or a close. The call waits for
+    /// this end, so that the descriptor of the peer does not keep the mount in
+    /// use. If the peer does not end the connection, the call waits until a
+    /// receive reaches the receive timeout of `sock`, or with no limit if `sock`
+    /// has no timeout. A signal starts the receive and its timeout again. A
+    /// message or another failure of the receive after `Mounted` stops the wait,
+    /// and the call returns the root, because the mount exists.
     ///
     /// Returns the descriptor of the root of the mount that the peer sends.
     ///
@@ -227,7 +239,8 @@ impl Helper {
     ///   bytes, or if its source label is longer than 255 bytes.
     /// - [`Error::Helper`] with the refusal or the failure that the peer
     ///   reports, or if a reply breaks the protocol.
-    /// - [`Error::Sys`] if a send or a receive on the socket fails.
+    /// - [`Error::Sys`] if a send or a receive on the socket fails before the
+    ///   reply.
     pub fn exchange(&self, sock: BorrowedFd<'_>, request: &Request) -> Result<OwnedFd> {
         let bytes = request.encode().map_err(Error::InvalidRequest)?;
         exchange(sock, &bytes, self.userns.as_fd(), self.mntns.as_fd())
@@ -318,7 +331,8 @@ fn connect_to(path: &Path) -> Result<OwnedFd> {
 }
 
 /// Runs the exchange of one request on the connected socket `sock`: the
-/// hello, the request `request` with the namespaces, and the reply.
+/// hello, the request `request` with the namespaces, the reply, and the end of
+/// the connection after a `Mounted` reply.
 fn exchange(
     sock: BorrowedFd<'_>,
     request: &[u8],
@@ -343,6 +357,7 @@ fn exchange(
     let mut reply = proto::recv(sock, MAX_ERROR, 1).map_err(wire)?;
     match reply.bytes.first() {
         Some(&KIND_MOUNTED) if reply.bytes.len() == 1 && reply.fds.len() == 1 => {
+            wait_for_end(sock);
             Ok(reply.fds.remove(0))
         }
         Some(&KIND_MOUNTED) => Err(Error::helper(
@@ -359,6 +374,16 @@ fn exchange(
             "the reply of the daemon has an unknown kind",
         )),
     }
+}
+
+/// Waits until the peer ends the connection. The peer first closes its own
+/// descriptor of the root, which keeps the mount in use, so the caller can
+/// unmount at once after the wait.
+///
+/// The mount exists at this point. A message or a failed receive in place of the
+/// end thus stops the wait and is not an error.
+fn wait_for_end(sock: BorrowedFd<'_>) {
+    while let Err(proto::WireError::Sys(_, Errno::INTR)) = proto::recv(sock, 0, 0) {}
 }
 
 /// Returns the error of the `Error` message `bytes`.
@@ -445,11 +470,56 @@ mod tests {
             assert_eq!(req.fds.len(), 2);
             let dir = std::fs::File::open("/").unwrap();
             proto::send(sock.as_fd(), &[KIND_MOUNTED], &[dir.as_fd()]).unwrap();
-            assert!(proto::recv(sock.as_fd(), 1, 0).is_err());
         })
         .unwrap();
         let st = rustix::fs::fstat(&root).unwrap();
         assert_eq!(st.st_ino, rustix::fs::stat("/").unwrap().st_ino);
+    }
+
+    /// Reads the hello and the request of a client on `sock`, and sends the
+    /// reply `HelloReply`.
+    fn read_request(sock: BorrowedFd<'_>) {
+        proto::recv(sock, 2, 0).unwrap();
+        proto::send(sock, &proto::encode_hello(KIND_HELLO_REPLY, VERSION), &[]).unwrap();
+        proto::recv(sock, MAX_REQUEST, REQUEST_FDS).unwrap();
+    }
+
+    /// The write end of a pipe stands for the root of the mount. The read end
+    /// gives an end of file when no process has the write end.
+    #[test]
+    fn the_peer_has_no_descriptor_of_the_root_after_the_exchange() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let (client, sock) = pair();
+        let peer = std::thread::spawn(move || {
+            read_request(sock.as_fd());
+            proto::send(sock.as_fd(), &[KIND_MOUNTED], &[writer.as_fd()]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(writer);
+            drop(sock);
+        });
+        let root = exchange(
+            client.as_fd(),
+            &request_bytes(),
+            own_ns("user").as_fd(),
+            own_ns("mnt").as_fd(),
+        );
+        drop(root.unwrap());
+        rustix::io::ioctl_fionbio(&reader, true).unwrap();
+        assert_eq!(rustix::io::read(&reader, &mut [0u8; 1]), Ok(0));
+        peer.join().unwrap();
+    }
+
+    /// The mount exists when the reply comes, so a message after the reply does
+    /// not turn the result into an error.
+    #[test]
+    fn a_message_after_the_mounted_reply_does_not_hide_the_mount() {
+        let root = run(|sock| {
+            read_request(sock.as_fd());
+            let dir = std::fs::File::open("/").unwrap();
+            proto::send(sock.as_fd(), &[KIND_MOUNTED], &[dir.as_fd()]).unwrap();
+            proto::send(sock.as_fd(), &[KIND_MOUNTED], &[dir.as_fd()]).unwrap();
+        });
+        assert!(root.is_ok(), "{root:?}");
     }
 
     #[test]

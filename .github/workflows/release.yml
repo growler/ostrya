@@ -77,7 +77,7 @@ jobs:
       - name: Build the packages
         run: |
           mkdir dist
-          for crate in ostrya-cli ostrya-mountd; do
+          for crate in ostrya-cli ostrya-mountd ostrya-container; do
             (
               cd "crates/$crate"
               source=$(dpkg-parsechangelog -SSource)

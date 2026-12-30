@@ -6,11 +6,94 @@ first.
 - Library: the published crates (`ostrya`, `ostrya-core`, `ostrya-gvariant`,
   `ostrya-composefs`, `ostrya-rt`, `ostrya-sign`, `ostrya-fetch`, `ostrya-remote`,
   `ostrya-sys`, `ostrya-mount`, `ostrya-server`).
-- CLI: the `ostrya` command, the `ostrya-mountd` daemon, their man pages, and
-  their packages.
+- CLI: the `ostrya` command, the `ostrya-mountd` daemon, the `ostrya-container`
+  launcher, their man pages, and their packages.
 
 An item that starts with `Breaking:` needs a change in code or config that uses
 the release before it. An item that starts with `Fix:` corrects a defect.
+
+## [0.23.0] - unreleased
+
+### Library
+
+- `ostrya` has the feature `oci`, which is off by default. `OciConfig::parse`
+  reads and checks the JSON text of an OCI image configuration, and gives the
+  fields that start a container. `MAX_OCI_CONFIG_SIZE` is the size limit of the
+  text, and `OCI_CONFIG_RELATION` is the attachment name `oci/config`.
+  `Transaction::write_oci_config_commit` checks the text and stages the commit
+  that holds it as the file `oci.json`. The same text gives the same commit in
+  each repository mode. `Repo::read_oci_config` reads and checks the
+  configuration that the attachment `oci/config` of a commit names, in each
+  repository mode. `Error` has the variants `InvalidOciConfig` and
+  `InvalidOciConfigCommit`, and `OciConfigDefect` names the defect of the commit
+  that holds the configuration.
+- Fix: In an `archive` repository with size generation, a completed write of an
+  OCI config commit or a composefs image commit adds no entry to the
+  `ostree.sizes` of another commit of the transaction. The defect needed a call
+  of `Transaction::begin_tree_source` and a tree that has an object of the
+  generated commit from a layer before the last tree source. The checksum of such
+  a new commit changes. A commit that exists stays valid.
+- Fix: In an `archive` repository with size generation, a committed tree that
+  `Transaction::overlay_tree_to_mtree` merges as the last tree source adds each
+  of its files to `ostree.sizes`. The key had no entry for a file below a
+  directory that an earlier committed tree source also holds, if the caller used
+  `Transaction::begin_tree_source`. The checksum of such a new commit changes. A
+  commit that exists stays valid.
+- `ostrya-sys` gives `unshare_mount_ns` on Linux. It gives the calling thread
+  its own mount namespace, with `unshare(CLONE_NEWNS)`.
+- Fix: `LoopDevice::attach` of `ostrya-sys` makes up to 100 attempts when other
+  processes take the free loop device first. With the limit of 10 attempts, a
+  mount of `ostrya-mount` could fail with `attach loop device: Device or resource
+  busy`, for example when 28 mounts started at the same time.
+- Breaking: `Helper::exchange` of `ostrya-mount` waits, after the reply
+  `Mounted`, until the peer ends the connection. A program that serves this
+  protocol must close its descriptor of the root and then shut down or close the
+  connection after the reply. The messages and the version of the protocol do
+  not change.
+- Fix: An unmount directly after `Helper::mount_stored` or `Helper::mount_built`
+  of `ostrya-mount` does not fail with `EBUSY` because of the daemon. The daemon
+  could hold its descriptor of the root for a short time after the reply. The fix
+  needs `ostrya-mountd` 0.23.0.
+
+### CLI
+
+- Breaking: `mount.ostrya` refuses a partial commit with the exit status 32, on
+  each path and also with `-f`. The error gives the commit checksum. Pull the
+  complete commit before the mount. For a revision chain, the rule applies to
+  the final commit alone. An absent commit gives the error
+  `resolve REV: object not found: Commit CHECKSUM` on each path.
+- Fix: `ostrya-mountd` closes its descriptor of the root of the mount and then
+  ends the connection after each reply. A `umount` directly after a mount could
+  fail with `EBUSY`.
+- Fix: An upgrade of the Debian package `ostrya-mountd` restarts
+  `ostrya-mountd.socket` and `ostrya-mountd.service` if they are active. The
+  upgrade could stop the units and not start them again. A removal of the package
+  stops the two units also on Debian 12 and Ubuntu 24.04.
+- `ostrya commit --oci-config=FILE` checks the OCI image configuration in FILE,
+  writes it as an OCI config commit, and names that commit as the attachment
+  `oci/config`. The default feature `oci` of `ostrya-cli` gives the option.
+- `ostrya-container` is a launcher that runs the tree of a commit as a container
+  on Linux. `ostrya-container podman run [PODMAN OPTIONS] --rootfs REPO:REV
+  [COMMAND...]` mounts the commit read-only and starts Podman on the mount.
+  `ostrya-container nspawn [NSPAWN OPTIONS] -D REPO:REV [COMMAND...]` starts
+  `systemd-nspawn` on the mount, for root alone. REV can be a revision chain,
+  for example `host/main#container/web`. The attachment `oci/config` gives the
+  defaults of the container. Root mounts in the process of the launcher, and
+  each other user asks `ostrya-mountd` for the mount of a Podman run. The new
+  Debian package `ostrya-container`, from its own source package, holds the
+  program and its man page. Each GitHub release holds the package for Ubuntu
+  24.04 on `amd64`. See `ostrya-container(1)`.
+- Fix: `ostrya commit --generate-sizes --generate-composefs` writes the
+  `ostree.sizes` that the command writes without `--generate-composefs`. In an
+  `archive` repository, the key could list an object of the composefs image
+  commit that the tree has only from `--base`. The checksum of such a new commit
+  changes. A commit that exists stays valid.
+- Fix: `ostrya commit --generate-sizes` with two or more `--tree=ref=` options
+  lists each file of the last source in `ostree.sizes`, as the `ostree` command
+  does. In an `archive` repository, the key had no entry for a file below a
+  directory that an earlier `--tree=ref=` source also holds, for example with
+  one ref two times. The checksum of such a new commit changes. A commit that
+  exists stays valid.
 
 ## [0.22.0] - 2026-12-22
 

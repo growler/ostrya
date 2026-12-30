@@ -80,7 +80,7 @@ Name an attachment of the commit in field \%2 of the commit object.
 .IP
 The argument splits at its last \fB\%=\fR, so NAME can hold \fB\%=\fR\&. CHECKSUM is \%64 lowercase hexadecimal characters. By convention, NAME has the form \fB\%<class>/<name>\fR, for example \fB\%container/fe\fR\&. The option can occur more than once. The commit holds the entries sorted by name in byte order.
 .IP
-The command refuses an argument with no \fB\%=\fR, a CHECKSUM of another form, and a NAME that occurs two times in \%\-\-related, \%\-\-replace\-related, and \%\-\-drop\-related before it takes the repository lock. With \%\-\-inherit\-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With \%\-\-generate\-composefs, the command refuses the NAME \fB\%composefs\fR before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
+The command refuses an argument with no \fB\%=\fR, a CHECKSUM of another form, and a NAME that occurs two times in \%\-\-related, \%\-\-replace\-related, and \%\-\-drop\-related before it takes the repository lock. With \%\-\-inherit\-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With \%\-\-generate\-composefs, the command refuses the NAME \fB\%composefs\fR before it takes the repository lock. With \%\-\-oci\-config, the command refuses the NAME \fB\%oci/config\fR before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 .TP
 \fB\-\-inherit\-relateds\fR \fIREV\fR
 Copy the attachments of the commit REV into field \%2 of the commit object.
@@ -89,19 +89,19 @@ REV is a revision of the repository, and can be a revision chain. The command co
 .IP
 REV can be partial. The repository must hold each attachment of the new commit complete. The command does not check an attachment that it drops or replaces.
 .IP
-The attachment \fB\%composefs\fR of REV is the image of the tree of REV. With \%\-\-generate\-composefs, the attachment that the command generates replaces it. Without \%\-\-generate\-composefs, the command refuses a REV that has this attachment, unless \%\-\-replace\-related or \%\-\-drop\-related names it.
+The attachment \fB\%composefs\fR of REV is the image of the tree of REV. With \%\-\-generate\-composefs, the attachment that the command generates replaces it. Without \%\-\-generate\-composefs, the command refuses a REV that has this attachment, unless \%\-\-replace\-related or \%\-\-drop\-related names it. With \%\-\-oci\-config, the attachment that the command generates replaces the attachment \fB\%oci/config\fR of REV.
 .IP
 The command refuses a REV that does not exist, and a REV that has two attachments of one name, before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 .TP
 \fB\-\-replace\-related\fR \fINAME=CHECKSUM\fR
 Give the inherited attachment NAME the checksum CHECKSUM.
 .IP
-The argument has the form of \%\-\-related. The option can occur more than once, and needs \%\-\-inherit\-relateds. The command refuses a NAME that the commit of \%\-\-inherit\-relateds does not have. With \%\-\-generate\-composefs, it refuses the NAME \fB\%composefs\fR\&. This option is an extension of ostrya.
+The argument has the form of \%\-\-related. The option can occur more than once, and needs \%\-\-inherit\-relateds. The command refuses a NAME that the commit of \%\-\-inherit\-relateds does not have. With \%\-\-generate\-composefs, it refuses the NAME \fB\%composefs\fR\&. With \%\-\-oci\-config, it refuses the NAME \fB\%oci/config\fR\&. This option is an extension of ostrya.
 .TP
 \fB\-\-drop\-related\fR \fINAME\fR
 Remove the inherited attachment NAME.
 .IP
-NAME is the full argument, so it can hold \fB\%=\fR\&. The option can occur more than once, and needs \%\-\-inherit\-relateds. The command refuses a NAME that the commit of \%\-\-inherit\-relateds does not have. With \%\-\-generate\-composefs, it refuses the NAME \fB\%composefs\fR\&. This option is an extension of ostrya.
+NAME is the full argument, so it can hold \fB\%=\fR\&. The option can occur more than once, and needs \%\-\-inherit\-relateds. The command refuses a NAME that the commit of \%\-\-inherit\-relateds does not have. With \%\-\-generate\-composefs, it refuses the NAME \fB\%composefs\fR\&. With \%\-\-oci\-config, it refuses the NAME \fB\%oci/config\fR\&. This option is an extension of ostrya.
 .TP
 \fB\-\-add\-metadata\-string\fR \fIKEY=VALUE\fR
 Add a \%string\-valued key to the commit metadata.
@@ -161,7 +161,7 @@ The switch applies before \%\-\-statoverride, so a \%\-\-statoverride entry sets
 \fB\-\-skip\-if\-unchanged\fR
 Skip the commit if the tree and the attachments are equal to the parent.
 .IP
-The parent is the commit of \%\-\-parent, else the tip of \%\-\-branch. With \%\-\-orphan and no \%\-\-parent, there is no parent. The command compares the root contents, the root metadata, and the attachments. The attachments are the entries that \%\-\-related, \%\-\-inherit\-relateds, \%\-\-replace\-related, \%\-\-drop\-related, and \%\-\-generate\-composefs give. Their order has no effect. A new commit with no attachment is different from a parent that has one. With \%\-\-generate\-composefs and an equal tree, the command builds the image before it compares the attachments.
+The parent is the commit of \%\-\-parent, else the tip of \%\-\-branch. With \%\-\-orphan and no \%\-\-parent, there is no parent. The command compares the root contents, the root metadata, and the attachments. The attachments are the entries that \%\-\-related, \%\-\-inherit\-relateds, \%\-\-replace\-related, \%\-\-drop\-related, and \%\-\-generate\-composefs give. Their order has no effect. A new commit with no attachment is different from a parent that has one. With \%\-\-generate\-composefs and an equal tree, the command builds the image before it compares the attachments. With \%\-\-oci\-config, the OCI config commit is also one of the attachments.
 .IP
 The command does not compare the subject, the body, the commit metadata, the detached metadata, and the signatures. So a new subject alone gives no new commit. Do not use the option to guarantee a new commit or a new signature.
 .IP
@@ -213,6 +213,15 @@ Write the composefs image of the tree as an image commit, and name it as the att
 The option turns on \%\-\-generate\-composefs\-metadata. The command builds the image of the tree one time. In the same transaction, it writes the image commit, whose tree holds the image as the file \fB\%/root.cfs\fR\&. The commit carries \fB\%ostree.composefs.digest.v0\fR with the \%fs\-verity digest of the image, and names the image commit as the attachment \fB\%composefs\fR in field \%2. The attachment makes the commit different from the commit that \%\-\-generate\-composefs\-metadata alone writes for the same tree. Each transfer that carries attachments carries the image commit.
 .IP
 The command refuses \%\-\-related, \%\-\-replace\-related, and \%\-\-drop\-related with the name \fB\%composefs\fR before it takes the repository lock. The image commit replaces an attachment \fB\%composefs\fR of \%\-\-inherit\-relateds. The command refuses an image commit that the repository marks partial. A run that \%\-\-skip\-if\-unchanged skips does not refuse it. The option works in each repository mode. In \fB\%archive\fR mode, the image file is compressed, and a mount refuses the repository. This option is an extension of ostrya.
+.TP
+\fB\-\-oci\-config\fR \fIFILE\fR
+Write the OCI image configuration in FILE as an OCI config commit, and name it as the attachment \fB\%oci/config\fR of the commit.
+.IP
+FILE holds the JSON text of one OCI image configuration. It gives the command, the environment, and the user of a container that runs the tree of the commit. In the transaction of the commit, the command writes the OCI config commit, whose tree holds the text, unchanged, as the file \fB\%/oci.json\fR\&. The commit names it as the attachment \fB\%oci/config\fR in field \%2. The same text gives the same OCI config commit, and a change of the whitespace gives another one. Each transfer that carries attachments carries the OCI config commit.
+.IP
+The command reads FILE one time, before it takes the repository lock. FILE can be a pipe, and holds at most \%1 MiB. The command refuses a text that is not a valid configuration. It does not compare the architecture and the operating system with the host. A refusal gives no new object and no ref.
+.IP
+The command refuses \%\-\-related, \%\-\-replace\-related, and \%\-\-drop\-related with the name \fB\%oci/config\fR before it takes the repository lock. The OCI config commit replaces an attachment \fB\%oci/config\fR of \%\-\-inherit\-relateds. The command refuses an OCI config commit that the repository marks partial. A run that \%\-\-skip\-if\-unchanged skips does not refuse it. In a \fB\%bare\fR repository that does not hold the file \fB\%/oci.json\fR, the write needs root. The option can occur one time. This option is an extension of ostrya.
 .TP
 \fB\-\-tree\fR \fIdir=PATH or tar=TARFILE or ref=COMMIT\fR
 Add a tree source: a directory, a tar archive, or a committed tree.

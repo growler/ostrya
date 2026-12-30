@@ -13,12 +13,12 @@ The transport:
   `OSTRYA_MOUNTD_SOCKET`.
 - Each packet holds one message. The first byte of a message is its kind. Each
   integer is big-endian.
-- A connection carries one request. The client closes the connection after the
-  reply. The daemon serves one connection at a time.
+- A connection carries one request. The daemon ends the connection after the
+  reply, and the client closes it. The daemon serves one connection at a time.
 - A connection has 60 seconds from the accept to the reply. The daemon waits for
   each message of the client at most until the end of that time. At the end of
   that time, it stops the request, kills its worker process, and sends `Error`
-  with `timeout`. The daemon does not wait for the close after the reply.
+  with `timeout`. The daemon does not wait for the close of the client.
 
 The messages:
 
@@ -80,6 +80,12 @@ The exchange:
    closes the connection.
 4. The client sends `Request`.
 5. The daemon sends `Mounted` or `Error`.
+6. The daemon closes its descriptor of the root of the mount, and then ends its
+   side of the connection with `shutdown`. An open descriptor of the root keeps
+   the mount in use, and an unmount then fails with `EBUSY`.
+7. After `Mounted`, the client waits for the end of the connection, and then
+   gives the root to its caller. The mount exists at this point. A message or an
+   error in place of the end stops the wait, and the client does not report it.
 
 Each side refuses these messages:
 

@@ -1,9 +1,9 @@
 # Manual pages {#man}
 
 The manual pages are the reference of the `ostrya` command, of its
-configuration file, of the layout of a repository, and of the commands of
-`ostrya-mountd`. The page of a command gives each option and each argument
-of the command.
+configuration file, of the layout of a repository, of the launcher
+`ostrya-container`, and of the commands of `ostrya-mountd`. The page of a
+command gives each option and each argument of the command.
 
 ## Commands {#man-commands}
 
@@ -35,6 +35,7 @@ of the command.
 - [ostrya-push-tree(1)](ostrya-push-tree.1.md) -- Push a directory as a new commit to a server or a bucket repository
 - [ostrya-serve(1)](ostrya-serve.1.md) -- Serve the repository over HTTP as an archive repository for pull
 - [ostrya-send(1)](ostrya-send.1.md) -- Serve one pull session over standard input and standard output
+- [ostrya-container(1)](ostrya-container.1.md) -- Run a commit of an ostree repository as a container
 
 ## File formats {#man-file-formats}
 
@@ -74,6 +75,7 @@ of the command.
 ## [ostrya-push-tree(1)](ostrya-push-tree.1.md)
 ## [ostrya-serve(1)](ostrya-serve.1.md)
 ## [ostrya-send(1)](ostrya-send.1.md)
+## [ostrya-container(1)](ostrya-container.1.md)
 ## [ostrya-repo(5)](ostrya-repo.5.md)
 ## [ostrya-mountd(8)](ostrya-mountd.8.md)
 ## [mount.ostrya(8)](mount.ostrya.8.md)

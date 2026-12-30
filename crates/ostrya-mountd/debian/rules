@@ -33,8 +33,9 @@ override_dh_auto_install:
 	install -Dm644 $(CURDIR)/systemd/ostrya-mountd.sysusers \
 		$(CURDIR)/debian/ostrya-mountd/usr/lib/sysusers.d/ostrya-mountd.conf
 
-# The package installs the units and does not enable or start them.
+# The package installs the units and does not enable or start them. An upgrade
+# restarts the units that are active.
 override_dh_installsystemd:
-	dh_installsystemd --no-enable --no-start
+	dh_installsystemd --no-enable --no-start --restart-after-upgrade
 
 override_dh_auto_clean:

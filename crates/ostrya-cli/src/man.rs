@@ -14,7 +14,7 @@
 //!
 //! The module is compiled for tests alone, so the `ostrya` binary carries no
 //! generator. The pages describe the default feature set, so the module is
-//! compiled only when each subcommand feature is on.
+//! compiled only when each feature that adds a subcommand or an option is on.
 //!
 //! # Pages
 //!
@@ -88,6 +88,14 @@ const MOUNTD_PAGES: &[(&str, &str, &str)] = &[
         "Mount a commit of an ostrya repository as a read-only composefs tree",
     ),
 ];
+
+/// The page of `ostrya-container`, which its own test writes, in the form of
+/// [`MOUNTD_PAGES`].
+const CONTAINER_PAGE: (&str, &str, &str) = (
+    "ostrya-container",
+    "1",
+    "Run a commit of an ostree repository as a container",
+);
 
 /// A page that describes a file format and has no subcommand.
 struct FilePage {
@@ -506,9 +514,9 @@ fn render_markdown_index(commands: &[(String, String)]) -> String {
         },
         Block::Paragraph(vec![
             "The manual pages are the reference of the `ostrya` command, of its".to_owned(),
-            "configuration file, of the layout of a repository, and of the commands of".to_owned(),
-            "`ostrya-mountd`. The page of a command gives each option and each argument".to_owned(),
-            "of the command.".to_owned(),
+            "configuration file, of the layout of a repository, of the launcher".to_owned(),
+            "`ostrya-container`, and of the commands of `ostrya-mountd`. The page of a".to_owned(),
+            "command gives each option and each argument of the command.".to_owned(),
         ]),
     ];
     let mut include = vec![":::include".to_owned()];
@@ -540,6 +548,7 @@ fn render_markdown_index(commands: &[(String, String)]) -> String {
         commands
             .iter()
             .map(|(name, summary)| (name.as_str(), "1", summary.as_str()))
+            .chain([CONTAINER_PAGE])
             .collect(),
     );
     push_list(
@@ -588,15 +597,15 @@ fn orphan_files(dir: &Path, orphan: impl Fn(&str) -> bool) -> Vec<String> {
 /// The committed pages are the pages that the `clap` definition renders.
 ///
 /// The pages describe the default feature set, which the shipped binary
-/// has, so the test runs only when each subcommand feature is on. The test
-/// compares the roff pages, the Markdown pages, and the list of the Markdown
-/// pages with their files. If a file differs or is missing, or if a page file
-/// has no subcommand and is not in [`FILE_PAGES`], the test fails. A Markdown
-/// file is extra if it is not a page of this binary, not the list, and not a
-/// page of [`MOUNTD_PAGES`]. Only then does it read `OSTRYA_BLESS_MAN`. If
-/// the variable is set, the test writes the files again and removes each
-/// extra file. The test also fails if an explicit ID repeats in the Markdown
-/// pages.
+/// has, so the test runs only when each feature that adds a subcommand or an
+/// option is on. The test compares the roff pages, the Markdown pages, and the
+/// list of the Markdown pages with their files. If a file differs or is
+/// missing, or if a page file has no subcommand and is not in [`FILE_PAGES`],
+/// the test fails. A Markdown file is extra if it is not a page of this
+/// binary, not the list, not a page of [`MOUNTD_PAGES`], and not
+/// [`CONTAINER_PAGE`]. Only then does it read `OSTRYA_BLESS_MAN`. If the
+/// variable is set, the test writes the files again and removes each extra
+/// file. The test also fails if an explicit ID repeats in the Markdown pages.
 #[test]
 fn man_pages_match_the_committed_files() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -613,6 +622,7 @@ fn man_pages_match_the_committed_files() {
     markdown_names.extend(
         MOUNTD_PAGES
             .iter()
+            .chain([&CONTAINER_PAGE])
             .map(|(name, section, _)| markdown::page_file(name, section)),
     );
 

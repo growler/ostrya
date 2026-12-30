@@ -17,7 +17,10 @@ attachment cannot change after the commit. The option
 of `ostrya commit` writes an attachment. The option
 [`--inherit-relateds=REV`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-inherit-relateds)
 copies the attachments of another commit. See [Copy the attachments of a
-commit](#transfer-related-inherit).
+commit](#transfer-related-inherit). The option
+[`--oci-config=FILE`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-oci-config)
+writes the OCI image configuration in FILE as the attachment `oci/config`. See
+[Attach an OCI config](../guide/commit.md#guide-commit-oci).
 
 An attachment can have attachments of its own. The full set of attachments of a
 commit holds its attachments and the attachments of each attachment, at each
@@ -178,6 +181,11 @@ An attachment `composefs` of REV is the image of the tree of REV. See [Inherit
 the attachments of a commit with an
 image](../guide/composefs.md#guide-composefs-inherit).
 
+The command copies an attachment `oci/config` of REV as each other attachment.
+With
+[`--oci-config=FILE`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-oci-config),
+the configuration in FILE replaces it.
+
 ## Skip an unchanged build {#transfer-related-skip}
 
 With the option
@@ -275,6 +283,8 @@ This procedure continues in the directory of the procedure before it:
   and
   [`--drop-related`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-drop-related)
   in `ostrya-commit(1)`: the copy of the attachments of a commit, and its edits.
+- [`--oci-config`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-oci-config) in
+  `ostrya-commit(1)`: the write of an OCI image configuration as an attachment.
 - [`--skip-if-unchanged`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-skip-if-unchanged)
   in `ostrya-commit(1)`: the compare of a new commit with its parent.
 - [`--print-related`](../man/ostrya-show.1.md#ostrya-show-1-opt-print-related)

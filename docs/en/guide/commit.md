@@ -2,8 +2,8 @@
 
 This page is for the operator who makes commits from a build tree. The
 procedures on this page commit a directory and a tar archive, and change the
-metadata of the committed files. Then they read a commit, check it out, and
-export it as a tar stream.
+metadata of the committed files. Then they read a commit, check it out, export
+it as a tar stream, and attach an OCI config to a commit.
 
 ## Conditions {#guide-commit-conditions}
 
@@ -285,11 +285,75 @@ it.
    Each member has the owner of the commit and the time of the commit. `tar`
    shows the time in the local time zone.
 
+## Attach an OCI config {#guide-commit-oci}
+
+An OCI image configuration gives the command, the environment, and the user of a
+container that runs the tree of a commit. The option
+[`--oci-config`](../man/ostrya-commit.1.md#ostrya-commit-1-opt-oci-config)
+stores a configuration in a second commit, the OCI config commit. The new commit
+names it as the attachment `oci/config`. See [Attachments and
+supplements](../transfer/related.md).
+
+1. Write a configuration whose command is the file `/usr/bin/hello`:
+
+   ```sh
+   cat > oci.json <<'EOF'
+   {
+     "architecture": "amd64",
+     "os": "linux",
+     "rootfs": {"type": "layers", "diff_ids": []},
+     "config": {"Entrypoint": ["/usr/bin/hello"]}
+   }
+   EOF
+   ```
+
+2. Commit the directory with the configuration to the ref `exampleos/container`:
+
+   ```sh
+   ostrya commit --repo=repo --branch=exampleos/container --subject='Container 1' --oci-config=oci.json rootfs
+   ```
+
+   ```text
+   189709dd0df1b66a636b7df9fe2846531a921f66fd86f0f16a0d7cd633c30d0e
+   ```
+
+3. Show the attachment of the commit:
+
+   ```sh
+   ostrya show --repo=repo --print-related exampleos/container
+   ```
+
+   ```text
+   oci/config f7b6b66771461d0500f2566b76734a48b407d4e2df1ce6f9a6e9792b3217b7ab
+   ```
+
+4. Show the configuration. The revision chain `exampleos/container#oci/config`
+   names the OCI config commit, whose tree holds the file `/oci.json`:
+
+   ```sh
+   ostrya cat --repo=repo 'exampleos/container#oci/config' /oci.json
+   ```
+
+   ```text
+   {
+     "architecture": "amd64",
+     "os": "linux",
+     "rootfs": {"type": "layers", "diff_ids": []},
+     "config": {"Entrypoint": ["/usr/bin/hello"]}
+   }
+   ```
+
+The command refuses a file that is not a valid configuration, and then writes no
+object and no ref. The same file gives the same OCI config commit. See [The OCI
+config commit](../format/extensions/oci-config-commit.md). To run the tree with
+Podman, see [Run a commit as a container](containers.md).
+
 ## Result {#guide-commit-result}
 
-The repository `repo` holds two commits at the ref `exampleos/stable` and one
-commit at `exampleos/from-tar`. The directory `checkout` holds the tree of the
-second commit, and `stable.tar` holds the same tree as a tar archive.
+The repository `repo` holds two commits at the ref `exampleos/stable`, one
+commit at `exampleos/from-tar`, and one commit at `exampleos/container` with the
+attachment `oci/config`. The directory `checkout` holds the tree of the second
+commit, and `stable.tar` holds the same tree as a tar archive.
 
 ## Reference {#guide-commit-reference}
 

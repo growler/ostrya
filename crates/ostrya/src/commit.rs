@@ -18,12 +18,14 @@ use std::io::Write;
 
 use ostrya_core::sizes::SizeEntry;
 use ostrya_core::{
-    Checksum, Commit, DirTree, ObjectType, RepoMode, Type, Value, loose_path, to_bytes,
+    Checksum, Commit, DirMeta, DirTree, ObjectType, RepoMode, Type, Value, Xattrs, loose_path,
+    to_bytes,
 };
 
 use crate::config::repo;
 use crate::error::{Error, Result};
-use crate::file::FileKind;
+use crate::file::{FileKind, FileObject, Payload};
+use crate::read::CommitState;
 use crate::related::{self, CommitRelations, RelationField};
 use crate::repo::Repo;
 use crate::repo_fs::{FsError, FsResultExt, Publish, RepoDir, TempFile};
@@ -42,6 +44,24 @@ const SIZES_KEY: &str = "ostree.sizes";
 /// The permission bits of a `.commitmeta` file: the `0644` of each metadata
 /// object.
 const COMMITMETA_MODE: u32 = 0o644;
+/// The mode of the root directory of a commit that
+/// [`Transaction::stage_single_file_commit`] stages.
+pub(crate) const ROOT_DIR_MODE: u32 = 0o040755;
+
+/// The defect of a commit whose tree must hold one regular file alone, from
+/// [`Repo::open_single_file_blocking`].
+pub(crate) enum SingleFileDefect {
+    /// The repository does not hold the commit.
+    Absent,
+    /// The repository marks the commit partial.
+    Partial,
+    /// The root directory holds no entry of the name of the file.
+    NoFile,
+    /// The entry of the name of the file is a directory or a symlink.
+    NotRegular,
+    /// The root directory holds another entry. The value is its name.
+    ExtraEntry(String),
+}
 
 /// The options of [`Transaction::write_commit`] and
 /// [`Transaction::write_commit_checked`].
@@ -450,6 +470,60 @@ impl Transaction {
         self.write_metadata(ObjectType::Commit, None, &bytes).await
     }
 
+    /// Stages a commit of a fixed shape whose tree holds the file `name`
+    /// alone, and returns the checksum of the commit.
+    ///
+    /// - The root directory is `0:0` with the mode [`ROOT_DIR_MODE`] and no
+    ///   xattrs. `file` is the checksum of the file object of `name`.
+    /// - The commit has the subject `subject`, an empty body, the timestamp 0,
+    ///   no parent, no metadata key, and no related entry. It gets no
+    ///   `ostree.sizes` key, also if the transaction generates the sizes.
+    ///
+    /// The call keeps a partial marker of the commit.
+    ///
+    /// The caller stages `file` one time before the call. The call takes the
+    /// records of the file and of the three metadata objects out of the
+    /// `ostree.sizes` scope after the last write. The docs of
+    /// [`begin_tree_source`](Transaction::begin_tree_source) state when the
+    /// commit then adds nothing to the key of another commit.
+    pub(crate) async fn stage_single_file_commit(
+        &self,
+        name: &str,
+        file: Checksum,
+        subject: &str,
+    ) -> Result<Checksum> {
+        let root_dirmeta = self
+            .write_dirmeta(&DirMeta {
+                uid: 0,
+                gid: 0,
+                mode: ROOT_DIR_MODE,
+                xattrs: Xattrs::empty(),
+            })
+            .await?;
+        let tree = DirTree {
+            files: vec![(name.to_owned(), file)],
+            dirs: Vec::new(),
+        };
+        let root_dirtree = self
+            .write_metadata_owned(ObjectType::DirTree, None, tree.serialize()?)
+            .await?;
+        let commit = Commit {
+            metadata: Value::Array(Vec::new()),
+            parent: None,
+            related: Vec::new(),
+            subject: subject.to_owned(),
+            body: String::new(),
+            timestamp: 0,
+            root_dirtree,
+            root_dirmeta,
+        };
+        let commit = self
+            .write_metadata_owned(ObjectType::Commit, None, commit.serialize()?)
+            .await?;
+        self.leave_size_scope(&[file, root_dirmeta, root_dirtree, commit]);
+        Ok(commit)
+    }
+
     /// Builds the `ostree.sizes` entries for `root`.
     ///
     /// The list has one record for each object that the committed root
@@ -575,6 +649,81 @@ impl Transaction {
         })
         .await?;
         bytes.map(|bytes| Ok(DirTree::parse(&bytes)?)).transpose()
+    }
+}
+
+/// Methods that read a commit whose tree holds one file.
+impl Repo {
+    /// Checks that the tree of the commit `commit` holds the regular file
+    /// `name` alone, and returns the file object of `name` with its object
+    /// file, open at the start of its payload.
+    ///
+    /// The checks run in this order:
+    ///
+    /// 1. The repository holds the commit object.
+    /// 2. The repository does not mark the commit partial. The call reads the
+    ///    marker after the object, so a pull that starts between the two reads
+    ///    does not make the commit look complete.
+    /// 3. The root directory holds the entry `name`.
+    /// 4. The entry `name` is not a directory.
+    /// 5. The root directory holds no other entry. A file comes before a
+    ///    directory.
+    /// 6. The file object of `name` is not a symlink.
+    ///
+    /// The call reads no root dirmeta. If `measure` is set, the load of the
+    /// file object also reads the fs-verity digest that the kernel holds for
+    /// it. The reads block the thread, so an async caller runs this call on
+    /// the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// - The error that `invalid` gives for the [`SingleFileDefect`], if a
+    ///   check fails.
+    /// - [`Error::ObjectNotFound`] if the repository does not hold the root
+    ///   dirtree or the file object of a complete commit.
+    /// - The errors of the reads and of the parse of an object.
+    pub(crate) fn open_single_file_blocking(
+        &self,
+        commit: &Checksum,
+        name: &str,
+        measure: bool,
+        invalid: impl Fn(SingleFileDefect) -> Error,
+    ) -> Result<(FileObject, Option<Payload>)> {
+        let Some(bytes) = self.held_object_bytes_blocking(ObjectType::Commit, commit)? else {
+            return Err(invalid(SingleFileDefect::Absent));
+        };
+        if self.commit_state_blocking(commit)? == CommitState::Partial {
+            return Err(invalid(SingleFileDefect::Partial));
+        }
+        let root = Commit::parse(&bytes)?.root_dirtree;
+        let tree = DirTree::parse(&self.load_object_bytes_blocking(ObjectType::DirTree, &root)?)?;
+        let file = single_file(&tree, name).map_err(&invalid)?;
+        let (object, payload) = self.open_file_blocking(&file, measure)?;
+        if !matches!(object.kind, FileKind::Regular { .. }) {
+            return Err(invalid(SingleFileDefect::NotRegular));
+        }
+        Ok((object, payload))
+    }
+}
+
+/// Returns the checksum of the file object of the entry `name` in `tree`, or
+/// the defect of a tree that does not hold the file `name` alone.
+///
+/// A tree with no entry `name` gives [`SingleFileDefect::NoFile`], a directory
+/// `name` gives [`SingleFileDefect::NotRegular`], and each other entry gives
+/// [`SingleFileDefect::ExtraEntry`], in this order.
+fn single_file(tree: &DirTree, name: &str) -> std::result::Result<Checksum, SingleFileDefect> {
+    if tree.dirs.iter().any(|(entry, _, _)| entry == name) {
+        return Err(SingleFileDefect::NotRegular);
+    }
+    let Some((_, file)) = tree.files.iter().find(|(entry, _)| entry == name) else {
+        return Err(SingleFileDefect::NoFile);
+    };
+    let files = tree.files.iter().map(|(entry, _)| entry);
+    let dirs = tree.dirs.iter().map(|(entry, _, _)| entry);
+    match files.chain(dirs).find(|entry| *entry != name) {
+        Some(entry) => Err(SingleFileDefect::ExtraEntry(entry.clone())),
+        None => Ok(*file),
     }
 }
 

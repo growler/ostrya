@@ -1,0 +1,31 @@
+# The build dependencies do not include cargo and rustc. The build
+# environment installs a pinned Rust toolchain into /usr/opt. The default
+# features of ostrya-container compile liblzma from its vendored source, so the
+# build needs a C compiler from build-essential and no -dev package. The
+# program does not contain liblzma, because it does not use it.
+Source: ostrya-container
+Section: utils
+Priority: optional
+Maintainer: Alexey Naidyonov <alexey.naidyonov@gmail.com>
+Build-Depends:
+ debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/growler/ostrya
+
+Package: ostrya-container
+Architecture: linux-any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: ostrya-mountd
+Suggests: podman, systemd-container
+Description: launcher that runs an ostrya commit as a container
+ ostrya-container mounts a commit of an ostrya repository as a read-only
+ composefs tree, and starts "podman run" or systemd-nspawn on the mount. The
+ attachment oci/config of the commit gives the defaults of the container.
+ .
+ For root, the launcher mounts the commit in its own process. For each other
+ user, the launcher starts only Podman, and asks the daemon of the package
+ ostrya-mountd for the mount. The package systemd-container holds
+ systemd-nspawn.
+ .
+ This package contains the launcher and its man page.

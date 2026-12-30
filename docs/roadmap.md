@@ -24,6 +24,13 @@ so cookie-jar support needs a design of its own.
 Verification: the basic form of each command agrees with the `ostree` command
 for a case that no conformance test covers.
 
+### OCI registry import
+
+The import of an image from an OCI registry. The command reads the manifest, the
+configuration, and the layers of an image, and writes a commit with the
+attachment `oci/config`. Today, `ostrya commit --oci-config` takes the
+configuration from a file, and the caller supplies the tree.
+
 ### Sysroot and deployments (optional)
 
 The sysroot layout, deployments, boot config parsing, bootloader integration,
@@ -299,12 +306,11 @@ each one is made.
   against `rclone serve s3`. The test of `ostrya remote summary -u` on rclone
   covers the update.
 - No test runs `ostrya receive --one-way` on a virtio-serial port. The end of
-  input at once on a port whose host side is not connected is not probed. The CI
-  job on Linux does not run as root, so the test of `--allow-privileged` skips
-  in that job. The CI job on macOS runs the test as root.
-- `cargo clippy -p ostrya-cli --all-targets` with a feature set other than the
-  default set fails in `crates/ostrya-cli/src/man.rs` on items with no use. CI
-  does not run it.
+  input at once on a port whose host side is not connected is not probed. No CI
+  job on Linux runs the test of `--allow-privileged` as root. The CI job on
+  macOS runs it as root.
+- No CI job requires `podman_namespaces` and `podman_rootless` of
+  `ostrya-container`. Each release needs a run on a development host.
 - Eight of the 12 SLH-DSA sets have no committed fixture that the `ostree`
   command signs: SLH-DSA-SHA2-192s, SLH-DSA-SHA2-192f, SLH-DSA-SHA2-256s,
   SLH-DSA-SHA2-256f, SLH-DSA-SHAKE-192s, SLH-DSA-SHAKE-192f, SLH-DSA-SHAKE-256s,

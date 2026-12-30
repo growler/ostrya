@@ -112,6 +112,11 @@ API documentation: <https://docs.rs/ostrya>
   and the summary update of a bucket repository, the `s3` module of
   `ostrya-remote`, and with `push`, the push of commits and of a local
   directory to a bucket repository.
+- `oci`: `OciConfig`, the parser of an OCI image configuration,
+  `Transaction::write_oci_config_commit`, which writes the commit that holds
+  one, and `Repo::read_oci_config`, which reads the one that a commit names,
+  with `OCI_CONFIG_RELATION`, `MAX_OCI_CONFIG_SIZE`, `OciConfigDefect`,
+  `Error::InvalidOciConfig`, and `Error::InvalidOciConfigCommit`.
 - `lzma-static`: xz built from source and linked statically, with no runtime
   liblzma.
 

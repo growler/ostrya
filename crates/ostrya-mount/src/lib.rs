@@ -12,21 +12,20 @@
 //!
 //! # Requirements
 //!
-//! - Linux 6.8 or later, for the `lowerdir+` and `datadir+` options of
-//!   overlayfs.
+//! - Linux 6.15 or later. Each mount gives its EROFS mount to overlayfs as a
+//!   detached mount. The overlayfs of a mainline kernel takes a detached mount
+//!   as a layer from this version. An earlier mainline kernel refuses each
+//!   mount.
 //! - EROFS, overlayfs, and the loop device in the kernel.
 //! - `CAP_SYS_ADMIN` in the initial user namespace for [`Direct`]. The
 //!   kernel makes the EROFS and the overlayfs mounts only with that
 //!   privilege.
 //! - Access to `/dev/loop-control` and to the loop devices, for the loop
 //!   device that carries the image.
-//! - An overlayfs that takes a detached mount as a layer. Each mount gives
-//!   its EROFS mount to overlayfs as a detached mount. A kernel that refuses
-//!   a detached layer refuses each mount. Linux 7.1 accepts it.
 //! - For [`Helper`], a running mount daemon, `ostrya-mountd`, and write
 //!   access to its socket. The daemon also gives each layer of its top
-//!   overlay to overlayfs by its descriptor. A kernel that refuses a layer by
-//!   descriptor refuses each request of the daemon. Linux 7.1 accepts it.
+//!   overlay to overlayfs by its descriptor. A mainline kernel takes a layer by
+//!   descriptor from Linux 6.13.
 //!
 //! The crate has no features. It depends on `ostrya-core`, `ostrya-sys`,
 //! `rustix`, and `thiserror`. It links no repository code, no async runtime, no

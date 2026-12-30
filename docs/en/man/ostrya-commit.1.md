@@ -88,7 +88,7 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 
     The argument splits at its last `=`, so NAME can hold `=`. CHECKSUM is 64 lowercase hexadecimal characters. By convention, NAME has the form `<class>/<name>`, for example `container/fe`. The option can occur more than once. The commit holds the entries sorted by name in byte order.
 
-    The command refuses an argument with no `=`, a CHECKSUM of another form, and a NAME that occurs two times in --related, --replace-related, and --drop-related before it takes the repository lock. With --inherit-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With --generate-composefs, the command refuses the NAME `composefs` before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
+    The command refuses an argument with no `=`, a CHECKSUM of another form, and a NAME that occurs two times in --related, --replace-related, and --drop-related before it takes the repository lock. With --inherit-relateds, it also refuses a NAME that the inherited attachments hold. It refuses an empty NAME and an attachment that the repository does not hold complete before it reads the tree. The command does not check the attachments of an attachment. With --generate-composefs, the command refuses the NAME `composefs` before it takes the repository lock. With --oci-config, the command refuses the NAME `oci/config` before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 
 [`--inherit-relateds REV`]{#ostrya-commit-1-opt-inherit-relateds}
 :   Copy the attachments of the commit REV into field 2 of the commit object.
@@ -97,19 +97,19 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 
     REV can be partial. The repository must hold each attachment of the new commit complete. The command does not check an attachment that it drops or replaces.
 
-    The attachment `composefs` of REV is the image of the tree of REV. With --generate-composefs, the attachment that the command generates replaces it. Without --generate-composefs, the command refuses a REV that has this attachment, unless --replace-related or --drop-related names it.
+    The attachment `composefs` of REV is the image of the tree of REV. With --generate-composefs, the attachment that the command generates replaces it. Without --generate-composefs, the command refuses a REV that has this attachment, unless --replace-related or --drop-related names it. With --oci-config, the attachment that the command generates replaces the attachment `oci/config` of REV.
 
     The command refuses a REV that does not exist, and a REV that has two attachments of one name, before it takes the repository lock. A refusal gives no new object and no ref. This option is an extension of ostrya.
 
 [`--replace-related NAME=CHECKSUM`]{#ostrya-commit-1-opt-replace-related}
 :   Give the inherited attachment NAME the checksum CHECKSUM.
 
-    The argument has the form of --related. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. This option is an extension of ostrya.
+    The argument has the form of --related. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. With --oci-config, it refuses the NAME `oci/config`. This option is an extension of ostrya.
 
 [`--drop-related NAME`]{#ostrya-commit-1-opt-drop-related}
 :   Remove the inherited attachment NAME.
 
-    NAME is the full argument, so it can hold `=`. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. This option is an extension of ostrya.
+    NAME is the full argument, so it can hold `=`. The option can occur more than once, and needs --inherit-relateds. The command refuses a NAME that the commit of --inherit-relateds does not have. With --generate-composefs, it refuses the NAME `composefs`. With --oci-config, it refuses the NAME `oci/config`. This option is an extension of ostrya.
 
 [`--add-metadata-string KEY=VALUE`]{#ostrya-commit-1-opt-add-metadata-string}
 :   Add a string-valued key to the commit metadata.
@@ -169,7 +169,7 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
 [`--skip-if-unchanged`]{#ostrya-commit-1-opt-skip-if-unchanged}
 :   Skip the commit if the tree and the attachments are equal to the parent.
 
-    The parent is the commit of --parent, else the tip of --branch. With --orphan and no --parent, there is no parent. The command compares the root contents, the root metadata, and the attachments. The attachments are the entries that --related, --inherit-relateds, --replace-related, --drop-related, and --generate-composefs give. Their order has no effect. A new commit with no attachment is different from a parent that has one. With --generate-composefs and an equal tree, the command builds the image before it compares the attachments.
+    The parent is the commit of --parent, else the tip of --branch. With --orphan and no --parent, there is no parent. The command compares the root contents, the root metadata, and the attachments. The attachments are the entries that --related, --inherit-relateds, --replace-related, --drop-related, and --generate-composefs give. Their order has no effect. A new commit with no attachment is different from a parent that has one. With --generate-composefs and an equal tree, the command builds the image before it compares the attachments. With --oci-config, the OCI config commit is also one of the attachments.
 
     The command does not compare the subject, the body, the commit metadata, the detached metadata, and the signatures. So a new subject alone gives no new commit. Do not use the option to guarantee a new commit or a new signature.
 
@@ -221,6 +221,15 @@ After a run that writes a tag or a branch that is not a remote ref, the command 
     The option turns on --generate-composefs-metadata. The command builds the image of the tree one time. In the same transaction, it writes the image commit, whose tree holds the image as the file `/root.cfs`. The commit carries `ostree.composefs.digest.v0` with the fs-verity digest of the image, and names the image commit as the attachment `composefs` in field 2. The attachment makes the commit different from the commit that --generate-composefs-metadata alone writes for the same tree. Each transfer that carries attachments carries the image commit.
 
     The command refuses --related, --replace-related, and --drop-related with the name `composefs` before it takes the repository lock. The image commit replaces an attachment `composefs` of --inherit-relateds. The command refuses an image commit that the repository marks partial. A run that --skip-if-unchanged skips does not refuse it. The option works in each repository mode. In `archive` mode, the image file is compressed, and a mount refuses the repository. This option is an extension of ostrya.
+
+[`--oci-config FILE`]{#ostrya-commit-1-opt-oci-config}
+:   Write the OCI image configuration in FILE as an OCI config commit, and name it as the attachment `oci/config` of the commit.
+
+    FILE holds the JSON text of one OCI image configuration. It gives the command, the environment, and the user of a container that runs the tree of the commit. In the transaction of the commit, the command writes the OCI config commit, whose tree holds the text, unchanged, as the file `/oci.json`. The commit names it as the attachment `oci/config` in field 2. The same text gives the same OCI config commit, and a change of the whitespace gives another one. Each transfer that carries attachments carries the OCI config commit.
+
+    The command reads FILE one time, before it takes the repository lock. FILE can be a pipe, and holds at most 1 MiB. The command refuses a text that is not a valid configuration. It does not compare the architecture and the operating system with the host. A refusal gives no new object and no ref.
+
+    The command refuses --related, --replace-related, and --drop-related with the name `oci/config` before it takes the repository lock. The OCI config commit replaces an attachment `oci/config` of --inherit-relateds. The command refuses an OCI config commit that the repository marks partial. A run that --skip-if-unchanged skips does not refuse it. In a `bare` repository that does not hold the file `/oci.json`, the write needs root. The option can occur one time. This option is an extension of ostrya.
 
 [`--tree dir=PATH or tar=TARFILE or ref=COMMIT`]{#ostrya-commit-1-opt-tree}
 :   Add a tree source: a directory, a tar archive, or a committed tree.

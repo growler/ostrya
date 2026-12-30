@@ -1,3 +1,22 @@
+ostrya-mountd (0.23.0) UNRELEASED; urgency=medium
+
+  * mount.ostrya refuses a partial commit with the exit status 32, also
+    with -f. Pull the complete commit before the mount. For a revision
+    chain, the rule applies to the final commit alone.
+  * mount.ostrya and the daemon make up to 100 attempts to attach a free
+    loop device. Many mounts at the same time thus do not fail with
+    'attach loop device: Device or resource busy'.
+  * The daemon closes its descriptor of the root of the mount before it
+    ends the connection. An unmount directly after a mount thus does not
+    fail with 'Device or resource busy' because of the daemon.
+  * An upgrade of the package restarts ostrya-mountd.socket and
+    ostrya-mountd.service if they are active, and does not leave them
+    stopped.
+  * A removal of the package stops the two units also on Debian 12 and
+    Ubuntu 24.04.
+
+ -- Alexey Naidyonov <alexey.naidyonov@gmail.com>  Tue, 22 Dec 2026 21:43:06 +0100
+
 ostrya-mountd (0.22.0) unstable; urgency=medium
 
   * mount.ostrya takes a revision chain in the REV of its spec, for

@@ -115,6 +115,9 @@ The suffix gives the object type:
     `ostrya commit --generate-composefs` names the composefs image commit of the commit as the attachment `composefs`.
     The tree of the image commit holds one file, `/root.cfs`, which is the composefs image of the tree of the commit.
     The image commit has the subject `composefs image`, the time 0, and no parent.
+    `ostrya commit --oci-config` names the OCI config commit of the commit as the attachment `oci/config`.
+    The tree of the OCI config commit holds one file, `/oci.json`, which is the OCI image configuration of the commit.
+    The OCI config commit has the subject `oci config`, the time 0, and no parent.
 
 [`.dirtree`]{#ostrya-repo-5-objects-dirtree}
 :   A directory listing: the names and checksums of the files and of the subdirectories.

@@ -21,6 +21,7 @@ pub mod pipe;
 pub mod receive;
 #[cfg(feature = "s3")]
 pub mod s3;
+pub mod sizes;
 
 /// Returns the read rights of an anonymous client under the implicit group
 /// of a config with no client group.

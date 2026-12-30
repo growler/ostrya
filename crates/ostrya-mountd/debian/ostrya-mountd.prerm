@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# Stop the units on a removal. With --no-start, dh_installsystemd of a
+# debhelper older than 13.25 adds no stop to this script.
+if [ "$1" = "remove" ] && [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop ostrya-mountd.service ostrya-mountd.socket >/dev/null || true
+fi
+
+#DEBHELPER#
+
+exit 0

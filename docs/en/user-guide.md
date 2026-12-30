@@ -10,7 +10,7 @@ pulls updates onto hosts with the `ostrya` command.
 - [Configuration](config/index.md): the file `config`, its groups, the remotes
   directory, and the command `ostrya config`.
 - [Use the command](guide/index.md): commits, refs, signatures, the maintenance
-  of a repository, and composefs.
+  of a repository, composefs, and containers.
 - [Push and pull](transfer/index.md): the transports, the remotes, the server,
   bucket repositories, transfers with no network, and related commits.
 

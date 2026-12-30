@@ -9,6 +9,13 @@ jobs:
   check:
     name: fmt / clippy / test
     runs-on: ubuntu-latest
+    env:
+      # Each step has its own feature set or profile, and the source does not
+      # change in a run, so no step reads the incremental data of another step.
+      CARGO_INCREMENTAL: "0"
+      # No step reads debug info, which is most of the disk use of a test
+      # build. A panic message keeps its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -73,19 +80,18 @@ jobs:
           cargo build -p ostrya-cli
           ! readelf -d target/debug/ostrya | grep -qi pcre2
 
-      # `ostrya-cli` and `ostrya-mountd` carry `lzma-static` in their default
-      # sets, so the shipped binaries need no runtime liblzma (`CLAUDE.md`,
-      # goal 1). The library's own default set leaves the feature off, so the
-      # default build of each binary is the one configuration that holds the
-      # invariant, and dropping the feature from that set is what this step
-      # catches. The assertion reads
-      # the resolved feature list rather than the linked binary, because
-      # `liblzma-sys` builds the vendored xz sources wherever `pkg-config`
-      # reports a system liblzma older than 5.8.0, which makes a `readelf`
-      # check pass on such a runner with the feature off.
+      # `ostrya-cli`, `ostrya-mountd`, and `ostrya-container` carry
+      # `lzma-static` in their default sets, so the shipped binaries need no
+      # runtime liblzma. The library's own default set leaves the feature off,
+      # so the default build of each binary is the one configuration that holds
+      # the invariant, and dropping the feature from that set is what this step
+      # catches. The assertion reads the resolved feature list rather than the
+      # linked binary, because `liblzma-sys` builds the vendored xz sources
+      # wherever `pkg-config` reports a system liblzma older than 5.8.0, which
+      # makes a `readelf` check pass on such a runner with the feature off.
       - name: The shipped binaries link xz statically
         run: |
-          for package in ostrya-cli ostrya-mountd; do
+          for package in ostrya-cli ostrya-mountd ostrya-container; do
             cargo tree -p "$package" -e normal,build -f "{p} {f}" \
               | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
           done
@@ -201,6 +207,13 @@ jobs:
       - name: The s3 feature without other features compiles
         run: cargo check -p ostrya --no-default-features --features smol,s3
 
+      # The parser, the writer, and the reader of an OCI image configuration
+      # compile without a signing feature and without the push, receive, and
+      # s3 features. The step "A build without a GPG feature compiles"
+      # compiles `ostrya` without `oci`.
+      - name: The oci feature without other features compiles
+        run: cargo check -p ostrya --no-default-features --features smol,oci
+
       # A build without the s3 feature refuses an `s3://` address, and the
       # refusal shows no userinfo of the address. The tests of these arms
       # compile only without the feature.
@@ -213,6 +226,16 @@ jobs:
       # the feature.
       - name: ostrya-cli without the s3 feature refuses an s3 address
         run: cargo test -p ostrya-cli --no-default-features --features smol,push --test s3_absent
+
+      # In a build without the oci feature, `ostrya commit` has no option
+      # `--oci-config`, and its long help names neither the option nor the
+      # attachment `oci/config`. The step before this one has the same
+      # features, so this step uses the library `ostrya` that it built. The
+      # clippy steps of the `spki` and the `gpg` feature below also compile
+      # `ostrya-cli` without the oci feature and run no test. The step "Test"
+      # runs this unit test in a build with the feature.
+      - name: ostrya-cli without the oci feature has no --oci-config
+        run: cargo test -p ostrya-cli --no-default-features --features smol,push --bin ostrya the_oci_config_option_follows_the_feature
 
       # `receive --one-way` with an input that stays open after the stream.
       # The smol backend reads standard input ahead on a pool thread, and the
@@ -233,11 +256,12 @@ jobs:
       # The composefs mount library has no feature and links no runtime. The
       # first command builds it and its tests, which make repositories with
       # `ostrya` on the `smol` backend. The second builds the mount daemon on
-      # the smol backend.
-      - name: ostrya-mount and ostrya-mountd on the smol backend compile
+      # the smol backend, and the third builds the container launcher on it.
+      - name: ostrya-mount, ostrya-mountd, and ostrya-container on the smol backend compile
         run: |
           cargo check -p ostrya-mount --all-targets
           cargo check -p ostrya-mountd --no-default-features --features smol
+          cargo check -p ostrya-container --no-default-features --features smol
 
       # The in-process mount and the client of the mount daemon are in
       # `ostrya-mount`. They link no repository code, no async runtime, no
@@ -336,7 +360,7 @@ jobs:
       # unsupported. This step runs the tests of `ostrya-cli` with its default
       # set without `spki`.
       - name: The ostrya-cli tests pass without the spki feature
-        run: cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,lzma-static
+        run: cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,oci,lzma-static
 
       # The portable crates compile for macOS and Windows as well as Linux.
       # `cargo check` needs the standard library of each target and no linker,
@@ -382,14 +406,15 @@ jobs:
       # `default-features = false`, and each dependent forwards `smol` and
       # `tokio` itself. So a tokio build of `ostrya` holds no `smol`, with and
       # without the `receive`, the `push`, and the `s3` features, and so does
-      # a tokio build of `ostrya-server` and of `ostrya-mountd`.
+      # a tokio build of `ostrya-server`, of `ostrya-mountd`, and of
+      # `ostrya-container`, which holds `ostrya` with the `oci` feature.
       # `ostrya-remote` is a regular dependency of `ostrya`, so each of these
       # builds holds it. This fails when one path turns the smol backend on.
       # `cargo tree -i` exits non-zero both when the package is absent and on
       # any other failure, so the step also reads the error text.
       - name: A tokio build holds no smol
         run: |
-          for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio; do
+          for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio ostrya-container:tokio; do
             package=${build%%:*}
             features=${build#*:}
             if out=$(cargo tree -p "$package" --no-default-features --features "$features" -i smol 2>&1); then
@@ -421,9 +446,13 @@ jobs:
           rclone version
 
       # The AppArmor policy of the Ubuntu runner can refuse a user namespace
-      # to a process without privilege. The CLI test of the X.509 anchors of
-      # the system key store makes one with `unshare`, so this step lifts the
-      # restriction where the kernel has it.
+      # to a process without privilege. Each test that reads
+      # OSTRYA_REQUIRE_USERNS makes one with `unshare`: four CLI tests of the
+      # system key store, the CLI test of `fsck` with no `/proc`, the tests of
+      # a new mount namespace in `ostrya-sys` and `ostrya-container`, two unit
+      # tests of the module `namespaces` of `ostrya-container`, and six tests
+      # of its program. This step lifts the restriction where the kernel has
+      # it.
       - name: Allow user namespaces without privilege
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -438,10 +467,15 @@ jobs:
       # coverage rather than accepting a silent skip: OSTRYA_REQUIRE_MULTIGROUP
       # and OSTRYA_REQUIRE_GNUPG turn those skips into a failure. The S3 tests
       # need `rclone`, which the step above installs, and OSTRYA_REQUIRE_S3
-      # turns their skip into a failure. The CLI test of the X.509 anchors of
-      # the system key store needs a user namespace, a mount namespace, and an
-      # overlay mount in them, and OSTRYA_REQUIRE_USERNS turns its skip into a
-      # failure. The first command compiles the Rust blocks of the library
+      # turns their skip into a failure. Four CLI tests of the system key
+      # store need a user namespace, a mount namespace, and an overlay mount on
+      # `/etc` in them. The CLI test of `fsck` with no `/proc` needs the two
+      # namespaces and a tmpfs mount. The tests of a new mount namespace in
+      # `ostrya-sys` and `ostrya-container`, two unit tests of the module
+      # `namespaces` of `ostrya-container`, and six tests of its program need
+      # a user namespace.
+      # OSTRYA_REQUIRE_USERNS turns the skip of each of them into a failure.
+      # The first command compiles the Rust blocks of the library
       # guide with all features, so on the tokio backend. The second command
       # compiles them with the features that `ostrya-guide` names, on the smol
       # backend.
@@ -460,6 +494,82 @@ jobs:
       # against `cargo test -- --list`, which the step above already built.
       - name: Conformance evidence check
         run: cargo run -p ostrya-conformance -- check --verify-evidence
+
+  # The tests that mount a commit, and the tests that run one with Podman and
+  # with `systemd-nspawn`, need root. Cargo builds each test binary as the user
+  # of the runner. The variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER
+  # makes Cargo start the binary with `sudo env`, in the directory of its
+  # crate. The variable of a suite turns a missing requirement into a failure.
+  # If a suite fails, the suites after it also run. If the build fails, no suite
+  # runs.
+  # `--lib --bins --tests` leaves out the doctests, which need no root.
+  root:
+    name: Linux / tests as root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      # The tests copy their programs, and debug info makes the copies large.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+
+      # The clients of the mount daemon run as the user 65534 in a user
+      # namespace, which the AppArmor policy of Ubuntu can refuse. The tests
+      # with fs-verity need the feature `verity` of ext4, on the file system of
+      # `target` and of `/var/tmp`. The step writes the kernel and the file
+      # systems into the log. If this step fails, the tests name the missing
+      # requirement.
+      - name: Prepare the host for the mounts
+        run: |
+          uname -r
+          df -T "$PWD" /var/tmp
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          sudo tune2fs -O verity "$(findmnt -vno SOURCE /)"
+
+      - name: Build the tests
+        id: build
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd \
+            -p ostrya-container --lib --bins --tests --no-run
+
+      # `/tmp` can be a tmpfs, which has no fs-verity, so TMPDIR names `/var/tmp`.
+      - name: The mount tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env TMPDIR=/var/tmp OSTRYA_REQUIRE_MOUNT=1
+        run: |
+          cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd \
+            -p ostrya-container --lib --bins --tests --no-fail-fast
+
+      # If this step fails, the tests name the missing program.
+      - name: Install the container engines
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman systemd-container busybox-static
+          podman --version
+          systemd-nspawn --version
+
+      - name: The Podman tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env OSTRYA_REQUIRE_PODMAN=1
+        run: cargo test -p ostrya-container --test podman_root
+
+      - name: The systemd-nspawn tests pass as root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env OSTRYA_REQUIRE_NSPAWN=1
+        run: cargo test -p ostrya-container --test nspawn
 
   # The Linux job runs the license guard and the native-link guard. These
   # two steps read `cargo metadata`, which gives the same graph on each host,
@@ -536,7 +646,7 @@ jobs:
       # `target/debug/ostrya` again with all features.
       - name: The shipped binaries link xz and PCRE2 statically
         run: |
-          for package in ostrya-cli ostrya-mountd; do
+          for package in ostrya-cli ostrya-mountd ostrya-container; do
             cargo tree -p "$package" -e normal,build -f "{p} {f}" \
               | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
           done
@@ -597,6 +707,7 @@ jobs:
           crates/ostrya test:pull_http pulls_an_archive_remote_into_every_destination_mode
           crates/ostrya test:push_repo the_content_bytes_end_at_the_byte_total
           crates/ostrya test:receive_commit the_fixture_commit_lands_in_each_mode
+          crates/ostrya test:oci_commit the_config_commit_is_the_same_in_bare_mode_as_root
           crates/ostrya test:checkout_normal_macos a_checkout_as_root_applies_the_owner_mode_and_xattrs_of_each_entry a_commit_of_the_checkout_tree_as_root_with_a_foreign_owner_gives_the_source_commit
           crates/ostrya test:bare_macos bare_commit_as_root_keeps_each_owner
           crates/ostrya test:clone_macos a_clone_as_root_takes_the_owner_of_the_process

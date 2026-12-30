@@ -3575,7 +3575,7 @@ option also applies to the tar form: `--tree=tar=PATH` gives the key in the same
 way.
 
 Over a list of sources, the key has a scope, and the checksum of a multi-source
-commit depends on this scope. These rules hold for ten source lists:
+commit depends on this scope. These rules hold for twelve source lists:
 
 - A content object counts if the last `--tree` source contributed it. A content
   object that an earlier source contributed is not in the key, also when it
@@ -3586,7 +3586,9 @@ commit depends on this scope. These rules hold for ten source lists:
 - A `--base` layer contributes nothing. So a subtree that comes from the base
   unread is not in the key.
 - A `ref=` source contributes each object of its own tree, whether the overlay
-  reads the object or uses the stored checksum again.
+  reads the object or uses the stored checksum again. This includes the files
+  below a directory that an earlier source also holds. So `--tree=ref=A
+  --tree=ref=A` lists each object of the tree of `A`.
 - The key then keeps only the objects that the committed root reaches. So an
   object that a later source replaced is not in the key, whatever source
   contributed it.

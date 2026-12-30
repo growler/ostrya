@@ -34,9 +34,9 @@ steps state their rules.
 
 ## Foundation crates
 
-The workspace crates take these external crates directly. `CLAUDE.md` has an
-"Authorized" section for each crate it marks so, with the terms of its feature
-set and its graph.
+The workspace crates take these external crates directly. `CLAUDE.md`,
+"Authorized crates", lists the terms of each crate that has a written
+authorization, and `dependencies.md` holds the record of each one.
 
 - `rustix` -- the syscalls that a portable async file API cannot express:
   fd-relative open, stat, link, rename, readlink and mkdir, xattrs, statx,
@@ -81,10 +81,15 @@ set and its graph.
   certificate chains".
 - `thiserror` -- the error types.
 - `libc` -- in `ostrya-sys`, `ostrya-remote` and `ostrya-sign`.
-- `clap` -- command-line parsing, in `ostrya-cli` and `ostrya-mountd`.
+- `clap` -- command-line parsing, in `ostrya-cli`, `ostrya-mountd`, and
+  `ostrya-container`.
 - `pcre2` -- the `commit --tar-pathname-filter` expression, in `ostrya-cli`
   alone. See "The expression engine of `--tar-pathname-filter`".
 - `indicatif` -- the progress bar of `push` and `push-tree`, in `ostrya-cli`.
+- `serde` and `serde_json` -- the parser of an OCI image configuration, in
+  `ostrya` under the feature `oci`. See "The OCI image configuration".
+  `serde_json` also reads and writes the JSON arrays of the entrypoint, in
+  `ostrya-container`. See "The container launcher".
 
 ## The repository lock
 
@@ -1316,19 +1321,82 @@ image whose digest is not the key, the reply is `composefs image of commit
 <commit>: the built image does not match the key of the commit`, with the code
 `repository`, and holds neither digest.
 
+After the reply `Mounted`, the daemon closes its descriptor of the root, and
+then ends the connection with `shutdown`. The client waits for this end before
+it returns the root. The two descriptors are one open file description, which
+keeps the mount in use until the last close, so an unmount directly after the
+reply can fail with `EBUSY` while the daemon has its descriptor. The daemon
+cannot close the descriptor before the send. The shutdown ends the connection
+also if another process has a copy of the socket. The messages are the same, so
+the version of the protocol stays 1. A client without the wait, or a daemon that
+closes the connection first, gives a correct mount, and an unmount at once can
+fail. The wait has no time limit of its own, as the wait for the reply has none.
+A message or an error in place of the end does not turn the result into an
+error, because the mount exists.
+
+Rejected alternatives:
+
+- An acknowledgement message from the client. The client still has to wait for
+  the close in the daemon, so the exchange needs a second message and a new
+  version of the protocol.
+- A new attempt of the unmount after `EBUSY`. The caller cannot know if the
+  daemon or another process uses the mount.
+
 ### The mount helper
 
 `mount.ostrya` is the helper that mount(8) runs for `mount -t ostrya -o ro
 <repo>:<rev> <dir>`. It is a second binary of `ostrya-mountd`, which already
-links `ostrya` and `clap` and holds the repository reads of a mount. Cargo takes
-no dot in the name of a binary target, so the target is `mount-ostrya`. The
-Debian package installs it as `/usr/sbin/mount.ostrya`, and the Nix package as
-`bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
+links `ostrya` and `clap` and holds the repository reads of a mount. The two
+binaries share these reads through the library target `ostrya_mountd_shared` of
+the package. The crate is not published to crates.io, so the library gives no
+public API. Cargo takes no dot in the name of a binary target, so the target is
+`mount-ostrya`. The Debian package installs it as `/usr/sbin/mount.ostrya`, and
+the Nix package as `bin/mount.ostrya`, each with the man page `mount.ostrya(8)`.
+
+The library target has three modules:
+
+- `spec` splits the spec `<repo>:<rev>`.
+- `prepare` opens the repository, resolves the revision, and prepares the image.
+  Its type `Resolved` holds the open repository and the resolved commit
+  together. A caller can read the repository through it before it prepares the
+  image, and a ref that moves in this time does not change the commit. The
+  fields are private, so each value comes from the resolution.
+- `repo` holds the reads that the daemon also uses: the check of the mode, the
+  verity choice, and the open or the build of the image.
+
+The errors of `spec` and `prepare` are texts, because each caller prints the
+text and sets one exit status. The helper keeps the parse of its options, the
+line of `-v`, the namespace changes, the mount, and the exit status.
 
 The spec is `<repo>:<rev>`. The helper splits it at the first colon, so a
 revision can hold a colon, as `remote:ref` and `@ID:REF` do. A repository path
 cannot hold a colon. The helper resolves the revision with `Repo::resolve_rev`
 under its own credentials.
+
+The commit of a mount must be complete. The resolution of `prepare` calls
+`Repo::load_commit` on the commit, and refuses an absent commit object and a
+commit with a partial marker. The rules of this check:
+
+- The check is in the resolution, so it applies to the two paths of the helper,
+  also with `-f`. It comes before the selection of the image and before a
+  connect to the daemon. A partial commit can name a complete image commit. The
+  lookup of the image reads the partial marker of the image commit alone, so it
+  does not find that the commit is partial.
+- Each partial marker gives the refusal. `ostrya fsck` also writes the marker
+  for a commit whose tree is complete, but which has an absent or a partial
+  attachment. The helper does not mount such a commit.
+- `Repo::resolve_rev` gives a full checksum and the target of a ref with no read
+  of the commit object, and `Repo::commit_state` checks the marker alone.
+  `Repo::load_commit` does both checks. The selection of the image reads the
+  commit object again, because its calls take a checksum.
+- The base commit and each commit before the final commit can be partial,
+  because a pull of a revision chain leaves them partial.
+  `Repo::resolve_rev_chain_strict` refuses such a path, so `prepare` does not
+  use it.
+- The check reads the commit object and the marker, and walks no tree. It takes
+  no lock, so a prune or an fsck can change the repository after it.
+- The daemon does not check the commit of a request for a partial marker. The
+  protocol and the replies to other clients stay the same.
 
 The helper selects its path with `ostrya_mount::is_privileged`:
 
@@ -1445,6 +1513,616 @@ Rejected alternatives:
 - The helper mounts the recorded image alone, and builds an image only with `-o
   build`.
 
+## The container launcher
+
+`ostrya-container` is the launcher of a commit as a container with `podman run`
+or with `systemd-nspawn`. The crate is not published to crates.io, and its
+library `ostrya_container_launcher` gives no public API. The library name
+differs from `ostrya_container`, because `cargo doc` skips a binary that has the
+crate name of the library of its own package. The library has content on Linux
+alone. The program parses the command line, calls the library, and prints the
+error with the prefix `ostrya-container: `. On another target, it prints that it
+runs on Linux alone and exits with the status 125.
+
+The Debian package `ostrya-container` has a source package of its own. It
+recommends `ostrya-mountd`, because only a user who is not root needs the
+daemon. It suggests `podman` and `systemd-container`, because a run needs only
+one of the two engines.
+
+The module `launch` connects the other modules. The rules:
+
+- The revision resolves one time. The image configuration, the mount directory,
+  the image, and the request to the daemon use the commit of that resolution. A
+  ref that moves during a launch cannot give the image configuration of one
+  commit and the tree of another commit.
+- `check_privilege` is the first step, for each caller. A launch of nspawn by a
+  caller that is not root in the initial user namespace thus opens no
+  repository, creates no directory, and starts no program.
+- For a caller that is root in the initial user namespace, the order is: the new
+  mount namespace, the open of the repository and the resolution, the image
+  configuration with the platform check, the arguments of the engine, the image,
+  the mount, and the start of the engine. All these steps start in the main
+  thread. The runtime starts its blocking threads after the new namespace, so
+  each thread of the process is in that namespace.
+- For each other caller, the engine is Podman, and the order is:
+  `check_user_namespace`, `runtime_dir`, the open of the repository and the
+  resolution, the mount directory, the image configuration with the platform
+  check, the arguments of Podman, the source of the image, `discover`, the
+  request to the daemon, and the start of Podman. A wrong commit, a wrong
+  configuration, and a wrong argument thus give an error before the first start
+  of Podman.
+- The repository reads run in one `block_on`. The steps that block run outside
+  it.
+- The start of the engine is an `exec` of the program `podman` or
+  `systemd-nspawn`, which `PATH` finds. The engine thus has the process id of
+  the launcher, and its exit status and its signals go to the caller directly.
+  The mount namespace of the calling thread stays. The engine gets the
+  environment and the working directory unchanged. Each descriptor of the
+  launcher closes at the `exec`. A descriptor that the caller left open stays
+  open, so `--preserve-fds` of Podman keeps its meaning. The error of a failed
+  `exec` starts with `start podman: ` or `start systemd-nspawn: `.
+- If the `exec` fails, the mount of a root caller goes away with the process.
+  The mount of another user stays in the namespaces of Podman, and the next
+  launch of the commit uses it. The launcher has no cleanup step.
+- `systemd-nspawn` gives 1 for a program that exits with the status 133, 1 or
+  255 for a program that a signal ends, and 1 for its own errors. Each other
+  exit status of the program goes to the caller unchanged.
+- Each failure has the exit status 125, the status that Podman uses for its own
+  errors. A failed write of the help or of the version to standard output is
+  such a failure, and it gives no text. If the write of an error text to
+  standard error fails, the status is also 125.
+- A failed `exec` of the standard library sets SIGPIPE to its default action. A
+  write to a pipe or a socket that gets `EPIPE` then ends the launcher with this
+  signal, and the status is not 125. If standard error is a pipe or a socket,
+  the launcher thus polls it with no wait before it writes an error text, and
+  writes nothing if the result has `POLLERR` or `POLLHUP`. The poll shows a pipe
+  with no reader, a Unix socket whose peer is closed, and a TCP connection that
+  is reset. It does not show a TCP peer that is closed with no reset. The first
+  data to such a peer gets no error, and the reset is the answer to it. The
+  launcher thus writes the text with one call.
+- After a failed `exec`, SIGPIPE can still end the launcher in three cases:
+  - the reader goes away between the poll and the end of the write;
+  - the peer of a Unix socket closed its read side alone;
+  - the reset of a TCP connection arrives between the poll and the end of the
+    write. It is the answer to an earlier message, or to the first part of a
+    text that is too large for one write.
+
+The module `args` parses the command line:
+
+```text
+ostrya-container [OPTIONS] podman run [PODMAN OPTIONS] --rootfs SPEC [COMMAND...]
+ostrya-container [OPTIONS] nspawn [NSPAWN OPTIONS] -D SPEC [COMMAND...]
+```
+
+The rules of the parse:
+
+- The launcher reads its own options before the engine alone. `clap` reads these
+  options, and the engine is the first word of one trailing argument, so `clap`
+  gives all later words back unchanged. A `--` before the engine is accepted.
+- `--entrypoint=VALUE` needs the `=`. With the value in a word of its own, a
+  forgotten value takes the word `podman` as its value. A repeated option of the
+  launcher is refused.
+- An empty VALUE is an empty vector. A VALUE that starts with `[` is a JSON
+  array of strings. Each other VALUE is the name of one program, and the
+  launcher does not split it into words. A VALUE that is not UTF-8 is refused
+  for each engine, because an image configuration and Podman hold the entrypoint
+  as JSON text. The parse keeps an empty element and a NUL character.
+- `run` comes directly after `podman`. Each other subcommand is refused.
+- The first word that is exactly `--rootfs` (Podman) or `-D` (nspawn) ends the
+  options of the engine, and the next word is SPEC. The launcher interprets no
+  option of the engine, so it needs no list of these options. A joined form,
+  such as `--rootfs=SPEC`, does not end the options. If the value of an engine
+  option is one of the two words, the operator uses the joined form of that
+  option.
+- The options of the engine and the words after SPEC are OS strings. They keep
+  their bytes, their order, and their count, also an empty word.
+- SPEC is the spec of the mount helper, and `spec` of `ostrya_mountd_shared`
+  splits it. Its errors are the errors of the helper.
+- For Podman, the text after the last colon of the revision part is a mount
+  option if it is `O` or `idmap`, or if it starts with `idmap=`. The split comes
+  before the parse of the revision, because a mapping can hold a `#`. Podman
+  checks the mapping. `repo:O` names the ref `O`, and `repo:origin:O` names the
+  ref `origin` with the option `O`. nspawn has no such option: the text after
+  the first colon is the revision in full.
+
+`parse` returns a value and does not write or exit. `ArgsError` has two
+variants: an error of `clap`, which has its own form and usage lines, and a text
+of the launcher. `ArgsError::status` gives 0 for the help and the version, and
+125 for each refusal. If the program cannot write the help or the version, it
+exits with 125 in place of 0.
+
+The module `checks` holds the checks before a mount:
+
+- `check_privilege` refuses nspawn for a caller that is not root in the initial
+  user namespace. Without root, `systemd-nspawn -D` of systemd 257 runs no
+  directory tree: it exits with the status 1 and the text
+  `Invoking container from plain directory tree is currently not supported if called without privileges.`
+  The text of the refusal also names a `systemd-nspawn` that runs a tree whose
+  files have owners in the foreign UID range. A mounted commit keeps the owners
+  of its files, so the refusal is correct for the two. No test ran such a
+  `systemd-nspawn`. Podman runs with and without root. The module `launch` calls
+  the check first.
+- `check_user_namespace` refuses a caller outside the initial user namespace.
+  The check comes before the first start of Podman. In `podman unshare`, the
+  mount of an earlier launch hides the directory that the launcher checks. In
+  another user namespace, Podman can remove the file `pause.pid` of the user.
+- `check_platform` accepts an image if its `os` is `linux` and its
+  `architecture` is the OCI name of the build target. The Rust names and the OCI
+  names are `x86_64` and `amd64`, `aarch64` and `arm64`, `arm` and `arm`, `x86`
+  and `386`, `riscv64` and `riscv64`, `s390x` and `s390x`, little-endian
+  `powerpc64` and `ppc64le`, and `loongarch64` and `loong64`. A build for
+  another target refuses each image. The check ignores the `variant` of an
+  image. A commit with no image configuration has no check.
+- The check of a target takes the architecture and the byte order as arguments,
+  so the tests cover each target on one host.
+
+The module `argv` makes the arguments of the engine from the parsed command
+line, the image configuration, and the directory of the mount. The rules of
+`podman`, which makes the arguments of `podman run`:
+
+- The entrypoint is that of the launcher option `--entrypoint`, or else that of
+  the image. The option also clears the `Cmd` of the image. The command is the
+  words after SPEC, or else `Cmd`. The launcher adds no command of its own.
+- An entrypoint that is not empty is one JSON array in `--entrypoint=JSON`. An
+  entrypoint of one empty string is not empty, so it goes to Podman as `[""]`.
+  Podman reads it as no entrypoint.
+- The options of the image come before the options of the operator, in this
+  order: `--entrypoint`, `--user`, `--workdir`, `--env`, `--label`, `--expose`,
+  `--volume`, `--stop-signal`. `Env` keeps its order, and the labels, the ports,
+  and the volumes are in the byte order of their keys. An empty value of a field
+  gives no option. `--no-volumes` removes the volumes of the image alone.
+- An `--entrypoint` option of the operator after `podman run` goes to Podman
+  unchanged. The `Cmd` of the image stays.
+- The mount option of the spec follows the directory after a colon. The last
+  component of the directory has no colon, because Podman reads a last part such
+  as `:O` as a mount option. The mount directories end with a checksum.
+- Podman checks the values. The launcher does not check a port, a comma in a
+  volume path or in a port, two volumes that differ in a last `/`, or a relative
+  or absent working directory. The `PATH` of the image replaces the default
+  `PATH` of Podman. Podman refuses a bind mount, a tmpfs, or a named volume of
+  the operator at the destination of a volume of the image, and `--no-volumes`
+  removes that volume. An equal `--volume=PATH` option of the operator gives one
+  volume.
+- The image environment goes to Podman as `--env`. The manual of Podman gives
+  `--env` precedence over `--env-file`, `--env-host`, and `--http-proxy`, so a
+  value of the image replaces a value from one of these options. An
+  `--env NAME=VALUE` option of the operator comes later and replaces the value
+  of the image. `--env NAME` gives the value of the host, and keeps the value of
+  the image if the host does not have the variable.
+- One check refuses a NUL character in the elements of the entrypoint and in the
+  finished arguments. JSON escapes the NUL, so a check of the finished arguments
+  alone does not find it in the entrypoint. A value of the image that the
+  arguments do not use has no effect.
+- The launcher does not check the size of the arguments. The kernel refuses
+  arguments that are too large at the start of Podman, which is after the mount.
+
+The rules of `nspawn`, which makes the arguments of `systemd-nspawn`:
+
+- The vector is `--read-only`, the options of the image, the options of the
+  operator, `-D`, the directory, and then `--` with the entrypoint and the
+  command. The name of the program is not in the vector. The function does not
+  read the mount option of a spec, which the parser gives for Podman alone.
+- `--read-only` is in each vector, also for a commit with no image
+  configuration. The mount is read-only without the option, but `systemd-nspawn`
+  then acts as on a tree that it can write. It locks the tree, so a second run
+  of one commit fails with `Directory tree DIR is currently busy.`, also with a
+  machine name of its own. `/etc/resolv.conf` of the container is then the file
+  of the commit, and the container has no name server of the host. With the
+  option, a second run with a `--machine` name of its own works, and
+  `systemd-nspawn` mounts the `resolv.conf` file of the host on the file of the
+  tree. The cost is that mount, and one warning for a tree with no
+  `/etc/resolv.conf`. The option works with `--bind`, `--tmpfs`, and
+  `--volatile`, and the operator can give it a second time.
+- The options of the image come before the options of the operator, in this
+  order: `-u USER`, `--chdir=PATH`, `-E NAME=VALUE` for each `Env` entry in its
+  order, `--bind=:PATH` for each volume in the byte order of the paths, and
+  `--kill-signal=SIGNAL`. `-u` and `-E` have their value in the next word, and
+  the other options are one word each. An empty value of a field gives no
+  option. `--no-volumes` removes the binds of the image alone. `Labels` and
+  `ExposedPorts` give no option.
+- The empty source of `--bind=:PATH` makes `systemd-nspawn` mount a new
+  temporary directory at the path. `systemd-nspawn` reads a backslash in the
+  path as an escape: `--bind=:/a\b` names the path `/ab`. The launcher thus
+  doubles each backslash. A space, `"`, a comma, and `$` pass with no escape.
+  `OciConfig::parse` refuses a volume path with a colon, so a colon needs no
+  escape. No test covers a tab, a newline, `'`, `%`, a byte outside ASCII, and a
+  backslash at the end of a path.
+- The entrypoint and the command are one vector after `--`, so the name of the
+  program and each argument can start with `-`. With an empty vector, the
+  launcher gives no `--`, and `systemd-nspawn` starts a login shell.
+- The launcher refuses a vector whose first word is empty, before the mount. One
+  check covers an `Entrypoint` of `[""]`, a `Cmd` of `[""]` with no entrypoint,
+  and an empty first word after SPEC. For such a command, `systemd-nspawn` exits
+  with the status 1 and the text `execv() failed: No such file or directory`,
+  which names no cause. An empty word after the first word is an argument of the
+  program, and passes. The refusal is for nspawn alone. Podman gets `[""]`
+  unchanged.
+- The launcher refuses a `User` with a colon. `systemd-nspawn` resolves a user
+  name or a user id, and no group: `-u 1234:1234` gives the status 1 and
+  `Failed to resolve user 1234:1234.` The launcher does not interpret the
+  options of the engine, so no option removes the user of the image.
+- The checks have this order: the empty first word, the user with a group, and
+  the NUL character in a finished argument. The two functions share the NUL
+  check. Each element of the entrypoint is an argument of `systemd-nspawn`, so
+  the check of the finished arguments is sufficient.
+- `systemd-nspawn` checks the other values, and the launcher passes them
+  unchanged. It refuses a `WorkingDir` that is relative or has a `..` component,
+  and an `Env` name that has a character other than an ASCII letter, a digit,
+  and `_`, or that starts with a digit. For a user other than root, it runs
+  `getent` in the tree, and needs the home directory of the user there.
+- The options of the operator come last. `systemd-nspawn` uses the last value of
+  `-u`, `--chdir`, `--kill-signal`, `--machine`, and of an `-E` name, and an
+  empty value of one of the first four is an error. A mount of the operator at
+  the path of a volume of the image is on top of the volume, so the launcher has
+  no check for two mounts at one path.
+- The image environment has no entry without `=`, because `OciConfig::parse`
+  refuses one. `-E NAME` of the operator gives the value of the host. If the
+  host does not have the variable, the variable is empty in the container, and
+  the value of the image is lost. Podman keeps the value of the image.
+- With no `StopSignal`, the launcher gives no `--kill-signal`. A SIGTERM to
+  `systemd-nspawn` then ends the program with SIGKILL.
+
+The rules of `nspawn` come from runs with systemd 257 (`257.13-1~deb13u1`) on
+Debian 13, on amd64 with the kernel 7.1.8 and SELinux in the permissive mode. No
+test covers these points:
+
+- SELinux in the enforcing mode, another version of systemd, and arm64.
+- The `getent` of glibc. The tree of the tests has a script in its place.
+- A run with an id mapping and a volume, the `--network-*` options, and
+  `machinectl shell`, `bind`, and `copy-to`.
+- A program that is process 1 and ends by a signal of its own.
+
+The module `dirs` creates and checks the directories of the launcher:
+
+- `ensure` creates each directory with the mode 0700, opens it relative to the
+  directory before it with `O_NOFOLLOW`, and checks the open directory. The
+  owner must be the wanted user, and the mode must be 0700 exactly. The group
+  has no check. A symlink is refused.
+- The function returns the descriptor of the last directory. The module
+  `rootless` puts its lock on this descriptor.
+- The function changes no mode and no owner, because a directory that exists can
+  be the root of a mount. The umask applies to a new directory, so a umask that
+  clears a bit of the owner gives a refusal. A new directory also takes the
+  set-group-ID bit of the directory that holds it, so a `/run` with that bit
+  gives a refusal.
+- A directory that exists is not an error of the create, so launchers can run at
+  the same time. No launcher removes a directory, because another launcher of
+  the same commit can use it. `/run` is empty after a boot.
+
+The module `root` mounts a commit for a caller that is root in the initial user
+namespace. The mount directory is `/run/ostrya-container/<commit>`, with the
+full checksum. The rules:
+
+- The launcher gives its thread a mount namespace of its own with
+  `ostrya_sys::unshare_mount_ns`. It mounts there, and the engine then takes the
+  place of the launcher in that namespace. The host does not see the mount, and
+  the mount goes away with the last process of the namespace.
+- With the mount option `:O`, Podman mounts its writable layer in its storage,
+  and that mount is also on the host. The mount of the commit is its lower
+  layer. A normal end of the container removes the layer. If `conmon` is killed,
+  the layer and the loop device of the commit stay until `podman rm -f`. The
+  cleanup of Podman on the host needs the layer there, so the launcher does not
+  hide it.
+- Each mount of the namespace stays in the peer group of its original on the
+  host. `/run/ostrya-container` alone is a private mount, which the host does
+  not have. Podman mounts the file of the network namespace of a container in
+  `/run/netns`, and a command of Podman on the host opens this file to remove
+  the network. With a private copy of each mount, the host has an empty file
+  there: `podman stop`, `podman rm -f`, and `podman run --replace` exit with the
+  status 125 and leave network state on the host. This also occurs for a run in
+  the foreground, if the cleanup of the host command comes first.
+- The private mount is a bind mount of the directory on itself. A new mount
+  below a shared mount appears in each peer, so `/run` is private for the time
+  of the bind mount. The launcher first makes a detached copy of `/run` with
+  `open_tree`, which stays in the peer group. After the bind mount, `move_mount`
+  with `MOVE_MOUNT_SET_GROUP` puts `/run` back in the group of the copy. A mount
+  that the host makes directly below `/run` in this time is absent in the
+  namespace.
+- If `/run/ostrya-container` is already a mount point, a bind mount of it goes
+  below that mount and not below `/run`, and thus appears in each peer of that
+  mount. The launcher makes this mount and each mount below it private in place
+  of the bind mount.
+- If `/run` is not a mount point, the change to private gives `EINVAL`. If
+  `/run` is a private mount, `move_mount` gives `EINVAL`. The launcher then
+  makes each mount of the namespace private. The container runs, and the host
+  commands have the limit that the copy of each mount gives. Each other error
+  stops the launcher.
+- If the launcher runs in another mount namespace than the host, `/run` can be a
+  slave of the mount of the host, for example in a systemd unit with
+  `ProtectHome=yes` or `PrivateMounts=yes`. `move_mount` then succeeds, but the
+  mounts of Podman do not reach the host, and the host commands have the same
+  limit. The launcher does not detect this case.
+- The calls are safe functions of `rustix::mount`, so the launcher calls them
+  directly.
+- The new namespace comes before the open of the repository. On Linux 7.1.8, the
+  overlay refuses an `objects` directory that the process opened in the old
+  namespace: `fsconfig composefs overlay` gives `EINVAL`. A test does the steps
+  in the other order. It accepts both results of the kernel and expects that no
+  mount reaches the host.
+- A mount namespace belongs to a thread. The functions of the module block, and
+  they run in one thread. A thread of the blocking pool can be in the old
+  namespace, and its mount then appears on the host.
+- The mount is read-only, and its source label is the checksum of the commit. It
+  has no `nosuid`, `nodev`, or `noexec`, because the root of a container needs
+  its set-user-ID programs. `mount.ostrya` has the same default.
+- `Direct::mount_image` takes the path of the mount directory after the check.
+  Root owns each directory of the launcher, and no other user can change one.
+- A mount that the copy of the namespace already has at the directory gets no
+  special case. The checks apply to the root of that mount.
+- The mount steps hold descriptors alone until the last one, which puts the
+  mount in place. A failure thus leaves no mount and no loop device, and the
+  launcher has no cleanup step.
+- The change of each mount to private starts at the root directory of the
+  process. If that directory is not a mount point, for example in a chroot, the
+  change fails with `EINVAL`, and the launcher stops.
+- An unmount on the host also occurs in the namespace. The overlay of the commit
+  keeps the file system of `objects` in use until the last process of the
+  namespace ends.
+- `podman start` and `podman restart` run in the namespace of the host, where
+  the mount directory is empty, so they fail with the status 125. With `:O`, a
+  `podman restart` of a running container works, because the layer of Podman is
+  on the host. The container is then in the namespace of the host. A restart
+  policy works while the namespace exists, because Podman restarts the program
+  from its cleanup process in the namespace.
+- For root, a Podman service of `CONTAINER_HOST` or `CONTAINER_CONNECTION` does
+  not run in the namespace, and finds an empty mount directory. The man page
+  gives the limit, and the launcher does not read the two variables.
+- `/run` stays in the peer group of the host, so one mount of `systemd-nspawn`
+  reaches the host while a container runs: a tmpfs at
+  `/run/systemd/nspawn/unix-export/NAME`, where NAME is the machine name.
+  `systemd-nspawn` removes it at a clean end. The mount of the commit, the
+  volumes, and the tmpfs mounts of the container are not on the host.
+- After a SIGKILL of `systemd-nspawn`, the container continues. The mount on the
+  host, the loop device, the machine, and the directory of each volume in
+  `/var/tmp` stay. No process of the launcher exists after the `exec`, so it has
+  no cleanup step, and the man page gives the recovery steps.
+- The default machine name is the name of the mount directory, which is the full
+  checksum. `systemd-nspawn` accepts the 64 characters and does not cut them.
+  The launcher gives no `--machine` option, and a second container of one commit
+  needs one from the operator.
+
+The module `namespaces` finds the user namespace and the mount namespace that
+rootless Podman runs a container in. A mount for a container of a user who is
+not root must be in that mount namespace. The rules:
+
+- `discover` starts `podman unshare` with a shell that writes its process id and
+  waits for the end of its standard input. It opens the namespaces of the shell
+  and then ends the probe. Podman 5.8.9 enters the namespaces of its pause
+  process for each command that uses containers or storage, `podman run`
+  included. On a first start, such a command makes the namespaces and starts the
+  pause process in them, and a later `podman run` uses the same two. With a
+  pause process, the probe takes about 15 ms.
+- The probe has the environment and the working directory of the launcher, so it
+  uses the directories of the later `podman run`. `podman` comes from `PATH`.
+- The standard error of the probe is that of the launcher. The user sees the
+  reason that Podman gives. A warning of Podman can appear two times, from the
+  probe and from the run.
+- The output must be one positive decimal number and a newline, with at most 32
+  bytes. The read stops at the newline, because a process that keeps the output
+  open delays its end. The probe has about 60 seconds, which is also the time
+  limit of a request to the mount daemon. The standard output is a socket,
+  because the standard library gives a read timeout for a socket and none for a
+  pipe.
+- The launcher opens the directory of the process in `/proc` one time, and opens
+  the two namespaces relative to that descriptor. The descriptor stays bound to
+  the process, so a process id that the kernel uses again cannot give the
+  namespaces of two processes.
+- The user namespace must own the mount namespace, as the mount daemon also
+  requires. The initial user namespace is refused.
+- Each return of the function closes the standard input of the probe, waits up
+  to 5 seconds, and sends SIGTERM if the probe still runs. If the probe runs 5
+  seconds after the SIGTERM, it gets SIGKILL. The launcher then reaps the probe.
+  Each wait polls a pidfd of the probe. If the open or the poll of the pidfd
+  fails, the wait ends early, and the next signal follows. At the time limit,
+  the launcher sends SIGTERM with no wait, because a Podman that waits for a
+  lock has no shell that reads the end of the input. The function then returns
+  after about 60 seconds if the probe ends at the SIGTERM, and after about 65
+  seconds if it does not. In total, the function takes about 70 seconds at most.
+  The exit status has no meaning after a success, because the shell gets the end
+  of its input.
+- With no pause process, `podman unshare` is two processes, and the outer one
+  waits for the inner one. SIGTERM to the outer process ends the two with Podman
+  5.8.9 and 6.2.1. After a SIGKILL of the outer process, the inner one stays
+  until it gets the lock. A Podman that ignores SIGTERM can thus leave its inner
+  process. The pause process of Podman stays in each case.
+- Podman 6 can run with no pause process if `PODMAN_NO_PAUSE_PROCESS` is set.
+  With Podman 6.2.1, each value other than `0` selects this mode, also `false`
+  and an empty value. After the probe, the descriptors of the launcher can then
+  be the last reference to the namespaces, and a mount in them goes away when
+  the launcher closes these descriptors. Podman then exits with the status 127,
+  because the program is not in the empty mount directory. If a container or a
+  pause process of the user runs, the launch works. The launcher has no step for
+  this mode, and the manual page gives the limit. Podman 5.4.2 and 5.8.9 start a
+  pause process with each value.
+- Podman removes its file `pause.pid` if it runs in another user namespace from
+  which it cannot enter the namespaces of the pause process. The next command of
+  Podman then makes new namespaces, and a container does not see a mount in the
+  old ones. The launcher does not start Podman in such a namespace, and it has
+  no step for a Podman that the user starts there.
+
+The module `rootless` mounts a commit for a user who is not root. The mount
+daemon makes the mount in the namespaces that the module `namespaces` finds. The
+mount stays there after the container ends, and a later launch uses it again.
+The mount directory is:
+
+```text
+$XDG_RUNTIME_DIR/ostrya-container/<device>-<inode>/<mode>-<fsverity>/<commit>
+```
+
+The rules:
+
+- If the mount directory already has a read-only overlay mount with the wanted
+  source label, the daemon returns that mount and does not open the repository.
+  The source label is the checksum of the commit. The path thus holds each other
+  value that selects a mount.
+- `<device>` and `<inode>` are the decimal numbers of the open `objects`
+  directory, so each path to one repository gives one mount directory. A mount
+  keeps the `objects` directory in use, so no other directory gets the same
+  numbers while the mount exists.
+- `<mode>` is the mode of the repository, and `<fsverity>` is the value of
+  `[ex-integrity] fsverity` with its default applied: `yes`, `maybe`, or `no`.
+  The daemon mounts `maybe` and `no` in the same way. The path shows the value
+  of the config, and a change between the two values costs one more mount.
+- The identity, the mode, the verity setting, and the commit come from one open
+  repository. An `archive` repository is refused before a directory is created.
+- `runtime_dir` accepts `XDG_RUNTIME_DIR` if it is the absolute path of a
+  directory, if the effective user owns the directory, and if the group and the
+  others have no write permission. A user who can write the directory can rename
+  the launcher directory after its check. The check follows a symlink. A mode
+  such as 0755 is accepted, because the launcher directories have the mode 0700.
+- A colon in `XDG_RUNTIME_DIR` is accepted. Podman 5.4.2, 5.8.9, and 6.2.1 do
+  not split a path that ends with `/` and a checksum. If the run root of Podman
+  is below a path with a colon, crun 1.21 and 1.27.1 start no container, and the
+  error is `unknown log type`. The storage configuration of Podman can name
+  another run root.
+- `mount` creates and checks the directories in the mount namespace of the
+  launcher. The mount is not visible there, so the check applies to the
+  directory below the mount.
+- `mount` holds an exclusive `flock` on the last directory during the request.
+  Without the lock, six launches of one commit at the same time made four
+  mounts, one on the other, and each mount keeps a loop device. The descriptor
+  closes at the return of the function and at an exec, so the engine does not
+  hold the lock.
+- The launcher sends the canonical path of the repository, because the daemon
+  follows no symlink in the last component of the path. The daemon opens the
+  repository only if the mount is absent, so a symlink in the request works only
+  after a launch that made the mount.
+- The launcher selects `mount_stored` or `mount_built` with a `match` that has
+  no default arm. A new source of an image then stops the build.
+- The request has no time limit in the launcher. A request has 60 seconds in the
+  daemon. The errors of the daemon go to the user unchanged.
+- The launcher removes no mount and no directory.
+
+The limits of the mount for rootless Podman:
+
+- The mount option `:O` of the spec needs `fuse-overlayfs` as the
+  `mount_program` of the Podman storage. The mount of the daemon is an overlay
+  on an overlay, and the kernel stacks two at most. The kernel overlay of `:O`
+  is the third, and Podman reports `invalid argument`. The tests run `:O` with
+  `fuse-overlayfs` 1.17 and with the Debian package 1.14-1+b1.
+- The mount options `:idmap` and `:idmap=MAP` give the status 126 with Podman
+  5.4.2, 5.8.9, and 6.2.1. For `:idmap`, the kernel refuses the id map of the
+  container. For `:idmap=uids=0-0-1;gids=0-0-1`, the kernel refuses
+  `mount_setattr` on the mount. The launcher gives the options to Podman
+  unchanged.
+- A commit whose root directory the user cannot read, for example the owner 1
+  with the mode 0700, mounts one time. The daemon opens the target of the next
+  request as the user, and refuses it with `open target: Permission denied`
+  until the namespaces of Podman end.
+- The launcher and the daemon each open the repository and read its config. If
+  the path or the verity setting changes between the two, the mount has the new
+  state in the directory of the old one.
+- The daemon opens the repository path in the mount namespace of Podman, and the
+  launcher reads the device and the inode in its own. If the two namespaces have
+  different directories at the path, the mount has the state of the directory in
+  the namespace of Podman, and later launches use that mount.
+- A built composefs image is a sealed memory file that stays in the memory of
+  the host while its mount exists, and the launcher removes no mount.
+- If Podman makes new namespaces between the probe and its run, the container
+  gets the empty mount directory.
+
+The manifest names `ostrya` with the feature `oci`, `ostrya-mountd` with no
+default features, `ostrya-rt`, `ostrya-mount`, `ostrya-sys`, `rustix` 1 with the
+features `std`, `fs`, `mount`, and `process`, `clap`, and `serde_json`. The
+features `smol`, `tokio`, and `lzma-static` go through `ostrya-mountd`, which
+forwards them to `ostrya`. `smol` and `tokio` also go to `ostrya-rt`, which runs
+the repository reads. The dev-dependencies name `rustix` with the feature `net`,
+for the socket of the daemon that a test plays.
+
+Rejected alternatives:
+
+- A `clap` subcommand for each engine. `clap` then removes a `--` that comes
+  directly after the engine, so the words of the engine are not complete.
+- The external subcommand of `clap`. It is no argument of the command
+  definition, so the help does not list the engine, and an engine name that is
+  not UTF-8 gets a general error.
+- A list of the engine options that take a value, to find a delimiter that is
+  such a value. The list follows each release of Podman and systemd.
+- A parser of the launcher itself for the JSON array. It must also decode the
+  escapes of a JSON string.
+- For Podman, an entrypoint `[""]` as an empty entrypoint, or a refusal of it.
+  Podman gives the same run for the first, and the launcher needs one more rule
+  for each.
+- A refusal of a NUL character in each field of the image configuration. The
+  options `--entrypoint` and `--no-volumes` can then not replace a wrong value.
+- The image environment in a file for `--env-file`. The launcher must then write
+  a file, and the file format holds no newline in a value.
+- `SYSTEMD_NSPAWN_LOCK=0` in place of `--read-only`. The variable changes the
+  lock of the tree alone: with it, a second run of a commit fails with one
+  machine name and works with two machine names. The bind mount of
+  `/etc/resolv.conf` of the host comes with `--read-only`, which was measured
+  without the variable.
+- No `--read-only` from the launcher, and a text in the man page that tells the
+  operator to give it. Each second run of a commit and each container that needs
+  a name server then needs the option from the operator.
+- A generated `--tmpfs` for each volume of the image, with the ids of the image
+  user. The data of the volume is then in memory, and the launcher must resolve
+  the user of the image to its ids. The launcher keeps `--bind=:PATH`, and the
+  guide gives the options for an image user.
+- A generated `--kill-signal=SIGTERM` for an image with no `StopSignal`. A
+  program that is process 1 and has no handler ignores the signal, and the stop
+  then needs a second SIGTERM.
+- A generated `--console=autopipe` for a standard input that is no terminal. The
+  manual of `systemd-nspawn` tells the caller to use the pipe mode only if the
+  program is trusted or the descriptors are safe, so the operator selects it
+  with `--pipe`.
+- A check for two mounts at one destination. `systemd-nspawn` stacks the mounts
+  with no error, and the launcher has no parser for the mount options of the
+  engine.
+- A refusal of `--env-file`, `--env-host`, and `--http-proxy`. The launcher must
+  then interpret the options of Podman.
+- A check of the argument size before the mount. The limits come from the host,
+  and the limit of the total size includes the environment.
+- A check of the ports or of the mount destinations. It is a second parser of
+  the options of Podman.
+- `cfg` attributes on the rows of the platform table. A host can then test its
+  own row alone.
+- The safe function `rustix::thread::unshare`. It is deprecated, because
+  `CLONE_FILES` makes it unsafe.
+- A start of the launcher again through `unshare -m`. It needs a program of the
+  host and a second parse of the command line.
+- A private copy of each mount for a root caller on each host, with the limit in
+  the user pages. The operator then must not use `podman stop`, also for a run
+  in the foreground.
+- A slave propagation of the mounts of the host. The host then does not get the
+  file of the network namespace.
+- `/run/netns` alone as a shared mount. The launcher then depends on an internal
+  path of Podman, and must detach the older copies of the mounts below it.
+- The mount of the commit on the host. `podman start` then works, but the mount
+  and its loop device stay after the container ends, and the next launch of the
+  commit must accept or replace that mount.
+- A refusal of `-d` for root. The launcher must then interpret the options of
+  Podman, and a run in the foreground keeps the limit.
+- A refusal or a removal of `CONTAINER_HOST` and `CONTAINER_CONNECTION` for
+  root. Podman gets the environment of the operator with no change.
+- A removal of the mount directory after a failure. Another launcher of the same
+  commit can lose the directory between its check and its mount.
+- A read of the file `pause.pid` of Podman before the probe. The location is
+  private to Podman and differs between its versions, and a process id that the
+  kernel uses again can name another program with namespaces of its own.
+- A pidfd with a check that the process still runs, for the open of the
+  namespaces. The descriptor of the `/proc` directory gives the same guarantee.
+- A capture of the standard error of the probe. It needs a second reader with a
+  size limit while the probe runs.
+- The checksum of the commit alone as the mount directory of rootless Podman.
+  Two repositories with the same commit, or two verity settings, then get one
+  mount.
+- A mount in the mount namespace of the launcher for rootless Podman. A
+  container does not see it.
+- The absolute path of the repository in the request, with its symlinks. If the
+  last component is a symlink and no mount exists, the daemon refuses it.
+- A refusal of a colon in `XDG_RUNTIME_DIR`. Podman takes the mount directory,
+  and the containers start if the run root of Podman has no colon in its path.
+- A mount root as the last directory, with no check of its owner and its mode,
+  so that the launcher works in `podman unshare`. The launcher cannot check the
+  directory below the mount there.
+- A refusal of `PODMAN_NO_PAUSE_PROCESS`. It also stops each launch with Podman
+  5, and a launch with a running container.
+- A refusal of `:O` for a user who is not root. It also stops the setup with
+  `fuse-overlayfs`, which works.
+- One preparation step for the launcher and `mount.ostrya`. The common part is a
+  `match` with two arms.
+
 ## The split of the mount library
 
 A composefs mount has three functions:
@@ -1479,8 +2157,9 @@ the socket of the daemon block the calling thread. A caller on an async runtime
 runs them on the blocking pool of its runtime. The daemon runs
 `sys::mount_composefs` with `ostrya_rt::unblock`.
 
-The daemon holds the repository reads of a mount. `ostrya-mount` makes the items
-that the daemon uses public, with documentation:
+The package `ostrya-mountd` holds the resolution of a revision and the
+repository reads of a mount. `ostrya-mount` makes the items that the daemon uses
+public, with documentation:
 
 - `proto`, the wire protocol between the client and the daemon.
 - `sys`, the mount steps. `sys::mount_composefs` mounts an EROFS image and
@@ -1830,6 +2509,223 @@ Rejected alternatives:
 - A field of `ComposefsOptions`. A reference to a `dyn Fn` has no `Debug` and no
   `PartialEq`, so `ComposefsOptions` loses its derives of `Debug`, `PartialEq`,
   and `Eq`. The field also adds a lifetime parameter to `ComposefsOptions`.
+
+## The OCI image configuration
+
+`OciConfig::parse` in `crates/ostrya/src/oci.rs` reads the fields of an OCI
+image configuration that start a container. The feature `oci` gates it and is
+off by default. The rules:
+
+- The text has at most 1,048,576 bytes, and the limit is inclusive.
+- The parser checks the full text for UTF-8 before the JSON parse, because
+  `serde_json` does not check a string that it ignores.
+- Each JSON object that the parser reads goes through a visitor with `visit_map`
+  alone. A struct with a derived `Deserialize` also reads a JSON array, with the
+  fields by position.
+- A repeated checked field is refused, also after a null. For a repeated key in
+  `Labels`, `Volumes`, or `ExposedPorts`, the last value applies, and the type
+  of each value is checked.
+- A field name in another letter case is an unknown field, and the parser
+  ignores it. The JSON decoder of Go matches a name without regard to case.
+- A null value of a label, a volume, or a port is refused. The JSON decoder of
+  Go accepts it.
+- The value of an ignored field can hold a lone surrogate escape, for example
+  `\ud800`. A string that the parser reads cannot, and neither can a field name
+  of an object that the parser reads. The value of a volume or a port is such an
+  object. `serde_json` decodes each of these names.
+- The parser accepts NUL in a string, and an empty `architecture` or `os`.
+- An error for a value gives the path of the field, for example
+  `config: Volumes: /data`. An error of the JSON parse also gives the line and
+  the column. An error for the size or for the UTF-8 of the text gives no path,
+  no line, and no column. An error can contain the value that is refused, with
+  escapes.
+- An unset string and an empty string give the same value.
+- The types that implement `Deserialize` are private.
+
+Rejected alternatives:
+
+- A JSON parser written in the tree. It must handle escapes, ignored values, and
+  repeated fields.
+- A parse into `serde_json::Value`. It loses the repeated fields.
+- `#[serde(flatten)]` and an untagged enum, to refuse an array. Both keep each
+  unknown value in memory.
+- The crate `serde_path_to_error` for the path of a field. An adapter of the map
+  access gives the path with no dependency.
+
+## The OCI config commit
+
+`Transaction::write_oci_config_commit` stages the commit that holds an OCI image
+configuration. The rules:
+
+- The call parses the text with `OciConfig::parse` before it stages an object. A
+  refused text leaves the transaction with no new object.
+- The commit stores the bytes of the text with no change. A field that the
+  parser ignores stays in the file.
+- Each field of the commit, of the root directory, and of the file is fixed: the
+  subject `oci config`, the timestamp 0, the owner `0:0`, the modes `040755` and
+  `0100644`, no parent, no metadata, and no xattrs. The same text gives the same
+  commit in each repository mode.
+- The call does not go through `Transaction::write_commit`. That call adds
+  `ostree.sizes` in an `archive` transaction that generates the sizes.
+  `Transaction::stage_single_file_commit` in `crates/ostrya/src/commit.rs`
+  stages the root directory and the commit. The composefs image commit takes the
+  same function.
+- The call keeps a partial marker of the commit. The caller owns the
+  transaction.
+- In a `bare` repository that does not hold the file object, the write sets the
+  owner `0:0` on the file, and fails if the process cannot set it. A user who is
+  not root gets `EPERM`. The composefs image commit has the same limit.
+- The parse runs on the calling task. The text has at most 1 MiB. The store of
+  the file also hashes the same bytes on that task, and compresses them there in
+  an `archive` repository.
+- A completed write of the OCI config commit or of the composefs image commit
+  adds nothing to the `ostree.sizes` of another commit of the transaction. After
+  a call of `Transaction::begin_tree_source`, the transaction holds the scope of
+  the key, with the number of records of each object. `stage_single_file_commit`
+  takes one record of each object of the generated commit out of the scope. So
+  the key lists no object that the tree has only from a `--base` layer and that
+  the generated commit also has. An object that the last tree source also adds
+  stays in the key, also if the transaction reads the source during the write of
+  the generated commit. The key is then the key of the same tree sources with no
+  generated commit.
+- The rule has conditions, which the rustdoc of `Transaction::begin_tree_source`
+  states. It does not cover a generated commit whose write fails or is dropped,
+  and it does not cover a commit that the caller writes during that write.
+  `ostrya commit` makes the writes one after the other and stops at an error, so
+  the rule holds for each run of the command.
+- The walk of a committed tree source records each object of the source, also an
+  object that the scope holds, and keeps its own set of the visited dirtrees. A
+  dirtree in the scope does not show that the scope holds its files. The files
+  of an earlier source leave the scope and its dirtrees stay. The objects of a
+  generated commit leave the scope at the end of the write.
+- `ostrya commit` opens the scope only with `--generate-sizes`. In an `archive`
+  repository, the scope has an entry for each object that the run writes, and a
+  run that writes no key does not read it.
+
+Rejected alternatives:
+
+- A normalized JSON text. It changes the bytes that the operator gives, and the
+  parser does not keep the fields that it ignores.
+- The owner of the process in `bare` mode. The commit then depends on the user
+  who writes it.
+- A check of the mode and the user before the write. The write gives the error
+  of the system, and the composefs image commit has no such check.
+- A parse on the blocking pool. The pool needs a copy of the text.
+- A generated object with no size record. If the tree source then adds the same
+  object, the transaction holds no sizes for it, and the object is not yet in
+  `objects/`.
+- The end of the scope at the end of `Transaction::write_mtree`. A caller can
+  stage the generated commit before the tree.
+- The removal of the scope during the write of the generated commit. A tree
+  source that runs at the same time then loses its records.
+- A flag through each writer, which leaves the object out of the scope. It
+  changes the writers of content and of metadata in four files.
+- A drop guard that takes the records back after a write that fails or that the
+  caller drops. A commit that the caller writes during that write can still list
+  the objects, so the conditions stay.
+
+### The lookup
+
+`Repo::read_oci_config` finds the OCI config commit that a commit names, checks
+it, and gives the `OciConfig`. The rules:
+
+- The lookup reads field 2 of the commit alone. A supplement `oci/config` has no
+  effect, and the lookup does not read the detached metadata.
+- The lookup does not check the state of the commit that names the
+  configuration. The composefs lookup has the same rule.
+- The checks of the OCI config commit run in this order: the commit object, the
+  partial marker, the entry `oci.json` of the root directory, each other entry,
+  the type of the file object, and the content. The lookup reads the commit
+  object before the marker, so a pull that starts between the two reads does not
+  make the commit look complete.
+- The lookup accepts each value of the other fields of the OCI config commit,
+  and each owner, mode, and xattr of the file. It does not read the root
+  dirmeta, because it uses none of its fields.
+- An error of a check names both commits and an `OciConfigDefect`. An absent
+  dirtree or file object of a complete OCI config commit is also a defect,
+  because `Error::ObjectNotFound` names neither commit. An object that does not
+  parse and a read that fails give the errors of the reads.
+- The error has no `source()`, so an error chain prints the text of the defect
+  one time. The text can have 6 times the size of the content.
+- The text of an entry name has escapes, because a name can hold a newline or a
+  terminal escape sequence. It has at most the first 256 characters of the name,
+  because a name can have almost the size of the dirtree, up to 128 MiB. The
+  field of the defect holds the whole name.
+- The size limit is on the bytes that the reader gives, because the size in the
+  header of an `archive` object is a declared value. The lookup reads at most
+  1,048,577 bytes of the content. The size from the load of the file object sets
+  only the reserve of the buffer, which has at most 32 bytes more than this
+  limit.
+- The lookup frees the bytes of the first commit before it reads the OCI config
+  commit. Each commit object can have up to 128 MiB.
+- The file object opens one time, for its header and its content.
+- The parse runs on the blocking pool. The lookup owns the text, so the pool
+  needs no copy.
+- `Repo::open_single_file_blocking` in `crates/ostrya/src/commit.rs` and
+  `attachment_named` in `crates/ostrya/src/related.rs` hold the checks. The
+  composefs lookup takes the same functions.
+
+Rejected alternatives:
+
+- The supplement as a second source. A supplement is not part of the commit
+  checksum, and the configuration selects the command and the user of the
+  container.
+- A refusal from the size in the file header, before the read. The value can be
+  wrong, so the lookup needs the limit on the bytes also.
+- A refusal of other fixed fields. They make the commit reproducible, and the
+  lookup does not use them.
+- A check of the checksums of the objects. The load calls of `Repo` do not make
+  it. `Repo::fsck` makes it.
+
+### The command
+
+`commit --oci-config=FILE` writes the OCI config commit of the text in FILE and
+names it as the attachment `oci/config` of the new commit. The rules:
+
+- The feature `oci` of `ostrya-cli` gives the option, and is a default feature.
+  Without the feature, the option parser does not know the option, and no text
+  of the help names it. The sentences on `--oci-config` in the help of five
+  other options are `doc` attributes under `cfg_attr`.
+- `generated_attachments` lists the options of the run that write an attachment,
+  each with the name of the attachment: `--generate-composefs` with `composefs`,
+  and `--oci-config` with `oci/config`. `attachment_edit_refusal` and
+  `edited_attachments` take this list. So the two options have the same rules:
+  no edit option can name the attachment, and the generated attachment replaces
+  the inherited one.
+- The command reads FILE after the checks of the attachment options that need no
+  repository lock, the commit of `--inherit-relateds` included. FILE can be a
+  pipe, and a refusal of one of these checks consumes nothing. The read comes
+  before the body file, the editor, and the repository lock. So no edit is lost
+  for a defect of FILE, and a wait for the writer of a pipe holds no lock. The
+  command checks the attachments under the lock, thus after the read. So it
+  reads FILE before it refuses an empty NAME or an attachment that is absent or
+  partial.
+- The read stops one byte after the size limit. The command checks the text at
+  the read, and `Transaction::write_oci_config_commit` checks it again. A check
+  of 1 MiB takes up to 30 ms.
+- An error on FILE has the form `--oci-config FILE: REASON`, also for the text
+  of the parser. The `ostree` command has no equivalent text to copy.
+- The command stages the OCI config commit one time, after the tree and before
+  the compare of `--skip-if-unchanged`. The compare needs the checksum of the
+  commit. If the command writes the new commit, the write needs it.
+- The check of the attachment refuses an OCI config commit that the repository
+  marks partial. It comes after the compare, so a run that skips does not refuse
+  it. If the compare did not build the composefs image, the check comes before
+  the build, so a refusal builds no image.
+- In a `bare` repository, the write of the file object as a user who is not root
+  fails after the read of the tree, with the text of the library.
+  `--generate-composefs` has the same limit.
+
+Rejected alternatives:
+
+- `-` as the name of standard input. `--body-file`, `--skip-list`, and
+  `--statoverride` take `-` as the name of a file. `/dev/stdin` gives standard
+  input.
+- The last value for an option that occurs two times. The option is an extension
+  of Ostrya, and a second value is an error of the caller.
+- The text `openat(FILE): REASON` of `--body-file`. It does not name the option.
+- A check of the owner before the tree is read in `bare` mode. The command has
+  no such check for the composefs image commit.
 
 ## The spki sign engine
 
@@ -7634,6 +8530,10 @@ the port owns its set of members and expects the set to grow.
   `BucketPruneReport`, and `BucketSummaryReport` have the attribute. The port
   builds them, and a later version can add an operation, a field, or a kind of
   finding.
+- `ostrya::OciConfig` has the attribute. `OciConfig::parse` builds it, and a
+  later version can add a field.
+- `ostrya::OciConfigDefect` has the attribute. `Repo::read_oci_config` builds
+  it, and a later version can add a defect.
 - The option structs of the `ostrya` crate do not have the attribute:
   `PruneOptions`, `PullOptions`, `TarExportOptions`, `TarImportOptions` and the
   others. The attribute stops a struct expression outside the defining crate,

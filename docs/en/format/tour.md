@@ -47,6 +47,8 @@ Read the chapters in this order:
   [Object store layout](object-store-layout.md).
 - The composefs image of a commit: [composefs](composefs.md) and [The composefs
   image commit](extensions/composefs-image-commit.md).
+- The OCI image configuration of a commit: [The OCI config
+  commit](extensions/oci-config-commit.md).
 
 ## The chapter of each file {#format-tour-files}
 

@@ -27,14 +27,36 @@ cargo test                                        # smol (default)
 cargo test -p ostrya --no-default-features --features tokio
 ```
 
-The mount tests of `ostrya-sys`, `ostrya-mount`, and `ostrya-mountd` need
-`CAP_SYS_ADMIN` in the initial user namespace, so they skip for another user.
-Run them as root on a file system with fs-verity. If `OSTRYA_REQUIRE_MOUNT` is
-set, a missing privilege or a file system without fs-verity fails them:
+The mount tests of `ostrya-sys`, `ostrya-mount`, `ostrya-mountd`, and
+`ostrya-container` need root in the initial user namespace, loop devices, EROFS,
+and overlayfs. Some tests also need fs-verity: tests of `ostrya-mount` on the
+file system of `target`, one test of `ostrya-mountd` on the file system of
+`/var/tmp`, and three tests of `ostrya-sys` on the file system of `TMPDIR`. If a
+requirement is missing, the tests that need it skip. On a host with no loop
+devices or no overlayfs, the tests of `ostrya-mountd` that mount fail for root.
+If `OSTRYA_REQUIRE_MOUNT` is set, each missing requirement fails the tests. A
+mainline kernel must have the version 6.15 or later. The tests do not check this
+version.
+
+Build the tests as your user. Cargo then starts each test binary with `sudo`.
+`TMPDIR` names a file system with fs-verity, because `/tmp` can be a tmpfs:
 
 ```sh
-OSTRYA_REQUIRE_MOUNT=1 cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd
+run_as_root="sudo env TMPDIR=/var/tmp OSTRYA_REQUIRE_MOUNT=1"
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$run_as_root" \
+    cargo test -p ostrya-sys -p ostrya-mount -p ostrya-mountd \
+    -p ostrya-container --lib --bins --tests
 ```
+
+The name of the variable has the target of the build. On a 64-bit Arm host, use
+`CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER`.
+
+The host must have these settings:
+
+- An ext4 file system needs the feature `verity`. The command
+  `sudo tune2fs -O verity <device>` turns it on.
+- If the host has the sysctl `kernel.apparmor_restrict_unprivileged_userns`, its
+  value must be 0. Ubuntu sets it to 1.
 
 The tests of `ostrya-mountd` also need `setpriv`, `unshare`, `nsenter`, and
 user namespaces for an unprivileged user. They run each client as the user
@@ -42,13 +64,211 @@ user namespaces for an unprivileged user. They run each client as the user
 `/var/tmp`, where that user can reach them. `tests/daemon.rs` tests the
 daemon, and `tests/helper.rs` tests the mount helper `mount.ostrya` on each
 of its paths. Two tests of `tests/helper.rs` run mount(8) in a private mount
-namespace with the helper bound over `/sbin`. They skip on a host with no
-`/sbin`, for example NixOS. The fixtures of the two files are in
-`tests/common/mod.rs`.
+namespace with the helper bound over `/sbin`. They need the directory `/sbin`,
+which NixOS does not have. The tests of `tests/helper.rs` keep a copy of the
+helper in the directory `/var/tmp/ostrya-mountd-helper-bin-<pid>`, which stays
+after the run. The next run as root removes it and makes its own.
+`tests/prepare.rs` tests the resolution of a revision and the preparation of its
+image. The fixtures of the three files are in `tests/common/mod.rs`.
+
+`tests/root_mount.rs` of `ostrya-container` tests the mount of the launcher
+for a root caller. It keeps its files in `/var/tmp` on shared mounts of its
+own. One test needs `nsenter` and mount(8). The tests do not need fs-verity.
+
+`tests/podman_namespaces.rs` of `ostrya-container` compares the namespaces that
+the launcher finds with those of `podman unshare`. It needs rootless Podman and
+the initial user namespace, so it skips for root, in another user namespace, and
+on a host with no Podman. One test makes private Podman directories in the temp
+directory for a first start of Podman, with a configuration that keeps the locks
+of Podman in files there. At its end, it stops the pause process of these
+directories and removes them. These directories are the type `Private` in
+`tests/common/podman.rs`. The tests also run the Podman of the user. If that
+Podman has no pause process, the tests start one, and it stays. If
+`OSTRYA_REQUIRE_PODMAN` is set, a missing requirement fails the tests:
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container \
+    --test podman_namespaces
+```
+
+`tests/rootless_mount.rs` of `ostrya-container` tests the mount directory and
+the request of the launcher for rootless Podman. A test that needs the mount
+daemon plays it at a socket of its own, so the tests need no Podman, no daemon,
+and no privilege, and they make no mount. They keep their files in `/var/tmp`.
+The four tests of the request skip for root in the initial user namespace,
+because such a process does not read the variable `OSTRYA_MOUNTD_SOCKET`.
+
+`tests/launch.rs` of `ostrya-container` tests the program with two shell
+scripts, one in place of Podman and one in place of `systemd-nspawn`. No test of
+this file starts the real `systemd-nspawn`. The four tests that reach the mount
+of a user who is not root play the daemon. They need `unshare`, a user
+namespace, and a user who is not root in the initial user namespace. The test of
+an absent Podman needs such a user, and no user namespace. So does the test of
+the refusal of nspawn without root. These six tests skip for root, also with a
+variable set. The two tests of a run in another user namespace, one for each
+engine, need `unshare` and a user namespace. If `OSTRYA_REQUIRE_USERNS` is set,
+a missing user namespace fails the tests that need one. The test of a wrong
+commit and a wrong configuration needs the initial user namespace alone, and
+also runs for root. The two tests of a root run, one for each script, need
+`CAP_SYS_ADMIN`, and are tests of `OSTRYA_REQUIRE_MOUNT`. Each one mounts a
+commit of its own below `/run/ostrya-container`, in the mount namespace of the
+launcher, and removes the directory of this commit. Two tests need a kernel with
+memory pages of 4 KiB, because they pass an argument of 128 KiB. The tests keep
+their files in `/var/tmp`.
+
+`tests/podman_root.rs` of `ostrya-container` runs containers with the program
+and the real Podman, as root. The tests cover these points:
+
+- each field of the image configuration, and the options that replace it;
+- a second mount at the path of a volume;
+- a commit with no image configuration, with and without `:O`;
+- the exit status of the program;
+- `exec`, `run --replace`, `stop`, and `rm` for a detached container;
+- the refusal of `podman create`.
+
+They need `CAP_SYS_ADMIN` in the initial user namespace, loop devices, EROFS,
+overlayfs, Podman, and a static `busybox` in a directory of `PATH`. The search
+ignores a `busybox` that is dynamic or is for another architecture. The `busybox`
+must have the applet `awk`. The tests do not check this before they start. If a
+requirement is missing, the tests skip. If `OSTRYA_REQUIRE_PODMAN` is set, a
+missing requirement fails them. A `podman --version` that does not end in 60
+seconds always fails them:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env OSTRYA_REQUIRE_PODMAN=1" \
+    cargo test -p ostrya-container --test podman_root
+```
+
+If the configuration of `sudo` sets `secure_path`, that path replaces your
+`PATH`. If `secure_path` has no static `busybox`, set `PATH` in the variable, with
+the directory of the static `busybox` first:
+
+```sh
+root_path=<directory>:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+run_as_root="sudo env PATH=$root_path OSTRYA_REQUIRE_PODMAN=1"
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$run_as_root" \
+    cargo test -p ostrya-container --test podman_root
+```
+
+Each test keeps its repository in `/var/tmp`, and Podman uses its default storage
+for root. At its end, a test removes its container, the mount directory of its
+commit, and the repository. The directory `/run/ostrya-container` stays. The
+first run of Podman as root makes its storage, its state in `/run`, and its
+firewall chains, and these also stay. Podman can write records of the container
+to the journal, and these records also stay.
+
+A test removes its container with `podman rm -f`, with a limit of 60 seconds.
+If the cleanup is not complete, the test writes a message and does not fail. If
+the test passes, the message shows only with `--nocapture`.
+
+`tests/nspawn.rs` of `ostrya-container` runs two containers of one commit at the
+same time with the program and the real `systemd-nspawn`, as root. The test
+covers these points:
+
+- each field of the image configuration that the launcher uses for
+  `systemd-nspawn`, and the options and the command that replace the user, the
+  working directory, the environment variables, the entrypoint, and the command
+  of the image, and `--no-volumes`, which removes its volumes;
+- the machine name that is the checksum of the commit, and the option
+  `--machine`;
+- a volume of the image on the read-only root;
+- the stop signal of the image, and the exit status of the program;
+- the host while the first container runs: a loop device of the repository of
+  the test, and a directory in `/var/tmp` for each of the two volumes;
+- the host after the end of the containers: no mount whose path has the checksum
+  of the commit or the name of the second machine, no directory of the two
+  volumes, and no loop device of the repository of the test.
+
+It needs root in the initial user namespace, loop devices, EROFS, overlayfs,
+`systemd-nspawn`, and a static `busybox` with the applet `awk` in a directory of
+`PATH`. On Debian, the package `systemd-container` holds `systemd-nspawn`. If a
+requirement is missing, the test skips. If `OSTRYA_REQUIRE_NSPAWN` is set, a missing
+requirement fails it. The check for `systemd-nspawn` is the success of the
+command `systemd-nspawn --version` alone. A `systemd-nspawn --version` that does
+not end in 60 seconds always fails the test:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env OSTRYA_REQUIRE_NSPAWN=1" \
+    cargo test -p ostrya-container --test nspawn
+```
+
+If the `secure_path` of `sudo` has no static `busybox`, set `PATH` in the variable,
+as for `tests/podman_root.rs`.
+
+The test keeps its repository and the output of its containers in `/var/tmp`.
+At its end, it removes them and the mount directory of its commit. The
+directory `/run/ostrya-container` stays. `systemd-nspawn` makes the directory
+`/run/systemd/nspawn` with three empty directories, and they stay until the
+next boot. `systemd-nspawn` registers each container with `systemd-machined`,
+and that service is active after a run.
+
+The test stops `systemd-nspawn` with SIGTERM alone, also at its limit of 60
+seconds. Each launcher of the test runs in a process group of its own, so a
+signal from the terminal to the process group of the test does not go to
+`systemd-nspawn`. If the test process ends with no cleanup, the first container
+continues. Its program ends 300 seconds after its start, and `systemd-nspawn`
+then ends: the machine, the loop device, and the directories of the volumes go
+away. The files of the test in `/var/tmp` and the mount directory of the commit
+in `/run/ostrya-container` stay.
+
+After a SIGKILL of `systemd-nspawn`, its container continues with a mount on
+the host, a loop device, and the directories of its volumes in `/var/tmp`. If
+`systemd-nspawn` of a test gets a SIGKILL, do the procedure of the section
+NSPAWN RECOVERY of the man page `ostrya-container(1)`.
+
+`tests/podman_rootless.rs` of `ostrya-container` runs containers with the
+program, the real Podman, and a real mount daemon, for a user who is not root.
+The tests cover these points:
+
+- a second launch on the mount of the first, for a stored image that a revision
+  chain selects and for a built image;
+- a launch after the unmount of the commit, and after the end of the pause
+  process of Podman;
+- the mounts of one commit in two repositories and with two verity settings;
+- a run with `:O` and `fuse-overlayfs`;
+- the refusal of `podman create`.
+
+They need rootless Podman in the initial user namespace, a static `busybox` with
+the applet `awk` in a directory of `PATH`, and a mount daemon whose socket the
+user can write. The test of `:O` also needs `fuse-overlayfs` in a directory of
+`PATH`. If a requirement is missing, each test that needs it skips. If
+`OSTRYA_REQUIRE_PODMAN` is set, the missing requirement fails these tests. A
+`podman unshare` that does not end in 60 seconds always fails the tests. The
+path of the temp directory must be UTF-8:
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container --test podman_rootless
+```
+
+The tests start no daemon. They use the socket `/run/ostrya/mountd.sock` of an
+installed daemon, or the socket of the variable `OSTRYA_MOUNTD_SOCKET`, which
+must be an absolute path. To use the daemon of the source tree, start it as root
+in a shell, and set the variable for the tests in a second shell. Each user of
+the host can connect to this socket. The daemon ends and removes the socket when
+the first shell ends:
+
+```sh
+cargo build -p ostrya-mountd
+sudo target/debug/ostrya-mountd --listen /run/ostrya-test.sock \
+    --parent-pid $$ --idle-timeout 3600
+```
+
+Each test has a Podman with private directories in the temp directory, and a
+repository in `/var/tmp`. The storage, the containers, and the namespaces of the
+user do not change. The `systemd` of the user gets a scope for each pause
+process, and the scope ends with the process. At its end, a test removes its
+container, waits for the cleanup processes of Podman, and ends its pause
+process. The mounts and the loop devices go away with the namespaces of that
+process. If this cleanup is not complete, the test writes a message and does not
+fail. But a loop device of a built image that stays, or a pause process that
+does not end, fails the test that checks it.
 
 The unit tests of the protocol are in `ostrya-mount`, and the unit tests of
 the daemon handler and of the parse of the arguments of the mount helper are
-in `ostrya-mountd`. They need no privilege:
+in `ostrya-mountd`. These tests and the tests of `tests/prepare.rs` need no
+privilege. The tests of `tests/helper.rs` that mount nothing and check a
+refusal or the daemon path of `-f` with `-N` also run for a user who is not
+root in the initial user namespace:
 
 ```sh
 cargo test -p ostrya-mount -p ostrya-mountd
@@ -836,11 +1056,37 @@ test:
 - `OSTRYA_REQUIRE_MULTIGROUP` -- a second group of the process, for the
   ownership tests of `pull-local`. These tests are the only coverage of the
   ownership gate.
-- `OSTRYA_REQUIRE_MOUNT` -- `CAP_SYS_ADMIN` and fs-verity, for the mount
-  tests (see "Tests").
+- `OSTRYA_REQUIRE_MOUNT` -- root in the initial user namespace, loop devices,
+  EROFS, overlayfs, and fs-verity, for the mount tests of `ostrya-sys`,
+  `ostrya-mount`, `ostrya-mountd`, and `ostrya-container`. For the tests of
+  `ostrya-mountd`, it is also `setpriv`, `unshare`, a user namespace for the user
+  65534, and the directory `/sbin`. Some tests also run `nsenter`, mount(8), and
+  umount(8). Without the program, such a test fails, also with the variable not
+  set. The variable does not require Podman, `systemd-nspawn`, and `busybox` (see
+  "Tests").
 - `OSTRYA_REQUIRE_USERNS` -- `unshare`, a user namespace, a mount
-  namespace, and an overlay mount on `/etc` in them, for the CLI test of the
-  X.509 anchors of the system key store in `/etc/ostree`.
+  namespace, and an overlay mount on `/etc` in them, for four CLI tests of the
+  system key store in `/etc/ostree`. The CLI test of `fsck` with no `/proc`
+  needs `unshare`, the two namespaces, and a tmpfs mount on `/proc`.
+  `ostrya-sys` and `ostrya-container` each have a test of a new mount
+  namespace that needs `unshare` and a user namespace, and so do two unit tests
+  of the search for the namespaces of Podman and six tests of
+  `tests/launch.rs` in `ostrya-container`.
+- `OSTRYA_REQUIRE_PODMAN` -- `podman unshare` for a user who is not root, in the
+  initial user namespace, for the tests of the namespaces of rootless Podman.
+  For `tests/podman_root.rs` of `ostrya-container`, it is root, loop devices,
+  EROFS, overlayfs, Podman, and a static `busybox` on `PATH`. For
+  `tests/podman_rootless.rs`, it is rootless Podman, a static `busybox` and
+  `fuse-overlayfs` on `PATH`, and the socket of `ostrya-mountd`. If the variable
+  is set, `podman_root` fails for a user who is not root, and `podman_namespaces`
+  and `podman_rootless` fail for root. Set the variable only for a command that
+  selects `podman_root` alone, or one or the two of the other targets, with
+  `--test` (see "Tests").
+- `OSTRYA_REQUIRE_NSPAWN` -- root, loop devices, EROFS, overlayfs,
+  `systemd-nspawn`, and a static `busybox` on `PATH`, for `tests/nspawn.rs` of
+  `ostrya-container`. If the variable is set, the test fails for a user who is
+  not root. Set the variable only for a command that selects the target with
+  `--test nspawn` (see "Tests").
 - `OSTRYA_REQUIRE_MEDIA_FS` -- root, loop devices, `mkfs.vfat`, and
   `mkfs.exfat`, for the export onto a vfat and an exFAT volume (see
   "Tests").
@@ -872,6 +1118,28 @@ archive of the rclone project, because the `rclone` package of the runner
 has no `serve s3`. The tests of a writer on `rclone
 serve s3` need a version that honors `If-None-Match` and `If-Match`, and
 rclone 1.75.1 honors neither.
+
+The CI job "Linux / tests as root" runs the mount tests, `podman_root`, and
+`nspawn` on the runner `ubuntu-26.04`. It builds each test binary as the user of
+the runner, and Cargo starts the binary with `sudo`. The job sets
+`OSTRYA_REQUIRE_MOUNT`, `OSTRYA_REQUIRE_PODMAN`, and `OSTRYA_REQUIRE_NSPAWN`,
+each for its own suite. Before the tests, it makes the host settings of the
+section "Tests", with `verity` on the root file system. For the two engines, it
+installs `podman`, `systemd-container`, and `busybox-static`. A failed assertion
+is a defect.
+
+The runner supports all three suites. They pass on the runner image
+20261214.36.1, which has the kernel 7.0.0-1024-azure, an ext4 root file system,
+Podman 5.7.0, systemd 259.9, and BusyBox 1.37.0.
+
+No CI job sets `OSTRYA_REQUIRE_PODMAN` for `podman_namespaces` and
+`podman_rootless`. Each release needs a run of the two on a development host, as
+a user who is not root, with the requirements of the section "Tests":
+
+```sh
+OSTRYA_REQUIRE_PODMAN=1 cargo test -p ostrya-container \
+    --test podman_namespaces --test podman_rootless
+```
 
 The CI job on macOS sets `OSTRYA_REQUIRE_GNUPG`,
 `OSTRYA_REQUIRE_MULTIGROUP`, and `OSTRYA_REQUIRE_HDIUTIL`. It installs
@@ -971,4 +1239,12 @@ Their hand-written sections are in
 
 ```sh
 OSTRYA_BLESS_MAN=1 cargo test -p ostrya-mountd man_page
+```
+
+The man page `ostrya-container(1)` is in `crates/ostrya-container/man/`, and its
+Markdown page is in `docs/en/man/`. Its hand-written sections are in
+`crates/ostrya-container/man/extra/ostrya-container.1.roff`. Write it again with:
+
+```sh
+OSTRYA_BLESS_MAN=1 cargo test -p ostrya-container man_page
 ```

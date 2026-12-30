@@ -12,6 +12,11 @@
 #           exits 0 also when a step fails. Read verdict and summary.tsv for
 #           the result.
 #
+#           The CI step "Allow user namespaces without privilege" is also left
+#           out: it sets a sysctl of the host kernel. If a user who is not root
+#           runs debles, the sandbox is not in the initial user namespace, and
+#           the tests that need that namespace skip.
+#
 # Run:  debles check test.les   (then: debles lock / fetch / build / cp)
 
 load("./build.les", "RUST_VERSION", "build_env")
@@ -81,6 +86,9 @@ def _rust_extras(version, date):
 # the results to $TARGET. The sandbox has no /dev/shm, so the script makes it.
 # The tests make their scratch directories in /tmp, and on the overlay of the
 # sandbox a `mknod` of a whiteout device fails with EPERM, so /tmp is a tmpfs.
+# Four CLI tests mount an overlay on /etc. The kernel permits two levels of
+# overlay, and the root of the sandbox uses both. So /etc is a tmpfs that holds
+# a copy of the files.
 # The verdict is pass only when the steps script exits 0, summary.tsv has one
 # row for each `step` call of the steps script, and each row has the exit
 # status 0.
@@ -100,6 +108,9 @@ _GATES_RUN = r"""
         printf '\n[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor/"\n' \
             >>/home/ci/ostrya/.cargo/config.toml
         chown -R ci:ci /home/ci
+        mount -t tmpfs -o nosuid,nodev tmpfs /mnt
+        cp -a /etc/. /mnt/
+        mount --move /mnt /etc
     ) >"$TARGET/setup.log" 2>&1
     setup=$?
     steps=/usr/local/libexec/ostrya-gates/steps
@@ -133,13 +144,19 @@ _GATES_RUN = r"""
 # `sudo apt-get` lines removed. The VAR=VALUE words are the `env:` of the step.
 # Each body runs with `bash -e`, the shell of a GitHub Actions step with no
 # `shell:` key, with standard input from /dev/null. A failed step does not
-# stop the run.
+# stop the run. Each step has its own feature set or profile, and the source
+# does not change in a run, so no step reads the incremental data of another
+# step. No step reads debug info, which is most of the disk use of a test build.
+# The script sets CARGO_INCREMENTAL=0 and CARGO_PROFILE_DEV_DEBUG=0 for all
+# steps, as the job `check` of the CI workflow does.
 _GATES_STEPS = r"""
     #!/bin/bash
     set -u
     out=/home/ci/gates-out
     mkdir -p "$out/logs" "$out/steps"
     cd /home/ci/ostrya || exit 1
+    export CARGO_INCREMENTAL=0
+    export CARGO_PROFILE_DEV_DEBUG=0
     n=0
     step() {
         local name=$1; shift
@@ -196,7 +213,7 @@ _GATES_STEPS = r"""
     ! readelf -d target/debug/ostrya | grep -qi pcre2
     STEP
     step "The shipped binaries link xz statically" <<'STEP'
-    for package in ostrya-cli ostrya-mountd; do
+    for package in ostrya-cli ostrya-mountd ostrya-container; do
       cargo tree -p "$package" -e normal,build -f "{p} {f}" \
         | grep -qE 'liblzma-sys v[0-9.]+ .*\bstatic\b'
     done
@@ -251,17 +268,26 @@ _GATES_STEPS = r"""
     step "The receive feature without a GPG feature compiles" <<'STEP'
     cargo check -p ostrya --no-default-features --features smol,receive
     STEP
+    step "The signing keys of a key group without the receive feature" <<'STEP'
+    cargo test -p ostrya --no-default-features --features smol,sign-spki,sign-gpg --test signing_key
+    STEP
     step "The push feature without the receive feature compiles" <<'STEP'
     cargo check -p ostrya --no-default-features --features smol,push
     STEP
     step "The s3 feature without other features compiles" <<'STEP'
     cargo check -p ostrya --no-default-features --features smol,s3
     STEP
+    step "The oci feature without other features compiles" <<'STEP'
+    cargo check -p ostrya --no-default-features --features smol,oci
+    STEP
     step "The endpoint tests without the s3 feature pass" <<'STEP'
     cargo test -p ostrya --no-default-features --features smol --lib endpoint::
     STEP
     step "ostrya-cli without the s3 feature refuses an s3 address" <<'STEP'
     cargo test -p ostrya-cli --no-default-features --features smol,push --test s3_absent
+    STEP
+    step "ostrya-cli without the oci feature has no --oci-config" <<'STEP'
+    cargo test -p ostrya-cli --no-default-features --features smol,push --bin ostrya the_oci_config_option_follows_the_feature
     STEP
     step "receive --one-way with an open input under the smol backend" <<'STEP'
     cargo test -p ostrya-cli --test cli receive_one_way_open_input
@@ -270,9 +296,10 @@ _GATES_STEPS = r"""
     cargo check -p ostrya-server --no-default-features --features smol
     cargo check -p ostrya-cli --no-default-features --features smol,serve
     STEP
-    step "ostrya-mount and ostrya-mountd on the smol backend compile" <<'STEP'
+    step "ostrya-mount, ostrya-mountd, and ostrya-container on the smol backend compile" <<'STEP'
     cargo check -p ostrya-mount --all-targets
     cargo check -p ostrya-mountd --no-default-features --features smol
+    cargo check -p ostrya-container --no-default-features --features smol
     STEP
     step "ostrya-mount links no repository code and no runtime" <<'STEP'
     tree=$(cargo tree -p ostrya-mount -e normal,build --prefix none -f '{p}')
@@ -296,6 +323,9 @@ _GATES_STEPS = r"""
     step "The ostrya-sign unit tests pass with the GPG verifier feature alone" <<'STEP'
     cargo test -p ostrya-sign --no-default-features --features gpg --lib
     STEP
+    step "ostrya-sign with the GPG signer feature alone compiles" <<'STEP'
+    cargo clippy -p ostrya-sign --no-default-features --features smol,gpg-sign --all-targets -- -D warnings
+    STEP
     step "ostrya-sign with the spki feature alone compiles" <<'STEP'
     cargo clippy -p ostrya-sign --no-default-features --features spki --all-targets -- -D warnings
     STEP
@@ -317,11 +347,26 @@ _GATES_STEPS = r"""
     step "The ostrya-sign unit tests pass with the X.509 feature and the spki feature" <<'STEP'
     cargo test -p ostrya-sign --no-default-features --features x509,spki --lib
     STEP
+    step "ostrya with the spki and X.509 features compiles" <<'STEP'
+    cargo check -p ostrya --no-default-features --features smol,sign-spki,sign-x509
+    STEP
+    step "ostrya with the spki feature and without the X.509 feature compiles" <<'STEP'
+    cargo clippy -p ostrya --no-default-features --features smol,sign-spki --all-targets -- -D warnings
+    STEP
+    step "The ostrya unit tests pass with the spki feature and without the X.509 feature" <<'STEP'
+    cargo test -p ostrya --no-default-features --features smol,sign-spki --lib
+    STEP
+    step "The X.509 chain tests pass with the spki and X.509 features" <<'STEP'
+    cargo test -p ostrya --no-default-features --features smol,sign-spki,sign-x509 --test sign_x509
+    STEP
     step "ostrya-cli with the spki feature alone compiles" <<'STEP'
     cargo clippy -p ostrya-cli --no-default-features --features smol,spki --all-targets -- -D warnings
     STEP
     step "ostrya-cli with the gpg feature alone compiles" <<'STEP'
     cargo clippy -p ostrya-cli --no-default-features --features smol,gpg --all-targets -- -D warnings
+    STEP
+    step "The ostrya-cli tests pass without the spki feature" <<'STEP'
+    cargo test -p ostrya-cli --no-default-features --features smol,gpg,receive,push,serve,send,s3,oci,lzma-static
     STEP
     step "The portable crates check on the non-Linux targets" <<'STEP'
     for target in x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do
@@ -341,7 +386,7 @@ _GATES_STEPS = r"""
     done
     STEP
     step "A tokio build holds no smol" <<'STEP'
-    for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio; do
+    for build in ostrya:tokio ostrya:tokio,receive ostrya:tokio,push ostrya:tokio,s3 ostrya-server:tokio ostrya-mountd:tokio ostrya-container:tokio; do
       package=${build%%:*}
       features=${build#*:}
       if out=$(cargo tree -p "$package" --no-default-features --features "$features" -i smol 2>&1); then
@@ -356,7 +401,7 @@ _GATES_STEPS = r"""
       fi
     done
     STEP
-    step "Test" OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1 <<'STEP'
+    step "Test" OSTRYA_REQUIRE_MULTIGROUP=1 OSTRYA_REQUIRE_GNUPG=1 OSTRYA_REQUIRE_S3=1 OSTRYA_REQUIRE_USERNS=1 <<'STEP'
     cargo test --workspace --all-features
     cargo test --doc -p ostrya-guide
     STEP

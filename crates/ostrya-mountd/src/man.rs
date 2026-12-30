@@ -1,9 +1,10 @@
-//! The man pages of the commands of the crate: `ostrya-mountd.8` and
-//! `mount.ostrya.8`.
+//! The man pages of the commands of `ostrya-mountd` and of `ostrya-container`:
+//! `ostrya-mountd.8`, `mount.ostrya.8`, and `ostrya-container.1`. The two
+//! crates share this file.
 //!
 //! Each page is generated from the `clap` definition of its command with the
 //! renderers of the `ostrya` man pages. Each page has two forms: the roff
-//! page in `crates/ostrya-mountd/man`, and the Markdown page of the
+//! page in the directory `man` of the crate, and the Markdown page of the
 //! documentation site in `docs/en/man`. The file
 //! `man/extra/<name>.<section>.roff` is added to the end of the page. It
 //! holds the sections that `clap` does not describe. Each command has a test
@@ -12,6 +13,7 @@
 //!
 //! ```text
 //! OSTRYA_BLESS_MAN=1 cargo test -p ostrya-mountd man_page
+//! OSTRYA_BLESS_MAN=1 cargo test -p ostrya-container man_page
 //! ```
 
 use std::collections::HashSet;
@@ -42,8 +44,12 @@ const MARKDOWN_DIR: &str = "../../docs/en/man";
 /// with the hand-written sections `extra`.
 fn render_page(mut cmd: Command, name: &str, section: &str, extra: &str) -> String {
     cmd.build();
+    let manual = match section {
+        "1" => "User Commands",
+        _ => "System Administration Commands",
+    };
     let mut out = String::new();
-    push_title(&mut out, name, section, "System Administration Commands");
+    push_title(&mut out, name, section, manual);
     push_name(
         &mut out,
         name,
@@ -140,7 +146,8 @@ pub(crate) fn assert_page_matches(cmd: Command, name: &str, section: &str) {
     assert!(
         std::env::var_os(BLESS).is_some(),
         "{file} or {markdown_file} differs from the clap definition. Run \
-         `{BLESS}=1 cargo test -p ostrya-mountd man_page` to write it again."
+         `{BLESS}=1 cargo test -p {} man_page` to write it again.",
+        env!("CARGO_PKG_NAME")
     );
     std::fs::create_dir_all(&markdown_dir).expect("create the Markdown directory");
     for (path, text) in stale {

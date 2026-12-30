@@ -5,8 +5,13 @@
 #                                    captured under /root/packages.
 #   packages.ostrya-mountd_<distr>   the ostrya-mountd .deb for one release,
 #                                    captured under /root/packages.
+#   packages.ostrya-container_<distr>
+#                                    the ostrya-container .deb for one release,
+#                                    captured under /root/packages.
+#   repo                             an apt repository that holds each package,
+#                                    under /repo.
 #
-# The packages are the only buildable exports. test.les loads the function
+# The packages and repo are the buildable exports. test.les loads the function
 # build_env and the constant RUST_VERSION.
 #
 # Run:  debles check build.les   (then: debles lock / fetch / build / cp)
@@ -112,16 +117,15 @@ def build_env(version):
         _rust(*RUST_VERSION),
     )
 
-# Vendor the workspace so the package builds run offline. tests/ is staged
-# because ostrya-fetch includes tests/fixtures/tls in its unit tests. The
-# workspace .cargo/config.toml carries [env] PCRE2_SYS_STATIC, so the vendor
-# stanza is appended to it.
+# Vendor the workspace so the package builds run offline. The package builds
+# run no tests, so the tests/ directory of the workspace and of each crate is
+# left out. The workspace .cargo/config.toml carries [env] PCRE2_SYS_STATIC, so
+# the vendor stanza is appended to it.
 _src = derive(
     tree = apply(
         build_env(_releases.keys()[0]),
         layer(stage = [
-            directory(url = "crates", target = "/root/ostrya/crates"),
-            directory(url = "tests",  target = "/root/ostrya/tests"),
+            directory(url = "crates", target = "/root/ostrya/crates", ignore = ["/*/tests/"]),
             file(url = "Cargo.toml",         target = "/root/ostrya/Cargo.toml"),
             file(url = "Cargo.lock",         target = "/root/ostrya/Cargo.lock"),
             file(url = "README.md",          target = "/root/ostrya/README.md"),
@@ -155,17 +159,16 @@ def _build(version, crate):
         tree = apply(build_env(version), layer(stage = [_src])),
         env = {
             "DEBEMAIL": _DEBEMAIL,
-            "VERSION_ID": version,
             "CRATE": crate,
         },
         build = """
             set -e
             cd "/root/ostrya/crates/${CRATE}"
             tstamp=$(dpkg-parsechangelog -SDate)
-            dch --bpo ${VERSION_ID} --date "${tstamp}" "Local backport"
+            dch --bpo --date "${tstamp}" "Local backport"
             env SOURCE_DATE_EPOCH="$(dpkg-parsechangelog -STimestamp)" \
                 DEB_BUILD_OPTIONS="parallel=$(nproc) nocheck" \
-                dpkg-buildpackage -d -us -uc
+                dpkg-buildpackage -b -d -us -uc
             cd /root/ostrya/crates
             mkdir -p "${TARGET}"
             mv -f *.deb *.buildinfo *.changes "${TARGET}"
@@ -177,6 +180,7 @@ def _build(version, crate):
 _sources = {
     "ostrya": "ostrya-cli",
     "ostrya-mountd": "ostrya-mountd",
+    "ostrya-container": "ostrya-container",
 }
 
 packages = {

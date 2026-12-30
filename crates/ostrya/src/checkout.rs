@@ -3083,11 +3083,15 @@ mod tests {
     }
 
     /// A drop of the future during the copy removes the named temp file. The
-    /// test polls the future until the temp file exists. Then it checks that
-    /// the copy is still in progress: the temp file holds less than the
-    /// payload, and the destination name does not exist.
+    /// copy reads a pipe that holds the first 4 KiB of the compressed payload,
+    /// and the test keeps the write end open, so the copy cannot end. The test
+    /// polls the future for at most 10 seconds until the temp file holds data.
+    /// Then it drops the future.
     #[test]
     fn place_regular_removes_named_temp_when_dropped_during_copy() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+
         let scratch = Scratch::new("co-named-copy-drop");
         let dest = scratch.path().join("dest");
         std::fs::create_dir(&dest).unwrap();
@@ -3095,6 +3099,12 @@ mod tests {
         ostrya_rt::block_on(async {
             let (repo, checksum) = archive_repo_with_file(&scratch).await;
             let (obj, payload) = repo.open_file(&checksum).await.unwrap();
+            let (mut object, len) = payload.unwrap();
+            let mut head = [0u8; 4096];
+            object.read_exact(&mut head).unwrap();
+            let (source, mut feed) = std::io::pipe().unwrap();
+            feed.write_all(&head).unwrap();
+            let payload = Some((std::fs::File::from(OwnedFd::from(source)), len));
             let mut opts = CheckoutOptions::new(CheckoutMode::User);
             let policy = Policy::new(RepoMode::Archive, &opts);
             let dir_fd = std::fs::File::open(&dest).unwrap();
@@ -3109,27 +3119,30 @@ mod tests {
                 entry,
                 &mut names,
             ));
-            let temp = loop {
+            let start = Instant::now();
+            loop {
                 let poll =
                     std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx))).await;
                 assert!(
                     poll.is_pending(),
-                    "the copy ended before the test saw its temp file, got {poll:?}"
+                    "the copy ended before the end of its source, got {poll:?}"
                 );
-                if let [name] = temp_names(&dest).as_slice() {
-                    break dest.join(name);
+                if let [name] = temp_names(&dest).as_slice()
+                    && std::fs::metadata(dest.join(name)).unwrap().len() > 0
+                {
+                    break;
                 }
-            };
-            let len = std::fs::metadata(&temp).unwrap().len();
-            assert!(
-                len < BIG as u64,
-                "the copy is in progress, but the temp file holds {len} bytes"
-            );
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "the copy wrote no data in 10 seconds"
+                );
+            }
             assert!(
                 !dest.join("file").exists(),
                 "the copy has not put the file in place"
             );
             drop(fut);
+            drop(feed);
         });
         assert!(
             temp_names(&dest).is_empty(),

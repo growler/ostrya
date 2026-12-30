@@ -65,9 +65,11 @@ user namespaces for an unprivileged user. They run each client as the user
 daemon, and `tests/helper.rs` tests the mount helper `mount.ostrya` on each
 of its paths. Two tests of `tests/helper.rs` run mount(8) in a private mount
 namespace with the helper bound over `/sbin`. They need the directory `/sbin`,
-which NixOS does not have. `tests/prepare.rs` tests the resolution of a revision
-and the preparation of its image. The fixtures of the three files are in
-`tests/common/mod.rs`.
+which NixOS does not have. The tests of `tests/helper.rs` keep a copy of the
+helper in the directory `/var/tmp/ostrya-mountd-helper-bin-<pid>`, which stays
+after the run. The next run as root removes it and makes its own.
+`tests/prepare.rs` tests the resolution of a revision and the preparation of its
+image. The fixtures of the three files are in `tests/common/mod.rs`.
 
 `tests/root_mount.rs` of `ostrya-container` tests the mount of the launcher
 for a root caller. It keeps its files in `/var/tmp` on shared mounts of its
@@ -137,6 +139,17 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env OSTRYA_REQUIRE_PODMAN=1" 
     cargo test -p ostrya-container --test podman_root
 ```
 
+If the configuration of `sudo` sets `secure_path`, that path replaces your
+`PATH`. If `secure_path` has no static `busybox`, set `PATH` in the variable, with
+the directory of the static `busybox` first:
+
+```sh
+root_path=<directory>:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+run_as_root="sudo env PATH=$root_path OSTRYA_REQUIRE_PODMAN=1"
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$run_as_root" \
+    cargo test -p ostrya-container --test podman_root
+```
+
 Each test keeps its repository in `/var/tmp`, and Podman uses its default storage
 for root. At its end, a test removes its container, the mount directory of its
 commit, and the repository. The directory `/run/ostrya-container` stays. The
@@ -178,6 +191,9 @@ not end in 60 seconds always fails the test:
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env OSTRYA_REQUIRE_NSPAWN=1" \
     cargo test -p ostrya-container --test nspawn
 ```
+
+If the `secure_path` of `sudo` has no static `busybox`, set `PATH` in the variable,
+as for `tests/podman_root.rs`.
 
 The test keeps its repository and the output of its containers in `/var/tmp`.
 At its end, it removes them and the mount directory of its commit. The
